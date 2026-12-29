@@ -63,7 +63,7 @@ const node = "await t.test('total-with-tax=' + total.toFixed(2), () => {});";
 const vitest = "await annotate(total.toFixed(2), 'total-with-tax');";
 const python = 'record_property("total-with-tax", f"{total:.2f}")';
 const pythonSetup =
-  'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family = xunit1 in pytest.ini.';
+  'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family to xunit1 in your existing pytest configuration.';
 const goSetup =
   'Use t.Attr with Go 1.25+. With older Go, append one line per name to the file named by TEMRAX_PROOF when set.';
 const jsSetup =

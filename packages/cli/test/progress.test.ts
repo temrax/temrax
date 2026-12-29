@@ -406,7 +406,7 @@ Assert each result first. At the end of the test, report the value you measured 
   Go 1.25+      t.Attr("<name>", fmt.Sprint(value))
   other tools   if TEMRAX_PROOF is set, append the line <name>=, followed by the value, to the file it names
 
-Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family = xunit1 in pytest.ini.
+Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family to xunit1 in your existing pytest configuration.
 Use t.Attr with Go 1.25+. With older Go, append one line per name to the file named by TEMRAX_PROOF when set.
 For Jest or an older or unknown Vitest version, use a project test command.
 At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');

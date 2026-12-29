@@ -937,6 +937,42 @@ test('a complete literal report stays fixed when another line or a newline follo
     assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), false, name);
 });
 
+test('reports from a stream distinguish a quoted value from a measured one', async (t) => {
+  const { repo } = history(t);
+  const head = repo.commit({
+    'report.cpp': [
+      'output << "cap-limit=" << "2" << \'\\n\';',
+      'output << "cap-message=" << "limit met" << \'\\n\';',
+      'output << "measured-limit=" << actual.count << \'\\n\';',
+      'output << "measured-message=" << actual.message << \'\\n\';',
+      'output << "partial-limit=" << "2" << extra << \'\\n\';',
+      'output << "bare=" << 2 << \'\\n\';',
+      'output << "bare-prefix=" << 20 << \'\\n\';',
+      'output << "expression=" << 2 * count << \'\\n\';',
+      "write('comma=', '2\\n')",
+      "write('bool=' + true + '\\n')",
+      "write('text=' + 'limit met\\r\\n')",
+      "write('assembled=' + '2' + total)",
+    ].join('\n'),
+  });
+  for (const [name, value, fixed] of [
+    ['cap-limit', '2', true],
+    ['cap-message', 'limit met', true],
+    ['measured-limit', '2', false],
+    ['measured-message', 'limit met', false],
+    ['partial-limit', '2', false],
+    ['bare', '2', true],
+    ['bare-prefix', '2', false],
+    ['expression', '2', false],
+    ['comma', '2', true],
+    ['bool', 'true', true],
+    ['text', 'limit met', true],
+    ['assembled', '2', false],
+  ] as const) {
+    assert.equal(await verify.reportsFixedValue(repo, head, name, value), fixed, name);
+  }
+});
+
 test('file reports distinguish a literal from a measured result across languages', async (t) => {
   const { repo } = history(t);
   const examples: readonly (readonly [fixed: boolean, source: string])[] = [

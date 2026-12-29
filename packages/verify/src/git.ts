@@ -244,43 +244,75 @@ function escapePattern(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
+function escapedText(value: string, quote: string) {
+  return value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote);
+}
+
 function literalText(value: string, quote: string) {
-  return escapePattern(value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote));
+  return escapePattern(escapedText(value, quote));
 }
 
 function quoted(value: string) {
   return '(?:' + quotes.map((q) => q + literalText(value, q) + q).join('|') + ')';
 }
 
-// A line break finishes a value. A concatenated suffix can still change it.
-function joinsValue(tail: string) {
+function joinedOperand(tail: string) {
   const suffix = tail.trimStart();
   const operator = /^(?:\+{1,2}|<<|<>|&|\.\.|\.(?!\w+\s*\())\s*/u.exec(suffix);
+  if (operator) return suffix.slice(operator[0].length);
   // Python and C/C++ also concatenate adjacent quoted strings without an operator.
-  if (!operator && !/^['"]/u.test(suffix)) return false;
-  const joined = suffix.slice(operator?.[0].length ?? 0);
-  return !/^(?:['"`](?:\\r)?\\n|(?:os\.EOL|PHP_EOL|Environment\.NewLine|std::endl)\b|System\.lineSeparator\(\))/u.test(
-    joined,
+  return /^['"]/u.test(suffix) ? suffix : null;
+}
+
+function startsNewLine(operand: string) {
+  return /^(?:['"`](?:\\r)?\\n|(?:os\.EOL|PHP_EOL|Environment\.NewLine|std::endl)\b|System\.lineSeparator\(\))/u.test(
+    operand,
   );
+}
+
+// A complete quoted value stays fixed unless a joined suffix can still change it.
+function endsValue(tail: string) {
+  const next = joinedOperand(tail);
+  return next === null || startsNewLine(next);
+}
+
+// A stream can also write "name=" and the expected value as two operands.
+function fixedOperand(tail: string, expected: string, bare: boolean) {
+  const operand = /^\s*,/u.test(tail)
+    ? tail.slice(tail.indexOf(',') + 1).trimStart()
+    : joinedOperand(tail);
+  if (!operand) return false;
+  for (const quote of quotes) {
+    const start = quote + escapedText(expected, quote);
+    if (!operand.startsWith(start)) continue;
+    const rest = operand.slice(start.length);
+    return /^(?:\\r)?\\n/u.test(rest) || (rest.startsWith(quote) && endsValue(rest.slice(1)));
+  }
+  if (!bare || !operand.startsWith(expected)) return false;
+  const rest = operand.slice(expected.length).trimStart();
+  if (/^(?:[,;)}\]]|$)/u.test(rest)) return true;
+  const next = joinedOperand(rest);
+  return next !== null && startsNewLine(next);
 }
 
 // A quoted write can contain several name=value lines. Consume escaped backslashes
 // in pairs so that a literal backslash followed by n never starts a new entry.
-function* literalReports(line: string, name: string, expected: string) {
+function* literalReports(line: string, name: string, expected: string, bare: boolean) {
   const prefix = name + '=';
   for (const match of line.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/gu)) {
     const quote = match[1]!;
     const body = match[2]!;
     if (!body.includes(prefix)) continue;
-    const fixed = prefix + expected.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote);
+    const fixed = prefix + escapedText(expected, quote);
     let start = 0;
     for (const end of body.matchAll(/\\\\|(?:\\r)?\\n|$/gu)) {
       if (end[0] === '\\\\') continue;
       if (body.startsWith(prefix, start)) {
-        yield (
-          body.slice(start, end.index) === fixed &&
-          (end[0] !== '' || !joinsValue(line.slice(match.index + match[0].length)))
-        );
+        const entry = body.slice(start, end.index);
+        const tail = line.slice(match.index + match[0].length);
+        if (end[0] !== '') yield entry === fixed;
+        else if (entry === prefix) yield fixedOperand(tail, expected, bare);
+        else yield entry === fixed && endsValue(tail);
       }
       start = end.index + end[0].length;
     }
@@ -319,7 +351,7 @@ export async function reportsFixedValue(
       if (!lastValue.test(line.slice(match.index + match[0].length))) return false;
       found = true;
     }
-    for (const fixed of literalReports(line, name, expected)) {
+    for (const fixed of literalReports(line, name, expected, bare)) {
       if (!fixed) return false;
       found = true;
     }

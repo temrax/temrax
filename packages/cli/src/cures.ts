@@ -875,7 +875,7 @@ function measuredValue(expected: string) {
 }
 
 export const PYTEST_REPORTING =
-  'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family = xunit1 in pytest.ini.';
+  'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family to xunit1 in your existing pytest configuration.';
 
 export const JS_REPORTING =
   "At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');";
