@@ -22,6 +22,23 @@ const command = (
   ...extra,
 });
 
+test('only a build that stops before reporting tests gets the shell variable hint', () => {
+  const problems = [
+    'The command ended with exit code 1 before writing any test report.',
+    'CALCULATOR environment variable not set!',
+  ];
+  const stopped = command([], '/state/output', { problems });
+  const hint = runCure('red_evidence', [], [stopped], [], [], null);
+  assert.match(hint ?? '', /CALCULATOR environment variable not set!/u);
+  assert.match(
+    hint ?? '',
+    /non-secret variable.*evidence\.stack\.environment.*--test-environment <NAME>/u,
+  );
+  const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
+  assert.equal(failed, cures.redTestOfCommand);
+  assert.doesNotMatch(failed ?? '', /--test-environment/u);
+});
+
 test('only the exact macOS processor error gives the command a processor hint', () => {
   const problem = 'The command did not start: spawn Unknown system error -86.';
   const hint = (platform: NodeJS.Platform, text = problem, exit: number | null = null) =>

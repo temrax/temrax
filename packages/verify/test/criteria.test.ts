@@ -888,6 +888,449 @@ test('one computed report is enough, and unrelated literals never stand for a me
   assert.equal(reading.criteria[0]?.reason, '"fixed_value"');
 });
 
+test('a complete literal report stays fixed when another line or a newline follows', async (t) => {
+  const { repo } = history(t);
+  const head = repo.commit({
+    'reports.txt': [
+      'fs.appendFileSync(file, "first=2\\nsecond=2\\n")',
+      "f.write('left=2\\r\\nright=2')",
+      "f.write('newline=2' + '\\n')",
+      'fs.appendFileSync(file, "win=2" + "\\r\\n")',
+      'out.write("platform=2" + os.EOL)',
+      'echo "php=2" . PHP_EOL;',
+      'out.write("encoded=2".encode())',
+      "out.write('partial=2' + rest)",
+      'echo "suffix=2" . $rest;',
+      'f.write("data=2" + "0")',
+      "f.write('mixed=2\\nvalue=2\\n')",
+      "f.write('mixed=' + observed + '\\nvalue=' + total + '\\n')",
+      'f.write("blank=2\\nother=20\\n")',
+      'f.write("escaped=2\\\\ninside=2\\n")',
+      '# f.write("skipped=2\\nignored=2\\n")',
+    ].join('\n'),
+  });
+  for (const name of [
+    'first',
+    'second',
+    'left',
+    'right',
+    'newline',
+    'win',
+    'platform',
+    'php',
+    'encoded',
+    'blank',
+  ])
+    assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), true, name);
+  for (const name of [
+    'partial',
+    'suffix',
+    'data',
+    'mixed',
+    'value',
+    'other',
+    'escaped',
+    'inside',
+    'skipped',
+    'ignored',
+  ])
+    assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), false, name);
+});
+
+test('reports from a stream distinguish a quoted value from a measured one', async (t) => {
+  const { repo } = history(t);
+  const head = repo.commit({
+    'report.cpp': [
+      'output << "cap-limit=" << "2" << \'\\n\';',
+      'output << "cap-message=" << "limit met" << \'\\n\';',
+      'output << "measured-limit=" << actual.count << \'\\n\';',
+      'output << "measured-message=" << actual.message << \'\\n\';',
+      'output << "partial-limit=" << "2" << extra << \'\\n\';',
+      'output << "bare=" << 2 << \'\\n\';',
+      'output << "bare-prefix=" << 20 << \'\\n\';',
+      'output << "expression=" << 2 * count << \'\\n\';',
+      "write('comma=', '2\\n')",
+      "write('bool=' + true + '\\n')",
+      "write('text=' + 'limit met\\r\\n')",
+      "write('assembled=' + '2' + total)",
+    ].join('\n'),
+  });
+  for (const [name, value, fixed] of [
+    ['cap-limit', '2', true],
+    ['cap-message', 'limit met', true],
+    ['measured-limit', '2', false],
+    ['measured-message', 'limit met', false],
+    ['partial-limit', '2', false],
+    ['bare', '2', true],
+    ['bare-prefix', '2', false],
+    ['expression', '2', false],
+    ['comma', '2', true],
+    ['bool', 'true', true],
+    ['text', 'limit met', true],
+    ['assembled', '2', false],
+  ] as const) {
+    assert.equal(await verify.reportsFixedValue(repo, head, name, value), fixed, name);
+  }
+});
+
+test('file reports distinguish a literal from a measured result across languages', async (t) => {
+  const { repo } = history(t);
+  const examples: readonly (readonly [fixed: boolean, source: string])[] = [
+    // JavaScript
+    [true, "fs.appendFileSync(p, 'item-count=2\\n');"],
+    [true, 'fs.appendFileSync(p, "item-count=2" + \'\\n\');'],
+    [true, 'fs.appendFileSync(p, "item-count=2" + "\\r\\n");'],
+    [true, 'fs.appendFileSync(p, `item-count=2\\n`);'],
+    [true, 'fs.appendFileSync(p, "item-count=2" + os.EOL);'],
+    [true, "fs.appendFileSync(p, 'item-count=2\\nstatus=ok\\n');"],
+    [true, 'fs.appendFileSync(p, "status=ok\\nitem-count=2\\n");'],
+    [true, 'fs.appendFileSync(p, "status=ok\\r\\nitem-count=2\\r\\n");'],
+    [true, 'fs.appendFileSync(p, `status=ok\\nitem-count=2`);'],
+    [false, 'fs.appendFileSync(p, `item-count=${count}\\n`);'],
+    [false, "fs.appendFileSync(p, 'item-count=' + count + '\\n');"],
+    [false, "fs.appendFileSync(p, 'item-count=2' + suffix + '\\n');"],
+    [false, 'fs.appendFileSync(p, `item-count=${count}\\nstatus=${status}\\n`);'],
+    [false, "fs.appendFileSync(p, 'status=ok\\nitem-count=' + String(count) + '\\n');"],
+    [false, "// fs.appendFileSync(p, 'item-count=2\\n');"],
+    [true, 'fs.appendFileSync(p, `item-count=2\\nstatus=${status}\\n`);'],
+    [false, 'fs.appendFileSync(p, `item-count=2${suffix}\\n`);'],
+    [false, "fs.appendFileSync(p, 'item-count=2' + '0\\n');"],
+    [true, "fs.appendFileSync(p, 'item-count=2' + '\\nstatus=ok\\n');"],
+    [true, "fs.appendFileSync(p, Buffer.from('item-count=2\\n'));"],
+    [false, "fs.appendFileSync(p, 'item-count=20\\n');"],
+    [false, "fs.appendFileSync(p, 'other-item-count=2\\n');"],
+    // Python
+    [true, 'f.write("item-count=2\\n")'],
+    [true, "f.write('item-count=2' + '\\n')"],
+    [true, 'print("item-count=2", file=f)'],
+    [true, 'Path(p).write_text("item-count=2\\r\\n")'],
+    [true, 'f.write("item-count=2\\nstatus=ok\\n")'],
+    [true, 'f.write("status=ok\\nitem-count=2\\n")'],
+    [true, 'print("item-count=2\\nstatus=ok", file=f)'],
+    [false, 'f.write(f"item-count={count}\\n")'],
+    [false, 'f.write("item-count=" + str(count) + "\\n")'],
+    [false, 'f.write("item-count=2" + extra + "\\n")'],
+    [false, 'print(f"item-count={count}", file=f)'],
+    [false, 'f.write(f"item-count={count}\\nstatus={status}\\n")'],
+    [false, 'f.write("status=ok\\nitem-count=" + str(count) + "\\n")'],
+    [false, '# f.write("item-count=2\\n")'],
+    [true, 'f.write(f"item-count=2\\nstatus={status}\\n")'],
+    [true, 'f.write(f"status={status}\\nitem-count=2\\n")'],
+    [true, 'f.write("item-count=2\\n".encode())'],
+    [true, 'f.write(b"item-count=2\\n")'],
+    [true, 'f.write("item-count=2" "\\n")'],
+    [false, 'f.write("item-count=2" "0\\n")'],
+    // Go
+    [true, 'fmt.Fprintln(f, "item-count=2")'],
+    [true, 'fmt.Fprintf(f, "item-count=2\\n")'],
+    [true, 'f.WriteString("item-count=2" + "\\n")'],
+    [true, 'f.WriteString("item-count=2\\nstatus=ok\\n")'],
+    [true, 'fmt.Fprint(f, "status=ok\\nitem-count=2\\n")'],
+    [false, 'fmt.Fprintf(f, "item-count=%d\\n", count)'],
+    [false, 'f.WriteString("item-count=" + strconv.Itoa(count) + "\\n")'],
+    [false, 'f.WriteString("item-count=2" + tail + "\\n")'],
+    [false, 'fmt.Fprintf(f, "item-count=%d\\nstatus=%s\\n", count, status)'],
+    [false, 'f.WriteString("status=ok\\nitem-count=" + strconv.Itoa(count) + "\\n")'],
+    [true, 'fmt.Fprintln(f, `item-count=2`)'],
+    // Java
+    [true, 'Files.writeString(Path.of(p), "item-count=2\\n", StandardOpenOption.APPEND);'],
+    [
+      true,
+      'Files.writeString(Path.of(p), "item-count=2" + System.lineSeparator(), StandardOpenOption.APPEND);',
+    ],
+    [true, 'pw.println("item-count=2");'],
+    [
+      true,
+      'Files.writeString(Path.of(p), "item-count=2\\nstatus=ok\\n", StandardOpenOption.APPEND);',
+    ],
+    [
+      true,
+      'Files.writeString(Path.of(p), "status=ok\\nitem-count=2\\n", StandardOpenOption.APPEND);',
+    ],
+    [
+      false,
+      'Files.writeString(Path.of(p), "item-count=" + count + "\\n", StandardOpenOption.APPEND);',
+    ],
+    [false, 'pw.printf("item-count=%d%n", count);'],
+    [false, 'Files.writeString(Path.of(p), "item-count=2" + rest, StandardOpenOption.APPEND);'],
+    [
+      false,
+      'Files.writeString(Path.of(p), "item-count=" + count + "\\nstatus=" + status + "\\n", StandardOpenOption.APPEND);',
+    ],
+    [
+      false,
+      'Files.writeString(Path.of(p), "status=ok\\nitem-count=" + count + "\\n", StandardOpenOption.APPEND);',
+    ],
+    [true, 'Files.write(Path.of(p), "item-count=2\\n".getBytes(), StandardOpenOption.APPEND);'],
+    [
+      true,
+      'Files.write(Paths.get(p), "item-count=2\\n".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);',
+    ],
+    [
+      true,
+      'Files.write(Paths.get(p), "item-count=2\\nstatus=ok\\n".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);',
+    ],
+    [
+      false,
+      'Files.write(Paths.get(p), ("item-count=" + count + "\\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);',
+    ],
+    // C#
+    [true, 'File.AppendAllText(p, "item-count=2\\n");'],
+    [true, 'File.AppendAllText(p, "item-count=2" + Environment.NewLine);'],
+    [true, 'writer.WriteLine("item-count=2");'],
+    [true, 'File.AppendAllText(p, "item-count=2\\nstatus=ok\\n");'],
+    [true, 'File.AppendAllText(p, "status=ok\\r\\nitem-count=2\\r\\n");'],
+    [false, 'File.AppendAllText(p, $"item-count={count}\\n");'],
+    [false, 'writer.WriteLine($"item-count={count}");'],
+    [false, 'File.AppendAllText(p, "item-count=2" + suffix);'],
+    [false, 'File.AppendAllText(p, $"item-count={count}\\nstatus={status}\\n");'],
+    [false, 'File.AppendAllText(p, "status=ok\\nitem-count=" + count + "\\n");'],
+    [true, 'File.AppendAllText(p, "item-count=2\\n".ToString());'],
+    // Rust
+    [true, 'writeln!(f, "item-count=2").unwrap();'],
+    [true, 'write!(f, "item-count=2\\n").unwrap();'],
+    [true, 'f.write_all(b"item-count=2\\n").unwrap();'],
+    [true, 'write!(f, "item-count=2\\nstatus=ok\\n").unwrap();'],
+    [true, 'writeln!(f, "status=ok\\nitem-count=2").unwrap();'],
+    [false, 'writeln!(f, "item-count={count}").unwrap();'],
+    [false, 'writeln!(f, "item-count={}", count).unwrap();'],
+    [false, 'write!(f, "item-count=2{}", tail).unwrap();'],
+    [false, 'writeln!(f, "item-count={count}\\nstatus={status}").unwrap();'],
+    [false, 'writeln!(f, "status=ok\\nitem-count={count}").unwrap();'],
+    [true, 'f.write_all("item-count=2\\n".as_bytes()).unwrap();'],
+    [true, 'writeln!(f, "item-count=2\\nstatus={status}").unwrap();'],
+    [true, 'f.write_all(b"item-count=2\\nstatus=ok\\n").unwrap();'],
+    // C++
+    [true, 'out << "item-count=2\\n";'],
+    [true, 'out << "item-count=2" << std::endl;'],
+    [true, 'out << "item-count=2" << \'\\n\';'],
+    [true, 'std::fprintf(fp, "item-count=2\\n");'],
+    [true, 'out << "item-count=2\\nstatus=ok\\n";'],
+    [true, 'out << "status=ok\\nitem-count=2" << std::endl;'],
+    [false, 'out << "item-count=" << count << \'\\n\';'],
+    [false, 'std::fprintf(fp, "item-count=%d\\n", count);'],
+    [false, 'out << "item-count=2" << suffix << \'\\n\';'],
+    [false, 'out << "item-count=" << count << "\\nstatus=" << status << std::endl;'],
+    [true, 'out << "item-count=2" "\\n";'],
+    [false, 'out << "item-count=2" "0\\n";'],
+    // PHP
+    [true, 'file_put_contents($p, "item-count=2\\n", FILE_APPEND);'],
+    [true, "file_put_contents($p, 'item-count=2' . PHP_EOL, FILE_APPEND);"],
+    [true, 'fwrite($fh, "item-count=2" . "\\n");'],
+    [true, 'echo "item-count=2\\n";'],
+    [true, 'file_put_contents($p, "item-count=2\\nstatus=ok\\n", FILE_APPEND);'],
+    [true, 'file_put_contents($p, "status=ok\\nitem-count=2" . PHP_EOL, FILE_APPEND);'],
+    [false, 'file_put_contents($p, "item-count={$count}\\n", FILE_APPEND);'],
+    [false, "file_put_contents($p, 'item-count=' . $count . PHP_EOL, FILE_APPEND);"],
+    [false, "file_put_contents($p, 'item-count=2' . $extra . PHP_EOL, FILE_APPEND);"],
+    [false, 'file_put_contents($p, "item-count={$count}\\nstatus={$status}\\n", FILE_APPEND);'],
+    [false, 'file_put_contents($p, "item-count=$count\\n", FILE_APPEND);'],
+    [false, 'file_put_contents($p, "item-count=2$suffix\\n", FILE_APPEND);'],
+    [true, 'file_put_contents($p, \'item-count=2\' . "\\r\\n", FILE_APPEND);'],
+    // Ruby
+    [true, 'f.puts("item-count=2")'],
+    [true, "f.puts 'item-count=2'"],
+    [true, 'f.write("item-count=2\\n")'],
+    [true, 'f.write("item-count=2" + "\\n")'],
+    [true, 'f.write("item-count=2\\nstatus=ok\\n")'],
+    [true, 'f.puts("status=ok\\nitem-count=2")'],
+    [false, 'f.puts("item-count=#{count}")'],
+    [false, 'f.write("item-count=" + count.to_s + "\\n")'],
+    [false, 'f.puts("item-count=2" + rest)'],
+    [false, 'f.write("item-count=#{count}\\nstatus=#{status}\\n")'],
+    [false, 'f.puts("item-count=2#{rest}")'],
+    // Scala
+    [true, 'Files.writeString(Path.of(p), "item-count=2\\n", StandardOpenOption.APPEND)'],
+    [true, 'pw.println("item-count=2")'],
+    [true, 'Files.writeString(Path.of(p), "item-count=2" + "\\n", StandardOpenOption.APPEND)'],
+    [
+      true,
+      'Files.writeString(Path.of(p), "item-count=2\\nstatus=ok\\n", StandardOpenOption.APPEND)',
+    ],
+    [
+      true,
+      'Files.writeString(Path.of(p), "status=ok\\nitem-count=2\\n", StandardOpenOption.APPEND)',
+    ],
+    [false, 'Files.writeString(Path.of(p), s"item-count=$count\\n", StandardOpenOption.APPEND)'],
+    [false, 'pw.println("item-count=" + count)'],
+    [false, 'pw.println("item-count=2" + rest)'],
+    [
+      false,
+      'Files.writeString(Path.of(p), s"item-count=$count\\nstatus=$status\\n", StandardOpenOption.APPEND)',
+    ],
+    [false, 'Files.writeString(Path.of(p), s"item-count=2$suffix\\n", StandardOpenOption.APPEND)'],
+    // Swift
+    [true, 'fputs("item-count=2\\n", fp)'],
+    [true, 'try "item-count=2\\n".write(toFile: p, atomically: true, encoding: .utf8)'],
+    [true, 'fputs("item-count=2" + "\\n", fp)'],
+    [true, 'fputs("item-count=2\\nstatus=ok\\n", fp)'],
+    [true, 'fputs("status=ok\\nitem-count=2\\n", fp)'],
+    [false, 'fputs("item-count=\\(count)\\n", fp)'],
+    [false, 'fputs("item-count=2" + tail, fp)'],
+    [false, 'fputs("item-count=\\(count)\\nstatus=\\(status)\\n", fp)'],
+    // Dart
+    [true, "File(p).writeAsStringSync('item-count=2\\n', mode: FileMode.append);"],
+    [true, "sink.writeln('item-count=2');"],
+    [true, 'File(p).writeAsStringSync("item-count=2" + \'\\n\', mode: FileMode.append);'],
+    [true, "File(p).writeAsStringSync('item-count=2\\nstatus=ok\\n', mode: FileMode.append);"],
+    [true, "sink.writeln('status=ok\\nitem-count=2');"],
+    [false, "File(p).writeAsStringSync('item-count=$count\\n', mode: FileMode.append);"],
+    [false, "sink.writeln('item-count=2' + extra);"],
+    [
+      false,
+      "File(p).writeAsStringSync('item-count=$count\\nstatus=$status\\n', mode: FileMode.append);",
+    ],
+    [false, "File(p).writeAsStringSync('item-count=2$suffix\\n', mode: FileMode.append);"],
+    // Elixir
+    [true, 'File.write!(p, "item-count=2\\n", [:append])'],
+    [true, 'IO.puts(fh, "item-count=2")'],
+    [true, 'File.write!(p, "item-count=2" <> "\\n", [:append])'],
+    [true, 'File.write!(p, "item-count=2\\nstatus=ok\\n", [:append])'],
+    [true, 'File.write!(p, "status=ok\\nitem-count=2\\n", [:append])'],
+    [false, 'File.write!(p, "item-count=#{count}\\n", [:append])'],
+    [false, 'File.write!(p, "item-count=2" <> rest, [:append])'],
+    [true, 'File.write!(p, "item-count=2" <> "\\r\\n", [:append])'],
+    [false, 'File.write!(p, "item-count=2#{rest}\\n", [:append])'],
+    [false, 'File.write!(p, "item-count=#{count}\\nstatus=#{status}\\n", [:append])'],
+    // A separate value after the quoted name.
+    // cpp
+    [true, 'out << "item-count=" << "2" << \'\\n\';'],
+    [true, 'out << "item-count=" << 2 << \'\\n\';'],
+    [true, 'out << "item-count=" << 2 << std::endl;'],
+    [true, 'out << "item-count=" << "2\\n";'],
+    [true, 'out << "item-count=" << "2\\nstatus=ok\\n";'],
+    [true, 'out << "status=ok\\nitem-count=" << 2 << \'\\n\';'],
+    [true, 'out << "item-count=" "2\\n";'],
+    [false, 'out << "item-count=" << "2" << "0" << \'\\n\';'],
+    [false, 'out << "item-count=" << 2 << suffix << \'\\n\';'],
+    [false, 'out << "item-count=" << actual.count << \'\\n\';'],
+    [false, 'out << "item-count=" << 20 << \'\\n\';'],
+    [false, 'out << "item-count=" << "2a\\n";'],
+    [false, 'out << "item-count=" "2" "0\\n";'],
+    // javascript
+    [true, "fs.appendFileSync(p, 'item-count=' + '2' + '\\n');"],
+    [true, "fs.appendFileSync(p, 'item-count=' + 2 + '\\n');"],
+    [true, 'fs.appendFileSync(p, "item-count=" + "2\\n");'],
+    [true, "fs.appendFileSync(p, 'item-count=' + '2\\nstatus=ok\\n');"],
+    [true, "fs.appendFileSync(p, 'item-count=' + 2 + os.EOL);"],
+    [false, "fs.appendFileSync(p, 'item-count=' + 2 + suffix + '\\n');"],
+    [false, "fs.appendFileSync(p, 'item-count=' + '2' + '0\\n');"],
+    [false, "fs.appendFileSync(p, 'item-count=' + 20 + '\\n');"],
+    [false, "fs.appendFileSync(p, 'item-count=' + '20\\n');"],
+    [false, "fs.appendFileSync(p, 'item-count=' + actual.count + '\\n');"],
+    // python
+    [true, 'f.write("item-count=" + "2" + "\\n")'],
+    [true, 'f.write("item-count=" + "2\\n")'],
+    [true, 'f.write("item-count=" "2\\n")'],
+    [false, 'f.write("item-count=" + "2" + extra + "\\n")'],
+    [false, 'f.write("item-count=" "2" "0\\n")'],
+    [false, 'f.write("item-count=" + str(actual.count) + "\\n")'],
+    // go
+    [true, 'f.WriteString("item-count=" + "2" + "\\n")'],
+    [true, 'f.WriteString("item-count=" + "2\\n")'],
+    [true, 'fmt.Fprint(f, "item-count=", 2, "\\n")'],
+    [true, 'fmt.Fprint(f, "item-count=", "2\\n")'],
+    [false, 'fmt.Fprint(f, "item-count=", count, "\\n")'],
+    [false, 'fmt.Fprint(f, "item-count=", 2, extra, "\\n")'],
+    [false, 'fmt.Fprint(f, "item-count=", 20, "\\n")'],
+    [false, 'f.WriteString("item-count=" + "2" + tail + "\\n")'],
+    // java
+    [true, 'Files.writeString(Path.of(p), "item-count=" + 2 + "\\n", StandardOpenOption.APPEND);'],
+    [
+      true,
+      'Files.writeString(Path.of(p), "item-count=" + "2" + System.lineSeparator(), StandardOpenOption.APPEND);',
+    ],
+    [
+      true,
+      'Files.write(Paths.get(p), ("item-count=" + 2 + "\\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);',
+    ],
+    [
+      false,
+      'Files.writeString(Path.of(p), "item-count=" + 2 + rest + "\\n", StandardOpenOption.APPEND);',
+    ],
+    [
+      false,
+      'Files.writeString(Path.of(p), "item-count=" + 20 + "\\n", StandardOpenOption.APPEND);',
+    ],
+    // dotnet
+    [true, 'File.AppendAllText(p, "item-count=" + 2 + Environment.NewLine);'],
+    [true, 'File.AppendAllText(p, "item-count=" + "2\\n");'],
+    [false, 'File.AppendAllText(p, "item-count=" + 2 + suffix);'],
+    [false, 'File.AppendAllText(p, "item-count=" + actual.Count + "\\n");'],
+    // rust
+    [true, 'f.write_all(concat!("item-count=", 2, "\\n").as_bytes()).unwrap();'],
+    [true, 'writeln!(f, "{}", concat!("item-count=", "2")).unwrap();'],
+    [false, 'f.write_all(concat!("item-count=", 20, "\\n").as_bytes()).unwrap();'],
+    // php
+    [true, "file_put_contents($p, 'item-count=' . '2' . PHP_EOL, FILE_APPEND);"],
+    [true, "file_put_contents($p, 'item-count=' . 2 . PHP_EOL, FILE_APPEND);"],
+    [true, "file_put_contents($p, 'item-count=' . 2, FILE_APPEND);"],
+    [true, 'file_put_contents($p, \'item-count=\' . "2\\n", FILE_APPEND);'],
+    [true, 'echo "item-count=", 2, PHP_EOL;'],
+    [true, 'echo "item-count=", "2\\n";'],
+    [false, "file_put_contents($p, 'item-count=' . 2 . $extra . PHP_EOL, FILE_APPEND);"],
+    [false, "file_put_contents($p, 'item-count=' . 20 . PHP_EOL, FILE_APPEND);"],
+    [false, 'echo "item-count=", $count, PHP_EOL;'],
+    [false, 'echo "item-count=", 2, $extra;'],
+    // ruby
+    [true, 'f.puts("item-count=" + "2")'],
+    [true, 'f.write("item-count=" + "2" + "\\n")'],
+    [false, 'f.puts("item-count=" + "2" + rest)'],
+    // scala
+    [true, 'pw.println("item-count=" + 2)'],
+    [true, 'Files.writeString(Path.of(p), "item-count=" + "2\\n", StandardOpenOption.APPEND)'],
+    [false, 'pw.println("item-count=" + 2 + rest)'],
+    // swift
+    [true, 'fputs("item-count=" + "2\\n", fp)'],
+    [true, 'fputs("item-count=" + "2" + "\\n", fp)'],
+    [false, 'fputs("item-count=" + "2" + tail, fp)'],
+    // dart
+    [true, "sink.writeln('item-count=' + '2');"],
+    [true, "File(p).writeAsStringSync('item-count=' + '2\\n', mode: FileMode.append);"],
+    [false, "sink.writeln('item-count=' + '2' + extra);"],
+    // elixir
+    [true, 'File.write!(p, "item-count=" <> "2\\n", [:append])'],
+    [true, 'File.write!(p, "item-count=" <> "2" <> "\\n", [:append])'],
+    [false, 'File.write!(p, "item-count=" <> "2" <> rest, [:append])'],
+    // Named line breaks and keyword arguments after a printed value.
+    [true, 'out << "item-count=2" << endl;'],
+    [false, 'out << "item-count=" << count << endl;'],
+    [true, 'out << "item-count=" << 2 << endl;'],
+    [false, 'out << "item-count=2" << ending;'],
+    [true, "fs.appendFileSync(p, 'item-count=2' + EOL);"],
+    [false, "fs.appendFileSync(p, 'item-count=' + count + EOL);"],
+    [true, "fs.appendFileSync(p, 'item-count=' + 2 + EOL);"],
+    [false, "fs.appendFileSync(p, 'item-count=2' + EOLsuffix);"],
+    [true, 'f.write("item-count=2" + os.linesep)'],
+    [false, 'f.write("item-count=" + str(count) + os.linesep)'],
+    [true, 'f.write("item-count=" + "2" + os.linesep)'],
+    [false, 'f.write("item-count=2" + os.linesep_extra)'],
+    [true, 'out.write("item-count=2" + lineSeparator());'],
+    [false, 'out.write("item-count=" + actual + lineSeparator());'],
+    [true, 'out.write("item-count=" + 2 + lineSeparator());'],
+    [false, 'out.write("item-count=2" + lineSeparator(suffix));'],
+    [true, 'print("item-count=", 2, sep="", file=f)'],
+    [false, 'print("item-count=", count, file=f)'],
+    [true, "print('item-count=', '2', end='\\n', file=f)"],
+    [false, "print('item-count=', '2' + suffix, end='\\n', file=f)"],
+    [true, 'print("item-count=", 2, file = f)'],
+    [false, 'print("item-count=", 2, file_size, file=f)'],
+    [true, 'print("item-count=", "2", sep = "", end = "\\n")'],
+    [false, 'print("item-count=", "2", sep == x, file=f)'],
+    [true, 'print("item-count=", 2, flush=True, sep="")'],
+    [false, 'print("item-count=", 2, suffix, sep="")'],
+  ];
+  // Give each example its own name so that a measured example cannot clear a literal one.
+  const lines = examples.map(([, source], i) => source.replaceAll('item-count', 'entry-' + i));
+  const head = repo.commit({ 'reports.txt': lines.join('\n') });
+  const wrong: string[] = [];
+  for (const [i, [fixed, source]] of examples.entries()) {
+    if ((await verify.reportsFixedValue(repo, head, 'entry-' + i, '2')) !== fixed)
+      wrong.push(source);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('direct proof writes and trailing commas still report a literal', async (t) => {
   const { repo } = history(t);
   const head = repo.commit({

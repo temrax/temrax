@@ -76,7 +76,7 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   Temrax passes the report file path in `TEMRAX_PROOF`; a runner inside a container or one that
   strips environment variables leaves those criteria as **Checks passed, proof open** (and
   Playwright with the simple setup cannot report values yet). Forward `TEMRAX_PROOF` into the test
-  runner or use a tool with a built-in hook (Vitest, `node --test`, pytest, Go `go-json`, or
+  runner or use a tool with a built-in hook (Vitest 3.2+, `node --test`, pytest, Go 1.25+ `go-json`, or
   Gradle JUnit 5); see [Reporting values from tests](criteria.md#reporting-values-from-tests).
 - **Short Git history (shallow clones).** A shallow clone can omit `Criterion` commits on the
   branch, leaving delivery as **Checks passed, proof open** until the missing commits are fetched.
