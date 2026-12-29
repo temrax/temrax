@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
-import { commit, deliveries, stock } from './support/criteria.ts';
+import { commit, deliveries, measured, stock } from './support/criteria.ts';
 import { example } from './support/deliver-main.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { command, configuration } from './support/test-command.ts';
 
-test('new instructions stop once on each branch, then an unnamed change lands with proof open', async (t) => {
-  const at = await setup(t, 'pass', false, {
+function withInstructions(t: TestContext) {
+  return setup(t, 'pass', false, {
     configText: JSON.stringify({
       schemaVersion: 7,
       operation: { mode: 'single-user' },
@@ -22,6 +22,70 @@ test('new instructions stop once on each branch, then an unnamed change lands wi
       'AGENTS.md': 'Use `Criterion <name>: <request> => <value>` here.\n',
     },
   });
+}
+
+test('naming a result without reporting it still gets one criteria stop before publication', async (t) => {
+  const at = await withInstructions(t);
+  const { deliver } = deliveries(at);
+  const { work } = at.world;
+  commit(work, 'Adjust stock', measured(''));
+  assert.equal((await deliver()).answer.reason, 'criteria_missing');
+  const head = commit(work, stock);
+  const second = await deliver();
+  assert.equal(second.answer.reason, 'proof_missing', JSON.stringify(second.answer));
+  assert.match(second.answer.message, /This is the only stop for criteria on this branch/u);
+  assert.deepEqual(at.service.advances(), []);
+  assert.equal(git(work, ['rev-parse', 'HEAD']), head);
+  const ignored = await deliver();
+  assert.equal(ignored.exit, 0, JSON.stringify(ignored.answer));
+  assert.equal(ignored.answer.outcome, 'merged');
+  assert.equal(ignored.answer.proof.state, 'open');
+  assert.equal(at.service.advances().length, 1);
+});
+
+test('naming and reporting a result together after the invitation needs no other stop', async (t) => {
+  const at = await withInstructions(t);
+  const { deliver } = deliveries(at);
+  assert.equal((await deliver()).answer.reason, 'criteria_missing');
+  commit(at.world.work, stock, measured("await t.test('units-after=2', () => {});"));
+  const second = await deliver();
+  assert.equal(second.exit, 0, JSON.stringify(second.answer));
+  assert.equal(second.answer.proof.state, 'verified');
+});
+
+test('landing clears the history, naming and criteria reminders for the branch', async (t) => {
+  const at = await withInstructions(t);
+  const { deliver } = deliveries(at);
+  const { base, work, host } = at.world;
+  const cut = commit(work, 'Adjust stock', measured("console.log('units-after=' + 2);"));
+  const merge = git(work, [
+    'commit-tree',
+    'HEAD^{tree}',
+    '-p',
+    cut,
+    '-p',
+    base,
+    '-m',
+    'Merge main',
+  ]);
+  git(work, ['update-ref', 'HEAD', merge]);
+  const boundary = join(work, '.git', 'shallow');
+  writeFileSync(boundary, cut + '\n');
+  assert.equal((await deliver()).answer.reason, 'criteria_unreadable');
+  unlinkSync(boundary);
+  assert.equal((await deliver()).answer.reason, 'criteria_missing');
+  commit(work, stock);
+  const after = await deliver();
+  assert.equal(after.answer.reason, 'proof_missing', JSON.stringify(after.answer));
+  assert.match(after.answer.message, /^The tests passed\./u);
+  const notes = join(host.home, '.temrax', 'state', 'verify', 'criteria');
+  assert.equal(readdirSync(notes).length, 3);
+  assert.equal((await deliver()).answer.outcome, 'merged');
+  assert.deepEqual(readdirSync(notes), []);
+});
+
+test('new instructions stop once on each branch, then an unnamed change lands with proof open', async (t) => {
+  const at = await withInstructions(t);
   const { work, host } = at.world;
   const { deliver } = deliveries(at);
   const first = await deliver();
@@ -29,7 +93,7 @@ test('new instructions stop once on each branch, then an unnamed change lands wi
   assert.equal(first.answer.reason, 'criteria_missing');
   assert.equal(
     first.answer.message,
-    'Nothing was tested or merged yet. No commit of this branch names the results the user asked for, so Temrax cannot tell whether the change delivers them. This is the only stop for criteria on this branch on this computer.',
+    'Nothing was tested or merged yet. No commit of this branch names the results the user asked for, so Temrax cannot tell whether the change delivers them. This is the only stop for unnamed results on this branch on this computer.',
   );
   assert.match(
     first.answer.next[0],
