@@ -973,7 +973,7 @@ export function criteriaStop(
     );
   if (missing || tests.length) {
     next.push(
-      'Report what the test measured, never the expected text itself. Use the same name on the last line of the test:\n' +
+      'Assert the result in the test, then report what the test measured, never the expected text itself. Use the same name on the last line of the test:\n' +
         toolExample(stack, tests[0]),
     );
   }
