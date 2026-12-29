@@ -36,9 +36,11 @@ const isWindows = process.platform === 'win32';
 const onlyWindows = { skip: !isWindows };
 
 function privateRoot(t: TestContext, label: string): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `temrax-v1348-${label}-`)));
+  const outer = realpathSync.native(mkdtempSync(join(tmpdir(), `temrax-v1348-${label}-`)));
+  t.after(() => rmSync(outer, { recursive: true, force: true }));
+  const root = join(outer, 'private');
   if (isWindows) createOwnedFolder(root);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  else mkdirSync(root, { recursive: true, mode: 0o700 });
   return root;
 }
 
@@ -358,11 +360,30 @@ test(
         assert.ok(error instanceof SlotOccupied);
         assert.equal(error.active, false);
         assert.equal(error.occupation.reason, 'artifact-unavailable');
-        assert.match(error.message, /Restore the matching Temrax helper/u);
-        assert.doesNotMatch(error.message, /delete|move the job directory/iu);
+        assert.match(error.message, /install that version again/u);
+        assert.match(error.message, /restart the computer/u);
+        assert.ok(error.message.includes(`move ${wrongDigestSlot} aside (do not delete it)`));
         return true;
       },
     );
+
+    // Proving the documented move-aside recovery on Windows: moving the stuck directory aside
+    // lets the next start create generation 1 cleanly while keeping the moved folder intact.
+    const movedAside = join(root, 'wrong-digest-slot-aside');
+    renameSync(wrongDigestSlot, movedAside);
+    const freshAfterMove = await nativeExecution(wrongDigestSlot)({
+      executable: process.execPath,
+      cwd: root,
+      args: ['-e', 'process.stdout.write("fresh-gen1")'],
+      env: childEnv(),
+      input: '',
+      deadline: Date.now() + 60_000,
+    });
+    assert.equal(freshAfterMove.confirmedEnd, true);
+    assert.equal(freshAfterMove.code, 0);
+    assert.equal(freshAfterMove.ticket?.generation, 1);
+    assert.equal(freshAfterMove.stdout, 'fresh-gen1');
+    assert.equal(existsSync(join(movedAside, 'generation-1', 'artifact')), true);
 
     // Counterpart D: tampered, extra file, symlink/junction, or writable ACL NEVER falls back.
     const storeT = join(root, 'store-tampered');
@@ -616,7 +637,9 @@ test('executionWith: abort during live wait returns refused without cancelling; 
       assert.equal(error.active, false);
       assert.equal(error.occupation.generation, 3);
       assert.equal(error.occupation.since, '2026-12-29T17:44:00.000Z');
-      assert.match(error.message, /Restore the matching Temrax helper/u);
+      assert.match(error.message, /install that version again/u);
+      assert.match(error.message, /restart the computer/u);
+      assert.ok(error.message.includes(`move ${slot} aside (do not delete it)`));
       return true;
     },
   );

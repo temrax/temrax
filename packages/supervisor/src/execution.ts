@@ -92,10 +92,10 @@ function formatOccupiedMessage(
     return `Job directory ${occupation.slot} stayed occupied by generation ${occupation.generation}${since} (${occupation.reason ?? occupation.state})${waited}; this launch did not start. Wait for the active job to finish or use a separate Temrax state directory, then retry.`;
   }
   if (occupation.reason === 'artifact-unavailable') {
-    return `Cannot confirm the end of generation ${occupation.generation} in ${occupation.slot}${since}: its recorded helper is missing or unavailable (artifact-unavailable). Restore the matching Temrax helper and run temrax doctor again.`;
+    return `Cannot confirm the end of generation ${occupation.generation} in ${occupation.slot}${since}: its recorded helper is missing or unavailable (artifact-unavailable). If you know which Temrax version ran that job, install that version again and run temrax doctor. Otherwise restart the computer so no process of that job can still run, then move ${occupation.slot} aside (do not delete it) and retry.`;
   }
   if (occupation.reason === 'keeper-lost') {
-    return `Cannot confirm the end of generation ${occupation.generation} in ${occupation.slot}${since}: its keeper was lost (keeper-lost). End every process it may have left through the operating system, run temrax doctor, then move the job directory aside.`;
+    return `Cannot confirm the end of generation ${occupation.generation} in ${occupation.slot}${since}: its keeper was lost (keeper-lost). Restart the computer so no process of that job can still run, then move ${occupation.slot} aside (do not delete it) and retry.`;
   }
   return `Cannot confirm the end of generation ${occupation.generation} in ${occupation.slot}${since} (${occupation.reason ?? occupation.state}); this launch did not start. Run temrax doctor to inspect the slot and resolve the earlier job before retrying.`;
 }

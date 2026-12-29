@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -340,8 +341,9 @@ test(
     assert.equal(typeof stuck.native.detail['since'], 'string');
     const step = stuck.report.operatorSteps.find((s) => s.includes(places.nativeJobDirectory));
     assert.ok(step !== undefined);
-    assert.match(step, /Restore the matching Temrax helper/u);
-    assert.doesNotMatch(step, /move the job directory|delete/iu);
+    assert.match(step, /install that version again/u);
+    assert.match(step, /restart the computer/u);
+    assert.ok(step.includes(`move ${places.nativeJobDirectory} aside (do not delete it)`));
     assert.deepEqual(listing(places.nativeJobDirectory), before2);
 
     // Restore original artifact record so gen 2 can run.
@@ -390,5 +392,27 @@ test(
       }
       if (windows.inspect(ticket).state !== 'confirmed-end') windows.cancel(ticket);
     }
+
+    // 4. Moving the stuck job directory aside (never deleting it) lets the next start create
+    // generation-1 fresh under places.state and doctor pass cleanly.
+    writeFileSync(artifactFile, JSON.stringify({ path: parsed.path, sha256: otherDigest }));
+    const aside = `${places.nativeJobDirectory}-aside`;
+    renameSync(places.nativeJobDirectory, aside);
+    const freshAfterMove = await nativeExecution(places.nativeJobDirectory)({
+      executable: process.execPath,
+      cwd: root,
+      args: ['-e', 'process.stdout.write("after-move")'],
+      env: childEnv(),
+      input: '',
+      deadline: Date.now() + 60_000,
+    });
+    assert.equal(freshAfterMove.confirmedEnd, true);
+    assert.equal(freshAfterMove.code, 0);
+    assert.equal(freshAfterMove.ticket?.generation, 1);
+    assert.equal(freshAfterMove.stdout, 'after-move');
+    assert.equal(existsSync(join(aside, 'generation-1', 'artifact')), true);
+    const afterMoveDoc = await runDoctor();
+    assert.equal(afterMoveDoc.native.status, 'passed');
+    assert.equal(afterMoveDoc.native.detail['generation'], 1);
   },
 );
