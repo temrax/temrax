@@ -202,38 +202,6 @@ function packageCommand(
   };
 }
 
-// nextest asks each binary to list its tests. Custom harnesses need not implement that protocol.
-function excludeCustomTests(selection: readonly string[], targets: readonly string[]) {
-  if (targets.length === 0) return selection;
-  const filter = selection.indexOf('-E');
-  const names = targets.map((name) => `binary(=${name})`).join(' or ');
-  const exclude = `not (kind(test) and ${targets.length === 1 ? names : '(' + names + ')'})`;
-  // Multiple nextest filtersets are alternatives. Keep the root package restriction in the same expression.
-  return filter < 0
-    ? [...selection, '-E', exclude]
-    : [...selection.slice(0, filter), '-E', `${selection[filter + 1]} and ${exclude}`];
-}
-
-function customTestCommand(
-  index: number,
-  locked: boolean,
-  selection: readonly string[],
-  targets: readonly string[],
-): PresetCommand {
-  return {
-    name: 'rust-custom-' + index,
-    tool: 'cargo',
-    args: [
-      'test',
-      locked ? '--frozen' : '--offline',
-      ...selection,
-      ...targets.flatMap((name) => ['--test', name]),
-    ],
-    format: 'exit-code',
-    reports: 'stdout',
-  };
-}
-
 const outside = /(?:^|\/)(?:target|vendor|node_modules|\.[^/]*)\//u;
 const docTestToken =
   /^(?:rust|no_run|should_panic|compile_fail|allow_fail|standalone_crate|edition\d{4})$/iu;
@@ -462,7 +430,6 @@ function targetEntries(lines: string[] | null, header: '[[bin]]' | '[[test]]') {
     readonly name: string | null;
     readonly path: string | null;
     readonly required: readonly string[];
-    readonly custom: boolean;
   }[] = [];
   for (const [at, line] of (lines ?? []).entries()) {
     if (line !== header) continue;
@@ -471,7 +438,6 @@ function targetEntries(lines: string[] | null, header: '[[bin]]' | '[[test]]') {
       name: literal(target, 'name'),
       path: literal(target, 'path'),
       required: textList(target, 'required-features') ?? [],
-      custom: booleanValue(target, 'harness') === false,
     });
   }
   return entries;
@@ -779,8 +745,6 @@ export function commands(project: PresetProject): PresetAnswer {
 
   const selected = new Map<string, string>();
   const memberFeatures = new Map<string, readonly string[]>();
-  const customTests = new Map<string, string[]>();
-  const customOnly = new Set<string>();
   const memberFolders = new Set<string>();
   const memberInfos: MemberManifest[] = [];
   const nightlyMembers: { readonly folder: string; readonly file: string }[] = [];
@@ -903,32 +867,21 @@ export function commands(project: PresetProject): PresetAnswer {
     const on = featuresOn(lines, unifiedFeatures);
     const isOn = (it: string) => on.has(it);
     const nightlyFile = nightlyFileByFolder.get(folder) ?? null;
-    const custom: string[] = [];
-    for (const entry of targetEntries(lines, '[[test]]')) {
-      if (!entry.custom || !entry.required.every(isOn)) continue;
-      if (!entry.name || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/u.test(entry.name))
-        return `Cannot select a test with harness = false in "${file}". Name its command with --test-command and --test-reports.`;
-      custom.push(entry.name);
-    }
-    if (!tested.has(folder) && custom.length === 0) {
+    if (!tested.has(folder)) {
       withoutTests.push(folder);
       if (file !== 'Cargo.toml' && nightlyFile !== null) nightlyExcludes.push(name);
       continue;
     }
     const tests = packageTests(texts, isOn, requiredFeatures(lines, folder));
     const prefix = workspace === null ? '' : `${name}/`;
-    if ((tests.runs || custom.length > 0) && nightlyFile !== null) {
+    if (tests.runs && nightlyFile !== null) {
       nightlyMembers.push({ folder, file: nightlyFile });
       if (file !== 'Cargo.toml') nightlyExcludes.push(name);
       continue;
     }
     if (!tests.runs && file !== 'Cargo.toml' && nightlyFile !== null) nightlyExcludes.push(name);
     notRun.push(...leftOutOf(tests, { folder, manifest: file, prefix }));
-    if (custom.length > 0) {
-      customTests.set(folder, custom);
-      if (!tests.runs) customOnly.add(folder);
-    }
-    if (tests.runs || custom.length > 0) selected.set(folder, name);
+    if (tests.runs) selected.set(folder, name);
   }
   // A default set with most of the tests leaves the others out on purpose. A small one only says
   // what `cargo run` starts, and CI tests the whole workspace.
@@ -986,38 +939,27 @@ export function commands(project: PresetProject): PresetAnswer {
     return `${nameToolchain(locked)} ${prepareNextest(locked)}`;
   const configuration = tracked.has(profile) ? project.read(profile) : null;
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
-  if (reporting === null && [...selected.keys()].some((folder) => !customOnly.has(folder)))
+  if (reporting === null && selected.size > 0)
     return `${missingReport(configuration, locked)} ${prepareNextest(locked)}`;
   const commands: PresetCommand[] = [];
-  const notes: string[] = [];
-  let index = 0;
-  for (const [folder, name] of selected.entries()) {
-    const selection =
-      workspace === null ? [] : workspaceMemberSelection(folder, name, defaults, nightlyExcludes);
-    if (selection === null)
-      return `Cannot select the root package "${name}" in Cargo.toml without exceeding the command argument limit while default-members excludes too many nightly siblings. ${usage}`;
-    const extra = selection[0] === '--manifest-path' ? (memberFeatures.get(folder) ?? []) : [];
-    const joined = extra.join(',');
-    if (joined.length > 512)
-      return `Cannot forward workspace features for "${name}" in "${posix.join(folder, 'Cargo.toml')}" within the command argument limit. ${usage}`;
-    const fullSelection = extra.length > 0 ? [...selection, '--features', joined] : selection;
-    index += 1;
-    const targets = customTests.get(folder) ?? [];
-    if (!customOnly.has(folder) && reporting) {
-      const filtered = excludeCustomTests(fullSelection, targets);
-      commands.push(packageCommand(filtered, index, locked, reporting));
-    }
-    if (targets.length > 0) {
-      const cargo = selection.includes('-E') ? ['--package', name] : fullSelection;
-      commands.push(customTestCommand(index, locked, cargo, targets));
-      notes.push(
-        `Cargo runs the custom tests in ${name} (${targets.join(', ')}) separately as one exit-code check because harness = false.`,
-      );
+  if (reporting !== null) {
+    let index = 0;
+    for (const [folder, name] of selected.entries()) {
+      const selection =
+        workspace === null ? [] : workspaceMemberSelection(folder, name, defaults, nightlyExcludes);
+      if (selection === null)
+        return `Cannot select the root package "${name}" in Cargo.toml without exceeding the command argument limit while default-members excludes too many nightly siblings. ${usage}`;
+      const extra = selection[0] === '--manifest-path' ? (memberFeatures.get(folder) ?? []) : [];
+      const joined = extra.join(',');
+      if (joined.length > 512)
+        return `Cannot forward workspace features for "${name}" in "${posix.join(folder, 'Cargo.toml')}" within the command argument limit. ${usage}`;
+      const fullSelection = extra.length > 0 ? [...selection, '--features', joined] : selection;
+      index += 1;
+      commands.push(packageCommand(fullSelection, index, locked, reporting));
     }
   }
   return {
     commands,
-    ...(notes.length > 0 ? { notes } : {}),
     environment: commands.length ? environment : [],
     withoutTests,
     ...(notRun.length > 0 ? { notRun } : {}),
