@@ -606,6 +606,12 @@ const STALE_BASE_FAILURE =
 const PROTECTED_FAILURE =
   /\b(?:protected branch|not allowed to push|not allowed to force push|pre-receive hook declined|hook declined|branch protection|branch restriction|cannot push to protected|push rule|push declined|repository rule violations)\b/iu;
 
+const REF_UPDATE_RACE_SIGNAL =
+  /\b(?:(?:failed|unable|cannot)\s+to\s+(?:update|lock)\s+ref|failed\s+to\s+lock|unable\s+to\s+lock|lock\s+failed|reference\s+update|ref\s+update|atomic\s+push\s+failed|transaction\s+(?:aborted|failed|rejected)|concurrent\s+(?:push|update|modification)|reference\s+already\s+exists)\b/iu;
+
+const WRITE_ACCESS_REFUSAL =
+  /\b(?:write\s+access|not\s+granted|read[- ]only|forbidden|unauthorized|not\s+authorized|no\s+permission|insufficient\s+permissions?|access\s+to\s+(?:this\s+)?repository)\b/iu;
+
 export function isAuthError(output: string): boolean {
   return AUTH_FAILURE.test(output);
 }
@@ -812,7 +818,11 @@ export async function pushConditionally(
     const porcelain = parsePorcelainPushStatus(pushResult.stdout, update.target);
     if (pushResult.exit !== 0 || porcelain === 'rejected') {
       const kind = classifyPushFailure(combined);
-      if (kind === 'push_failed' || kind === 'branch_protected') {
+      if (
+        kind === 'push_failed' &&
+        REF_UPDATE_RACE_SIGNAL.test(combined) &&
+        !WRITE_ACCESS_REFUSAL.test(combined)
+      ) {
         const moved = await targetTipMoved(runner, room, origin, update, env, sshCommand);
         if (moved) return { outcome: 'refused', kind: 'stale_base' };
       }

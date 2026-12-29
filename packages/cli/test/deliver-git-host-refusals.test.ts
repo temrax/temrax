@@ -508,8 +508,8 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
   assert.equal(movedHeadRes.answer.refusal, 'head_changed');
   assert.equal(movedHeadRemote.pushInvocations.length, 0);
 
-  // 5d. Concurrent push race whose server rejection text does not match STALE_BASE_FAILURE
-  // (e.g. GitLab Gitaly / server lock race / protected force-push error) still reports stale_base
+  // 5d. Concurrent push race whose server rejection text carries a ref-update / lock race signal
+  // not listed in STALE_BASE_FAILURE (e.g. GitLab Gitaly / server lock race) reports stale_base
   // with exact fetch+merge+push commands once read-only ls-remote proves main moved to another commit.
   const racedHead = git(work, ['rev-parse', 'HEAD']);
   const otherTip = '9'.repeat(40);
@@ -519,10 +519,6 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
       '!\thead:refs/heads/main\t[remote rejected] (failed to update ref)\n',
     ],
     ['server lock failure', '!\thead:refs/heads/main\t[remote rejected] (failed to lock)\n'],
-    [
-      'protected force-push after race',
-      'remote: GitLab: You are not allowed to force push code to a protected branch\n',
-    ],
   ] as const) {
     const racedState = {
       defaultBranch: 'main',
@@ -550,6 +546,45 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
     assert.match(racedRes.answer.message, /"git fetch origin", "git merge origin\/main"/u, label);
     assert.match(racedRes.answer.message, /Run "temrax deliver" again\./u, label);
     assert.equal(racedRemote.pushInvocations.length, 1, label);
+  }
+
+  // Protection and write-rights refusals must never be relabelled stale_base even when main moved.
+  for (const [label, pushStderr, expectedRefusal] of [
+    ['explicit branch protection', 'remote: protected branch\n', 'branch_protected'],
+    [
+      'protected force-push refusal',
+      'remote: GitLab: You are not allowed to force push code to a protected branch\n',
+      'branch_protected',
+    ],
+    [
+      'project push rights refusal',
+      'remote: You are not allowed to push to this project.\n',
+      'branch_protected',
+    ],
+    [
+      'unclassified write access refusal',
+      'remote: Write access to repository not granted.\n',
+      'push_failed',
+    ],
+  ] as const) {
+    const deniedState = {
+      defaultBranch: 'main',
+      targetTip: baseCase.world.base,
+      branchName: baseCase.branch,
+      branchTip: racedHead,
+      pushOutcome: () => {
+        deniedState.targetTip = otherTip;
+        return { exit: 1, stdout: '', stderr: pushStderr };
+      },
+    };
+    const deniedRemote = makeFakeRemote(deniedState);
+    const deniedRes = await baseCase.invoke({
+      ...baseCase.world.host,
+      gitPush: () => deniedRemote.runner,
+    });
+    assert.equal(deniedRes.exit, EXIT.refused, label);
+    assert.equal(deniedRes.answer.refusal, expectedRefusal, label);
+    assert.equal(deniedRemote.pushInvocations.length, 1, label);
   }
 
   // Refusal twins for 5d: never turn a failure into stale_base unless ls-remote proves main moved
