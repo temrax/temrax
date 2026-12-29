@@ -953,16 +953,19 @@ Without an installed copy, write `npx temrax` for `temrax`.
    [`temrax agents apply`](#temrax-agents-apply).
 
 3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing` until a
-   review is recorded, and names the line to type. The agent runs it in the project folder, on the
-   pushed branch of the pull request:
+   review is recorded, and names the line to type. Put the user's request word for word into a file
+   outside the checkout and run it in the project folder, on the pushed branch of the pull request:
 
    ```sh
-   temrax review run
+   temrax review run --request-file <file>
    ```
 
-   The reviewer reads the change against the title and text of the pull request. Exit 1 means that it
-   asks for changes: the answer lists the findings. Correct them, commit, push and run the same line
-   again. Its `hint` always says what comes next, at the end `temrax deliver`.
+   With `--request-file <file>` (never committed or stored by Temrax), the reviewer compares the
+   criteria and test code against the user's own words so the delivery can reach **Verified**
+   (omitting `--request-file` still runs the review against the pull request title and text, but
+   leaves the landed change **Checks passed, proof open**). Exit 1 means that it asks for changes:
+   the answer lists the findings. Correct them, commit, push and run the same line again. Its `hint`
+   always says what comes next, at the end `temrax deliver`.
    Exit 2 with `probe_failed` means that the reviewer's model did not pass the check of what it can
    read, so it got nothing of the project. The answer says why and which other model to name.
 
@@ -973,7 +976,7 @@ instead of guessing. Then name every family that wrote in the change, as `models
 `temrax.config.json` spells it:
 
 ```sh
-temrax review run --author claude
+temrax review run --request-file <file> --author claude
 ```
 
 Do the same when something was written without one of these commands: by hand with another tool, by a
