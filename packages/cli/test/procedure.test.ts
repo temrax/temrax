@@ -48,7 +48,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(two statements need two lines\)\..*let tests report each value under that name \(`temrax deliver` shows the tool line\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(bare value, e\.g\. `90`, not "the total is 90"; two statements, two lines\)\..*let tests report each value under that name \(`temrax deliver --help` shows tool lines\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
   // The sentence must name the commit message so an agent does not place criteria in the PR body,
   // and refusals with next steps must not be halted by "Stop on refusals."
