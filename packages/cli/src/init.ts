@@ -1882,8 +1882,16 @@ export async function init(
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
   const reports = reportsInCheckout(commands);
+  // Extending a personal file does not make it safe to share.
+  const ignoredNew = ignored.filter(({ name }) => created.includes(name));
   const advice = [
-    ignored.length > 0 ? ignoredNote(ignored, needed) : null,
+    ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,
+    ...ignored
+      .filter(({ name }) => !created.includes(name))
+      .map(
+        ({ name }) =>
+          `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
+      ),
     externalNote,
     rustNote,
     upgradeSetupNote,

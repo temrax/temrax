@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -65,6 +67,63 @@ test('init gives no force-add advice when Git includes the setup files', async (
   assert.doesNotMatch(JSON.stringify(answer) + one.shown(), /git add --force/u);
   git(one.folder, ['add', '-A']);
   assert.ok(git(one.folder, ['diff', '--cached', '--name-only']).includes('temrax.config.json'));
+});
+
+test('init keeps pre-existing ignored settings out of the Git command, even when it extends them', async (t) => {
+  const personal = ['.claude/settings.json', 'CLAUDE.md'];
+  const skills = ['spec', 'define', 'ship'].map((name) => `.claude/skills/temrax-${name}/SKILL.md`);
+  for (const piped of [true, false]) {
+    const one = project(t, { 'package.json': '{}', '.gitignore': '.claude/\nCLAUDE.md\n' });
+    mkdirSync(join(one.folder, '.claude'));
+    writeFileSync(join(one.folder, '.claude/settings.json'), '{"env":{"DEMO":"private-marker"}}\n');
+    writeFileSync(join(one.folder, 'CLAUDE.md'), 'Personal instructions\n');
+    const { host, lines } = makeHost(t);
+    const result = piped
+      ? {
+          exit: await run(['init', '--repository', one.folder], host),
+          answer: JSON.parse(lines.at(-1)!),
+        }
+      : await one.init();
+    assert.equal(result.exit, EXIT.passed);
+    const { answer } = result;
+    const shown = one.shown();
+    assert.doesNotMatch(JSON.stringify(answer) + shown, /private-marker/u);
+    assert.match(
+      readFileSync(join(one.folder, '.claude/settings.json'), 'utf8'),
+      /private-marker/u,
+    );
+    for (const file of personal) {
+      assert.ok(answer.extended.includes(file), file);
+      assert.ok(answer.ignored.includes(file), file);
+    }
+    const command = `git add --force ${skills.join(' ')}`;
+    for (const output of [answer.notes.join('\n'), ...(piped ? [] : [shown])]) {
+      assert.deepEqual(output.match(/git add .*$/gmu), [command]);
+      for (const file of personal) {
+        assert.ok(output.includes(`${file} existed before and is ignored by Git.`));
+      }
+    }
+    git(one.folder, command.split(' ').slice(1));
+    assert.deepEqual(
+      git(one.folder, ['diff', '--cached', '--name-only']).split('\n').sort(),
+      [...skills].sort(),
+    );
+  }
+});
+
+test('init suggests no command for previously created files on a second setup', async (t) => {
+  const one = project(t, { 'package.json': '{}', '.gitignore': 'temrax.config.json\n' });
+  assert.equal((await one.init()).exit, EXIT.passed);
+  assert.match(one.shown(), /git add --force temrax\.config\.json/u);
+  const { exit, answer } = await one.init();
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(answer.ignored, ['temrax.config.json']);
+  const shown = one.shown();
+  assert.doesNotMatch(JSON.stringify(answer) + shown, /git add --force/u);
+  assert.match(
+    answer.notes.join('\n'),
+    /temrax\.config\.json existed before and is ignored by Git\./u,
+  );
 });
 
 const examples: readonly [Files, readonly string[], ...string[]][] = [

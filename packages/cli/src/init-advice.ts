@@ -349,7 +349,7 @@ export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly st
       : 'Nobody else would get what stands in there.';
   const words = ignored.map(({ name }) => shellWord(name));
   return words.includes(null)
-    ? `${missed} Force Git to add the listed files to the commit.`
+    ? `${missed} Force Git to add only ${ignored.map(({ name }) => name).join(', ')} to the commit.`
     : `${missed} Add them with: git add --force ${words.join(' ')}`;
 }
 
