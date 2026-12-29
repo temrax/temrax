@@ -43,33 +43,33 @@ Criterion none: <reason>
 
 ## One-time stops
 
-When `temrax deliver` runs on a branch, naming and reporting each have their own stop—at most once
-each per branch on this computer (landing clears all saved stop notes for that branch):
+When `temrax deliver` runs on a branch, naming and reporting each have their own stop—at most two
+stops total per branch on this computer, never the same gap twice and never a third (each stop shows
+every gap visible at that moment and saves the note for each gap it showed; landing clears all saved
+notes for that branch):
 
 - **Unnamed results (before tests — `Nothing was tested or merged yet.`):** stops once if no
   criterion is named at all and `AGENTS.md` on the base branch already contains
-  `Criterion <name>: <request> => <value>` (`This is the only stop for unnamed results on this
-branch on this computer.`).
-- **Named criteria and reporting (at most once per branch):** its own separate stop
-  (`This is the only stop for criteria on this branch on this computer.`), either before tests
-  (`Nothing was tested or merged yet.` — unreadable line, conflicting duplicate, reserved test
-  command name, named criterion absent from every file of the commit, or an `in <file>` line that
-  is not new) or after passing tests (`The tests passed. Nothing was merged yet.` — when the green
-  run reports no value for a requested criterion, stopping before push, gate, or paid image checks
-  and showing the reporting line for your tool).
+  `Criterion <name>: <request> => <value>`.
+- **Named criteria and reporting (at most once per branch):** its own separate stop, either before
+  tests (`Nothing was tested or merged yet.` — unreadable line, conflicting duplicate, reserved test
+  command name, named criterion absent from every file of the commit, or an `in <file>` line that is
+  not new) or after passing tests (`The tests passed. Nothing was merged yet.` — when the green run
+  reports no value for a requested criterion, stopping before push, gate, or paid image checks and
+  showing the reporting line for your tool).
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
 and you add a criterion without reporting its value, the separate criteria stop still fires once; if
 you ignore the unnamed-results stop and name nothing, it does not repeat; if you name the result and
 report the expected value after the first stop, there is no second criteria stop. On the next call
-after a stop, Temrax skips that stop, runs or reuses the required checks (a commit with no file
-changes, such as `open` or `dropped`, reuses the green run without running tests again), and can
-still refuse for other reasons (such as a failing test, a differing reported value, or a missing
-required review); if every check passes and the change lands with an unresolved criterion gap, it is
-recorded as **Checks passed, proof open** with its exact reason. A shallow clone that holds only part of the branch's history can miss criteria:
-`temrax deliver` shows its own separate one-time stop per branch naming `git fetch --unshallow`
-(without using up either criteria stop), and until the full history is fetched the delivery stays
-**Checks passed, proof open**.
+after a stop, Temrax skips every gap already shown, runs or reuses the required checks (a commit
+with no file changes, such as `open` or `dropped`, reuses the green run without running tests
+again), and can still refuse for other reasons (such as a failing test, a differing reported value,
+or a missing required review); if every check passes and the change lands with an unresolved
+criterion gap, it is recorded as **Checks passed, proof open** with its exact reason. A shallow
+clone that holds only part of the branch's history can miss criteria: `temrax deliver` includes the
+`git fetch --unshallow` step as part of the first stop together with any other visible gap (not as a
+third stop), and until the full history is fetched the delivery stays **Checks passed, proof open**.
 
 A **differing reported value** (`result_differs`, exit 1) is not a stop—it fails delivery like a
 red test and merges nothing, even if every test passed.
