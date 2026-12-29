@@ -2,10 +2,13 @@
 
 First set up your repository on its default branch with `npx temrax init` (and commit and push the
 setup files). `temrax deliver` then works with a GitHub merge queue in every language, also with
-your own [test command](../design/test-commands.md). It runs the configured tests on your computer,
-lets the gate judge the change and puts exactly the verified commit into the queue. A red test puts
-nothing into it. The answer is `enqueued`. GitHub merges the change once the queue and your CI
-checks pass. This queue path has been verified against a stand-in for GitHub and not yet on a real
+your own [test command](../design/test-commands.md). It runs the configured tests on your computer, compares any named criteria against reported
+values, lets the gate judge the change, and puts that commit into the queue. A red test or
+differing criterion value puts nothing into it. The answer is `enqueued`. GitHub merges the change
+once the queue and your CI checks pass. A queued change counts as **Verified** only when it lands
+alone at the exact head and tree Temrax observed (and without an unrecorded required review); if
+the queue combines it with other pull requests, the combined tree was not observed locally and
+shows as **Checks passed, proof open**. This queue path has been verified against a stand-in for GitHub and not yet on a real
 GitHub merge queue.
 
 GitHub offers the queue for public repositories of an organization, and for private ones with
@@ -15,7 +18,9 @@ Enterprise Cloud.
 main into your branch, push it and run `temrax deliver` again.
 
 **In the queue your own CI decides.** The queue combines your change with those ahead of it.
-Require a workflow on `merge_group` to test that combination. You can use
+Require a workflow on `merge_group` to test that combination. If your project requires reviews
+with criteria, fetch full Git history in your queue workflow (`fetch-depth: 0`): a shallow clone
+cannot verify the criteria commits and marks approvals `unknown`. You can use
 [`temrax team check`](../../packages/cli/README.md#temrax-team-checkout-and-temrax-team-check)
 in a required workflow from main or run the project command directly. Here is a Maven example.
 

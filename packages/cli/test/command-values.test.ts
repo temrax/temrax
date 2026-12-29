@@ -56,6 +56,17 @@ test('only passed case properties and Node test names supply values', async (t) 
   }
 });
 
+test('an unmarked skip makes case values ambiguous in either order without changing totals', async (t) => {
+  const value =
+    '<testcase name="computed"><properties><property name="balance-after" value="2"/></properties></testcase>';
+  const plain = '<testcase name="other"/>';
+  for (const cases of [value + plain, plain + value]) {
+    const { evidence, index } = await runReport(t, suite(cases, ' skipped="1"'));
+    assert.deepEqual(evidence, { total: 2, passed: 1, failed: 0, skipped: 1 });
+    assert.deepEqual(index.values, reported());
+  }
+});
+
 test('only a Node summary identifies case names on Node 24 and 26', async (t) => {
   for (const xml of [node24, node26]) {
     const plain = xml.slice(0, xml.indexOf('<!-- tests')) + '</testsuites>';

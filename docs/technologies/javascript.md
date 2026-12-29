@@ -221,6 +221,10 @@ package such as `jest-junit` is required.
 - Cases that passed only after `jest.retryTimes()` (`invocations > 1` or non-empty `retryReasons`)
   count as passed and are named as flaky.
 
+To reach **Verified**, report each criterion value on the test's last line — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests) (Vitest, `node --test`,
+or `TEMRAX_PROOF`; Playwright with the simple setup cannot report values yet).
+
 ## Caches, daemons, environment and Windows
 
 - **Caches and daemons:** `--no-cache` disables Jest's transform and Haste caches; `--no-watchman`

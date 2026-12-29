@@ -20,12 +20,15 @@ as `not_run` until you ask for them. See [What Temrax needs and what it does](ne
 
 Always check the `outcome` field of a passing delivery:
 
-- **`merged`:** Temrax fast-forwarded `main` to the verified commit.
-- **`enqueued`:** Temrax placed the verified commit into your GitHub merge queue. Your own CI tests
+- **`merged`:** Temrax fast-forwarded `main` to the tested commit. Read the leading proof sentence
+  to see whether the change is **Verified** (any dropped criterion, changed expected value, or
+  file-line proof stands in the same sentence) or **Checks passed, proof open**.
+- **`enqueued`:** Temrax placed the commit into your GitHub merge queue. Your own CI tests
   the combined merge group before GitHub merges it; see [Temrax with your merge queue](your-merge-queue.md).
-- **`verified`:** The default branch's rules or repository merge settings do not allow Temrax to
-  move the branch directly (no merge queue), so Temrax ran the tests and gate without writing to
-  GitHub. When a merge command is offered in `next.merge`, it pins the pull request head alone
+- **`verified` (hand-over — nothing merged yet):** Local checks passed, but the default branch's
+  rules or repository merge settings do not allow Temrax to move the branch directly (no merge
+  queue), so Temrax wrote nothing to GitHub. This frozen JSON outcome is not a landed **Verified**
+  delivery. When a merge command is offered in `next.merge`, it pins the pull request head alone
   (`next.merge` can also be `null`). Check the current default branch and merge method before
   running it: a squash, merge commit, rebase, or newer base can produce a different commit.
 
@@ -131,9 +134,26 @@ pattern with a specific folder, for example `{reports}/*.xml`.
   independent external tool installations such as `pnpm/action-setup`), or a tracked wrapper script lacks its executable bit on Linux/macOS
   (`git update-index --chmod=+x gradlew`). On Windows, tracked `mvnw.cmd` and `gradlew.bat` must
   use lowercase names in Git.
+- **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (one-time stops per branch,
+  exit `1`):** Naming and reporting each have their own stop—at most two stops total per branch on
+  this computer, never the same gap twice and never a third: once for unnamed results before tests
+  (`Nothing was tested or merged yet.`), and once for named criteria that are unreadable, missing
+  from the commit, unreported after passing tests, or written into the test as a literal expected
+  value (`The tests passed. Nothing was merged yet.`, before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
+  part of the first stop together with any other visible gap—not a third stop (each stop saves every
+  gap it showed, and landing clears the saved notes). Follow the numbered steps in `next` (see
+  [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the next call,
+  Temrax skips every gap already shown, reuses a green run when no files changed, and can still
+  refuse for other reasons.
+- **`result_differs` (exit `1`):** `The tests are green, but a reported value differs from the
+expected one: ... Nothing was merged.` (When both are the same finite number written differently,
+  Temrax appends `Same number, written differently: report it as in the criterion.`) Fails
+  delivery like a red test until the code, test, or expected value matches.
 - For **`base_changed`, `verify_stale` or `stale_base`**, fetch the latest default branch with
   `git fetch origin`. Merge it into your change branch (for example, `git merge origin/main`),
   push your branch, and run delivery again.
+- **`record_stale` (merge queue after an upgrade):** After an update on your computer, update the
+  Temrax version in the queue workflow too, then submit again; a new review does not help.
 - For **`push_failed`**, check the target branch on the remote before retrying. If it already
   contains your verified commit, do not push it again.
 - **`no_change`:** The pull request has no file changes compared to `main`.

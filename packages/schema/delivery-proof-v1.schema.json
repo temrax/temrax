@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local delivery proof, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "delivery-proof"
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/object"
+        },
+        "head": {
+          "$ref": "#/$defs/object"
+        },
+        "tree": {
+          "$ref": "#/$defs/object"
+        }
+      },
+      "required": ["base", "head", "tree"],
+      "additionalProperties": false
+    },
+    "verify": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "review": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "boolean"
+            }
+          },
+          "required": ["request"],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "criteria": {
+      "type": "array",
+      "maxItems": 250,
+      "items": {
+        "$ref": "#/$defs/criterion"
+      }
+    },
+    "none": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/field"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unreadable": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "subject",
+    "verify",
+    "review",
+    "criteria",
+    "none",
+    "unreadable"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "object": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "field": {
+      "type": "string",
+      "pattern": "^.{1,200}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^.+$"
+    },
+    "criterion": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(?!none$)[a-z][a-z0-9_-]{0,63}$"
+        },
+        "in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/path"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^.+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": ["proven", "open", "dropped"]
+        },
+        "by": {
+          "anyOf": [
+            {
+              "enum": ["test", "file", "check"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "named": {
+          "enum": ["before", "after"]
+        },
+        "changed": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "in": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/path"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "expected": {
+                  "$ref": "#/$defs/field"
+                }
+              },
+              "required": ["in", "expected"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["id", "in", "text", "expected", "state", "by", "reason", "named", "changed"],
+      "additionalProperties": false
+    }
+  }
+}

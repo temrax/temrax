@@ -68,6 +68,9 @@ Details of what `temrax init` writes:
 - CLI `--log-junit {reports}/phpunit.xml` overrides any `<logging><junit outputFile="..."/>`
   configured inside `phpunit.xml(.dist)` so no stray report is written into the checkout.
 
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+
 ## Caches and limits
 
 - **Result cache:** `--do-not-cache-result` prevents PHPUnit and Pest from writing
