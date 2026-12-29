@@ -94,7 +94,7 @@ function view(
   };
 }
 
-const scripts = ['parts', 'figures', 'outcomes', 'detail', 'cost']
+const scripts = ['parts', 'figures', 'outcomes', 'detail', 'cost', 'performance']
   .map((name) => readFileSync(new URL(`../src/ui/page/${name}.js`, import.meta.url), 'utf8'))
   .join('\n');
 
@@ -105,20 +105,41 @@ function evaluate<T>(cost: CostModel, expression: string): T {
     journal: { state: 'collected' },
     cost,
   };
+  const makeEl = () => ({
+    textContent: '',
+    value: '',
+    disabled: false,
+    hidden: false,
+    style: { setProperty() {} },
+    dataset: {} as Record<string, string>,
+    classList: { add() {}, remove() {} },
+    addEventListener() {},
+    setAttribute() {},
+    querySelector: () => makeEl(),
+    contains: () => false,
+    replaceChildren(...children: (string | { textContent: string })[]) {
+      this.textContent = '';
+      this.append(...children);
+    },
+    append(...children: (string | { textContent: string })[]) {
+      for (const child of children) {
+        if (child === null || child === undefined) continue;
+        this.textContent += typeof child === 'string' ? child : child.textContent;
+      }
+    },
+  });
   const document = {
+    activeElement: null,
     getElementById: () => ({ textContent: JSON.stringify(data) }),
-    createElement: () => ({
-      textContent: '',
-      classList: { add() {} },
-      addEventListener() {},
-      setAttribute() {},
-      append(...children: (string | { textContent: string })[]) {
-        for (const child of children)
-          this.textContent += typeof child === 'string' ? child : child.textContent;
-      },
-    }),
+    createElement: () => makeEl(),
+    createElementNS: () => makeEl(),
   };
-  return runInNewContext(`${scripts}\n${expression}`, { document, URLSearchParams });
+  return runInNewContext(`${scripts}\n${expression}`, {
+    document,
+    history: { replaceState() {} },
+    showAreas() {},
+    URLSearchParams,
+  });
 }
 
 const page = (cost: CostModel, expression = 'drawArea(AREAS[0], [], new URLSearchParams())') =>
@@ -832,4 +853,170 @@ test('V1.298: directCommitsSinceFirstDelivery uses O(1) index lookups independen
     evidenced,
   );
   assert.deepEqual([...evidenced], ['4']);
+});
+
+test('V1.306: first-day UI empty state, single-outcome filter hiding, partial-cost note, and polished copy', () => {
+  const css = readFileSync(new URL('../src/ui/page/page.css', import.meta.url), 'utf8');
+  // 1. Performance empty state explains time-to-land/reviews instead of repeating Cost copy.
+  const emptyCost = costModel(view([]));
+  const perfEmpty = evaluate<string>(
+    emptyCost,
+    '[drawArea(AREAS[1], [], new URLSearchParams())].flat(Infinity).map(n => n?.textContent).join(" ")',
+  );
+  assert.match(perfEmpty, /took to land, along with its reviews and findings/u);
+  assert.doesNotMatch(
+    perfEmpty,
+    /what a verified change.*cost you|whose required tests and checks passed/u,
+  );
+
+  // 2. Single-outcome Cost view hides the filter panel when no filter is active,
+  //    keeps "not an invoice", and avoids contradicting "Not recorded, and why:".
+  const oneOutcome = costModel(view([call(now, 'claude-haiku-5-5', '1')], [landing(1, now)]));
+  const oneText = evaluate<string>(
+    oneOutcome,
+    '[drawArea(AREAS[0], [], new URLSearchParams())].flat(Infinity).map(n => n?.textContent).join(" ")',
+  );
+  assert.doesNotMatch(oneText, /Clear filters/u);
+  assert.match(oneText, /not an invoice/u);
+  assert.doesNotMatch(oneText, /and no invoice/u);
+  const oneDetail = evaluate<string>(
+    oneOutcome,
+    'costInside({ ...COST.outcomes[0], complete: true, missing: {}, demanded: [], work: [{ ...COST.outcomes[0].work[0], role: "implementer", paidBy: [] }] }).map(n => n?.textContent).join(" ")',
+  );
+  assert.match(oneDetail, /No cost record of this change is known to be missing\./u);
+  assert.match(oneDetail, /Regardless of billing plan, cost is shown as the API equivalent\./u);
+
+  // 3. Multiple outcomes show the filter panel with unified "effort not recorded" wording and
+  //    Performance comparison heading "Compare setups or periods".
+  const sixOutcomes = costModel(
+    view(
+      [1, 2, 3, 4, 5, 6].map((n) =>
+        call(now, n % 2 === 0 ? 'gpt-6.1-sol' : 'claude-haiku-5-5', String(n)),
+      ),
+      [1, 2, 3, 4, 5, 6].map((n) => landing(n, now)),
+    ),
+  );
+  const sixText = evaluate<string>(
+    sixOutcomes,
+    '[drawArea(AREAS[0], [], new URLSearchParams())].flat(Infinity).map(n => n?.textContent).join(" ")',
+  );
+  assert.match(sixText, /Clear filters/u);
+  assert.match(sixText, /effort not recorded/u);
+  assert.doesNotMatch(sixText, /effort unknown/u);
+  const perfSix = evaluate<string>(
+    sixOutcomes,
+    'comparePanel(COST, { by: "setup", a: "", b: "" }, () => {}).textContent',
+  );
+  assert.match(perfSix, /Compare setups or periods/u);
+  assert.doesNotMatch(perfSix, /What a change brought/u);
+
+  // 4. All-in KPI explains when verified > priced pulls All-in below Direct.
+  const partialNotes = evaluate<string>(
+    sixOutcomes,
+    'keyFigures({ ...figuresOf(COST), verified: 10, priced: 8, unsure: 2, unknown: 2, partial: 0 }, COST).textContent',
+  );
+  assert.match(partialNotes, /including 2 with no recorded cost, so this can sit below Direct/u);
+
+  // 5. Mobile horizontal-scroll hint exists in page.css.
+  assert.match(css, /Swipe horizontally for more columns/u);
+});
+
+/** Amounts below are cents. No catalog or clock is involved in the comparison. */
+function comparisonChange(
+  model: string,
+  cents: number,
+  minutes: number | null,
+): CostModel['outcomes'][number] {
+  const item = costModel(view([call(now, undefined, '1')], [landing(1, now)])).outcomes[0]!;
+  const amount = String(cents * 10_000_000);
+  return {
+    ...item,
+    state: 'verified',
+    level: 'tests',
+    implementer: { model, effort: null },
+    startToLandedSeconds: minutes === null ? null : minutes * 60,
+    cost: { ...item.cost, valued: 1, min: amount, max: amount, gaps: {} },
+  };
+}
+
+function comparison(...outcomes: CostModel['outcomes'][number][]): CostModel {
+  return {
+    ...costModel(view([])),
+    outcomes: outcomes.map((item, index) => ({ ...item, id: String(index + 1) })),
+  };
+}
+
+test('an unpriced call prevents a cost rank and a difference without changing the result', () => {
+  const a = comparisonChange('a', 10, 60);
+  const b = comparisonChange('b', 5, 20);
+  const partial = { ...b, cost: { ...b.cost, gaps: { model_not_in_catalog: 1 } } };
+  const priced = { ...b, cost: { ...b.cost, valued: 2, min: '150000000', max: '150000000' } };
+  const rows = (item: typeof a) =>
+    evaluate<string>(
+      comparison(a, a, a, item, item, item),
+      'setupsOf(COST.outcomes).map(r=>[r.implementer.model,r.verified,money(r.allIn),String(r.size)].join("/")).join(" ")',
+    );
+  assert.equal(rows(partial), 'a/3/0.10/100000000 b/3/0.05/null');
+  assert.equal(rows(priced), 'a/3/0.10/100000000 b/3/0.15/150000000');
+  const panel = (item: typeof a) =>
+    page(
+      comparison(a, a, a, item, item, item),
+      'comparePanel(COST, { by: "setup", a: "a|", b: "b|" }, () => {})',
+    );
+  assert.match(panel(partial), /unpriced usage/iu);
+  assert.doesNotMatch(panel(partial), /−0\.05/u);
+  assert.match(panel(priced), /\+0\.05/u);
+});
+
+test('speed ranks use verified changes and show the number timed beside the median', () => {
+  const a = comparisonChange('a', 10, 60);
+  const fast = { ...a, state: 'not_verified' as const, startToLandedSeconds: 300 };
+  const b = comparisonChange('b', 15, 20);
+  const model = comparison(a, a, a, fast, fast, fast, fast, b, b, b, {
+    ...b,
+    startToLandedSeconds: null,
+  });
+  const speed = page(model, 'speedPanel(COST.outcomes)');
+  assert.match(speed, /20 min.*3 of 4.*1 h 0 min.*3 of 3/u);
+  assert.doesNotMatch(speed, /5 min/u);
+  assert.match(page(model, 'setupPanel(COST,figuresOf(COST))'), /1 h 0 min.*3 of 3/u);
+  assert.match(page(model, 'comparePanel(COST, {by:"setup",a:"a|",b:"b|"},()=>{})'), /−40 min/u);
+});
+
+test('rank and compare within a recorded review level, keeping unknown spending in the total', () => {
+  const a = comparisonChange('a', 10, 60);
+  const b = { ...comparisonChange('b', 15, 20), level: 'tests + review' as const };
+  const unknown = { ...a, level: null };
+  const model = comparison(a, a, b, b, b, { ...a, level: b.level }, unknown, unknown, unknown);
+  const rows = evaluate<string>(
+    model,
+    'JSON.stringify(setupsOf(COST.outcomes).map(r=>[r.implementer.model,r.verified,String(r.size)]))',
+  );
+  assert.deepEqual(JSON.parse(rows), [
+    ['a', 2, 'null'],
+    ['b', 3, '150000000'],
+    ['a', 1, 'null'],
+    ['a', 3, 'null'],
+  ]);
+  assert.equal(evaluate(model, 'money(figuresOf(COST).recorded)'), '1.05');
+  const distinct = comparison(a, a, a, b, b, b);
+  const panel = page(distinct, 'comparePanel(COST,{by:"setup",a:"a|",b:"b|"},()=>{})');
+  assert.match(panel, /same review/iu);
+  assert.doesNotMatch(panel, /−40 min|\+0\.05/u);
+});
+
+test('periods and marks compare verified times only across matching review levels', () => {
+  const earlier = { ...comparisonChange('a', 10, 60), landedAt: '2026-01-10T12:00:00Z' };
+  const later = { ...comparisonChange('b', 15, 20), landedAt: '2026-01-16T12:00:00Z' };
+  const changes = [{ at: '2026-01-13T12:00:00Z', mark: 'trial', groups: [] }];
+  const render = (by: string, level: typeof later.level) => {
+    const item = { ...later, level };
+    const model = comparison(earlier, earlier, earlier, item, item, item);
+    return page({ ...model, changes }, `comparePanel(COST, {...FILTERS,by:"${by}",a:""},()=>{})`);
+  };
+  for (const by of ['period', 'change']) {
+    assert.match(render(by, 'tests'), /Tests only.*−40 min.*\+0\.05/u);
+    assert.doesNotMatch(render(by, 'tests + review'), /−40 min|\+0\.05/u);
+    assert.doesNotMatch(render(by, null), /−40 min|\+0\.05/u);
+  }
 });

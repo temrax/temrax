@@ -140,7 +140,7 @@ function withEffort(item: ObserverEvent, effort: string): ObserverEvent {
 }
 
 /** A small journal and its report. `more` adds what a test needs beside it. */
-function view(more: readonly ObserverEvent[] = []) {
+function view(more: readonly ObserverEvent[] = [], priceSecond = false) {
   const usage = (delivery: string | null, model: string, input: number, cacheWrite: number) =>
     event(
       'usage',
@@ -197,6 +197,17 @@ function view(more: readonly ObserverEvent[] = []) {
         cacheWrite5mPerMillion: 3.75,
         cacheWrite1hPerMillion: 6,
       },
+      ...(priceSecond
+        ? {
+            'invented-unpriced': {
+              ...rates,
+              provider: 'anthropic',
+              inputPerMillion: 900000,
+              cacheWrite5mPerMillion: 3.75,
+              cacheWrite1hPerMillion: 6,
+            },
+          }
+        : {}),
       'invented-reviewer': {
         ...rates,
         provider: 'openai',
@@ -503,21 +514,19 @@ test('the rows of the setups and of the roles each add up to the total of the re
   assert.deepEqual(
     setups.map(({ implementer, landed, verified }) => [implementer, landed, verified]),
     [
-      [{ model: 'invented-author', effort: null }, 1, 1],
-      [{ model: 'invented-author', effort: 'high' }, 1, 1],
       [{ model: 'invented-unpriced', effort: null }, 1, 0],
-      ['several', 0, 0],
+      ['several', 2, 2],
     ],
   );
 });
 
-test('an outcome belongs to the setup with more than half of its implementer cost', () => {
+test('attribution follows each participating implementer setup, including its effort', () => {
   const { report, ...rest } = view();
   const model = costModel({ report, ...rest });
   const [first, second, third, open] = model.outcomes as [Outcome, Outcome, Outcome, Outcome];
-  // The record of the first implementer names no effort, and that is no effort of its own.
-  assert.deepEqual(first.implementer, { model: 'invented-author', effort: null });
-  assert.deepEqual(second.implementer, { model: 'invented-author', effort: 'high' });
+  // The first has two models, the second two efforts of the same model.
+  assert.equal(first.implementer, 'several');
+  assert.equal(second.implementer, 'several');
   // The only implementer counts, with or without a price.
   assert.deepEqual(third.implementer, { model: 'invented-unpriced', effort: null });
   assert.equal(open.implementer, 'several');
@@ -552,8 +561,14 @@ test('an outcome belongs to the setup with more than half of its implementer cos
   ]);
   // Two verified outcomes are too few for a figure, three are enough.
   const sizeFor = (...items: Outcome[]) => page.setupsOf(items)[0]!.size;
-  assert.equal(sizeFor(second, second), null);
-  assert.equal(sizeFor(second, second, second), BigInt(second.cost.max));
+  const single = {
+    ...second,
+    implementer: { model: 'invented-author', effort: 'high' },
+    level: 'tests + review' as const,
+  };
+  assert.equal(sizeFor(single, single), null);
+  assert.equal(sizeFor(single, single, single), BigInt(second.cost.max));
+  assert.equal(sizeFor(second, second, second), null);
 });
 
 /** The stored record of a review or a QA plan, as the reader of the record store returns it. */
@@ -994,7 +1009,7 @@ test('an outcome without a usage of its implementer before the landing is partly
       measurements: known,
     }).outcomes[0]!;
   const whole = outcomeWith(measurements);
-  assert.deepEqual(whole.implementer, { model: 'invented-author', effort: null });
+  assert.equal(whole.implementer, 'several');
   assert.equal(whole.complete, true);
   const reviewed = outcomeWith(new Map(before));
   assert.deepEqual([reviewed.implementer, reviewed.complete], [null, false]);
@@ -1472,4 +1487,17 @@ test('the page shows one line for undecidable multi-project responses without US
       'Not counted: 1 response from sessions used in other projects could not be assigned to this project.',
     ),
   );
+});
+
+test('two implementer models share the change even when a missing price is added', () => {
+  const before = view();
+  const after = view([], true);
+  const first = costModel(before).outcomes[0]!;
+  const updated = costModel(after).outcomes[0]!;
+  assert.equal(first.cost.gaps.model_not_in_catalog, 1);
+  assert.deepEqual(updated.cost.gaps, {});
+  assert.ok(BigInt(updated.cost.max) > 2n * BigInt(first.cost.max));
+  assert.equal(first.implementer, 'several');
+  assert.equal(updated.implementer, 'several');
+  assert.equal(first.state, updated.state);
 });

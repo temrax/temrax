@@ -236,7 +236,7 @@ function costByRole(outcome) {
       { foot: ['Total', '', '', '', '', totalOfLines(outcome), ''] },
     ),
     muted(
-      'A run is one session or one job. Whatever paid, the cost is the API equivalent. ≤ marks an upper bound. An amount in which something is missing has none. ',
+      'A run is one session or one job. Regardless of billing plan, cost is shown as the API equivalent. A range reflects pricing bounds; ≤ marks an upper bound and is omitted when part of the cost is missing. ',
       lines.some(({ role, entry }) => role === 'architect' && entry !== null)
         ? 'The architect’s share is an estimate from time windows.'
         : null,
@@ -406,14 +406,14 @@ function measurementOfRow(outcome) {
   });
   if (mayLackReviews(outcome)) unknown.push({ name: ROLES.review, why: MORE_REVIEWS });
   const unpaidReview = outcome.work.some(({ role, cost }) => role === 'review' && cost === null);
+  const status = measurementOf(outcome);
+  const summary =
+    status === 'complete' && unknown.some(({ why }) => why !== null)
+      ? 'No cost record of this change is known to be missing.'
+      : MEASUREMENT[status];
   return block(
     'Measurement',
-    h(
-      'p',
-      null,
-      MEASUREMENT[measurementOf(outcome)],
-      gaps.length + free.length === 0 ? null : ' Missing:',
-    ),
+    h('p', null, summary, gaps.length + free.length === 0 ? null : ' Missing:'),
     gaps.length + free.length === 0
       ? null
       : h(

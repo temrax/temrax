@@ -184,18 +184,16 @@ function timedOutNotice() {
 }
 
 /** What a new project sees before its first verified outcome. */
-function firstSteps() {
+function firstSteps(area = null) {
+  const explain =
+    area?.id === 'performance'
+      ? ', this page shows how long each verified change took to land, along with its reviews and findings.'
+      : ', this page shows what a verified change cost you, with everything spent on the way. Each change gets a row with its tests, reviews and gate decision.';
   return h(
     'section',
     { class: 'tx-panel ui-first', 'aria-labelledby': 'first' },
     h('h2', { id: 'first' }, 'No verified outcome yet'),
-    h(
-      'p',
-      null,
-      'After your first ',
-      code('temrax deliver'),
-      ', this page shows what a verified change cost you, with everything spent on the way. Each change gets a row with its tests, reviews and gate decision.',
-    ),
+    h('p', null, 'After your first ', code('temrax deliver'), explain),
     DATA.journal.state === 'not_set_up'
       ? DATA.journal.message !== null && / (?:in|from) --config-dir\b/u.test(DATA.journal.message)
         ? [h('p', null, DATA.journal.message)]
@@ -470,7 +468,7 @@ function remember(area, view, written = true) {
 }
 
 /** For a choice, which has less room than a table. */
-const effortName = ({ effort }) => effort ?? 'effort unknown';
+const effortName = ({ effort }) => effort ?? 'effort not recorded';
 /** The efforts stand under their model: the same word means something else for another model. */
 function setupChoices(role) {
   const setups = COST.outcomes.flatMap((item) => setupsIn(item, role));
@@ -605,7 +603,8 @@ function outcomeList(area, query, named) {
   // The address of one outcome stays as it is until the reader changes the view.
   remember(area, view, !named);
   show();
-  return [filters, results];
+  const hasActiveFilter = Object.entries(FILTERS).some(([key, value]) => view[key] !== value);
+  return COST.outcomes.length <= 1 && !hasActiveFilter ? [results] : [filters, results];
 }
 
 /** Draws an area: what stands in its way, or its outcomes, with the one open that is named. */
@@ -649,7 +648,7 @@ function drawArea(area, [kind, id], query) {
             ],
       ),
     ];
-  const next = fetchFirst() ?? firstSteps();
+  const next = fetchFirst() ?? firstSteps(area);
   const timeout = timedOutNotice();
   const notices = timeout ? [timeout] : [];
   if (COST === null) return [head, ...notices, next];
@@ -730,12 +729,32 @@ function foldedRows(id, { head, cells, inner }, row) {
   toggle(OPENED.has(id));
   return [row({ head: button, cells }), ...rows];
 }
+const reviewHeading = (level, columns) => ({
+  group: true,
+  head:
+    level === 'tests'
+      ? 'Tests only'
+      : level === 'tests + review'
+        ? 'Tests and review'
+        : 'Review level unknown · unranked',
+  cells: Array(columns - 1).fill(''),
+});
+
+/** Both the order and the bar scale belong to one review level. */
+function setupGroups(rows, drawGroup) {
+  return [...reviewGroups(rows)].map(([level, group]) => {
+    const body = drawGroup(group);
+    return [reviewHeading(level, body[0].cells.length + 1), ...body];
+  });
+}
+
 const sumOf = (outcomes) => ({ ...summaryOf(outcomes), outcomes });
 /** The rows of the setups. Two or more without a figure fold into one, if another one has it. */
 function setupRows(rows, draw, few, sums) {
   const named = rows.filter(({ order }) => order === 0);
   const thin = named.filter(({ size }) => size === null);
-  if (thin.length < 2 || thin.length === named.length) return rows.map(draw);
+  if (thin.length < 2 || thin.length === named.length || thin.some(unpricedUsage))
+    return rows.map(draw);
   const folded = {
     head: `${thin.length} setups with ${few}`,
     cells: sums(sumOf(thin.flatMap(({ outcomes }) => outcomes))),
@@ -784,11 +803,13 @@ function tablePanel({ id, title, lead, columns, groups, foot = null, note: end =
             ),
           ),
         ),
-        groups.map((rows) =>
+        groups.map((rows, groupIndex) =>
           h(
             'tbody',
             null,
-            rows.map((item) => (item.inner ? foldedRows(id, item, row) : row(item))),
+            rows.map((item) =>
+              item.inner ? foldedRows(`${id}-${groupIndex}`, item, row) : row(item),
+            ),
           ),
         ),
         foot === null ? null : h('tfoot', null, row(foot)),
@@ -816,6 +837,15 @@ function figure({ count, value }, whole, show) {
   if (value === null) return tooFew();
   return [show(value), count === whole ? null : sub(`known for ${count}`)];
 }
+/** Show the sample beside each time, even when every verified outcome was timed. */
+function verifiedMedian({ verifiedTime: { count, value }, verified }) {
+  if (!verified) return nothing();
+  return [
+    count === 0 ? unknown() : value === null ? tooFew() : lasted(value),
+    sub(`${count} of ${verified} verified`),
+  ];
+}
+
 /** A cost for each verified outcome, or in words why there is none. */
 function each(row, amount) {
   if (row.implementer === null) return unknown();
@@ -823,7 +853,7 @@ function each(row, amount) {
   return amount === null || amount.valued === 0 ? unknown() : money(amount);
 }
 const NO_SETUP = {
-  several: 'Several setups',
+  several: 'Shared',
   unused: 'Implementer not used',
   null: 'Implementer not recorded',
 };
