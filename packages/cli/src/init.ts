@@ -57,7 +57,7 @@ import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
 import { sha256 } from './qa-order.ts';
 import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
-import { pythonInProjectVenvNote } from './python-init-note.ts';
+import { createInitPythonLookup, pythonInProjectVenvNote } from './python-init-note.ts';
 import { nonExecutableWrapperNotes } from './wrapper-mode-note.ts';
 import {
   applyLineEnding,
@@ -1834,10 +1834,16 @@ export async function init(
     setupFilesIn(host, root, files.paths, configured).filter((name) => shared.has(name)),
   );
   const read = textIn(root);
-  const problem = setupHint(host, root, stack, configured, saved.checks ?? [], {
-    paths: files.paths,
-    read,
-  });
+  const pythonLookup = createInitPythonLookup(host, root);
+  const problem = setupHint(
+    host,
+    root,
+    stack,
+    configured,
+    saved.checks ?? [],
+    { paths: files.paths, read },
+    pythonLookup,
+  );
   const hint =
     problem === cures.scriptUnread &&
     scriptsOf(readManifest(read, 'package.json'))['test']?.startsWith('node --test ')
@@ -1847,7 +1853,7 @@ export async function init(
     changes.length === 0 && saved.checks?.length && hint
       ? 'Resolve the required checks before verification.'
       : null;
-  const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured);
+  const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured, pythonLookup);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
       'Before verification, check git status. Commit your work separately. For local settings and generated output, commit the appropriate rules in .gitignore.'
