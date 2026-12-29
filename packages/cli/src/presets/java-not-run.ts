@@ -1194,14 +1194,8 @@ export function excludedTagTests(
 export function includedTagTests(filters: readonly IncludedTags[]): readonly NotRun[] {
   if (!filters.length) return [];
   const missing: NotRun[] = [];
-  for (const [folder, rules] of Map.groupBy(filters, ({ folder }) => folder)) {
-    const allTags = rules.flatMap((rule) => rule.tags);
-    const file = rules[0]!.file;
-    if (allTags.includes(null)) {
-      missing.push(filteredTestsNotRun(folder, file, 'unresolved JUnit includeTags filter'));
-      continue;
-    }
-    const literalTags = [...new Set(allTags.filter((tag): tag is string => tag !== null))];
+  for (const { folder, file, tags } of filters) {
+    const literalTags = [...new Set(tags.filter((tag): tag is string => tag !== null))];
     if (literalTags.length > 0) {
       missing.push(
         filteredTestsNotRun(
@@ -1210,6 +1204,9 @@ export function includedTagTests(filters: readonly IncludedTags[]): readonly Not
           `JUnit includeTags (${literalTags.map((tag) => JSON.stringify(tag)).join(', ')})`,
         ),
       );
+    }
+    if (tags.includes(null)) {
+      missing.push(filteredTestsNotRun(folder, file, 'unresolved JUnit includeTags filter'));
     }
   }
   return distinct(missing);

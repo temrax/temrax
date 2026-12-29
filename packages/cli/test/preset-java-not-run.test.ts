@@ -339,6 +339,21 @@ test('V1.362: Gradle names JUnit includeTags directly and stays quiet without an
     [['.', 'build.gradle.kts', 'filters tests through unresolved JUnit includeTags filter']],
   );
 
+  // Named: combined literal + unresolved tags in root build plus applied script keeps every source file and known tag.
+  assert.deepEqual(
+    notRun({
+      ...twoTags,
+      'build.gradle.kts':
+        'apply(from = "more.gradle.kts")\ntasks.test { useJUnitPlatform { includeTags("fast"); includeTags(selectedTag) } }',
+      'more.gradle.kts': 'tasks.test { useJUnitPlatform { includeTags("slow") } }',
+    }),
+    [
+      ['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")'],
+      ['.', 'build.gradle.kts', 'filters tests through unresolved JUnit includeTags filter'],
+      ['.', 'more.gradle.kts', 'filters tests through JUnit includeTags ("slow")'],
+    ],
+  );
+
   // Named via root subprojects block on a tested submodule.
   assert.deepEqual(
     notRun({

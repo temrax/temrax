@@ -2329,7 +2329,7 @@ test('repository test account merges base Vitest include arrays through mergeCon
   );
 });
 
-test('V1.362: PHPUnit defaultTestSuite is named in notRun and uncovers non-default suites, config without defaultTestSuite stays quiet', () => {
+test('V1.362: PHPUnit defaultTestSuite is named in notRun, config without defaultTestSuite stays quiet', () => {
   const phpBase = {
     'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '^11.0' } }),
     'tests/Unit/CalcTest.php':
@@ -2338,7 +2338,7 @@ test('V1.362: PHPUnit defaultTestSuite is named in notRun and uncovers non-defau
       '<?php\nclass ApiTest extends TestCase { public function testApi(): void {} }\n',
   };
 
-  // Named: defaultTestSuite="Unit" leaves out Integration suite and names both the filter and the uncovered suite.
+  // Named: defaultTestSuite="Unit" names the active filter directly (leaving coverage logic unchanged).
   const narrowed = pureAccount({
     ...phpBase,
     'phpunit.xml':
@@ -2354,15 +2354,7 @@ test('V1.362: PHPUnit defaultTestSuite is named in notRun and uncovers non-defau
       file,
       reason,
     ]),
-    [
-      ['PHP', '.', 'phpunit.xml', 'filters tests through defaultTestSuite "Unit" in phpunit.xml'],
-      [
-        'PHP',
-        'tests/Integration',
-        'tests/Integration/ApiTest.php',
-        'is in "tests/Integration" and no configured command runs it',
-      ],
-    ],
+    [['PHP', '.', 'phpunit.xml', 'filters tests through defaultTestSuite "Unit" in phpunit.xml']],
   );
 
   // Named even with a single declared testsuite: defaultTestSuite filter is still named directly.

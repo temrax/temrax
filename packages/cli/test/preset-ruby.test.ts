@@ -787,7 +787,7 @@ test('V1.362: tracked .rspec filters passed via --options .rspec are named in no
     },
   ]);
 
-  // Named: exclude-pattern and pattern options in tracked .rspec.
+  // Named: exclude-pattern and pattern options in tracked .rspec emit one line per filter switch.
   const patternFiltered = commands(
     project({
       ...base,
@@ -800,12 +800,16 @@ test('V1.362: tracked .rspec filters passed via --options .rspec are named in no
     {
       folder: '.',
       file: '.rspec',
-      reason:
-        'filters tests through .rspec (--exclude-pattern spec/integration/**/*_spec.rb, --pattern spec/unit/**/*_spec.rb)',
+      reason: 'filters tests through .rspec (--exclude-pattern spec/integration/**/*_spec.rb)',
+    },
+    {
+      folder: '.',
+      file: '.rspec',
+      reason: 'filters tests through .rspec (--pattern spec/unit/**/*_spec.rb)',
     },
   ]);
 
-  // Named: short flags (-t, -P) beside unrelated switches.
+  // Named: short flags (-t, -P) beside unrelated switches emit one line per filter switch.
   const shortFlags = commands(
     project({
       ...base,
@@ -817,7 +821,12 @@ test('V1.362: tracked .rspec filters passed via --options .rspec are named in no
     {
       folder: '.',
       file: '.rspec',
-      reason: 'filters tests through .rspec (-t ~slow, -P spec/unit/**/*_spec.rb)',
+      reason: 'filters tests through .rspec (-t ~slow)',
+    },
+    {
+      folder: '.',
+      file: '.rspec',
+      reason: 'filters tests through .rspec (-P spec/unit/**/*_spec.rb)',
     },
   ]);
 

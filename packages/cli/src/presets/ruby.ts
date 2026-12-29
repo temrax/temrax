@@ -513,9 +513,8 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     }
 
     if (tracked.has('.rspec')) {
-      const filters = rspecOptionFilters(read('.rspec') ?? '');
-      if (filters.length > 0) {
-        notRun.push(filteredTestsNotRun('.', '.rspec', `.rspec (${filters.join(', ')})`));
+      for (const filter of new Set(rspecOptionFilters(read('.rspec') ?? ''))) {
+        notRun.push(filteredTestsNotRun('.', '.rspec', `.rspec (${filter})`));
       }
     }
 

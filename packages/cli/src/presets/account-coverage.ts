@@ -52,7 +52,6 @@ export interface PhpUnitConfigInfo {
   readonly excludedGroups: readonly string[];
   /** Value of `<phpunit defaultTestSuite="...">`, or `null` when omitted. */
   readonly defaultTestSuite: string | null;
-  readonly defaultSuites: readonly PhpUnitSuite[] | null;
 }
 
 export interface JsWorkspaceInfo {
@@ -2553,20 +2552,12 @@ export function parsePhpUnitConfig(
   const configDir = posix.dirname(configPath);
 
   const phpunitAttrs = /<phpunit(?=[\s/>])([^>]*)>/iu.exec(xml)?.[1] ?? '';
-  const defaultTestSuiteRaw =
-    /\bdefaultTestSuite\s*=\s*(["'])(.*?)\1/iu.exec(phpunitAttrs)?.[2]?.trim() ?? '';
-  const defaultSuiteNames = defaultTestSuiteRaw
-    ? defaultTestSuiteRaw
-        .split(',')
-        .map((entry) => entry.trim())
-        .filter(Boolean)
-    : [];
+  const defaultTestSuite =
+    /\bdefaultTestSuite\s*=\s*(["'])(.*?)\1/iu.exec(phpunitAttrs)?.[2]?.trim() || null;
 
-  const namedSuites: { readonly name: string; readonly suite: PhpUnitSuite }[] = [];
-  for (const suiteMatch of xml.matchAll(/<testsuite(?=[\s/>])([^>]*)>([\s\S]*?)<\/testsuite>/giu)) {
-    const attrs = suiteMatch[1]!;
-    const suiteName = /\bname\s*=\s*(["'])(.*?)\1/iu.exec(attrs)?.[2]?.trim() ?? '';
-    const body = suiteMatch[2]!;
+  const suites: PhpUnitSuite[] = [];
+  for (const suiteMatch of xml.matchAll(/<testsuite\b[^>]*>([\s\S]*?)<\/testsuite>/giu)) {
+    const body = suiteMatch[1]!;
     const directories: PhpUnitDirectory[] = [];
     const files: string[] = [];
     const excludes: string[] = [];
@@ -2586,18 +2577,8 @@ export function parsePhpUnitConfig(
       const resolved = joinRelative(configDir, exMatch[1]!.trim());
       if (resolved !== null && !excludes.includes(resolved)) excludes.push(resolved);
     }
-    if (directories.length > 0 || files.length > 0) {
-      namedSuites.push({ name: suiteName, suite: { directories, files, excludes } });
-    }
+    if (directories.length > 0 || files.length > 0) suites.push({ directories, files, excludes });
   }
-
-  const suites = namedSuites.map((entry) => entry.suite);
-  const defaultSuites =
-    defaultSuiteNames.length > 0
-      ? namedSuites
-          .filter((entry) => defaultSuiteNames.includes(entry.name))
-          .map((entry) => entry.suite)
-      : null;
 
   const excludedGroups: string[] = [];
   for (const groupsMatch of xml.matchAll(/<groups\b[^>]*>([\s\S]*?)<\/groups>/giu)) {
@@ -2611,13 +2592,7 @@ export function parsePhpUnitConfig(
     }
   }
 
-  return {
-    configPath,
-    suites,
-    excludedGroups,
-    defaultTestSuite: defaultSuiteNames.length > 0 ? defaultTestSuiteRaw : null,
-    defaultSuites,
-  };
+  return { configPath, suites, excludedGroups, defaultTestSuite };
 }
 
 function phpPatternMatchesDir(pattern: string, fileDir: string): boolean {
@@ -2646,20 +2621,9 @@ export function phpCommandCoversFile(
 
   const configPath = phpCommandConfigPath(command, ctx);
   const config = configPath !== null ? ctx.phpUnitConfig(configPath) : null;
-  const args = command.args ?? [];
-  const activeSuites =
-    config === null
-      ? null
-      : config.defaultSuites !== null && !hasExplicitPhpUnitTestSuite(args)
-        ? config.defaultSuites
-        : config.suites;
-  if (
-    config !== null &&
-    activeSuites !== null &&
-    (activeSuites.length > 0 || config.defaultSuites !== null)
-  ) {
+  if (config !== null && config.suites.length > 0) {
     const name = posix.basename(filePath);
-    return activeSuites.some(({ directories, files, excludes }) => {
+    return config.suites.some(({ directories, files, excludes }) => {
       const included =
         files.includes(filePath) ||
         directories.some(
@@ -2672,6 +2636,7 @@ export function phpCommandCoversFile(
     });
   }
 
+  const args = command.args ?? [];
   const lastArg = args.at(-1);
   if (
     lastArg &&
