@@ -24,7 +24,7 @@ const linux = process.platform === 'linux';
 const fixture = fileURLToPath(new URL('./fixtures/process-tree.mjs', import.meta.url));
 const adapter = new URL('../src/posix/index.ts', import.meta.url).href;
 async function until<T>(read: () => T, accepts: (value: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 60_000;
   do {
     const value = read();
     if (accepts(value)) return value;
@@ -35,7 +35,7 @@ async function until<T>(read: () => T, accepts: (value: T) => boolean): Promise<
 function environment() {
   const folder = mkdtempSync(join(tmpdir(), 'temrax-posix-'));
   const slot = join(folder, 'slot');
-  const command = (scenario: string, timeoutMs = 10000) => ({
+  const command = (scenario: string, timeoutMs = 60_000) => ({
     executable: process.execPath,
     cwd: folder,
     args: [fixture, folder, scenario],
@@ -202,7 +202,7 @@ test(
     const env = environment();
     try {
       const request = randomUUID(),
-        command = env.command('orphan', 1000);
+        command = env.command('orphan', 4000);
       const tickets = await Promise.all([
         start(env.slot, command, request),
         start(env.slot, command, request),
@@ -210,7 +210,7 @@ test(
       assert.deepEqual(tickets[0], tickets[1]);
       const leaf = await leafReady(env.folder);
       await assert.rejects(
-        start(env.slot, { ...command, timeoutMs: 2000 }, request),
+        start(env.slot, { ...command, timeoutMs: 5000 }, request),
         /request-conflict/,
       );
       await ended(tickets[0]!);

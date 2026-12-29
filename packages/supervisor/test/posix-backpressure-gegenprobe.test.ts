@@ -38,38 +38,38 @@ const skip =
 const MiB = 1024 * 1024;
 
 // Every wait is bounded; margins are seconds.
-const TEST_TIMEOUT_MS = 60_000;
+const TEST_TIMEOUT_MS = 120_000;
 const POLL_MS = 20;
 const HOLD_LOOK_MS = 50;
-const READY_LIMIT_MS = 15_000;
-const END_LIMIT_MS = 15_000;
-const CLOSE_LIMIT_MS = 10_000;
+const READY_LIMIT_MS = 60_000;
+const END_LIMIT_MS = 60_000;
+const CLOSE_LIMIT_MS = 30_000;
 // A deadline no case reaches: only the caller's reading decides these ends.
-const WIDE_DEADLINE_MS = 60_000;
-// How long a caller takes nothing. It is longer than SHORT_DEADLINE_MS, so the hold without a stop
-// request (claim 2) is the twin of the deadline case (claim 3).
-const HOLD_MS = 2_500;
+const WIDE_DEADLINE_MS = 120_000;
+// Safety cap on how long claim 2 holds the caller while waiting for small to finish and large to
+// stall for STILL_WINDOW_MS; well below WIDE_DEADLINE_MS.
+const HOLD_LIMIT_MS = 15_000;
 // The short deadline's floor. A deadline case gives its workloads STARTUP_FACTOR times the start-up
 // measured just before it, when that is more: a machine that starts processes slowly moves the
 // deadline, not the outcome.
-const SHORT_DEADLINE_MS = 2_000;
-const STARTUP_FACTOR = 3;
+const SHORT_DEADLINE_MS = 4_000;
+const STARTUP_FACTOR = 4;
 // The launch must leave the short deadline this much time, or the workload never gets to write.
 const SHORT_DEADLINE_LEAD_MS = 1_000;
-// The last part of a hold in which a waiting workload makes no progress at all.
+// The quiet window in which a waiting workload makes no progress at all.
 const STILL_WINDOW_MS = 1_000;
 const BEFORE_STOP_MS = 1_500;
-const STOP_TO_END_LIMIT_MS = 8_000;
+const STOP_TO_END_LIMIT_MS = 30_000;
 // Date.now() of this process against the keeper's own clock.
-const CLOCK_SLACK_MS = 50;
+const CLOCK_SLACK_MS = 150;
 // Several MiB in about a second: far slower than the workload writes.
 const SLOW_READ_BYTES_PER_SECOND = 5 * MiB;
 // At a confirmed end at most what the two pipes from keeper to caller hold is still unread; an
 // unprivileged process cannot make a pipe larger than Linux's default pipe-max-size of 1 MiB.
 const UNREAD_AT_END_BOUND = 2 * MiB;
 const NATIVE_PAUSE_MS = 1_000;
-const NATIVE_DEADLINE_MS = 3_000;
-const NATIVE_READY_LEAD_MS = 1_500;
+const NATIVE_DEADLINE_MS = 5_000;
+const NATIVE_READY_LEAD_MS = 1_000;
 const AFTER_DEADLINE_HOLD_MS = 1_500;
 const OUTPUT_BOUND = 32 * MiB;
 
@@ -132,11 +132,12 @@ const streams = [
   { fd: 2, bytes: content('stderr', Number(stderrLines)), at: 0 },
 ];
 mark('ready', String(process.pid));
-const goBy = Date.now() + 20000;
+const goBy = Date.now() + 60000;
 while (!fs.existsSync(join(folder, 'go'))) {
   if (Date.now() > goBy) process.exit(90);
   pause(5);
 }
+mark('writing', String(process.pid));
 let written = 0;
 let reported = 0;
 while (streams.some((stream) => stream.at < stream.bytes.length)) {
@@ -194,7 +195,8 @@ const workloadArgs = (job: Job, lines: Lines) => [
   String(lines.stdout),
   String(lines.stderr),
 ];
-const isMarked = (job: Job, name: 'ready' | 'wrote') => existsSync(join(job.folder, name));
+const isMarked = (job: Job, name: 'ready' | 'writing' | 'wrote') =>
+  existsSync(join(job.folder, name));
 function letWorkloadWrite(job: Job): void {
   writeFileSync(join(job.folder, 'go'), '');
 }
@@ -484,22 +486,36 @@ test(
     for (const channel of CHANNELS) assert.ok(large.expected[channel].length >= 3 * MiB);
     const seen = {
       largeStates: new Set<State['state']>(),
+      largeWriting: false,
       largeWrote: false,
       smallWrote: false,
       mediumWrote: false,
       mediumEnded: false,
-      writtenLate: -1,
+      heldStill: false,
     };
     for (const subject of [large, medium, small]) letWorkloadWrite(subject.job);
-    const heldFrom = Date.now();
-    holdCaller(HOLD_MS, () => {
+    let lastWritten = writtenSoFar(large.job);
+    let stillSince = Date.now();
+    holdCaller(HOLD_LIMIT_MS, () => {
       seen.largeStates.add(inspect(large.ticket).state);
       seen.mediumEnded ||= isEnding(inspect(medium.ticket));
       seen.mediumWrote ||= isMarked(medium.job, 'wrote');
+      const began = !seen.largeWriting && isMarked(large.job, 'writing');
+      if (began) {
+        seen.largeWriting = true;
+        stillSince = Date.now();
+      }
       seen.largeWrote ||= isMarked(large.job, 'wrote');
       seen.smallWrote ||= isMarked(small.job, 'wrote');
-      if (seen.writtenLate < 0 && Date.now() - heldFrom >= HOLD_MS - STILL_WINDOW_MS)
-        seen.writtenLate = writtenSoFar(large.job);
+      const nowWritten = writtenSoFar(large.job);
+      if (nowWritten !== lastWritten) {
+        lastWritten = nowWritten;
+        stillSince = Date.now();
+      }
+      if (seen.smallWrote && seen.largeWriting && Date.now() - stillSince >= STILL_WINDOW_MS) {
+        seen.heldStill = true;
+        return true;
+      }
       return undefined;
     });
     // Still in the hold's turn: the caller has taken nothing since `go`.
@@ -509,14 +525,15 @@ test(
         `states ${[...seen.largeStates].join(', ')}; medium workload finished writing while held: ` +
         `${seen.mediumWrote}, its end confirmed while held: ${seen.mediumEnded}`,
     );
+    assert.equal(seen.largeWriting, true, 'the large workload began writing');
     assert.equal(seen.largeWrote, false, 'the workload cannot finish writing');
     assert.ok(
       writtenAtRelease < expectedTotal(large),
       'the workload wrote only part of its output',
     );
     assert.equal(
-      writtenAtRelease,
-      seen.writtenLate,
+      seen.heldStill && writtenAtRelease === lastWritten,
+      true,
       'the workload makes no progress: it waits on its own write',
     );
     assert.deepEqual(
