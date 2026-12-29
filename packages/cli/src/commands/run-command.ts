@@ -4,7 +4,7 @@
 // index and writes the index. Normally the runner returns the command's exit code. A refusal
 // leaves the reason in the index and exit code 0 so verification blocks without a retry.
 // The tool file among the arguments only binds its content into the environment profile.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -20,7 +20,12 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
-import { containingSubmodule, trackedEntries, worktreeCaseCheck } from '@temrax/verify';
+import {
+  containingSubmodule,
+  gitEnvironment,
+  trackedEntries,
+  worktreeCaseCheck,
+} from '@temrax/verify';
 import { cures } from '../cures.ts';
 import { reportReader } from './formats/index.ts';
 import { UnreadableReport } from './formats/types.ts';
@@ -39,6 +44,18 @@ export interface RunnableCommand {
   readonly format: string;
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
+  /** When true (used only by `verify check`), also guard report cleanup against staged index paths. */
+  readonly protectIndex?: boolean;
+}
+
+function indexedPaths(root: string, git: string): readonly string[] {
+  const stdout = execFileSync(git, ['-C', root, 'ls-files', '-z'], {
+    encoding: 'utf8',
+    env: gitEnvironment(),
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return stdout.split('\0').filter(Boolean);
 }
 
 const REPORT_FLAG = '--report=';
@@ -244,7 +261,27 @@ export async function runCommand(
       old.add(path);
     }
   }
-  const [kept] = trackedAmong([...old], tracked);
+  let cleanupTracked = tracked;
+  if (command.protectIndex && old.size > 0) {
+    let currentEntries: typeof entries;
+    let staged: readonly string[];
+    try {
+      currentEntries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
+      staged = indexedPaths(root, command.git);
+    } catch {
+      return refuse('Git state could not be read before cleaning reports.');
+    }
+    cleanupTracked = below(
+      command.cwd,
+      [
+        ...new Set([
+          ...currentEntries.filter((e) => e.mode !== '040000').map((e) => e.path),
+          ...staged,
+        ]),
+      ].sort(),
+    );
+  }
+  const [kept] = trackedAmong([...old], cleanupTracked);
   if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
   for (const path of old)
     try {

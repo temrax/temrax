@@ -79,6 +79,7 @@ type Target = {
   name: string;
   preflight?: CheckResult;
   run?: {
+    beforeRun?: () => Promise<CheckResult | null>;
     listing?: { cmd: Parameters<vc.SlotStepRunner['run']>[1]; report: string };
     cmd: Parameters<vc.SlotStepRunner['run']>[1];
     stdoutReport?: string;
@@ -120,11 +121,16 @@ const sub = (root: string, rel: string) => (rel === '.' ? root : join(root, ...r
 async function trackedAndStaged(repo: vc.GitRepository, head: string) {
   const fromHead = await vc.treePaths(repo, head);
   const o = { encoding: 'utf8' as const, env: vc.gitEnvironment(), maxBuffer: 64 * 1024 * 1024 };
-  const stdout = execFileSync(repo.git, ['-C', repo.repository, 'ls-files', '-z'], {
-    ...o,
-    windowsHide: true,
-  });
-  return [...new Set([...fromHead, ...stdout.split('\0').filter(Boolean)])].sort();
+  let stdout: string;
+  try {
+    stdout = execFileSync(repo.git, ['-C', repo.repository, 'ls-files', '-z'], {
+      ...o,
+      windowsHide: true,
+    });
+  } catch {
+    refuse('source_unavailable', 'Git index could not be read.');
+  }
+  return [...new Set([...fromHead, ...stdout!.split('\0').filter(Boolean)])].sort();
 }
 
 function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
@@ -295,6 +301,8 @@ function notRunHint(
   if (reason === 'interrupted') return `Command "${name}" was interrupted before it finished.`;
   if (reason === 'end_unconfirmed')
     return `Command "${name}" may still have a running process, so Temrax stopped before running the remaining commands; run "temrax doctor" to inspect the held slot before trying again.`;
+  if (reason === 'report_tracked' && a?.problems.length)
+    return `${a.problems[0]} Narrow the report pattern in temrax.config.json or write reports to "{reports}", or inspect the file and untrack it only if it is a disposable generated report, then run "temrax verify check" again.`;
   if (reason === 'no_tests') return `Command "${name}" ran 0 tests. Check temrax.config.json.`;
   if (reason === 'command_failed') {
     const diagnosed = diagnoseOutput(name, a, p);
@@ -332,8 +340,13 @@ function judgeResult(
     res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
     return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
   }
+  const trackedProblem = (a?.problems ?? []).some((x) => /Git tracks the file/u.test(x));
   const zero = (a?.problems ?? []).some((x) => /name no test\.|No test ran:/u.test(x));
-  let reason = zero || c.exit === 0 ? 'no_tests' : 'command_failed';
+  let reason = trackedProblem
+    ? 'report_tracked'
+    : zero || c.exit === 0
+      ? 'no_tests'
+      : 'command_failed';
   if (c.outcome === 'end_unconfirmed') reason = 'end_unconfirmed';
   else if (c.cancel === 'runtime_limit') reason = 'timed_out';
   else if (c.cancel !== null) reason = 'interrupted';
@@ -410,7 +423,7 @@ function makeTarget(
   tool: vc.ToolCommand,
   cwd: string,
   req: Parameters<typeof reportArguments>[1],
-  hooks: Pick<NonNullable<Target['run']>, 'listing' | 'capture' | 'watch' | 'judge'>,
+  hooks: Pick<NonNullable<Target['run']>, 'beforeRun' | 'listing' | 'capture' | 'watch' | 'judge'>,
   envOverride?: Readonly<Record<string, string>>,
 ): Target {
   const bound = reportArguments(x.reportRoot, req);
@@ -444,6 +457,7 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
         environment: x.profile.environment,
         state: x.places.root,
         allowWorkingTreeIgnore: true,
+        protectIndex: true,
       });
     } catch (e) {
       if (e instanceof vp.PlanStopped || e instanceof CliRefusal) {
@@ -452,6 +466,27 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
       }
       throw e;
     }
+    const beforeRun = async (): Promise<CheckResult | null> => {
+      try {
+        const currentHead = await vc.resolveCommit(x.repo, 'HEAD');
+        if (!currentHead)
+          return blocked(
+            command.name,
+            'head_unresolved',
+            'Create at least one commit before "temrax verify check".',
+          ).preflight!;
+        const currentTree = await trackedAndStaged(x.repo, currentHead);
+        await checkCleanupSafe(x.repo.repository, command, currentTree);
+        return null;
+      } catch (e) {
+        if (e instanceof vp.PlanStopped || e instanceof CliRefusal)
+          return preflightTarget(command, e).preflight!;
+        if (e instanceof vc.VerifyRefusal)
+          return blocked(command.name, 'source_unavailable', 'Git state could not be read.')
+            .preflight!;
+        throw e;
+      }
+    };
     const step = identifyStep(vc.commandStep(command.name));
     const report = indexPath(command.name);
     const qual = { outcome: 'qualified' as const, reason: null };
@@ -470,7 +505,9 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
       }).commands?.[0];
       return judgeResult(command.name, c, cases, ans, ms, x.host.platform);
     };
-    targets.push(makeTarget(x, command.name, tool, x.repo.repository, req, { watch, judge }));
+    targets.push(
+      makeTarget(x, command.name, tool, x.repo.repository, req, { beforeRun, watch, judge }),
+    );
   }
   return targets;
 }
@@ -639,6 +676,13 @@ async function runTargets(
         );
         break;
       }
+      if (spec.beforeRun) {
+        const stopped = await spec.beforeRun();
+        if (stopped) {
+          commands.push({ ...stopped, durationMs: Date.now() - t0 });
+          continue;
+        }
+      }
       if (spec.listing) {
         const listOut: Buffer[] = [];
         const lc = await runner.run(acq.hold, spec.listing.cmd, {
@@ -778,10 +822,10 @@ export async function verifyCheck(
   const detail = extra.length ? `; ${extra.join(', ')}` : '';
   let lead = `${counts.notRun} of ${n} configured ${noun} did not run${detail}. See the reason and hint for each command.`;
   if (interrupted) lead = 'Setup check was interrupted before finishing.';
-  else if (exec.locked.length > 0)
+  else if (commands.some((c) => c.reason === 'end_unconfirmed'))
     lead =
       'Temrax could not confirm that the test process exited, so the test slot stays locked; run "temrax doctor" to inspect it.';
-  else if (releaseRefused)
+  else if (releaseRefused || exec.locked.length > 0)
     lead =
       'Temrax could not confirm release of the test slot; run "temrax doctor" to inspect the slot state.';
   else if (outcome === 'passed')

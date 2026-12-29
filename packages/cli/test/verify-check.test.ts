@@ -18,9 +18,11 @@ import { resolveConfig } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot, SlotRefusal, type Hold, type Slots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
+import { runCommand } from '../src/commands/run-command.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
+import { gitExecutable } from '../src/settings.ts';
 import { VERIFY_CHECK_OPTIONS, verifyCheck } from '../src/verify-check.ts';
 import { verifyPlaces } from '../src/verify-plan.ts';
 import { git } from './support/gate-world.ts';
@@ -668,6 +670,10 @@ test('verify check leaves unconfirmed hold locked without release() and blocks s
   const ans1 = lastJson();
   assert.equal(ans1.outcome, 'not_run');
   assert.equal(ans1.provesDelivery, false);
+  assert.match(
+    String(ans1.message ?? ''),
+    /could not confirm that the test process exited.*temrax doctor/iu,
+  );
   const cmds1 = ans1.commands as { name: string; status: string; reason?: string; hint?: string }[];
   assert.equal(cmds1.length, 1);
   assert.equal(cmds1[0]?.name, 'first');
@@ -727,7 +733,10 @@ test('verify check leaves unconfirmed hold locked without release() and blocks s
   const ans2 = lastJson();
   assert.equal(ans2.outcome, 'not_run');
   assert.equal(ans2.releaseRefused, true);
-  assert.match(String(ans2.message ?? ''), /temrax doctor/u);
+  assert.match(
+    String(ans2.message ?? ''),
+    /could not confirm release of the test slot.*temrax doctor/iu,
+  );
   assert.equal(ans2.provesDelivery, false);
   assertNoDeliveryEvidence(repository, verify);
 });
@@ -1239,3 +1248,244 @@ test(
     assertNoDeliveryEvidence(repository, verify);
   },
 );
+
+test('verify check rechecks HEAD + index after acquire, on reused holds, and inside run-command deletion', async (t) => {
+  // 1. Acquire-time staged file + post-stage edit: zero dispatches, working copy preserved byte-for-byte.
+  {
+    const { host, home, repository, verify, lastJson } = setupRepo(t, {
+      'scripts/write-gen.mjs': [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('out', { recursive: true });",
+        "writeFileSync('out/generated.xml', '<testsuite name=\"s\"><testcase name=\"ok\"/></testsuite>', 'utf8');",
+      ].join('\n'),
+    });
+    const cfgText = JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'check-out',
+              tool: 'node',
+              args: ['scripts/write-gen.mjs'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/*.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    });
+    writeFileSync(join(repository, 'temrax.config.json'), cfgText, 'utf8');
+    const execCfg = verifyExecutionSettings(resolveConfig({ project: cfgText }));
+    const realSlots = openSlots({ stateRoot: placesOf(home).state, settings: execCfg });
+    const keptPath = join(repository, 'out', 'kept.xml');
+    const postStageBytes =
+      '<testsuite name="kept"><testcase name="edited-after-stage"/></testsuite>\n';
+    let dispatches = 0;
+    const stagingSlots: Slots = {
+      ...realSlots,
+      async acquire(request, options) {
+        const hold = await realSlots.acquire(request, options);
+        mkdirSync(join(keptPath, '..'), { recursive: true });
+        writeFileSync(
+          keptPath,
+          '<testsuite name="kept"><testcase name="staged-v1"/></testsuite>\n',
+          'utf8',
+        );
+        git(repository, ['add', 'out/kept.xml']);
+        writeFileSync(keptPath, postStageBytes, 'utf8');
+        return {
+          ...hold,
+          async run(command, runOptions) {
+            dispatches += 1;
+            return hold.run(command, runOptions);
+          },
+        };
+      },
+    };
+    const opts = parseOptions(['--repository', repository], VERIFY_CHECK_OPTIONS);
+    assert.equal(await verifyCheck(host, opts, { slots: stagingSlots }), EXIT.domainBlocked);
+    const ans = lastJson();
+    assert.equal(ans.outcome, 'not_run');
+    assert.equal(ans.provesDelivery, false);
+    const cmd = (
+      ans.commands as { name: string; status: string; reason?: string; hint?: string }[]
+    )[0]!;
+    assert.equal(cmd.name, 'check-out');
+    assert.equal(cmd.status, 'not_run');
+    assert.equal(cmd.reason, 'report_tracked');
+    assert.match(cmd.hint ?? '', /"out\/kept\.xml"/u);
+    assert.equal(dispatches, 0, 'must never dispatch command when file was staged during acquire');
+    assert.equal(readFileSync(keptPath, 'utf8'), postStageBytes);
+    assert.equal(existsSync(join(repository, 'out', 'generated.xml')), false);
+
+    // Direct deletion-time guard inside run-command (`protectIndex: true`): staged file absent from HEAD survives.
+    const directReport = join(placesOf(home).state, 'direct-guard', 'index.json');
+    mkdirSync(join(directReport, '..'), { recursive: true });
+    const directExit = await runCommand(
+      {
+        name: 'check-out',
+        cwd: '.',
+        start: host.node,
+        file: null,
+        args: ['scripts/write-gen.mjs'],
+        format: 'junit-xml',
+        reports: [{ files: 'out/*.xml' }],
+        git: gitExecutable(host, opts),
+        protectIndex: true,
+      },
+      directReport,
+      repository,
+    );
+    assert.equal(directExit, 0);
+    const index = JSON.parse(readFileSync(directReport, 'utf8')) as { refusal: string | null };
+    assert.match(index.refusal ?? '', /Git tracks the file "out\/kept\.xml"/u);
+    assert.equal(readFileSync(keptPath, 'utf8'), postStageBytes);
+    assert.equal(existsSync(join(repository, 'out', 'generated.xml')), false);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+
+  // 2. Untracked acquire-time twin: cleaned and passes with one dispatch.
+  {
+    const { host, home, repository, verify, lastJson } = setupRepo(t, {
+      'scripts/write-gen.mjs': [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('out', { recursive: true });",
+        "writeFileSync('out/generated.xml', '<testsuite name=\"s\"><testcase name=\"ok\"/></testsuite>', 'utf8');",
+      ].join('\n'),
+    });
+    const cfgText = JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'check-out',
+              tool: 'node',
+              args: ['scripts/write-gen.mjs'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/*.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    });
+    writeFileSync(join(repository, 'temrax.config.json'), cfgText, 'utf8');
+    const execCfg = verifyExecutionSettings(resolveConfig({ project: cfgText }));
+    const realSlots = openSlots({ stateRoot: placesOf(home).state, settings: execCfg });
+    const stalePath = join(repository, 'out', 'stale.xml');
+    let dispatches = 0;
+    const untrackedSlots: Slots = {
+      ...realSlots,
+      async acquire(request, options) {
+        const hold = await realSlots.acquire(request, options);
+        mkdirSync(join(stalePath, '..'), { recursive: true });
+        writeFileSync(
+          stalePath,
+          '<testsuite name="old"><testcase name="stale"/></testsuite>\n',
+          'utf8',
+        );
+        return {
+          ...hold,
+          async run(command, runOptions) {
+            dispatches += 1;
+            return hold.run(command, runOptions);
+          },
+        };
+      },
+    };
+    const opts = parseOptions(['--repository', repository], VERIFY_CHECK_OPTIONS);
+    assert.equal(await verifyCheck(host, opts, { slots: untrackedSlots }), EXIT.passed);
+    assert.equal(lastJson().outcome, 'passed');
+    assert.equal(dispatches, 1);
+    assert.equal(existsSync(stalePath), false);
+    assert.equal(existsSync(join(repository, 'out', 'generated.xml')), true);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+
+  // 3. Reused hold across commands: command 1 stages a file matching command 2's pattern; command 2 has 0 dispatches.
+  {
+    const { host, home, repository, verify, lastJson } = setupRepo(t, {
+      'scripts/cmd1.mjs': [
+        "import { execFileSync } from 'node:child_process';",
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('out1', { recursive: true });",
+        "mkdirSync('out2', { recursive: true });",
+        "writeFileSync('out1/a.xml', '<testsuite name=\"s1\"><testcase name=\"ok\"/></testsuite>', 'utf8');",
+        "writeFileSync('out2/kept2.xml', 'staged-during-cmd1', 'utf8');",
+        "execFileSync(process.argv[2], ['add', 'out2/kept2.xml'], { windowsHide: true });",
+        "writeFileSync('out2/kept2.xml', 'edited-during-cmd1', 'utf8');",
+      ].join('\n'),
+      'scripts/cmd2.mjs': [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('out2', { recursive: true });",
+        "writeFileSync('out2/gen2.xml', '<testsuite name=\"s2\"><testcase name=\"ok\"/></testsuite>', 'utf8');",
+      ].join('\n'),
+    });
+    const opts = parseOptions(['--repository', repository], VERIFY_CHECK_OPTIONS);
+    const gitBin = gitExecutable(host, opts);
+    const cfgText = JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'first',
+              tool: 'node',
+              args: ['scripts/cmd1.mjs', gitBin],
+              format: 'junit-xml',
+              reports: [{ files: 'out1/*.xml' }],
+            },
+            {
+              name: 'second',
+              tool: 'node',
+              args: ['scripts/cmd2.mjs'],
+              format: 'junit-xml',
+              reports: [{ files: 'out2/*.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    });
+    writeFileSync(join(repository, 'temrax.config.json'), cfgText, 'utf8');
+    const execCfg = verifyExecutionSettings(resolveConfig({ project: cfgText }));
+    const realSlots = openSlots({ stateRoot: placesOf(home).state, settings: execCfg });
+    let dispatches = 0;
+    const countingSlots: Slots = {
+      ...realSlots,
+      async acquire(request, options) {
+        const hold = await realSlots.acquire(request, options);
+        return {
+          ...hold,
+          async run(command, runOptions) {
+            dispatches += 1;
+            return hold.run(command, runOptions);
+          },
+        };
+      },
+    };
+    assert.equal(await verifyCheck(host, opts, { slots: countingSlots }), EXIT.domainBlocked);
+    const cmds = lastJson().commands as { name: string; status: string; reason?: string }[];
+    const byName = new Map(cmds.map((c) => [c.name, c]));
+    assert.equal(byName.get('first')?.status, 'passed');
+    assert.equal(byName.get('second')?.status, 'not_run');
+    assert.equal(byName.get('second')?.reason, 'report_tracked');
+    assert.equal(
+      dispatches,
+      1,
+      'reused hold must recheck index and skip dispatching second command',
+    );
+    assert.equal(readFileSync(join(repository, 'out2', 'kept2.xml'), 'utf8'), 'edited-during-cmd1');
+    assert.equal(existsSync(join(repository, 'out2', 'gen2.xml')), false);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+});

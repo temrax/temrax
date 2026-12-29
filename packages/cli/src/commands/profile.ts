@@ -214,6 +214,7 @@ export function resolveConfiguredCommand(input: {
   readonly tools?: Map<string, ToolCommand>;
   readonly pythonEnvironments?: Set<string>;
   readonly allowWorkingTreeIgnore?: boolean;
+  readonly protectIndex?: boolean;
 }): ToolCommand {
   const {
     host,
@@ -227,6 +228,7 @@ export function resolveConfiguredCommand(input: {
     tools,
     pythonEnvironments,
     allowWorkingTreeIgnore = false,
+    protectIndex = false,
   } = input;
   const { name, cwd = '.', tool, args = [], reports } = command;
   const own = below(cwd, tree);
@@ -310,6 +312,7 @@ export function resolveConfiguredCommand(input: {
     format: command.format,
     reports,
     git: candidate.git,
+    ...(protectIndex ? { protectIndex: true } : {}),
   };
   const resolved: ToolCommand = {
     executable: host.node,
