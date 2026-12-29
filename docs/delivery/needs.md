@@ -68,12 +68,13 @@ that need additional permissions.
   desktop. [Platform evidence](guarantees.md#platform-evidence) says what was shown on each system
   and [Known gaps](gaps.md) what was not.
 - On Windows, allow `cscript.exe` to run `check-storage.js` from the installation folder. It reads
-  the owner and the access list of Temrax's own folders during `init` and before every supervised
-  run; without it setup, test runs and reviews cannot verify those folders. Allow `python.exe` to
-  run from `.temrax\helpers` in the user's folder, or name another folder with
-  `TEMRAX_HELPER_STORE`; after provisioning, `python.exe` also runs `check-storage.py` for
-  subsequent folder checks in the same command. Under application control every program in
-  [the table below](#which-programs-temrax-starts) needs a rule, the `sh.exe` of Git included.
+  the owner and the access list of Temrax's own folders during `init` and during helper provisioning
+  until the `python.exe` storage reader is active; without it setup, test runs and reviews cannot
+  verify those folders. Allow `python.exe` to run from `.temrax\helpers` in the user's folder, or
+  name another folder with `TEMRAX_HELPER_STORE`; once active, a Node worker starts a `python.exe`
+  child process running `check-storage.py` for subsequent folder checks in the same command. Under
+  application control every program in [the table below](#which-programs-temrax-starts) needs a
+  rule, the `sh.exe` of Git included.
 
 ## What gets installed
 
@@ -123,8 +124,8 @@ terminal, for a client and on Linux for `xdg-open`, it skips every folder of the
 | `git`, `gh` | `git` in nearly every command; `gh` in `init`, `deliver`, `qa`, `doctor`, and in `observe` with GitHub | Read the state of the repository and write Temrax's own records to `refs/temrax/*`; ask the GitHub API; land the change | The caller's environment. `gh` runs without `GH_HOST`, `GH_REPO`, `GH_DEBUG` and `DEBUG` and uses its own sign-in. The checking calls of `git` run without hooks and without the configuration of the user and the system |
 | The test tools of the project | See the table above | The tests, as the configuration on the main branch names them | A short fixed list of variables and the names that the project lists; no tokens |
 | `node`, the same program that runs Temrax | Everywhere; after `deliver`, one run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
-| The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py` (and `check-storage.py` in a worker thread), on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run; on Windows `check-storage.py` checks folder ownership and access lists after helper provisioning | No sign-in |
-| Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | During `init` and every supervised run; whenever a folder under `~/.temrax` is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
+| The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py` (and a separate `python.exe` child started by a Node worker running `check-storage.py`), on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run; on Windows `check-storage.py` checks folder ownership and access lists once helper provisioning makes the reader active | No sign-in |
+| Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | During `init`, while provisioning the helper before the `python.exe` storage reader is active, and whenever a folder under `~/.temrax` is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
 | Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind, or to check whether a cloned repository belongs to Administrators | Read the state of Smart App Control, which goes into the record; name the processes that were left; advise when a checkout belongs to Administrators | Reading only |
 | Windows: `tasklist.exe`, `explorer.exe`; `taskkill.exe`; `cmd.exe /d /s /c` | `temrax ui`; only when the fetch in the background hangs; only when the test command is a `.cmd` file | Open the page in the browser; end exactly this fetch; start this file | None; `cmd.exe` as the tests |
 | Linux: `xdg-mime`, `xdg-open`. WSL: `/usr/bin/wslpath`; where Windows interop is on, which the supervised commands refuse, also `tasklist.exe` and `explorer.exe` of Windows | `temrax ui` | Open the page in the browser of the user, or name the file where no browser can be reached | None |
@@ -163,13 +164,14 @@ with a resource that needs Docker it is Docker that publishes a database on `127
 host instead of `github.com`, and post-delivery background collection preserves
 `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` alongside `GH_TOKEN` and `GITHUB_TOKEN`.
 
-**Behind a proxy.** `gh` and direct-delivery `git` (`init` and `deliver`) see the proxy variables
-of the terminal and `~/.gitconfig`, while `GIT_*` environment variables (such as `GIT_SSL_CAINFO`)
-are stripped so custom CA certificates belong in `~/.gitconfig`. The isolated `git` fetch of
-published records in queue and team mode strips proxy variables and connects directly. For Temrax's
-own connections Node.js needs `NODE_USE_ENV_PROXY=1` and, where the proxy opens connections, its
-certificate in `NODE_EXTRA_CA_CERTS`; we have not tried this. A reviewing client that Temrax starts
-does not get the proxy and certificate variables today.
+**Behind a proxy.** `gh` sees the proxy variables of the terminal (and keeps `HOME` and `GIT_*`).
+Direct-delivery `git` (`init` and `deliver`) sees the proxy variables of the terminal and
+`~/.gitconfig`, while stripping `GIT_*` environment variables (such as `GIT_SSL_CAINFO`) so custom
+CA certificates for direct Git belong in `~/.gitconfig`. The isolated `git` fetch of published
+records in queue and team mode strips proxy variables, `GIT_*` and home configuration and connects
+directly. For Temrax's own connections Node.js needs `NODE_USE_ENV_PROXY=1` and, where the proxy
+opens connections, its certificate in `NODE_EXTRA_CA_CERTS`; we have not tried this. A reviewing
+client that Temrax starts does not get the proxy and certificate variables today.
 
 ## What leaves the computer
 
@@ -204,7 +206,7 @@ does not get the proxy and certificate variables today.
 <!-- prettier-ignore -->
 | Place | Content | Is it deleted? |
 | --- | --- | --- |
-| `~/.temrax/helpers/` | The keeper, one folder for each version, plus per-run lease files under `refs/` | Older versions and stale lease files after seven days, when no run needs them |
+| `~/.temrax/helpers/` | The keeper, one folder for each version, plus per-run reference files under `refs/` | Older unused versions after seven days, when no run needs them; ended-job reference files under `refs/` on the next pruning pass regardless of age (unreserved launch references immediately) |
 | `~/.temrax/state/verify/` | The records of verification runs, among them the test reports of the project and the output of failed test commands. They can hold data of the project | No; see [Before you approve](#before-you-approve) |
 | `~/.temrax/state/router/`; with the routed worker also `~/.temrax/codex-native/` and `temrax/work/v1` in the Git folder | The result and the job record of every review; with the routed worker its whole answer and its work state | No |
 | `~/.temrax/state/observation/<project>/` | The journal and the reports of the cost figures | No |
