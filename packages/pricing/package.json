@@ -1,6 +1,6 @@
 {
   "name": "@temrax/pricing",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Model price catalog and token cost valuation for temrax.",
   "type": "module",
   "license": "Apache-2.0",
