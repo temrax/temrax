@@ -303,14 +303,24 @@ function figuresOf({ outcomes, unbound }) {
 
 /** Whether an outcome or a row goes by the setup of its implementer, not by a word or by nothing. */
 const isSetup = (implementer) => implementer !== null && typeof implementer !== 'string';
-const costRank = ({ verified, allIn }) => (verified < MINIMUM ? null : sizeOf(allIn));
-const timeRank = ({ time }) => time.value;
-/**
- * One row for each implementer setup: first those that `rank` gives a value, the lowest on top, then the
- * others by how much they landed. Work of several setups and work without a recorded implementer come
- * last. Each outcome is in exactly one row.
- */
+// A missing source affects completeness. A recorded call without a price also prevents a rank.
+const unpricedUsage = ({ total }) => Object.keys(total.gaps).length > 0;
+const costRank = (row) => (row.verified < MINIMUM || unpricedUsage(row) ? null : sizeOf(row.allIn));
+const timeRank = ({ verifiedTime }) => verifiedTime.value;
+
+const REVIEW_LEVELS = ['tests', 'tests + review'];
+const reviewGroups = (outcomes) =>
+  Map.groupBy(outcomes, ({ level }) => (REVIEW_LEVELS.includes(level) ? level : null));
+
+/** Keep every outcome in one setup row. Only rank within a known review level. */
 function setupsOf(outcomes, rank = costRank) {
+  const groups = reviewGroups(outcomes);
+  return [...REVIEW_LEVELS, null].flatMap((level) =>
+    setupSummaries(groups.get(level) ?? [], level, rank),
+  );
+}
+
+function setupSummaries(outcomes, level, rank) {
   const groups = Map.groupBy(outcomes, ({ implementer }) =>
     isSetup(implementer) ? keyOf(implementer) : implementer,
   );
@@ -318,9 +328,9 @@ function setupsOf(outcomes, rank = costRank) {
     const { implementer } = group[0];
     const figures = summaryOf(group);
     const named = isSetup(implementer);
-    const size = named ? rank(figures) : null;
+    const size = named && level !== null ? rank(figures) : null;
     const order = named ? 0 : ['several', 'unused', null].indexOf(implementer) + 1;
-    return { implementer, ...figures, size, order, outcomes: group };
+    return { implementer, level, ...figures, size, order, outcomes: group };
   });
   return rows.sort(
     (a, b) =>
