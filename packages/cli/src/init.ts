@@ -1851,6 +1851,8 @@ export async function init(
           rulesets: teamRulesets,
         })
       : [];
+  const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
+  const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
   host.write(
     JSON.stringify({
       command: 'init',
@@ -1864,7 +1866,7 @@ export async function init(
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(presetNotes.includes(PYTHON_FILES_NOTE) ? { notes: [PYTHON_FILES_NOTE] } : {}),
-      ...(hint === null && !coverageNote ? {} : { hint: hint ?? coverageNote?.hint }),
+      ...(topHint ? { hint: topHint } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
@@ -1922,13 +1924,12 @@ export async function init(
       ? changed.includes(GITIGNORE)
         ? 'Next, review the setup files and .gitignore with your client before committing them.'
         : 'Next, review the setup files with your client before committing them.'
-      : hint
+      : hint || submoduleAdviceNote
         ? 'Already set up. Open the project in your client to resolve this before verification.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const terminal = host.terminal?.();
-  const submoduleAdviceNote = terminal ? await submoduleAdvice(host, root, submodules) : null;
   const notes = [
     ...teamNotes,
     ...(hint === null
@@ -1998,7 +1999,12 @@ export async function init(
     ...(alreadyListed
       ? []
       : [
-          other && !changes.length && !coverageNote && !pendingChecks && !hint
+          other &&
+          !changes.length &&
+          !coverageNote &&
+          !pendingChecks &&
+          !hint &&
+          !submoduleAdviceNote
             ? 'Already set up.'
             : next,
         ]),
