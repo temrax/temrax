@@ -1750,7 +1750,7 @@ test('V1.362: verify check adapts build-stop local prerequisite and branch-repai
               tool: 'node',
               args: ['scripts/fail-build.mjs'],
               format: 'junit-xml',
-              reports: [{ files: '{reports}/unit.xml' }],
+              reports: [{ files: 'out/*.xml' }],
             },
           ],
         },
