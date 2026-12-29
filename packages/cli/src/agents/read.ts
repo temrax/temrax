@@ -1,11 +1,10 @@
 // The project folder and its two configurations, as both `temrax agents` commands read them.
-import { spawnSync } from 'node:child_process';
 import { originDefault } from '../origin-default.ts';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
-import { blobBytes, fileBlob, resolveCommit } from '@temrax/verify';
+import { blobBytes, fileBlob, isAncestor, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
@@ -110,21 +109,20 @@ export async function isCommitted(repository: string, commit: string, git: strin
   }
 }
 
-/** Whether `HEAD` holds no commit outside `base` (fail-closed when either commit is absent). */
-export function headInBase(
+/** Whether `HEAD` holds no commit outside `base`, using isolated Git plumbing (fail-closed). */
+export async function headInBase(
   repository: string,
   head: string | null,
   base: string | null,
   git: string,
-): boolean {
+): Promise<boolean> {
   if (head === null || base === null) return false;
   if (head === base) return true;
-  const { status } = spawnSync(git, ['merge-base', '--is-ancestor', head, base], {
-    cwd: repository,
-    windowsHide: true,
-    stdio: 'ignore',
-  });
-  return status === 0;
+  try {
+    return await isAncestor({ repository, git }, head, base);
+  } catch {
+    return false;
+  }
 }
 
 /** Whether the base commit's instructions name criteria — the same question `temrax deliver` asks. */

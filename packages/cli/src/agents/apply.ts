@@ -608,7 +608,8 @@ export async function changeAgents(
   const foreign = changed.filter((path) => path !== OWN_FILE);
   // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
   const settingsOnlyCriteria =
-    headInBase(root, head, main.commit, git) && (await baseKnowsCriteria(root, main.commit, git));
+    (await headInBase(root, head, main.commit, git)) &&
+    (await baseKnowsCriteria(root, main.commit, git));
   let next: Applied['next'];
   if (setup)
     next = {

@@ -287,7 +287,8 @@ test('agents review and setup commit follow the same base criteria rule across s
     'git commit -m "Set who reviews changes" -m "Criterion none: only Temrax settings" temrax.config.json',
   );
 
-  // 4. On a feature branch with an unmerged commit ahead of origin/trunk, omit Criterion none.
+  // 4. On a feature branch with an unmerged commit ahead of origin/trunk, omit Criterion none
+  //    even if a local graft tries to present HEAD as an ancestor of origin/trunk.
   runGit('checkout', '--', 'temrax.config.json');
   runGit('switch', '-c', 'feature/app-work');
   writeFileSync(join(folder, 'app.js'), 'export const value = 1;\n');
@@ -306,6 +307,25 @@ test('agents review and setup commit follow the same base criteria rule across s
   assert.equal(featureReview.exit, EXIT.passed, featureReview.text);
   assert.equal(
     printedCommands(featureReview.text)[2],
+    'git commit -m "Set who reviews changes" temrax.config.json',
+  );
+  const baseSha = runGit('rev-parse', 'origin/trunk').trim();
+  const featureSha = runGit('rev-parse', 'HEAD').trim();
+  writeFileSync(join(folder, '.git', 'info', 'grafts'), `${baseSha} ${featureSha}\n`);
+  runGit('checkout', '--', 'temrax.config.json');
+  const graftedReview = await project.run(
+    'agents',
+    'review',
+    '--written-by',
+    'anthropic',
+    '--by',
+    'openai',
+    '--repository',
+    folder,
+  );
+  assert.equal(graftedReview.exit, EXIT.passed, graftedReview.text);
+  assert.equal(
+    printedCommands(graftedReview.text)[2],
     'git commit -m "Set who reviews changes" temrax.config.json',
   );
 });
