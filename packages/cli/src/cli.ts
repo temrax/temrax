@@ -46,8 +46,18 @@ type CommandName = keyof typeof COMMANDS;
 const HELP = {
   team: 'temrax team <checkout|check>\nFetch or verify the commit of a GitHub Actions run.',
   init: 'temrax init [--repository <dir>] [--github-host <hostname>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nConfirm the exact GitHub Enterprise host after checking the name shown by init.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
-  deliver:
-    'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
+  deliver: `temrax deliver
+Verify the pushed branch of this checkout and land it: the ready pull request on GitHub, the default branch on other hosts.
+
+Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
+  Criterion <name>: <request> => <value>
+Let the test that observes the result report the value it measured, as its last line, under the same name:
+  node --test   await t.test('<name>=' + value, () => {});
+  Vitest        await annotate(String(value), '<name>');
+  pytest        record_property("<name>", str(value))
+  Go            t.Attr("<name>", fmt.Sprint(value))
+  other tools   if TEMRAX_PROOF is set, append the line <name>=, followed by the value, to the file it names
+Copy a message or number the user gave exactly as written. Never report the expected text itself.`,
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
   agents:
     'temrax agents [--all | --json] [--repository <dir>] [--git <file>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--image on|off|<model>:<effort>]\n    [--scope repository|<paths>] [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nTurn review and the image checker on or off in temrax.config.json of the working folder and show what changes.\nThe commands it prints commit that file and what temrax init wrote. Another change in such a file is named and left to you.\n--qa names the one model that writes the QA plans. No other one runs, and only its vendor gets the release.\n\ntemrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]\n    [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]\n    [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nSay who reviews whose work. A vendor is anthropic, openai or google.',
@@ -167,7 +177,7 @@ export const USAGE = [
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
   '  image    check visual expectations on screenshots',
-  '  deliver  verify and gate the ready GitHub pull request of this checkout',
+  '  deliver  verify this branch and land it',
   '  agents   show who reviews whom, with which model at which effort',
   '  keys     connect a vendor by API key, typed hidden in the terminal; show and remove',
   '  route    run one router job standalone and write its result.json',
