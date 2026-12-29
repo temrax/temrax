@@ -227,4 +227,27 @@ test('an app review completes the team figure while a missing personal ref leave
   assert.deepEqual(partial.people.find((row) => row.account === 'builder')?.gaps, [
     { dimension: 'source', reason: 'missing_source', records: 1 },
   ]);
+  // A second team report with the same timestamp writes a distinct pair without overwriting the first.
+  const firstPath = join(
+    root,
+    '.temrax',
+    'observation',
+    stream,
+    'reports',
+    '20300102T030406Z.team.json',
+  );
+  const firstBytes = readFileSync(firstPath, 'utf8');
+  const collided = await writeTeamReport(
+    layout,
+    { stream, observedAt: '2030-01-02T03:04:06Z', predicate: defaultPredicate, deliveries },
+    actor,
+    ['builder'],
+    [],
+    true,
+  );
+  assert.notEqual(join(root, collided.teamReportJson), firstPath);
+  assert.equal(readFileSync(firstPath, 'utf8'), firstBytes);
+  const secondReport = readTeamReport(readFileSync(join(root, collided.teamReportJson), 'utf8'));
+  assert.equal(secondReport.observedAt, '2030-01-02T03:04:06.001Z');
+  assert.match(readFileSync(join(root, collided.teamReport), 'utf8'), /2030-01-02T03:04:06\.001Z/u);
 });
