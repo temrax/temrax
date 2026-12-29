@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { renderTeamWorkflow } from '../src/init-team-template.ts';
+import { resolveOptionalPythonEnvironment } from '../src/python-env.ts';
+import { createInitPythonLookup, pythonInProjectVenvNote } from '../src/python-init-note.ts';
 import { setupHint } from '../src/setup-hint.ts';
 import { commitAll } from './support/test-command.ts';
 import { project } from './support/init-project.ts';
@@ -65,9 +67,14 @@ test('V1.337 fault 1: init on command-mode tool:python does not emit false PATH 
   writeFileSync(join(repoVenv.folder, '.venv', 'pyvenv.cfg'), `home = ${outside}\n`);
   makeFakeExecutable(join(binDir, process.platform === 'win32' ? 'python.exe' : 'python'));
   const { host: hostVenv, lines: venvLines } = makeHost(t);
+  const firstShown: string[] = [];
   const venvExit = await run(['init', '--repository', repoVenv.folder], {
     ...hostVenv,
     environment: { PATH: '' },
+    terminal: () => ({
+      show: (text: string) => firstShown.push(text),
+      ask: async () => assert.fail('setup never prompts'),
+    }),
   });
   const venvAnswer = JSON.parse(venvLines.at(-1)!);
   assert.equal(venvExit, 0, JSON.stringify(venvAnswer));
@@ -77,11 +84,17 @@ test('V1.337 fault 1: init on command-mode tool:python does not emit false PATH 
     undefined,
     `unexpected false hint on first init: ${venvAnswer.hint}`,
   );
+  assert.match(firstShown.join('\n'), /Commit "\.gitignore" first/u);
 
   commitAll(repoVenv.folder, {});
+  const repeatShown: string[] = [];
   const venvAgainExit = await run(['init', '--repository', repoVenv.folder], {
     ...hostVenv,
     environment: { PATH: '' },
+    terminal: () => ({
+      show: (text: string) => repeatShown.push(text),
+      ask: async () => assert.fail('setup never prompts'),
+    }),
   });
   const venvAgainAnswer = JSON.parse(venvLines.at(-1)!);
   assert.equal(venvAgainExit, 0, JSON.stringify(venvAgainAnswer));
@@ -90,6 +103,7 @@ test('V1.337 fault 1: init on command-mode tool:python does not emit false PATH 
     undefined,
     `unexpected false hint on repeat init: ${venvAgainAnswer.hint}`,
   );
+  assert.doesNotMatch(repeatShown.join('\n'), /Commit "\.gitignore" first/u);
 
   // Broken .venv (pyvenv.cfg with no interpreter binary) and empty PATH -> hint stays.
   const repoBrokenVenv = project(t, customPythonFilesProject);
@@ -209,4 +223,109 @@ test('V1.337 fault 2: team workflow template creates venv and installs pytest fo
   });
   assert.match(pytestToolWf, /python -m pip install -r requirements\.txt\n/u);
   assert.doesNotMatch(pytestToolWf, /python -m venv --copies/u);
+});
+
+test('V1.337: setupHint and pythonInProjectVenvNote share Python resolution per tool and cwd without checking twice', (t) => {
+  const { root: outside } = makeHost(t);
+  const repo = project(t, customPythonFilesProject);
+  const binDir = join(repo.folder, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(repo.folder, '.venv', 'pyvenv.cfg'), `home = ${outside}\n`);
+  makeFakeExecutable(join(binDir, process.platform === 'win32' ? 'python.exe' : 'python'));
+  // Simulate `init` editing .gitignore right before setupHint and pythonInProjectVenvNote run.
+  writeFileSync(join(repo.folder, '.gitignore'), '.venv/\n.pytest_cache/\n');
+
+  const commands = [
+    {
+      name: 'pytest-a',
+      tool: 'python',
+      cwd: '.',
+      args: ['-B', '-m', 'pytest'],
+      format: 'junit-xml' as const,
+      reports: [{ files: '{reports}/a.xml' }],
+    },
+    {
+      name: 'pytest-b',
+      tool: 'python',
+      cwd: '.',
+      args: ['-B', '-m', 'pytest', 'tests'],
+      format: 'junit-xml' as const,
+      reports: [{ files: '{reports}/b.xml' }],
+    },
+    {
+      name: 'pytest-sub',
+      tool: 'python',
+      cwd: 'pkg',
+      args: ['-B', '-m', 'pytest'],
+      format: 'junit-xml' as const,
+      reports: [{ files: '{reports}/sub.xml' }],
+    },
+  ];
+  const presetProject = { paths: Object.keys(customPythonFilesProject), read: () => null };
+  const host = { platform: process.platform, environment: { PATH: '' } };
+
+  // Refusal path (`python_env_unignored`): cached across duplicate commands and both consumers.
+  const refusalCalls: string[] = [];
+  const refusalLookup = createInitPythonLookup(
+    host,
+    repo.folder,
+    (candidate, env, platform, opt) => {
+      refusalCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.allowConda}`);
+      return resolveOptionalPythonEnvironment(candidate, env, platform, opt);
+    },
+  );
+  assert.equal(
+    setupHint(host, repo.folder, 'command', commands, [], presetProject, refusalLookup),
+    null,
+  );
+  const note = pythonInProjectVenvNote(host, repo.folder, 'command', commands, refusalLookup);
+  assert.match(String(note), /Commit "\.gitignore" first/u);
+  assert.deepEqual(refusalCalls, ['python:.:true', 'python:pkg:true']);
+
+  // Resolved path (committed .gitignore): cached across duplicate commands and both consumers.
+  commitAll(repo.folder, {});
+  const resolvedCalls: string[] = [];
+  const resolvedLookup = createInitPythonLookup(
+    host,
+    repo.folder,
+    (candidate, env, platform, opt) => {
+      resolvedCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.allowConda}`);
+      return resolveOptionalPythonEnvironment(candidate, env, platform, opt);
+    },
+  );
+  assert.equal(
+    setupHint(host, repo.folder, 'command', commands, [], presetProject, resolvedLookup),
+    null,
+  );
+  assert.equal(
+    pythonInProjectVenvNote(host, repo.folder, 'command', commands, resolvedLookup),
+    null,
+  );
+  assert.deepEqual(resolvedCalls, ['python:.:true', 'python:pkg:true']);
+
+  // TEMRAX_PYTHON refusal path: checked once across both consumers.
+  const overrideHost = {
+    platform: process.platform,
+    environment: { PATH: '', TEMRAX_PYTHON: join(outside, 'does-not-exist-python') },
+  };
+  const overrideCalls: string[] = [];
+  const overrideLookup = createInitPythonLookup(
+    overrideHost,
+    repo.folder,
+    (candidate, env, platform, opt) => {
+      overrideCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.allowConda}`);
+      return resolveOptionalPythonEnvironment(candidate, env, platform, opt);
+    },
+  );
+  assert.match(
+    String(
+      setupHint(overrideHost, repo.folder, 'command', commands, [], presetProject, overrideLookup),
+    ),
+    /cannot find a usable "python" on its PATH/u,
+  );
+  assert.match(
+    String(pythonInProjectVenvNote(overrideHost, repo.folder, 'command', commands, overrideLookup)),
+    /Set TEMRAX_PYTHON/u,
+  );
+  assert.equal(overrideCalls.length, 1);
 });
