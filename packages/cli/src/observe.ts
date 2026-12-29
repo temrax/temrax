@@ -31,6 +31,12 @@ import {
   teamRefusal,
   analysisEvents,
   withQueueDecisions,
+  landedHeadMemory,
+  recordTimes,
+  proofsByLanding,
+  type LandingProof,
+  type ProofFacts,
+  type StreamLayout,
   writeTeamReport,
   type Analysis,
   type AnalysisInput,
@@ -93,6 +99,8 @@ import {
 import { bundledCatalog } from '@temrax/pricing';
 import {
   GovernanceRecordRefusal,
+  parseDeliveryProof,
+  type DeliveryProof,
   governanceRefs,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
@@ -151,7 +159,7 @@ import { hostPath, gitExecutable } from './settings.ts';
 import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
-import { resolveCommit, VerifyRefusal } from '@temrax/verify';
+import { deliveryProofRef, resolveCommit, VerifyRefusal } from '@temrax/verify';
 import {
   checkoutOf,
   insideCheckout,
@@ -2119,6 +2127,35 @@ async function hasUnrecordedApprovalOnMain(
   return false;
 }
 
+/** Read the proof store once, independently of the number or age of the landings. */
+export async function readLandingProofs(
+  repository: string,
+): Promise<Omit<ProofFacts<DeliveryProof>, 'heads'>> {
+  const proofs: DeliveryProof[] = [];
+  let since: string | null = null;
+  let unreadable = false;
+  try {
+    const times = await recordTimes(repository, deliveryProofRef);
+    for (const time of times.values()) if (since === null || time < since) since = time;
+    for await (const { text } of storedRecords(repository, deliveryProofRef)) {
+      if (text === null) {
+        unreadable = true;
+        continue;
+      }
+      try {
+        proofs.push(parseDeliveryProof(text));
+      } catch (error) {
+        if (!(error instanceof GovernanceRecordRefusal)) throw error;
+        unreadable = true;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    unreadable = true;
+  }
+  return { proofs, since, unreadable };
+}
+
 /** The project a call is about: its settings, its places, and its deliveries as Git holds them. */
 async function readProject(
   host: Host,
@@ -2254,6 +2291,7 @@ async function readProject(
     decisionsTimedOut,
     decisionsIncomplete,
     decisionsRaw,
+    proofStore: await readLandingProofs(request.repository),
     newerRecord,
     merges,
     /** The heads that a stored decision or a fetched reference names, by their pull request. */
@@ -2271,6 +2309,8 @@ type Project = Awaited<ReturnType<typeof readProject>>;
 
 /** One project's journal as the analysis reads it. */
 export interface JournalView {
+  readonly landingProofs: ReadonlyMap<string, LandingProof<DeliveryProof>>;
+  readonly proofsSince: string | null;
   readonly report: ObservationReport;
   readonly deliveryHint?: string;
   readonly analysis: Analysis;
@@ -2395,8 +2435,26 @@ export function directCommitsSinceFirstDelivery(
 export const directCommitsSentence = (count: number): string =>
   `At least ${count} ${count === 1 ? 'commit' : 'commits'} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
 
+/** The timeline reader checked repository, pull and merge commit together. No extra GitHub calls. */
+function proofFacts(
+  project: Project,
+  layout: StreamLayout,
+  pull?: { commit: string; head: string } | null,
+): ProofFacts<DeliveryProof> {
+  const memory = landedHeadMemory(layout);
+  const saved = memory.read();
+  const heads = new Map(saved);
+  if (pull && saved.get(pull.commit) !== pull.head) {
+    heads.set(pull.commit, pull.head);
+    memory.keep(heads);
+  }
+  for (const [commit, head] of project.merges.witnessedHeads) heads.set(commit, head);
+  return { ...project.proofStore, heads };
+}
+
 function viewOf(
   project: Project,
+  proofs: ProofFacts<DeliveryProof>,
   selected: ReturnType<typeof selectStream>,
   history: AnalysisInput['history'],
   run: RunFacts | null,
@@ -2467,8 +2525,11 @@ function viewOf(
     analysis,
     recordedDeliveryIds,
   );
+  const landingProofs = proofsByLanding(deliveries, proofs, lines, readEntry);
   return {
     report,
+    proofsSince: proofs.since,
+    landingProofs,
     ...(costs.unresolved
       ? {
           deliveryHint:
@@ -2721,6 +2782,7 @@ export async function observedProject(host: Host, options: ParsedOptions) {
             : new Map<string, SharedSessionScope>();
           return viewOf(
             project,
+            proofFacts(project, layout),
             selected,
             [],
             null,
@@ -3250,6 +3312,7 @@ async function collectProject(
   }
   const view = viewOf(
     project,
+    proofFacts(project, layout, github?.pull),
     selected,
     history,
     run,

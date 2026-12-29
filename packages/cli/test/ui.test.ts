@@ -264,7 +264,13 @@ function view(more: readonly ObserverEvent[] = [], priceSecond = false) {
     models: [{ ...profile, model: 'invented-reviewer' }],
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
-  const stored = { decisions: [], refused: [], runs: null };
+  const stored = {
+    landingProofs: new Map(),
+    proofsSince: null,
+    decisions: [],
+    refused: [],
+    runs: null,
+  };
   const none = { unfetched: 0, headless: new Set<number>(), unnamed: [] };
   return { report, analysis, measurements, lines, deliveries, ...stored, config, ...none };
 }

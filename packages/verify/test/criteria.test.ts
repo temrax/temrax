@@ -143,6 +143,22 @@ test('a declaration keeps the rest of its line even when it mentions Criterion a
   }
 });
 
+test('embedded separators after a prefix are unreadable on subjects and squash bullets', async (t) => {
+  const { base, add, read } = history(t);
+  for (const separator of ['\u2028', '\u2029', '\r']) {
+    const line = 'Criterion total: a' + separator + 'b => 5';
+    const plain = await read(add([base], line));
+    assert.equal(plain.unreadable[0]?.line, 'Criterion total: a�b => 5');
+    for (const prefix of ['SHIP-1 ', 'Merge\n* SHIP-1 ']) {
+      const result = await read(add([base], prefix + line));
+      assert.deepEqual(result, plain);
+    }
+  }
+  const clean = await read(add([base], 'SHIP-1 Criterion total: ab => 5\r'));
+  assert.equal(clean.criteria[0]?.expected, '5');
+  assert.deepEqual(clean.unreadable, []);
+});
+
 test('ordinary subjects and quoted prose still name no criterion', async (t) => {
   const { base, add, read } = history(t);
   for (const message of [
@@ -779,4 +795,150 @@ test('searches use a fixed Git operation and distinguish a report from a bare wo
   assert.equal(await reportsName(repo, head, 'stock'), false);
   assert.equal(await reportsName(repo, base, 'single'), false);
   await assert.rejects(runGit(repo, ['grep', 'single']), TypeError);
+});
+
+test('only literal reports of the expected value count as fixed in the delivered tree', async (t) => {
+  const { repo, base } = history(t);
+  const head = repo.commit({
+    'cases.txt': [
+      "await t.test('unknown-code=Unknown code', () => {});",
+      't.Run("remove-negative", func(t *testing.T) {',
+      't.Attr("remove-negative", "refused")',
+      't.Attr("refuse-overdraw", "refused, stock unchanged")',
+      't.Attr("remove-within-stock", "leaves count reduced")',
+      'record_property("subtotal", 107.70)',
+      'record_property("paid", True)',
+      "await annotate('refused', 'status');",
+      'reporter.publishEntry("note", "says \\"no\\"");',
+      "appendFileSync(proof, 'amount=5.00\\r\\n');",
+      't.Attr("price", "5.00")',
+      'record_property("price", "5.00")',
+      't.Attr("pattern", "[a].*")',
+      'await t.test(`ok=true`, () => {});',
+      'annotate(false, "closed")',
+    ].join('\n'),
+  });
+  repo.write({ 'cases.txt': 't.Attr("remove-negative", err.Error())' });
+  for (const [name, expected] of [
+    ['unknown-code', 'Unknown code'],
+    ['remove-negative', 'refused'],
+    ['refuse-overdraw', 'refused, stock unchanged'],
+    ['remove-within-stock', 'leaves count reduced'],
+    ['subtotal', '107.70'],
+    ['paid', 'True'],
+    ['status', 'refused'],
+    ['note', 'says "no"'],
+    ['amount', '5.00'],
+    ['price', '5.00'],
+    ['pattern', '[a].*'],
+    ['ok', 'true'],
+    ['closed', 'false'],
+  ] as const) {
+    assert.equal(await verify.reportsFixedValue(repo, head, name, expected), true, name);
+  }
+  assert.equal(await verify.reportsFixedValue(repo, base, 'amount', '5.00'), false);
+  assert.equal(await verify.reportsFixedValue(repo, head, 'price', '5x00'), false);
+  await assert.rejects(verify.reportsFixedValue(repo, 'HEAD', 'amount', '5.00'));
+  await assert.rejects(verify.reportsFixedValue(repo, head, '--all', '5.00'));
+});
+
+test('one computed report is enough, and unrelated literals never stand for a measurement', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const head = repo.commit({
+    'cases.txt': [
+      "await t.test('stock=' + take(stock, 2), () => {});",
+      't.Attr("left", fmt.Sprint(s.Take("pen", 2)))',
+      'record_property("answer", "refused" if error else "accepted")',
+      "await annotate(ok ? 'accepted' : 'refused', 'outcome');",
+      't.Attr("result", "refused")',
+      't.Attr("result", "accepted")',
+      't.Attr("item", "2")',
+      't.Attr("cost", "2"); t.Attr("cost", actual)',
+      "await t.test('code=E1' + suffix, () => {});",
+      'record_property("sum", 2 + order.extra)',
+      'reporter.publishEntry("size", "" + cart.size());',
+      'const status = "refused"; t.Attr("status", status)',
+      't.Run("state", func(t *testing.T) {',
+      'const table = { state: "open" };',
+      'state=open',
+      'audit passed',
+    ].join('\n'),
+    'second.txt': 'record_property("item", measured)',
+    'doc.txt': 'on disk\n',
+  });
+  for (const [name, expected] of [
+    ['stock', '2'],
+    ['left', '2'],
+    ['answer', 'refused'],
+    ['outcome', 'refused'],
+    ['result', 'refused'],
+    ['item', '2'],
+    ['cost', '2'],
+    ['code', 'E1'],
+    ['sum', '2'],
+    ['size', '3'],
+    ['status', 'refused'],
+    ['state', 'open'],
+    ['audit', 'passed'],
+  ] as const) {
+    assert.equal(await verify.reportsFixedValue(repo, head, name, expected), false, name);
+  }
+  assert.equal(await lineIsNew(repo, base, head, 'doc.txt', 'on disk'), true);
+  const reading = await read(add([base], 'Criterion item open: fixed_value'));
+  assert.equal(reading.criteria[0]?.reason, '"fixed_value"');
+});
+
+test('direct proof writes and trailing commas still report a literal', async (t) => {
+  const { repo } = history(t);
+  const head = repo.commit({
+    'examples.txt': [
+      'std::ofstream(p, std::ios::app) << "direct=2\\n";',
+      'out << "split=2" << \'\\n\';',
+      'out << "flush=2" << std::endl;',
+      'out << "newline=2" << "\\n";',
+      'File.open(p, "a") { |f| f.write "write=2\\n" }',
+      'File.open(p, "a") { |f| f << "ruby=2\\n" }',
+      'f.write "last=2\\n"',
+      'record_property("comma", "2", )',
+      't.Attr("go", "2",)',
+      'reporter.publishEntry("entry", "2", )',
+      "// Expected 'units=2' in the response",
+      "await t.test('units=2', () => {});",
+      'out << "actual=" << observed;',
+      'out << "suffix=2" << quantity;',
+      'f.write "interpolate=#{value}\\n" }',
+      'record_property("quantity", 2, measured)',
+      'f.write "amount=2" + suffix',
+      '// t.Attr("comment", "2")',
+      "test('title=2 after removal', t => { t.test('title=2', () => {}); });",
+    ].join('\n'),
+  });
+  const wrong: string[] = [];
+  for (const name of [
+    'direct',
+    'split',
+    'flush',
+    'newline',
+    'write',
+    'ruby',
+    'last',
+    'comma',
+    'go',
+    'entry',
+    'units',
+  ]) {
+    if (!(await verify.reportsFixedValue(repo, head, name, '2'))) wrong.push(name);
+  }
+  for (const name of [
+    'actual',
+    'suffix',
+    'interpolate',
+    'quantity',
+    'amount',
+    'comment',
+    'title',
+  ]) {
+    if (await verify.reportsFixedValue(repo, head, name, '2')) wrong.push(name);
+  }
+  assert.deepEqual(wrong, []);
 });

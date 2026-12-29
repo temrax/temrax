@@ -646,6 +646,8 @@ test('Major 4: image checks never attach to base, never count as review approval
     refused: [],
     runs: null,
     config: loadedConfig,
+    landingProofs: new Map(),
+    proofsSince: null,
     unfetched: 0,
     headless: new Set(),
     unnamed: [],

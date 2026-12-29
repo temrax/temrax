@@ -45,6 +45,7 @@ export interface Reported {
 }
 const openReasons = [
   'not_reported',
+  'fixed_value',
   'line_not_added',
   'named_twice',
   'reserved_name',
@@ -158,7 +159,7 @@ function unreadable(line: string): Problem {
 // A subject or a squash bullet may put the package before a clear declaration.
 // Stop at the first one so its description can itself mention another criterion.
 const packagePrefix =
-  /^[^`">]*?[ \t](?=Criterion[ \t]+(?:none[ \t]*:|[^\s:]+[ \t]+(?:open|dropped)[ \t]*:|[^\s:]+(?:[ \t]+in [^:]+)?[ \t]*:.* => ))/u;
+  /^[^`">]*?[ \t](?=Criterion[ \t]+(?:none[ \t]*:|[^\s:]+[ \t]+(?:open|dropped)[ \t]*:|[^\s:]+(?:[ \t]+in [^:]+)?[ \t]*:.* => ))/su;
 const startsCriterion = /^criterion(?=[\s:])/iu;
 
 function parseLine(raw: string, subject: boolean): Statement | Problem | { none: string } | null {
