@@ -620,6 +620,10 @@ function gypAdvice(paths: readonly string[]): string {
   return `Name the command that builds the project and runs its tests with --test-command, and the JUnit reports it writes with --test-reports. ${named} ${scriptLine('{reports}', '{reports}/junit.xml')}`;
 }
 
+function stripCmakeComments(text: string): string {
+  return text.replace(/#\[(=*)\[[\s\S]*?\]\1\]/gu, '').replace(/#[^\r\n]*/gu, '');
+}
+
 function firstCmakeTestTarget(
   project: CppProject,
   paths: readonly string[],
@@ -636,9 +640,25 @@ function firstCmakeTestTarget(
   candidates.push('CMakeLists.txt');
   for (const cmake of candidates) {
     if (!paths.includes(cmake)) continue;
-    const text = project.read(cmake) ?? '';
-    const match = /\badd_executable\s*\(\s*([A-Za-z0-9_.-]+)/iu.exec(text);
-    if (match?.[1] && !match[1].startsWith('$')) return match[1];
+    const cmakeDir = posix.dirname(cmake);
+    const relCode = cmakeDir === '.' ? code : posix.relative(cmakeDir, code);
+    const clean = stripCmakeComments(project.read(cmake) ?? '');
+    for (const match of clean.matchAll(/\badd_executable\s*\(([^)]*)\)/giu)) {
+      const tokens = [...match[1]!.matchAll(/"([^"]*)"|([^\s;]+)/gu)]
+        .map((token) => token[1] ?? token[2]!)
+        .filter((token) => token.length > 0);
+      const target = tokens[0];
+      if (target === undefined || !/^[A-Za-z0-9_.-]+$/u.test(target)) continue;
+      const sources = tokens.slice(1);
+      if (sources.some((token) => token === 'IMPORTED' || token === 'ALIAS')) continue;
+      const matchesCode = sources.some((token) => {
+        const normalized = token
+          .replace(/^\$\{(?:CMAKE_CURRENT_SOURCE_DIR|PROJECT_SOURCE_DIR|CMAKE_SOURCE_DIR)\}\//u, '')
+          .replace(/^\.\//u, '');
+        return normalized === relCode;
+      });
+      if (matchesCode) return target;
+    }
   }
   return null;
 }

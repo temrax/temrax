@@ -1425,15 +1425,22 @@ function workflowSelectedProjects(
   return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
 }
 
+function innerProjectWord(file: string): string | null {
+  const target = `./${file}`;
+  const word = shellWord(target);
+  if (word === null || /[{}']/u.test(target)) return null;
+  return word.startsWith('"') ? `'${target}'` : word;
+}
+
 function vstestInitLine(file: string): string | null {
-  const projectWord = shellWord(`./${file}`);
+  const projectWord = innerProjectWord(file);
   return projectWord !== null
     ? `temrax init --test-command "dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx"`
     : null;
 }
 
 function mtpInitLine(file: string): string | null {
-  const projectWord = shellWord(`./${file}`);
+  const projectWord = innerProjectWord(file);
   return projectWord !== null
     ? `temrax init --test-command "dotnet test --project ${projectWord} --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx" --test-format trx --test-reports "{reports}/dotnet.trx"`
     : null;
@@ -1461,15 +1468,21 @@ function testAdvice(reason: string, file: string): string {
   if (reason.startsWith('conditional PackageReference '))
     return (
       'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file' +
-      (vstestShape && vstestLine !== null
-        ? `, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs), or \`${vstestLine}\` with --test-format trx and --test-reports "{reports}/dotnet.trx".`
+      (vstestShape
+        ? `, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs)` +
+          (vstestLine !== null
+            ? `, or \`${vstestLine}\` with --test-format trx and --test-reports "{reports}/dotnet.trx".`
+            : ', with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".')
         : '. ' + flags)
     );
   if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))
     return (
       'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. ' +
-      (vstestShape && vstestLine !== null
-        ? `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and pass it as \`${vstestLine}\` (or with --test-reports "{reports}/dotnet.trx").`
+      (vstestShape
+        ? `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and ` +
+          (vstestLine !== null
+            ? `pass it as \`${vstestLine}\` (or with --test-reports "{reports}/dotnet.trx").`
+            : 'pass it with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".')
         : 'If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.')
     );
   if (reason === 'Microsoft.Testing.Platform runner property without global.json test.runner')

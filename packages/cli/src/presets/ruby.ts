@@ -4,6 +4,7 @@
 // Gemfile beside a file outside `spec/` that requires it. Rails can report its default suite
 // through minitest-junit. Other Minitest layouts need an explicit command.
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Ruby';
@@ -173,6 +174,37 @@ function rakeTaskName(afterNew: string): string | null {
   return literal?.[2] ?? literal?.[3] ?? 'test';
 }
 
+/** Removes Ruby `=begin` ... `=end` blocks and `#` comments outside quoted strings. */
+function stripRubyComments(text: string): string {
+  return stripRubyBlockComments(text)
+    .split(/\r?\n/u)
+    .map((line) => {
+      let quote: "'" | '"' | null = null;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]!;
+        if (quote !== null) {
+          if (ch === '\\') {
+            i += 1;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === "'" || ch === '"') quote = ch;
+        else if (ch === '#') return line.slice(0, i);
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function rakeTestTasks(text: string): readonly (string | null)[] {
+  const code = stripRubyComments(text);
+  return [...code.matchAll(rakeTestTaskCall)].map((match) =>
+    rakeTaskName(match.input.slice(match.index + match[0].length)),
+  );
+}
+
 interface MinitestChoice {
   readonly options: string;
   readonly folder?: string;
@@ -191,8 +223,7 @@ function minitestOptions(
   }
   const tasks = paths
     .filter((path) => rakeTaskFile.test(path))
-    .flatMap((path) => [...(read(path) ?? '').matchAll(rakeTestTaskCall)])
-    .map((match) => rakeTaskName(match.input.slice(match.index + match[0].length)));
+    .flatMap((path) => rakeTestTasks(read(path) ?? ''));
   if (tasks.length === 1 && tasks[0] !== null)
     return {
       options: `--test-command "bundle exec rake ${tasks[0]} 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`,
@@ -201,21 +232,14 @@ function minitestOptions(
   const tracked = new Set(paths);
   let dir = posix.dirname(minitest);
   while (dir !== '.' && dir !== '') {
-    const safeDir = /^[A-Za-z0-9._/-]+$/u.test(dir) ? dir : null;
+    const safeDir = shellWord(dir);
     if (safeDir !== null && tracked.has(`${dir}/bin/rails`))
       return { options: railsMinitestOptions, folder: safeDir };
     if (safeDir !== null && tracked.has(`${dir}/Rakefile`)) {
-      const subTasks = [...(read(`${dir}/Rakefile`) ?? '').matchAll(rakeTestTaskCall)].map(
-        (match) => rakeTaskName(match.input.slice(match.index + match[0].length)),
-      );
+      const subTasks = rakeTestTasks(read(`${dir}/Rakefile`) ?? '');
       if (subTasks.length === 1 && subTasks[0] !== null)
         return {
           options: `--test-command "bundle exec rake ${subTasks[0]} 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`,
-          folder: safeDir,
-        };
-      if (subTasks.length === 0)
-        return {
-          options: `--test-command "bundle exec rake test 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`,
           folder: safeDir,
         };
       return null;
