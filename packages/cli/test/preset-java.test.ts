@@ -1586,3 +1586,102 @@ test('V1.192: javaSetupNotes warns about ANDROID_HOME for separate worktrees on 
   assert.equal(await run(['init', '--repository', folder], host), EXIT.passed);
   assert.match(shown.join('\n'), /ANDROID_HOME.*local\.properties/u);
 });
+
+test('Android preset resolves binary Kotlin Plugin<Project> convention plugins in included builds', () => {
+  // 1. FileNavigator shape: binary convention plugins registered in build-logic/convention/build.gradle.kts
+  //    applying Android plugins via catalog plugin keys ("android-library", "android-application"),
+  //    while a pure JVM sibling module keeps its :test task.
+  const fileNavigator = commandOf({
+    'settings.gradle.kts':
+      'pluginManagement { includeBuild("build-logic") }\ninclude(":app", ":modules:database", ":modules:jvm-core")\n',
+    'gradle/libs.versions.toml': [
+      '[plugins]',
+      'android-application = { id = "com.android.application", version = "9.0.0" }',
+      'android-library = { id = "com.android.library", version = "9.0.0" }',
+      'filenavigator-application = { id = "filenavigator.application" }',
+      'filenavigator-library = { id = "filenavigator.library" }',
+      'kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version = "2.1.0" }',
+    ].join('\n'),
+    'build-logic/settings.gradle.kts': 'include(":convention")\n',
+    'build-logic/convention/build.gradle.kts': [
+      'gradlePlugin {',
+      '  plugins {',
+      '    register("library") {',
+      '      id = "filenavigator.library"',
+      '      implementationClass = "LibraryConventionPlugin"',
+      '    }',
+      '    register("application") {',
+      '      id = "filenavigator.application"',
+      '      implementationClass = "ApplicationConventionPlugin"',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'),
+    'build-logic/convention/src/main/kotlin/LibraryConventionPlugin.kt': [
+      'import org.gradle.api.Plugin',
+      'import org.gradle.api.Project',
+      'class LibraryConventionPlugin : Plugin<Project> {',
+      '  override fun apply(target: Project) {',
+      '    with(target) { pluginManager.applyPlugins("android-library", catalog = catalog) }',
+      '  }',
+      '}',
+    ].join('\n'),
+    'build-logic/convention/src/main/kotlin/ApplicationConventionPlugin.kt': [
+      'import org.gradle.api.Plugin',
+      'import org.gradle.api.Project',
+      'class ApplicationConventionPlugin : Plugin<Project> {',
+      '  override fun apply(target: Project) {',
+      '    with(target) { pluginManager.applyPlugins("android-application", catalog = catalog) }',
+      '  }',
+      '}',
+    ].join('\n'),
+    'app/build.gradle.kts': 'plugins { alias(libs.plugins.filenavigator.application) }\n',
+    'app/src/test/kotlin/AppTest.kt': 'class AppTest',
+    'modules/database/build.gradle.kts': 'plugins { alias(libs.plugins.filenavigator.library) }\n',
+    'modules/database/src/test/kotlin/DbTest.kt': 'class DbTest',
+    'modules/jvm-core/build.gradle.kts': 'plugins { alias(libs.plugins.kotlin.jvm) }\n',
+    'modules/jvm-core/src/test/kotlin/CoreTest.kt': 'class CoreTest',
+  });
+  const args = fileNavigator.args;
+  assert.ok(args.includes('testDebugUnitTest'), JSON.stringify(args));
+  assert.ok(args.includes(':modules:jvm-core:test'), JSON.stringify(args));
+  assert.ok(!args.includes(':modules:database:test'), JSON.stringify(args));
+  assert.ok(!args.includes(':app:test'), JSON.stringify(args));
+  const reports = placesOf(fileNavigator);
+  assert.ok(!reports[0]!.modules?.includes('!modules/database'), JSON.stringify(reports[0]));
+  assert.ok(reports[0]!.modules?.includes('!modules/jvm-core'), JSON.stringify(reports[0]));
+
+  // 2. Now-in-Android shape: catalog-derived plugin ID in gradlePlugin { plugins { register } }
+  //    and packaged implementationClass applying "com.android.library" directly, with no AndroidManifest.xml.
+  const niaLib = commandOf({
+    'settings.gradle.kts': 'pluginManagement { includeBuild("build-logic") }\ninclude(":core")\n',
+    'gradle/libs.versions.toml': [
+      '[plugins]',
+      'acme-android-library = { id = "acme.android.library" }',
+    ].join('\n'),
+    'build-logic/convention/build.gradle.kts': [
+      'gradlePlugin {',
+      '  plugins {',
+      '    register("androidLibrary") {',
+      '      id = libs.plugins.acme.android.library.get().pluginId',
+      '      implementationClass = "com.acme.AndroidLibraryConventionPlugin"',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'),
+    'build-logic/convention/src/main/kotlin/com/acme/AndroidLibraryConventionPlugin.kt': [
+      'package com.acme',
+      'import org.gradle.api.Plugin',
+      'import org.gradle.api.Project',
+      'class AndroidLibraryConventionPlugin : Plugin<Project> {',
+      '  override fun apply(target: Project) {',
+      '    target.pluginManager.apply("com.android.library")',
+      '  }',
+      '}',
+    ].join('\n'),
+    'core/build.gradle.kts': 'plugins { alias(libs.plugins.acme.android.library) }\n',
+    'core/src/test/kotlin/CoreTest.kt': 'class CoreTest',
+  });
+  assert.ok(niaLib.args.includes('testDebugUnitTest'), JSON.stringify(niaLib.args));
+  assert.ok(niaLib.environment.includes('ANDROID_HOME'));
+});

@@ -58,9 +58,15 @@ function stripComments(text: string): string {
     .join('\n');
 }
 
-/** Parses `[plugins]` from `gradle/*.versions.toml` into `catalog.plugins.accessor -> id`. */
-function catalogPlugins({ paths, read }: PresetProject): ReadonlyMap<string, string> {
+interface CatalogPlugins {
+  readonly aliases: ReadonlyMap<string, string>;
+  readonly keys: ReadonlyMap<string, string>;
+}
+
+/** Parses `[plugins]` from `gradle/*.versions.toml` into accessor aliases and raw plugin keys. */
+function readCatalogPlugins({ paths, read }: PresetProject): CatalogPlugins {
   const aliases = new Map<string, string>();
+  const keys = new Map<string, string>();
   for (const path of paths) {
     const match = versionCatalog.exec(path);
     if (!match) continue;
@@ -76,15 +82,19 @@ function catalogPlugins({ paths, read }: PresetProject): ReadonlyMap<string, str
       if (!inPlugins) continue;
       const entry = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/u.exec(line);
       if (!entry) continue;
-      const key = entry[1]!.replace(/[-_]/gu, '.');
+      const rawKey = entry[1]!;
+      const key = rawKey.replace(/[-_]/gu, '.');
       const rhs = entry[2]!.trim();
       const id =
         /\bid\s*=\s*["']([^"']+)["']/u.exec(rhs)?.[1] ??
         /^["']([^"':]+):[^"']+["']$/u.exec(rhs)?.[1];
-      if (id) aliases.set(`${catalog}.plugins.${key}`, id);
+      if (id) {
+        aliases.set(`${catalog}.plugins.${key}`, id);
+        if (!keys.has(rawKey)) keys.set(rawKey, id);
+      }
     }
   }
-  return aliases;
+  return { aliases, keys };
 }
 
 const isSpecialPlugin = (id: string) =>
@@ -200,18 +210,151 @@ function blockEntryNames(
 
 const FLAVOR_IGNORED = new Set(['all', 'configureEach']);
 
+interface BinaryConvention {
+  readonly text: string;
+  readonly plugins: ReadonlySet<string>;
+}
+
+/** Extracts top-level `{ ... }` registration bodies inside a `gradlePlugin { plugins { ... } }` block. */
+function pluginRegistrationBodies(pluginsBody: string): readonly string[] {
+  const bodies: string[] = [];
+  let index = 0;
+  while (index < pluginsBody.length) {
+    const open = pluginsBody.indexOf('{', index);
+    if (open < 0) break;
+    let depth = 1;
+    let pos = open + 1;
+    while (pos < pluginsBody.length && depth > 0) {
+      if (pluginsBody[pos] === '{') depth += 1;
+      else if (pluginsBody[pos] === '}') depth -= 1;
+      pos += 1;
+    }
+    if (depth !== 0) break;
+    bodies.push(pluginsBody.slice(open + 1, pos - 1));
+    index = pos;
+  }
+  return bodies;
+}
+
+/** Extracts plugin IDs applied inside a binary Kotlin/Java/Groovy `Plugin<Project>` class. */
+function appliedBinaryPlugins(
+  strippedSource: string,
+  catalog: CatalogPlugins,
+): ReadonlySet<string> {
+  const plugins = new Set(appliedPlugins(strippedSource, catalog.aliases));
+  for (const call of strippedSource.matchAll(
+    /\b(?:apply|applyPlugins?|findPlugin(?:Id)?)\s*\(([^)]*)\)/gu,
+  )) {
+    const args = call[1]!;
+    for (const lit of args.matchAll(/["']([^"']+)["']/gu)) {
+      const value = lit[1]!;
+      const resolved = catalog.keys.get(value);
+      if (resolved) plugins.add(resolved);
+      else if (value.includes('.')) plugins.add(value);
+    }
+    for (const ref of args.matchAll(/\b([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\b/gu)) {
+      const accessor = ref[1]!.replace(/\.(?:asProvider|get|pluginId)$/gu, '');
+      const resolved = catalog.aliases.get(accessor);
+      if (resolved) plugins.add(resolved);
+    }
+  }
+  return plugins;
+}
+
+function findConventionSource(
+  project: PresetProject,
+  aux: readonly string[],
+  buildDir: string,
+  implClass: string,
+): string | null {
+  const relPath = implClass.replace(/\./gu, '/');
+  const simpleName = implClass.split('.').at(-1)!;
+  const suffixes = [`/${relPath}.kt`, `/${relPath}.java`, `/${relPath}.groovy`];
+  const auxSources = project.paths.filter(
+    (path) => insideAny(path, aux) && /\.(?:kt|java|groovy)$/u.test(path),
+  );
+  const localPrefix = buildDir === '.' ? '' : `${buildDir}/`;
+  const byPath =
+    auxSources.find(
+      (path) => path.startsWith(localPrefix) && suffixes.some((suffix) => path.endsWith(suffix)),
+    ) ?? auxSources.find((path) => suffixes.some((suffix) => path.endsWith(suffix)));
+  if (byPath) return byPath;
+  const classDecl = new RegExp(
+    `\\bclass\\s+${simpleName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\b`,
+    'u',
+  );
+  return (
+    auxSources.find(
+      (path) =>
+        path.startsWith(localPrefix) && classDecl.test(stripComments(project.read(path) ?? '')),
+    ) ??
+    auxSources.find((path) => classDecl.test(stripComments(project.read(path) ?? ''))) ??
+    null
+  );
+}
+
+/** Resolves `gradlePlugin { plugins { ... } }` binary convention plugins inside `buildSrc` / `includeBuild`. */
+function binaryConventionPlugins(
+  project: PresetProject,
+  aux: readonly string[],
+  catalog: CatalogPlugins,
+): ReadonlyMap<string, BinaryConvention> {
+  const resolved = new Map<string, BinaryConvention>();
+  if (aux.length === 0) return resolved;
+  for (const path of project.paths) {
+    if (!insideAny(path, aux) || !buildFile.test(path)) continue;
+    const text = stripComments(project.read(path) ?? '');
+    if (!/\bgradlePlugin\b/u.test(text)) continue;
+    const buildDir = posix.dirname(path);
+    for (const gpBody of blockBodies(text, 'gradlePlugin')) {
+      for (const pluginsBody of blockBodies(gpBody, 'plugins')) {
+        for (const regBody of pluginRegistrationBodies(pluginsBody)) {
+          const literalId = /\bid\s*(?:=|\s)\s*["']([^"']+)["']/u.exec(regBody)?.[1];
+          let id = literalId;
+          if (!id) {
+            const aliasRef = /\bid\s*=\s*([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/u.exec(regBody)?.[1];
+            if (aliasRef) {
+              const trimmed = aliasRef.replace(/(?:\.(?:asProvider|get|pluginId))+$/u, '');
+              id = catalog.aliases.get(trimmed);
+            }
+          }
+          const implClass = /\bimplementationClass\s*(?:=|\s)\s*["']([^"']+)["']/u.exec(
+            regBody,
+          )?.[1];
+          if (!id || !implClass) continue;
+          const sourcePath = findConventionSource(project, aux, buildDir, implClass);
+          if (!sourcePath) continue;
+          const strippedSource = stripComments(project.read(sourcePath) ?? '');
+          resolved.set(id, {
+            text: strippedSource,
+            plugins: appliedBinaryPlugins(strippedSource, catalog),
+          });
+        }
+      }
+    }
+  }
+  return resolved;
+}
+
 /** True if the project applies an Android or Kotlin Multiplatform plugin or uses its layout. */
 export function isAndroidOrMultiplatform(project: PresetProject): boolean {
-  const aliases = catalogPlugins(project);
+  const catalog = readCatalogPlugins(project);
   for (const path of project.paths) {
     if (androidManifest.test(path) && isModuleFolder(androidManifest.exec(path)![1] ?? '.'))
       return true;
     if (kmpTestFolder.test(path)) return true;
     if (!gradleScript.test(path)) continue;
-    const plugins = appliedPlugins(project.read(path) ?? '', aliases);
+    const plugins = appliedPlugins(project.read(path) ?? '', catalog.aliases);
     if ([...plugins].some(isSpecialPlugin)) return true;
   }
   const aux = auxiliaryBuilds(project);
+  if (
+    [...binaryConventionPlugins(project, aux, catalog).values()].some(({ plugins }) =>
+      [...plugins].some(isSpecialPlugin),
+    )
+  ) {
+    return true;
+  }
   return project.paths.some(
     (path) =>
       insideAny(path, aux) &&
@@ -272,7 +415,7 @@ function collectModules(
   project: PresetProject,
   ownPaths: readonly string[],
   aux: readonly string[],
-  aliases: ReadonlyMap<string, string>,
+  catalog: CatalogPlugins,
 ): {
   readonly modules: readonly ModuleInfo[];
   readonly rootText: string;
@@ -287,6 +430,7 @@ function collectModules(
     if (id === 'build' || id === 'settings') continue;
     conventionScripts.set(id, stripComments(project.read(path) ?? ''));
   }
+  const binaryConventions = binaryConventionPlugins(project, aux, catalog);
 
   const moduleTestSets = new Map<string, Set<string>>();
   const moduleAnySource = new Set<string>();
@@ -328,14 +472,23 @@ function collectModules(
   for (const folder of [...allFolders].sort()) {
     const file = buildByFolder.get(folder) ?? fallbackFile;
     let text = buildByFolder.has(folder) ? stripComments(project.read(file) ?? '') : '';
-    const plugins = new Set(appliedPlugins(text, aliases));
+    const plugins = new Set(appliedPlugins(text, catalog.aliases));
     const seenConventions = new Set<string>();
     for (const id of plugins) {
+      if (seenConventions.has(id)) continue;
       const convention = conventionScripts.get(id);
-      if (!convention || seenConventions.has(id)) continue;
-      seenConventions.add(id);
-      text += `\n${convention}`;
-      for (const nested of appliedPlugins(convention, aliases)) plugins.add(nested);
+      if (convention) {
+        seenConventions.add(id);
+        text += `\n${convention}`;
+        for (const nested of appliedPlugins(convention, catalog.aliases)) plugins.add(nested);
+        continue;
+      }
+      const binary = binaryConventions.get(id);
+      if (binary) {
+        seenConventions.add(id);
+        text += `\n${binary.text}`;
+        for (const nested of binary.plugins) plugins.add(nested);
+      }
     }
     const sets = moduleTestSets.get(folder) ?? new Set<string>();
     const androidTestOnly = plugins.has(ANDROID_TEST_PLUGIN);
@@ -601,11 +754,11 @@ export function androidOrMultiplatformCommands(
   project: PresetProject,
   base: GradleBase,
 ): PresetAnswer {
-  const aliases = catalogPlugins(project);
+  const catalog = readCatalogPlugins(project);
   const auxInfo = inspectAuxiliaryBuilds(project);
   const aux = auxInfo.folders;
   const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
-  const { modules, rootText, hasManifest } = collectModules(project, ownPaths, aux, aliases);
+  const { modules, rootText, hasManifest } = collectModules(project, ownPaths, aux, catalog);
 
   const usesAndroid =
     hasManifest ||
