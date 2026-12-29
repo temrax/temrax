@@ -384,9 +384,13 @@ test('two processes racing acquireLock and release never see unreadable or stran
   const script = `
     const { acquireLock } = await import(process.argv[1]);
     const { folder, retired } = JSON.parse(process.argv[2]);
+    const deadline = Date.now() + 30_000;
     let acquired = 0;
     let busy = 0;
-    for (let i = 0; i < 25; i++) {
+    while (acquired < 25) {
+      if (Date.now() > deadline) {
+        throw new Error('timed out waiting for lock acquisitions: ' + JSON.stringify({ acquired, busy }));
+      }
       const outcome = acquireLock(folder, { retired });
       if (outcome.status === 'acquired') {
         acquired++;
@@ -394,6 +398,7 @@ test('two processes racing acquireLock and release never see unreadable or stran
         outcome.lease.release();
       } else if (outcome.status === 'busy') {
         busy++;
+        await new Promise((resolve) => setTimeout(resolve, 1));
       } else {
         throw new Error('unexpected lock status: ' + outcome.status);
       }
@@ -431,7 +436,8 @@ test('two processes racing acquireLock and release never see unreadable or stran
   assert.equal(second.code, 0, second.stderr);
   const firstCounts = JSON.parse(first.stdout.trim()) as { acquired: number; busy: number };
   const secondCounts = JSON.parse(second.stdout.trim()) as { acquired: number; busy: number };
-  assert.ok(firstCounts.acquired + secondCounts.acquired >= 25);
+  assert.equal(firstCounts.acquired, 25);
+  assert.equal(secondCounts.acquired, 25);
   assert.equal(existsSync(join(folder, 'collector.lock')), false);
   const leftovers = readdirSync(folder).filter((name) => name.startsWith('.collector-'));
   assert.deepEqual(leftovers, []);
