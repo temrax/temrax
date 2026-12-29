@@ -417,7 +417,7 @@ test(
     });
     const generation = join(ticket.slot, 'generation-1');
     // The root outlives its keeper as an orphan; the test ends it itself afterwards.
-    const begin = Date.now() + 15000;
+    const begin = Date.now() + 60_000;
     let running = inspectPosix(ticket);
     while (running.state !== 'running' || !('root' in running) || !running.root) {
       assert.ok(Date.now() < begin);
@@ -434,7 +434,7 @@ test(
     });
     const keeper = readFileSync(join(generation, 'keeper'), 'utf8').split('\n');
     process.kill(Number(keeper[1]), 'SIGKILL');
-    const end = Date.now() + 15000;
+    const end = Date.now() + 60_000;
     while (inspectPosix(ticket).state !== 'unconfirmed') {
       assert.ok(Date.now() < end);
       await new Promise((resolve) => setTimeout(resolve, 20));

@@ -226,8 +226,9 @@ test('only the step that runs now is asked for what its command left behind', as
     { pid: 50, parent: 41, name: 'daemon' },
     { pid: 60, parent: 44, name: 'foreign' },
   ];
-  const ask = async (step: RunningStep | null, unreadable = 0) => {
+  const ask = async (step: RunningStep | null, unreadable = 0, expectAsk = false) => {
     let asked = 0;
+    let looks = 0;
     const shown: string[] = [];
     const processes = async () => (asked++, all);
     const list = ['tests', 'web'].map((name) => ({ name, format: 'junit-xml' }));
@@ -235,11 +236,18 @@ test('only the step that runs now is asked for what its command left behind', as
       root,
       list,
       (line) => shown.push(line),
-      () => (unreadable-- > 0 ? null : step),
+      () => {
+        looks++;
+        return unreadable-- > 0 ? null : step;
+      },
       processes,
       5,
     );
-    for (const end = Date.now() + 300; Date.now() < end;) await delay(20);
+    const targetLooks = step === null ? 6 : unreadable + list.length;
+    const end = Date.now() + 10_000;
+    while (Date.now() < end && (looks < targetLooks || (expectAsk && asked === 0))) await delay(20);
+    // Allow extra poll intervals to confirm the same step is never asked twice.
+    await delay(50);
     const { commands } = watch.answer({ folder: join(root, 'kept'), passed: new Set() });
     const [left, beside] = commands!.map(({ stillRunning }) => stillRunning);
     return { asked, shown, left, beside };
@@ -249,13 +257,13 @@ test('only the step that runs now is asked for what its command left behind', as
   assert.deepEqual(await ask(null), none);
   assert.deepEqual(await ask({ root: 90, processes: () => [50] }), none);
   // While the step of the second command runs, only that one is asked for what it left.
-  const second = await ask({ root: 70, processes: () => [60] });
+  const second = await ask({ root: 70, processes: () => [60] }, 0, true);
   assert.deepEqual([second.asked, second.left], [1, []]);
   const running = { root: runner, processes: () => [50] };
-  const { asked, shown, left, beside } = await ask(running);
+  const { asked, shown, left, beside } = await ask(running, 0, true);
   assert.deepEqual([asked, beside], [1, []]);
   // Its records can be unreadable at one moment. The next look asks again, and only once.
-  assert.equal((await ask(running, 2)).asked, 1);
+  assert.equal((await ask(running, 2, true)).asked, 1);
   if (process.platform !== 'win32') return;
   assert.deepEqual(left, [{ name: 'daemon', pid: 50 }]);
   assert.deepEqual(second.beside, [{ name: 'foreign', pid: 60 }]);
