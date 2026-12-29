@@ -128,6 +128,13 @@ function earlierChanges() {
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
 }
 
+/** Commits pushed straight to the main branch without Temrax and without a pull request since the first recorded delivery. */
+function directCommitsNote() {
+  const count = COST?.directCommits ?? 0;
+  if (count === 0) return null;
+  return `${plural(count, 'commit')} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+}
+
 /** Work of no outcome can be that of a change whose landing says nothing about it. `null`: no sign of one. */
 function missingChange() {
   if (!COST?.unnamed || DATA.project.github === null) return null;
@@ -400,8 +407,8 @@ function outcomeTable(area, items, view, { limit, linked, onSort, onMore, clear 
       muted(
         'Each row shows a recorded change. An interrupted run or a failed test without a known pull request may have no row. ',
         area.table,
-        ' ',
-        earlierChanges(),
+        earlierChanges() ? [' ', earlierChanges()] : null,
+        directCommitsNote() ? [' ', directCommitsNote()] : null,
       ),
     ),
     h(

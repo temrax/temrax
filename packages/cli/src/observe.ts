@@ -2037,6 +2037,8 @@ export interface JournalView {
   readonly headless: ReadonlySet<number>;
   /** When the main line got a commit that names no pull request. */
   readonly unnamed: readonly string[];
+  /** Commits on the main line without Temrax and without a pull request since the first recorded delivery. */
+  readonly directCommits?: number;
   /** The setup can be known even when every session was read. */
   readonly setup?: SetupDay | undefined;
   readonly leftOut?: boolean;
@@ -2094,6 +2096,47 @@ async function readStored(
   return { privateRead, selected: selectStream(lines, stream, readEntry) };
 }
 
+/**
+ * Counts commits on the main line after the first recorded delivery that came without Temrax and
+ * without a pull request. Inspects only the already-loaded main line from the first recorded
+ * delivery forward, with zero extra Git reads.
+ */
+export function directCommitsSinceFirstDelivery(
+  line: readonly { readonly commit: string; readonly named: boolean }[],
+  deliveries: readonly {
+    readonly delivery: string;
+    readonly merges: readonly { readonly commit: string; readonly decision?: unknown }[];
+  }[],
+  analysis: Pick<Analysis, 'deliveries'>,
+  recordedDeliveryIds: ReadonlySet<string> = new Set(),
+): number {
+  const byDelivery = new Map(analysis.deliveries.map((item) => [item.delivery, item]));
+  const recordedCommits = new Set<string>();
+  for (const { delivery, merges } of deliveries) {
+    if (merges.length === 0) continue;
+    const item = byDelivery.get(delivery);
+    const hasRecord =
+      merges.some((merge) => merge.decision !== undefined) ||
+      recordedDeliveryIds.has(delivery) ||
+      (item !== undefined &&
+        (item.judgement.checked ||
+          item.cost.valued > 0 ||
+          Object.values(item.cost.gaps).some((count) => (count ?? 0) > 0)));
+    if (hasRecord) for (const merge of merges) recordedCommits.add(merge.commit);
+  }
+  if (recordedCommits.size === 0) return 0;
+  const firstIndex = line.findIndex((entry) => recordedCommits.has(entry.commit));
+  if (firstIndex === -1) return 0;
+  let count = 0;
+  for (let index = firstIndex + 1; index < line.length; index += 1) {
+    if (!line[index]!.named) count += 1;
+  }
+  return count;
+}
+
+export const directCommitsSentence = (count: number): string =>
+  `${count} ${count === 1 ? 'commit' : 'commits'} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+
 function viewOf(
   project: Project,
   selected: ReturnType<typeof selectStream>,
@@ -2149,6 +2192,24 @@ function viewOf(
   );
   const { decisions, config } = project;
   const unfetched = unfetchedOf(project);
+  const recordedDeliveryIds = new Set<string>();
+  for (const event of runs?.events ?? [])
+    if (event.context.delivery !== undefined) recordedDeliveryIds.add(event.context.delivery);
+  for (const event of analysisEvents(lines, undefined, undefined, readEntry).events) {
+    if (
+      event.context.delivery !== undefined &&
+      (event.kind === 'verification_outcome' ||
+        event.kind === 'review_outcome' ||
+        event.kind === 'gate_decision')
+    )
+      recordedDeliveryIds.add(event.context.delivery);
+  }
+  const directCommits = directCommitsSinceFirstDelivery(
+    project.merges.line,
+    deliveries,
+    analysis,
+    recordedDeliveryIds,
+  );
   return {
     report,
     ...(costs.unresolved
@@ -2169,6 +2230,7 @@ function viewOf(
     refused: refused.changes,
     headless: headlessOf(project),
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
+    ...(directCommits > 0 ? { directCommits } : {}),
     setup,
     leftOut,
     ...(timedOut.length > 0 ? { timedOut } : {}),
@@ -2223,6 +2285,8 @@ export async function observe(
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
+  if (view?.directCommits)
+    host.output('stderr', Buffer.from(`${directCommitsSentence(view.directCommits)}\n`));
   return exit;
 }
 
@@ -2891,6 +2955,12 @@ async function collectProject(
     journalLines: selected.lines.length,
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
+    ...(view.directCommits
+      ? {
+          directCommits: view.directCommits,
+          directCommitsNote: directCommitsSentence(view.directCommits),
+        }
+      : {}),
     gaps: report.gaps.length,
     report: fullReportPath(written.markdown),
     reportJson: fullReportPath(written.json),

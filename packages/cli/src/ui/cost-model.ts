@@ -222,6 +222,8 @@ export interface CostModel {
   readonly startKnown: boolean;
   /** Pull requests the gate let through that the local copy of the main line does not hold. */
   readonly unfetched: number;
+  /** Commits pushed to the main branch without Temrax and without a pull request since the first recorded delivery. */
+  readonly directCommits?: number;
   /** Sources whose Git read timed out during collection. */
   readonly timedOut?: readonly string[];
   /** A rolling period can split a UTC day, so only simultaneous calls share an amount. */
@@ -1073,6 +1075,7 @@ export function costModel(
     earlier: outcomes.length - counted.length,
     startKnown: Number.isFinite(first),
     unfetched: view.unfetched,
+    ...(view.directCommits ? { directCommits: view.directCommits } : {}),
     ...(view.timedOut?.length ? { timedOut: view.timedOut } : {}),
     unbound: unboundCosts(unbound),
     setup: cutoff ?? null,

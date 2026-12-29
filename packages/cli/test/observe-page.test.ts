@@ -514,7 +514,7 @@ test('timed-out observer sources appear in costModel and mount a notice in drawA
       createElementNS: (_ns: string, tag: string) => makeNode(tag),
     };
     const nodes: (FakeNode | null)[] = runInNewContext(
-      `${pageScript('parts.js')}\n${pageScript('figures.js')}\n${pageScript('outcomes.js')}\n${pageScript('detail.js')}\n${pageScript('cost.js')}\ndrawArea(AREAS[0], [], new URLSearchParams())`,
+      `${pageScript('parts.js')}\n${pageScript('figures.js')}\n${pageScript('outcomes.js')}\n${pageScript('detail.js')}\n${pageScript('cost.js')}\n[drawArea(AREAS[0], [], new URLSearchParams())].flat(Infinity)`,
       {
         document: fakeDocument,
         history: { replaceState() {} },
@@ -557,4 +557,212 @@ test('timed-out observer sources appear in costModel and mount a notice in drawA
   const mounted = mountCostArea(cost);
   assert.match(mounted, /Incomplete reading \(time limit reached\)/u);
   assert.match(mounted, /gate decisions and process history/u);
+});
+
+test('V1.298: direct commits to main without Temrax or a pull request since the first recorded delivery are noted once without new rows', async (t) => {
+  const {
+    world: { work, host, base, world },
+  } = await gitHostSetup(t, {
+    origin: 'ssh://git@forge.example:2222/team/app.git',
+  });
+  const store = gitGovernanceStore({ repository: work, git: gitPath() }, 'gate-decision');
+  const pageScript = (name: string) =>
+    readFileSync(new URL(`../src/ui/page/${name}`, import.meta.url), 'utf8');
+  interface FakeNode {
+    readonly children: (FakeNode | string)[];
+    readonly style: { setProperty(name: string, value: string): void };
+    readonly classList: { add(...names: string[]): void; remove(...names: string[]): void };
+    readonly dataset: Record<string, string>;
+    append(...items: (FakeNode | string)[]): void;
+    replaceChildren(...items: (FakeNode | string)[]): void;
+    contains(other: unknown): boolean;
+    querySelector(selector: string): FakeNode | null;
+    setAttribute(name: string, value: string): void;
+    addEventListener(name: string, handler: unknown): void;
+    textContent: string;
+  }
+  const makeNode = (): FakeNode => {
+    const children: (FakeNode | string)[] = [];
+    const classes = new Set<string>();
+    const node: FakeNode = {
+      children,
+      style: { setProperty() {} },
+      classList: {
+        add(...names) {
+          for (const name of names) classes.add(name);
+        },
+        remove(...names) {
+          for (const name of names) classes.delete(name);
+        },
+      },
+      dataset: {},
+      append(...items) {
+        children.push(...items);
+      },
+      replaceChildren(...items) {
+        children.length = 0;
+        children.push(...items);
+      },
+      contains: () => false,
+      querySelector(selector) {
+        if (selector.startsWith('.') && classes.has(selector.slice(1))) return node;
+        for (const child of children) {
+          if (typeof child === 'string') continue;
+          const found = child.querySelector(selector);
+          if (found) return found;
+        }
+        return null;
+      },
+      setAttribute(name, value) {
+        if (name === 'class') for (const part of value.split(/\s+/u)) if (part) classes.add(part);
+      },
+      addEventListener() {},
+      get textContent() {
+        return children
+          .map((child) => (typeof child === 'string' ? child : child.textContent))
+          .join('');
+      },
+      set textContent(value: string) {
+        children.length = 0;
+        children.push(value);
+      },
+    };
+    return node;
+  };
+  const renderCostText = (html: string): string => {
+    const json = dataOf(html);
+    const fakeDocument = {
+      activeElement: null,
+      getElementById: (id: string) =>
+        id === 'data' ? { textContent: JSON.stringify(json) } : makeNode(),
+      createElement: () => makeNode(),
+      createElementNS: () => makeNode(),
+    };
+    const nodes: (FakeNode | null)[] = runInNewContext(
+      `${pageScript('parts.js')}\n${pageScript('figures.js')}\n${pageScript('outcomes.js')}\n${pageScript('detail.js')}\n${pageScript('cost.js')}\n[drawArea(AREAS[0], [], new URLSearchParams())].flat(Infinity)`,
+      {
+        document: fakeDocument,
+        history: { replaceState() {} },
+        showAreas() {},
+        URLSearchParams,
+        Intl,
+        Date,
+        Math,
+        Object,
+        Array,
+        Set,
+        Map,
+        JSON,
+        String,
+        Number,
+      },
+    );
+    return nodes.map((node) => (node ? node.textContent : '')).join('\n');
+  };
+
+  // Start on a clean main branch containing an unrecorded PR and a direct commit after it, both
+  // before the first recorded delivery (neither may trigger or inflate the post-delivery count).
+  git(work, ['checkout', '--quiet', '-B', 'main', base]);
+  git(work, ['commit', '--allow-empty', '-qm', 'Unrecorded PR before first delivery (#1)']);
+  git(work, ['commit', '--allow-empty', '-qm', 'Direct commit before first recorded delivery']);
+  const beforeFirst = git(work, ['rev-parse', 'HEAD']);
+  const recordDelivery = async (from: string, to: string) => {
+    await store.add({
+      schemaVersion: 2,
+      kind: 'gate-decision',
+      decision: 'merge',
+      effectLevel: 'required',
+      subject: {
+        host: 'forge.example',
+        port: '2222',
+        path: 'team/app',
+        target: 'main',
+        base: from,
+        head: to,
+        tree: git(work, ['rev-parse', `${to}^{tree}`]),
+      },
+      inputs: { verify: 'a'.repeat(64) },
+    });
+  };
+
+  // 1. First recorded delivery with 0 direct commits after it: sentence is omitted in observe and on the page.
+  git(work, ['commit', '--allow-empty', '-qm', 'First Temrax delivery']);
+  const d1 = git(work, ['rev-parse', 'HEAD']);
+  await recordDelivery(beforeFirst, d1);
+  git(work, ['update-ref', 'refs/remotes/origin/main', d1]);
+  world.output.stderr = '';
+  assert.equal(await run(['observe'], host), 0);
+  const obs0 = JSON.parse(world.lines.at(-1)!);
+  assert.equal(obs0.directCommits, undefined);
+  assert.equal(obs0.directCommitsNote, undefined);
+  assert.doesNotMatch(world.output.stderr, /without Temrax and without a pull request/u);
+  assert.equal(await run(['ui', '--no-open'], host), 0);
+  const html0 = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  assert.equal(dataOf(html0).cost!.directCommits, undefined);
+  assert.doesNotMatch(renderCostText(html0), /without Temrax and without a pull request/u);
+
+  // 2. One direct commit pushed straight to main (no Temrax, no PR): singular sentence, no new row.
+  git(work, ['commit', '--allow-empty', '-qm', 'Emergency hotfix on main']);
+  const hotfix = git(work, ['rev-parse', 'HEAD']);
+  git(work, ['update-ref', 'refs/remotes/origin/main', hotfix]);
+  const oneSentence =
+    '1 commit came to the main branch without Temrax and without a pull request since the first recorded delivery; it is not in the table.';
+  world.output.stderr = '';
+  assert.equal(await run(['observe'], host), 0);
+  const obs1 = JSON.parse(world.lines.at(-1)!);
+  assert.equal(obs1.directCommits, 1);
+  assert.equal(obs1.directCommitsNote, oneSentence);
+  assert.ok(world.output.stderr.includes(oneSentence), world.output.stderr);
+  assert.equal(await run(['ui', '--no-open'], host), 0);
+  const html1 = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  const data1 = dataOf(html1);
+  assert.equal(data1.cost!.directCommits, 1);
+  assert.deepEqual(
+    data1.cost!.outcomes.filter(({ id }) => id !== '1').map(({ id }) => id),
+    [d1],
+  );
+  assert.ok(!data1.cost!.outcomes.some(({ id }) => id === hotfix));
+  assert.ok(renderCostText(html1).includes(oneSentence));
+
+  // 3. A manual PR merge adds its own table row and does NOT increment directCommits.
+  git(work, ['commit', '--allow-empty', '-qm', 'Manual PR merge (#20)']);
+  const manualPr = git(work, ['rev-parse', 'HEAD']);
+  git(work, ['update-ref', 'refs/remotes/origin/main', manualPr]);
+  assert.equal(await run(['observe'], host), 0);
+  assert.equal(JSON.parse(world.lines.at(-1)!).directCommits, 1);
+
+  // 4. A second direct commit followed by a fast-forward Temrax delivery (branch merged main first):
+  //    count becomes 2 (branch's own commit is not counted as a direct push), plural sentence, no direct rows.
+  git(work, ['commit', '--allow-empty', '-qm', 'Colleague direct push']);
+  const colleague = git(work, ['rev-parse', 'HEAD']);
+  git(work, ['checkout', '--quiet', '-b', 'feature/after-colleague', manualPr]);
+  git(work, ['commit', '--allow-empty', '-qm', 'Feature work before merge']);
+  git(work, ['merge', '--quiet', '--no-edit', colleague]);
+  const d2 = git(work, ['rev-parse', 'HEAD']);
+  await recordDelivery(colleague, d2);
+  git(work, ['checkout', '--quiet', 'main']);
+  git(work, ['merge', '--quiet', '--ff-only', d2]);
+  git(work, ['update-ref', 'refs/remotes/origin/main', d2]);
+
+  const twoSentence =
+    '2 commits came to the main branch without Temrax and without a pull request since the first recorded delivery; they are not in the table.';
+  world.output.stderr = '';
+  assert.equal(await run(['observe'], host), 0);
+  const obs2 = JSON.parse(world.lines.at(-1)!);
+  assert.equal(obs2.directCommits, 2);
+  assert.equal(obs2.directCommitsNote, twoSentence);
+  assert.ok(world.output.stderr.includes(twoSentence), world.output.stderr);
+  assert.equal(await run(['ui', '--no-open'], host), 0);
+  const html2 = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  const data2 = dataOf(html2);
+  assert.equal(data2.cost!.directCommits, 2);
+  assert.deepEqual(
+    data2
+      .cost!.outcomes.filter(({ id }) => id !== '1')
+      .map(({ id }) => id)
+      .sort(),
+    [d1, '20', d2].sort(),
+  );
+  assert.ok(!data2.cost!.outcomes.some(({ id }) => id === hotfix || id === colleague));
+  assert.ok(renderCostText(html2).includes(twoSentence));
 });
