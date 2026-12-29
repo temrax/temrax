@@ -57,11 +57,13 @@ notes for that branch):
   `Criterion <name>: <request> => <value>`.
 - **Named criteria and reporting (at most once per branch):** its own separate stop, either before
   tests (`Nothing was tested or merged yet.` — unreadable line, conflicting duplicate, reserved test
-  command name, named criterion absent from every file of the commit, or an `in <file>` line that is
-  not new) or after passing tests (`The tests passed. Nothing was merged yet.` — when the green run
-  reports no value for a requested criterion, or when the test writes the expected text itself as a
-  literal instead of reporting a measured value: `The test writes the expected text itself for: <names>.`,
-  stopping before push, gate, or paid image checks and showing the reporting line for your tool).
+  command name, named criterion absent from every file of the commit, an `in <file>` line that is
+  not new, or a test that writes the expected text itself as a literal instead of reporting a
+  measured value: `The test writes the expected text itself for: <names>.`) or after passing tests
+  (`The tests passed. Nothing was merged yet.` — when the green run reports no value for a requested
+  criterion, or when an automatic refresh from the default branch introduced a literal expected
+  value, stopping before push, gate, or paid image checks and showing the reporting line for your
+  tool).
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
 and you add a criterion without reporting its value, the separate criteria stop still fires once; if
@@ -100,6 +102,8 @@ sentence as the word `Verified`**:
 - `Verified: 2 of 2 criteria, checked by tests; 1 expected value changed: units-after (first 3, now 2).`
 - `Verified: 2 of 2 criteria, 1 checked by a test, 1 by a line in docs/setup.md.`
 - `Verified: 1 of 1 criterion, checked by a line in docs/setup.md.`
+- `Verified: 1 of 1 criterion, checked by a test and by <model>.`
+- `Verified: 2 of 2 criteria, reviewed by <model>: 1 checked by a line in a.md, 1 by a line in b.md.`
 
 Deliveries whose checks passed without full proof land as **Checks passed, proof open** (for
 example `Checks passed, proof open: 1 of 2 criteria proven. No test reported a value for units-after.`).
@@ -112,7 +116,11 @@ after merging so the landed change shows as **Verified** on the page.
 **Independent review (single-user projects).** When a single-user project requires a review for
 the changed paths, write the user's request word for word into a file outside the checkout and
 pass it with `temrax review run --request-file <file>`. The file is never committed or stored by
-Temrax and goes to the reviewer's provider under the project's data release rules. The reviewer
+Temrax and goes to the reviewer's provider under the project's data release rules. Temrax masks
+exact request lines of at least 20 characters after trimming their ends in review findings and
+reports, so shorter lines, paraphrases, or partial quotes from a reviewer can remain visible in the
+command output and in the local report under `refs/temrax/reports`; put nothing into the request
+file that the reviewer's provider or your own Git database must not hold. The reviewer
 compares the criteria and test code against those words (Temrax compares the reported values
 itself and never sends observed values to the reviewer). Changing any criterion invalidates an
 earlier approval at the gate; passing a different request text to
@@ -148,8 +156,8 @@ Playwright with the simple setup cannot report values yet.
 <!-- prettier-ignore -->
 | Tool | One line at the end of the test |
 | --- | --- |
-| Vitest | `await annotate(String(x), 'balance-after');` |
-| `node --test` (built-in adapter and project command) | `await t.test('balance-after=' + x, () => {});` |
+| Vitest (`async ({ annotate }) =>`) | `await annotate(String(x), 'balance-after');` |
+| `node --test` (built-in adapter and project command; `async (t) =>`) | `await t.test('balance-after=' + x, () => {});` |
 | pytest (built-in adapter and project command; fixture parameter `def test_...(record_property):`) | `record_property("balance-after", x)` |
 | Go 1.25+ (`go-json`) | `t.Attr("balance-after", fmt.Sprint(x))` |
 | JUnit 5 with Gradle 9.4+ (`TestReporter reporter`) | `reporter.publishEntry("balance-after", "" + x);` |
