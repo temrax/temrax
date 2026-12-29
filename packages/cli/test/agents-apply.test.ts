@@ -35,7 +35,7 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
     [
       ['--setup', 'review-and-qa', '--writers', 'claude,codex,antigravity'],
       'review-and-qa',
-      { claude: 'gpt-6.1-sol', gpt: 'claude-opus-5-5', gemini: 'gpt-6.1-sol' },
+      { claude: 'gpt-6.1-sol', gpt: 'claude-opus-5-6', gemini: 'gpt-6.1-sol' },
     ],
     [['--setup', 'verify'], 'verify', {}],
   ] as const;
@@ -588,4 +588,53 @@ test('a file with more agents than a setup knows is left to its owner', async (t
     assert.equal(JSON.parse(answer.text).refusal, 'agents_unsupported', JSON.stringify(more));
     assert.equal(textOf(project), start);
   }
+});
+
+test('V1.340: new setup suggests claude-opus-5-6 while an existing claude-opus-5-5 file stays untouched', async (t) => {
+  // Counterpart: a new setup suggests claude-opus-5-6:high for Anthropic review and author profiles.
+  const fresh = makeProject(t, verifyOnly);
+  await apply(fresh, '--setup', 'review', '--writers', 'claude,codex');
+  const freshConfig = resolveConfig({ project: textOf(fresh) });
+  const freshMatrix = describeAgents(freshConfig, READY);
+  assert.deepEqual(
+    freshMatrix.hints.filter(({ level }) => level !== 'info'),
+    [],
+  );
+  const codexPairing = freshMatrix.pairings.find(({ author }) => author.family === 'gpt');
+  assert.equal(codexPairing?.reviewer?.model, 'claude-opus-5-6');
+  assert.equal(codexPairing?.reviewer?.effort, 'high');
+  const claudeAuthor = freshConfig.models.find(({ id }) => id === 'claude-author');
+  assert.equal(claudeAuthor?.model, 'claude-opus-5-6');
+  assert.equal(claudeAuthor?.effort, 'high');
+
+  // Red case: an existing configuration with claude-opus-5-5 is never rewritten and raises no complaint.
+  const existing = makeProject(t, verifyOnly);
+  await apply(
+    existing,
+    '--setup',
+    'review',
+    '--writers',
+    'claude,codex',
+    '--reviewers',
+    'gpt-6.1-sol:xhigh,claude-opus-5-5:high',
+  );
+  const legacyFile = fileOf(existing);
+  legacyFile.models = legacyFile.models.map((profile: { id: string; model: string }) =>
+    profile.id === 'claude-author' ? { ...profile, model: 'claude-opus-5-5' } : profile,
+  );
+  existing.write(legacyFile);
+  const before = textOf(existing);
+
+  const shown = await existing.show();
+  assert.equal(shown.exit, EXIT.passed, shown.text);
+  assert.match(shown.text, /claude-opus-5-5:high/u);
+  const legacyMatrix = describeAgents(resolveConfig({ project: before }), READY);
+  assert.deepEqual(
+    legacyMatrix.hints.filter(({ level }) => level !== 'info'),
+    [],
+  );
+
+  const repeat = await apply(existing, '--setup', 'review');
+  assert.match(repeat, /Nothing was written/u);
+  assert.equal(textOf(existing), before);
 });
