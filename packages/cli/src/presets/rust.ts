@@ -126,10 +126,14 @@ function prepareNextest(locked: boolean): string {
   return `For the Rust preset, install cargo-nextest if missing and run \`${fetch}\` in the Rust workspace to cache dependencies for the offline run.`;
 }
 
-function nextestInitLine(locked: boolean, extra = '', folder?: string): string {
+function nextestInitLine(locked: boolean, extra = '', folder?: string): string | null {
   const frozen = locked ? '--frozen ' : '';
-  const folderArg =
-    folder !== undefined ? ` --test-folder ${shellWord(folder) ?? JSON.stringify(folder)}` : '';
+  let folderArg = '';
+  if (folder !== undefined) {
+    const word = shellWord(folder);
+    if (word === null) return null;
+    folderArg = ` --test-folder ${word}`;
+  }
   return `temrax init --test-command "cargo ${extra}nextest run ${frozen}--profile ci --workspace" --test-reports "${ownProfile.report}"${folderArg}`;
 }
 
@@ -646,10 +650,8 @@ function mostlyLeft(
     table(declarations(read(posix.join(folder, 'Cargo.toml')) ?? ''), '[workspace]') !== null;
   const hasOmitted = left.some((folder) => !isIndependent(folder));
   const firstFolder = left[0];
-  const example =
-    firstFolder !== undefined
-      ? ` For example: \`${nextestInitLine(false, '', firstFolder)}\`.`
-      : '';
+  const exampleLine = firstFolder !== undefined ? nextestInitLine(false, '', firstFolder) : null;
+  const example = exampleLine !== null ? ` For example: \`${exampleLine}\`.` : '';
   const guidance = hasOmitted
     ? 'Otherwise check workspace membership in Cargo.toml first: either add those crates to [workspace].members and run temrax init again, ' +
       `or make each independent (list it in [workspace].exclude or add [workspace] to its Cargo.toml), commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
