@@ -340,6 +340,83 @@ test('ci run starts only the full workflow on main at the repository of origin',
   );
 });
 
+const RUN_ID = '50000000001';
+const RERUN = ['ci', 'rerun', RUN_ID];
+const RUN_API = 'repos/o/r/actions/runs/50000000001';
+const READ_RUN = ['api', '--hostname=github.com', '-X', 'GET', RUN_API];
+const FULL_RUN = workflowRun({
+  id: Number(RUN_ID),
+  event: 'workflow_dispatch',
+  head_branch: 'main',
+  repository: { id: 17, full_name: 'o/r' },
+  head_repository: { id: 17, full_name: 'o/r' },
+  pull_requests: [],
+  conclusion: 'failure',
+});
+
+test('ci rerun repeats the whole original run after a failed manual or scheduled full check', (t) => {
+  for (const [event, conclusion] of [
+    ['workflow_dispatch', 'failure'],
+    ['schedule', 'cancelled'],
+    ['workflow_dispatch', 'timed_out'],
+  ]) {
+    const f = fixture(t, {
+      queueAnswer: () => ({
+        status: 0,
+        stdout: JSON.stringify({ ...FULL_RUN, event, conclusion }),
+      }),
+    });
+    assert.equal(f.run(RERUN), 0);
+    assert.deepEqual(
+      f.calls.map((call) => call.args),
+      [READ_RUN, ['api', '--hostname=github.com', '-X', 'POST', RUN_API + '/rerun']],
+    );
+  }
+});
+
+test('ci rerun refuses green, unfinished, unrelated and unreadable runs before writing', (t) => {
+  const refusals = [
+    { conclusion: 'success' },
+    { conclusion: null },
+    { conclusion: 'unknown' },
+    { status: 'in_progress' },
+    { status: 'queued' },
+    { id: 123 },
+    { path: '.github/workflows/release.yml' },
+    { head_branch: 'topic' },
+    { head_sha: '' },
+    { event: 'pull_request' },
+    { event: 'merge_group' },
+    { event: 'push' },
+    { repository: { id: 17, full_name: 'elsewhere/repo' } },
+    { head_repository: { id: 18, full_name: 'fork/r' } },
+    { head_repository: null },
+  ];
+  for (const answer of [
+    ...refusals.map((fields) => ({
+      status: 0,
+      stdout: JSON.stringify({ ...FULL_RUN, ...fields }),
+    })),
+    { status: 1, stdout: JSON.stringify(FULL_RUN) },
+    { status: 0, stdout: '{' },
+  ]) {
+    const f = fixture(t, { queueAnswer: () => answer });
+    assert.throws(() => f.run(RERUN), /CI run/u);
+    assert.deepEqual(
+      f.calls.map((call) => call.args),
+      [READ_RUN],
+    );
+  }
+});
+
+test('ci rerun takes only a run ID and leaves existing number limits alone', () => {
+  for (const id of ['', '0', '-1', '01', '12/jobs', '9007199254740992', '1e2'])
+    assert.throws(() => planCall(['ci', 'rerun', id]), CommandRefused);
+  for (const extra of ['--failed', '--job=1', '--repo=o/other', '1', '--debug'])
+    assert.throws(() => planCall([...RERUN, extra]), CommandRefused);
+  assert.throws(() => planCall(['pr', 'ready', RUN_ID]), CommandRefused);
+});
+
 test('closing a withdrawn pull request cannot publish a comment or delete its branch', () => {
   const args = ['pr', 'close', '7'];
   assert.deepEqual(planCall(args).ghArgs, args);

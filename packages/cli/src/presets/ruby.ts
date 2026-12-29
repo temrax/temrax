@@ -4,6 +4,7 @@
 // Gemfile beside a file outside `spec/` that requires it. Rails can report its default suite
 // through minitest-junit. Other Minitest layouts need an explicit command.
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Ruby';
@@ -173,23 +174,81 @@ function rakeTaskName(afterNew: string): string | null {
   return literal?.[2] ?? literal?.[3] ?? 'test';
 }
 
+/** Removes Ruby `=begin` ... `=end` blocks and `#` comments outside quoted strings. */
+function stripRubyComments(text: string): string {
+  return stripRubyBlockComments(text)
+    .split(/\r?\n/u)
+    .map((line) => {
+      let quote: "'" | '"' | null = null;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]!;
+        if (quote !== null) {
+          if (ch === '\\') {
+            i += 1;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === "'" || ch === '"') quote = ch;
+        else if (ch === '#') return line.slice(0, i);
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function rakeTestTasks(text: string): readonly (string | null)[] {
+  const code = stripRubyComments(text);
+  return [...code.matchAll(rakeTestTaskCall)].map((match) =>
+    rakeTaskName(match.input.slice(match.index + match[0].length)),
+  );
+}
+
+interface MinitestChoice {
+  readonly options: string;
+  readonly folder?: string;
+}
+
 /** The options of `temrax init` for a Minitest suite, or `null` when no single command starts it. */
 function minitestOptions(
   paths: readonly string[],
   read: PresetProject['read'],
   railsLayout: RailsMinitestLayout | null,
-): string | null {
+  minitest: string,
+): MinitestChoice | null {
   if (railsLayout !== null && railsLayout.outsideDefault.length === 0) {
-    if (railsLayout.defaultTests.length > 0) return railsMinitestOptions;
-    if (railsLayout.systemTests.length > 0) return railsSystemMinitestOptions;
+    if (railsLayout.defaultTests.length > 0) return { options: railsMinitestOptions };
+    if (railsLayout.systemTests.length > 0) return { options: railsSystemMinitestOptions };
   }
   const tasks = paths
     .filter((path) => rakeTaskFile.test(path))
-    .flatMap((path) => [...(read(path) ?? '').matchAll(rakeTestTaskCall)])
-    .map((match) => rakeTaskName(match.input.slice(match.index + match[0].length)));
-  return tasks.length === 1 && tasks[0] !== null
-    ? `--test-command "bundle exec rake ${tasks[0]} 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`
-    : null;
+    .flatMap((path) => rakeTestTasks(read(path) ?? ''));
+  if (tasks.length === 1 && tasks[0] !== null)
+    return {
+      options: `--test-command "bundle exec rake ${tasks[0]} 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`,
+    };
+  if (tasks.length > 0) return null;
+  const tracked = new Set(paths);
+  let dir = posix.dirname(minitest);
+  while (dir !== '.' && dir !== '') {
+    const safeDir = shellWord(dir);
+    if (safeDir !== null && tracked.has(`${dir}/bin/rails`))
+      return { options: railsMinitestOptions, folder: safeDir };
+    if (safeDir !== null && tracked.has(`${dir}/Rakefile`)) {
+      const subTasks = rakeTestTasks(read(`${dir}/Rakefile`) ?? '');
+      if (subTasks.length === 1 && subTasks[0] !== null)
+        return {
+          options: `--test-command "bundle exec rake ${subTasks[0]} 'TESTOPTS=${minitestReport}'" --test-reports "{reports}/minitest.xml"`,
+          folder: safeDir,
+        };
+      return null;
+    }
+    const parent = posix.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
 }
 
 /** Why the suites beside RSpec stop setup, with the line that runs every suite of the folder. */
@@ -231,23 +290,28 @@ function otherSuites(
         : railsRunnableDefault
           ? ' Minitest writes no report by itself: add the gem minitest-junit to the Gemfile and run temrax init again, or pass the test command directly.'
           : ' Minitest writes no report by itself: for Minitest 5 add the gem minitest-junit to the Gemfile.';
-  const started = minitest === undefined ? '' : minitestOptions(paths, read, railsLayout);
-  if (started === null)
+  const started =
+    minitest === undefined ? null : minitestOptions(paths, read, railsLayout, minitest);
+  if (minitest !== undefined && started === null)
     return `${found}${gem} Then name the command that starts the tests, with ${minitestReport} at its end, with --test-command, and {reports}/minitest.xml with --test-reports.`;
   const excludedSystemNote =
     railsRunnableDefault && railsLayout.systemTests.length > 0
       ? ` Note that default "bundle exec rails test" excludes Rails system tests (${railsLayout.systemTests[0]}); add ${railsSystemMinitestOptions}${hasRspec ? ' --test-format junit-xml' : ''} if you want them verified too.`
       : '';
   const options = [
-    ...(hasRspec ? [rspecExample] : []),
-    ...(cucumber === undefined ? [] : [cucumberOptions]),
-    ...(started === '' ? [] : [started]),
+    ...(hasRspec ? [{ options: rspecExample, folder: '.' }] : []),
+    ...(cucumber === undefined ? [] : [{ options: cucumberOptions, folder: '.' }]),
+    ...(started === null ? [] : [{ options: started.options, folder: started.folder ?? '.' }]),
   ];
   // Formats count for each command once one of them is named.
   const formats = hasRspec ? ['rspec-json', ...options.slice(1).map(() => 'junit-xml')] : [];
+  const folders = options.some((entry) => entry.folder !== '.')
+    ? options.map((entry) => `--test-folder ${entry.folder}`)
+    : [];
   const line = [
-    ...options.map((option) => option.replace(' --test-format rspec-json', '')),
+    ...options.map((entry) => entry.options.replace(' --test-format rspec-json', '')),
     ...formats.map((format) => `--test-format ${format}`),
+    ...folders,
   ].join(' ');
   return `${found}${gem} Run \`temrax init ${line}\`, with --test-folder for a folder below the repository root.${excludedSystemNote}`;
 }

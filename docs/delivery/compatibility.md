@@ -61,7 +61,7 @@ A supplied executable is never evidence of a passed probe.
 | `team checkout` | None |
 | `team check` | None |
 | `route` | Clients + `--agy --repository --base --candidate --operation --role --prompt-file --result --answer --probe-record --config-dir --route --read-confinement --caller-provider` |
-| `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --launcher --prompt-file --result --answer` |
+| `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --agy --launcher --prompt-file --result --answer` |
 | `route status` | `--job` |
 | `route reap` | `--job --worktree --git` |
 | `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |

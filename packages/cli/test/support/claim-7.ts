@@ -254,10 +254,11 @@ export async function liveRun(
   const lines = () => JSON.parse(world.lines.at(-1)!) as Record<string, any>;
   let digest = approval;
   if (digest === undefined) {
-    assert.equal(
-      await run(['verify', 'approve', ...shared, '--git', gitPath(), ...APPROVER], host),
-      0,
+    const approveExit = await run(
+      ['verify', 'approve', ...shared, '--git', gitPath(), ...APPROVER],
+      host,
     );
+    assert.equal(approveExit, 0, world.lines.at(-1));
     digest = lines().approval as string;
   }
   await run(['verify', 'run', ...shared, '--git', gitPath(), '--approval', digest], host);

@@ -247,7 +247,7 @@ test(
       assert.deepEqual('helper' in answered && answered.helper, kept);
     } finally {
       windows.cancel(ticket);
-      const until = Date.now() + 20000;
+      const until = Date.now() + 60_000;
       while (Date.now() < until && !terminalStates.includes(windows.inspect(ticket).state))
         await new Promise((resolve) => setTimeout(resolve, 50));
     }

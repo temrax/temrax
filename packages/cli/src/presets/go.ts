@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { shellWord } from '../shell-word.ts';
+import { goPythonNote } from './go-python.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Go';
@@ -951,8 +952,14 @@ export function goSetupNotes(
       `Temrax calls go test directly. If tests need generated assets, ${prep} in each new worktree and after changing the assets.`,
     );
   }
+  const python = goPythonNote(configured, { paths, read });
+  if (python) notes.push(python);
   return notes;
 }
+
+const MAX_COMMAND_ARGS = 64;
+const MAX_COMMANDS = 64;
+const MAX_ARG_LENGTH = 512;
 
 export function commands(project: PresetProject): PresetAnswer {
   const workFiles = workFilesOf(project);
@@ -1000,26 +1007,34 @@ export function commands(project: PresetProject): PresetAnswer {
     }
     if (/[{}\\]/u.test(mod.folder))
       return `Cannot use Go module folder "${mod.folder}". Name the command with --test-command, --test-format go-json and --test-reports stdout.`;
+    if (mod.patterns.some((pattern) => pattern.length > MAX_ARG_LENGTH))
+      return `Cannot use Go package pattern in "${mod.folder}" because a package path exceeds ${MAX_ARG_LENGTH} characters. Name the command with --test-command, --test-format go-json and --test-reports stdout.`;
     if (!needsDockerHost && requiresDockerTestModule(mod.folder, project.read)) {
       needsDockerHost = true;
     }
-    commands.push({
-      name: 'go-' + (commands.length + 1),
-      tool: 'go',
-      args: [
-        ...(mod.folder === '.' ? [] : ['-C', mod.folder]),
-        'test',
-        '-json',
-        '-count=1',
-        '-run=.',
-        '-skip=',
-        '-short=false',
-        ...(mod.tags.length > 0 ? ['-tags', mod.tags.join(',')] : []),
-        ...mod.patterns,
-      ],
-      format: 'go-json',
-      reports: 'stdout',
-    });
+    const prefixArgs = [
+      ...(mod.folder === '.' ? [] : ['-C', mod.folder]),
+      'test',
+      '-json',
+      '-count=1',
+      '-run=.',
+      '-skip=',
+      '-short=false',
+      ...(mod.tags.length > 0 ? ['-tags', mod.tags.join(',')] : []),
+    ];
+    const maxPatterns = MAX_COMMAND_ARGS - prefixArgs.length;
+    for (let offset = 0; offset < mod.patterns.length; offset += maxPatterns) {
+      if (commands.length >= MAX_COMMANDS) {
+        return `Found more than ${MAX_COMMANDS} Go test commands, and Temrax runs at most ${MAX_COMMANDS}. Name the commands with --test-command, --test-format go-json and --test-reports stdout.`;
+      }
+      commands.push({
+        name: 'go-' + (commands.length + 1),
+        tool: 'go',
+        args: [...prefixArgs, ...mod.patterns.slice(offset, offset + maxPatterns)],
+        format: 'go-json',
+        reports: 'stdout',
+      });
+    }
   }
 
   const notRun: NotRun[] = [];

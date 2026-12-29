@@ -4383,8 +4383,9 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
     assert.doesNotMatch(String(res.answer.message), forbidden, depName);
   }
 
-  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script, or
-  //    with a config filename containing `mocha`, and no `test/` or Mocha config: must stay generic.
+  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script:
+  //    never emit broken bare `npx --no-install mocha`; emit the exact `test:node` script with
+  //    explicit disclosure that `test` is omitted.
   const styleDict = project(t, {
     'package.json': JSON.stringify({
       name: 'style-dictionary-shape',
@@ -4401,7 +4402,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   assert.equal(styleDictRes.exit, EXIT.refused);
   assert.match(
     String(styleDictRes.answer.message),
-    /Name its test command with --test-command and --test-reports\./u,
+    /--test-command "npm run test:node -- --reporter xunit --reporter-options output=\{reports\}\/mocha-test-node\.xml" --test-reports "\{reports\}\/mocha-test-node\.xml"\. This runs only "test:node"; "test" is not part of it\./u,
   );
   assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
 
@@ -5123,4 +5124,343 @@ test('V1.192 services: JS preset forwards DOCKER_HOST when testcontainers or @te
       'DOCKER_HOST',
     ),
   );
+});
+
+test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, and gates env-bound root test:e2e', () => {
+  // 1. quickadd shape: Vitest --passWithNoTests matches test:coverage without thresholds,
+  //    and root test:e2e config reading a custom process.env variable goes to notRun.
+  const quickadd = planPure({
+    'package.json': JSON.stringify({
+      name: 'quickadd',
+      scripts: {
+        test: 'vitest run --config vitest.config.mts --passWithNoTests',
+        'test:coverage': 'vitest run --config vitest.config.mts --coverage',
+        'test:e2e': 'vitest run --config vitest.e2e.config.mts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.mts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.e2e.config.mts':
+      'const parallel = Boolean(process.env.OBSIDIAN_E2E_VAULT_PATH);\n' +
+      'export default { test: { include: ["tests/e2e/**/*.test.ts"], fileParallelism: parallel } };\n',
+    'src/core.test.ts': '',
+    'tests/e2e/vault.test.ts': '',
+  });
+  assert.ok(typeof quickadd !== 'string', String(quickadd));
+  assert.deepEqual(quickadd.commands.map(scriptKeyOfCommand), ['test']);
+  assert.ok(
+    quickadd.notRun?.some(
+      (entry) =>
+        entry.folder === '.' &&
+        entry.reason.includes('"test:e2e"') &&
+        entry.reason.includes('end-to-end'),
+    ),
+  );
+
+  // Valid twin A: when vitest.config.mts defines coverage thresholds, test:coverage upgrades test
+  // instead of running both test and test:coverage; clean root test:e2e (only process.env.CI) runs.
+  const quickaddWithThresholdsAndCleanE2e = planPure({
+    'package.json': JSON.stringify({
+      name: 'quickadd-thresholds',
+      scripts: {
+        test: 'vitest run --config vitest.config.mts --pass-with-no-tests',
+        'test:coverage': 'vitest run --config vitest.config.mts --coverage',
+        'test:e2e': 'vitest run --config vitest.e2e.config.mts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.mts':
+      'export default { test: { include: ["src/**/*.test.ts"], coverage: { thresholds: { lines: 80 } } } };\n',
+    'vitest.e2e.config.mts':
+      'const retries = process.env.CI ? 2 : 0;\n' +
+      'export default { test: { include: ["tests/e2e/**/*.test.ts"], retry: retries } };\n',
+    'src/core.test.ts': '',
+    'tests/e2e/smoke.test.ts': '',
+  });
+  assert.ok(
+    typeof quickaddWithThresholdsAndCleanE2e !== 'string',
+    String(quickaddWithThresholdsAndCleanE2e),
+  );
+  assert.deepEqual(quickaddWithThresholdsAndCleanE2e.commands.map(scriptKeyOfCommand).sort(), [
+    'test:coverage',
+    'test:e2e',
+  ]);
+
+  // 2. thunderhub shape: Jest --passWithNoTests matches test:cov without thresholds,
+  //    and test:e2e referencing a missing --config file goes to notRun instead of failing at runtime.
+  const thunderhub = planPure({
+    'package.json': JSON.stringify({
+      name: 'thunderhub',
+      scripts: {
+        test: 'jest --passWithNoTests',
+        'test:cov': 'jest --coverage',
+        'test:e2e': 'jest --config ./test/jest-e2e.json',
+      },
+      jest: { rootDir: 'src', testRegex: '.*\\.spec\\.ts$' },
+      devDependencies: { jest: '30.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/server/app.spec.ts': '',
+  });
+  assert.ok(typeof thunderhub !== 'string', String(thunderhub));
+  assert.deepEqual(thunderhub.commands.map(scriptKeyOfCommand), ['test']);
+  assert.ok(
+    thunderhub.notRun?.some(
+      (entry) =>
+        entry.folder === '.' &&
+        entry.reason.includes('"test:e2e"') &&
+        entry.reason.includes('test/jest-e2e.json'),
+    ),
+  );
+
+  // Valid twin B: when ./test/jest-e2e.json actually exists in Git, test:e2e still runs.
+  const thunderhubWithE2eConfig = planPure({
+    'package.json': JSON.stringify({
+      name: 'thunderhub-with-e2e',
+      scripts: {
+        test: 'jest --pass-with-no-tests',
+        'test:cov': 'jest --coverage',
+        'test:e2e': 'jest --config ./test/jest-e2e.json',
+        'test:inline': 'jest --config \'{"testRegex":"extra.spec.js"}\'',
+      },
+      jest: { rootDir: 'src', testRegex: '.*\\.spec\\.ts$' },
+      devDependencies: { jest: '30.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/server/app.spec.ts': '',
+    'test/jest-e2e.json': JSON.stringify({ rootDir: '.', testRegex: '.e2e-spec.ts$' }),
+    'test/app.e2e-spec.ts': '',
+    'extra.spec.js': '',
+  });
+  assert.ok(typeof thunderhubWithE2eConfig !== 'string', String(thunderhubWithE2eConfig));
+  assert.deepEqual(thunderhubWithE2eConfig.commands.map(scriptKeyOfCommand).sort(), [
+    'test',
+    'test:e2e',
+    'test:inline',
+  ]);
+
+  // Valid twin C: root test:e2e reading an optional env var with fallback (`??` / `||`) still runs.
+  const optionalEnvE2e = planPure({
+    'package.json': JSON.stringify({
+      name: 'optional-env-e2e',
+      scripts: {
+        test: 'vitest run',
+        'test:e2e': 'vitest run --config vitest.e2e.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.e2e.config.ts':
+      'export default { test: { include: ["e2e/**/*.test.ts"], testTimeout: Number(process.env.TEST_MS ?? 5000) } };\n',
+    'src/a.test.ts': '',
+    'e2e/b.test.ts': '',
+  });
+  assert.ok(typeof optionalEnvE2e !== 'string', String(optionalEnvE2e));
+  assert.deepEqual(optionalEnvE2e.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
+});
+
+test('JavaScript preset deduplicates subset and mergeConfig Vitest configurations without dropping distinct suites', () => {
+  // 1. SubBoost/subboost shape: no root "test" script; default vitest.config.ts covers
+  //    vitest.core.config.ts, and vitest.coverage.ts extends vitest.config.ts via mergeConfig
+  //    with coverage thresholds -> emit only test:coverage once (not 3 overlapping runs).
+  const subboost = planPure({
+    'package.json': JSON.stringify({
+      name: 'subboost',
+      private: true,
+      workspaces: ['packages/*', 'local'],
+      scripts: {
+        'test:unit': 'vitest run',
+        'test:core': 'vitest run --config vitest.core.config.ts',
+        'test:coverage': 'vitest run --config vitest.coverage.ts --coverage',
+      },
+      devDependencies: { vitest: '5.0.5', '@vitest/coverage-v8': '5.0.5' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({\n' +
+      '  test: {\n' +
+      '    environment: "node",\n' +
+      '    include: [\n' +
+      '      "packages/core/src/**/*.test.ts",\n' +
+      '      "packages/ui/src/**/*.test.ts",\n' +
+      '      "local/**/*.test.ts",\n' +
+      '    ],\n' +
+      '  },\n' +
+      '});\n',
+    'vitest.core.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({\n' +
+      '  test: {\n' +
+      '    include: ["packages/core/src/**/*.test.ts"],\n' +
+      '  },\n' +
+      '});\n',
+    'vitest.coverage.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'export default mergeConfig(\n' +
+      '  baseConfig,\n' +
+      '  defineConfig({\n' +
+      '    test: {\n' +
+      '      include: ["test/**/*.test.ts"],\n' +
+      '      coverage: {\n' +
+      '        include: ["packages/**/*.ts"],\n' +
+      '        exclude: ["**/*.test.ts"],\n' +
+      '        thresholds: { lines: 97 },\n' +
+      '      },\n' +
+      '    },\n' +
+      '  }),\n' +
+      ');\n',
+    'packages/core/package.json': JSON.stringify({ name: '@subboost/core' }),
+    'packages/core/src/a.test.ts': '',
+    'packages/ui/package.json': JSON.stringify({ name: '@subboost/ui' }),
+    'packages/ui/src/b.test.ts': '',
+    'local/package.json': JSON.stringify({ name: '@subboost/local' }),
+    'local/c.test.ts': '',
+    'test/extra.test.ts': '',
+  });
+  assert.ok(typeof subboost !== 'string', String(subboost));
+  assert.deepEqual(subboost.commands.map(scriptKeyOfCommand), ['test:coverage']);
+  assert.equal(subboost.notRun, undefined, JSON.stringify(subboost.notRun));
+
+  // 2. Negative twin A: disjoint Vitest include globs both run.
+  const disjoint = planPure({
+    'package.json': JSON.stringify({
+      name: 'disjoint-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.extra.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/unit/**/*.test.ts"] } });\n',
+    'vitest.extra.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/integration/**/*.test.ts"] } });\n',
+    'src/unit/a.test.ts': '',
+    'src/integration/b.test.ts': '',
+  });
+  assert.ok(typeof disjoint !== 'string', String(disjoint));
+  assert.deepEqual(disjoint.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
+
+  // 3. Negative twin B: same include under a different test environment both run.
+  const diffEnv = planPure({
+    'package.json': JSON.stringify({
+      name: 'diff-env-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:dom': 'vitest run --config vitest.dom.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { environment: "node", include: ["src/**/*.test.ts"] } });\n',
+    'vitest.dom.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { environment: "jsdom", include: ["src/**/*.test.ts"] } });\n',
+    'src/a.test.ts': '',
+  });
+  assert.ok(typeof diffEnv !== 'string', String(diffEnv));
+  assert.deepEqual(diffEnv.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:dom']);
+
+  // 4. Negative twin C: a test:e2e script using mergeConfig does not replace the unit test script.
+  const e2eMerge = planPure({
+    'package.json': JSON.stringify({
+      name: 'e2e-merge-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:e2e': 'vitest run --config vitest.e2e.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"] } });\n',
+    'vitest.e2e.config.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'export default mergeConfig(baseConfig, defineConfig({ test: { include: ["e2e/**/*.test.ts"] } }));\n',
+    'src/a.test.ts': '',
+    'e2e/b.test.ts': '',
+  });
+  assert.ok(typeof e2eMerge !== 'string', String(e2eMerge));
+  assert.deepEqual(e2eMerge.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
+
+  // 5. Negative twins D–F: identical include with different root or testNamePattern, or an opaque
+  //    mergeConfig(base, variable) override, must keep both suites running.
+  const diffRoot = planPure({
+    'package.json': JSON.stringify({
+      name: 'diff-root-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.beta.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ root: "alpha", test: { include: ["src/**/*.test.ts"] } });\n',
+    'vitest.beta.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ root: "beta", test: { include: ["src/**/*.test.ts"] } });\n',
+    'alpha/src/a.test.ts': '',
+    'beta/src/b.test.ts': '',
+  });
+  assert.ok(typeof diffRoot !== 'string', String(diffRoot));
+  assert.deepEqual(diffRoot.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
+
+  const diffNamePattern = planPure({
+    'package.json': JSON.stringify({
+      name: 'diff-pattern-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.second.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"], testNamePattern: "first" } });\n',
+    'vitest.second.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"], testNamePattern: "second" } });\n',
+    'src/a.test.ts': '',
+  });
+  assert.ok(typeof diffNamePattern !== 'string', String(diffNamePattern));
+  assert.deepEqual(diffNamePattern.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
+
+  const opaqueMerge = planPure({
+    'package.json': JSON.stringify({
+      name: 'opaque-merge-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.second.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"] } });\n',
+    'vitest.second.config.ts':
+      'import { mergeConfig } from "vitest/config";\n' +
+      'import base from "./vitest.config";\n' +
+      'const narrow = { test: { exclude: ["src/**"], include: ["beta/**/*.test.ts"] } };\n' +
+      'export default mergeConfig(base, narrow);\n',
+    'src/a.test.ts': '',
+    'beta/b.test.ts': '',
+  });
+  assert.ok(typeof opaqueMerge !== 'string', String(opaqueMerge));
+  assert.deepEqual(opaqueMerge.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
 });

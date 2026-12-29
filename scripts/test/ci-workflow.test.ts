@@ -136,6 +136,21 @@ function readJobs(text: string): Map<string, Job> {
   return jobs;
 }
 
+test('CI test parts allow 15 minutes on Linux and 25 on Windows', () => {
+  const jobs = readJobs(CI);
+  for (const [id, minutes] of [
+    ['test-part', 15],
+    ['windows-test-part', 25],
+  ] as const) {
+    const block = jobs.get(id)!.block;
+    assert.deepEqual(
+      block.match(/^    timeout-minutes: .*$/gm),
+      ['    timeout-minutes: ' + minutes],
+      id,
+    );
+  }
+});
+
 /** Every named step of a job with its condition (empty when it has none). */
 function stepsOf(job: Job): Map<string, string> {
   const steps = new Map<string, string>();
@@ -188,7 +203,8 @@ test('ci.yml: the type check and gitleaks steps run on the plan outputs, every o
   }
   // Each flag controls its step and is checked again by the gate.
   assert.equal(CI.split('needs.plan.outputs.typecheck').length - 1, 2);
-  assert.equal(CI.split('needs.plan.outputs.test-gitleaks').length - 1, 2);
+  // Both the archive cache and installation follow the hook test flag.
+  assert.equal(CI.split('needs.plan.outputs.test-gitleaks').length - 1, 3);
   assert.deepEqual(
     [...stepsOf(JOBS.get('static')!).keys()],
     [
@@ -1001,6 +1017,54 @@ function stepText(block: string, name: string): string {
   assert.equal(parts.length, 2, `${name} is a step of the job exactly once`);
   return (parts[1] ?? '').split('\n      - ')[0] ?? '';
 }
+
+test('ci.yml: both Windows jobs reuse only the pinned pnpm archive and verify it on a hit', () => {
+  for (const job of ['windows-test-part', 'windows-proof']) {
+    const block = JOBS.get(job)!.block;
+    const name = 'Cache the pnpm archive';
+    const cache = stepText(block, name);
+    assert.ok(block.indexOf(name) < block.indexOf(PNPM_STEP));
+    assert.match(cache, /uses: actions\/cache@[a-f0-9]{40} /u);
+    assert.ok(cache.includes('path: ${{ runner.temp }}/pnpm-win32-x64.zip\n'));
+    assert.ok(
+      cache.includes(
+        'key: pnpm-win32-x64-${{ env.PNPM_VERSION }}-${{ env.PNPM_WIN32_X64_SHA256 }}',
+      ),
+    );
+    const install = stepText(block, PNPM_STEP);
+    assert.ok(install.includes('if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {'));
+    assert.match(install, /curl\.exe[^\n]*\n[^]*?\n          \}\n          if \(\(Get-FileHash/u);
+  }
+});
+
+test('ci.yml: both Linux users verify the Gitleaks archive after a cache hit or a download', () => {
+  for (const job of ['test-part', 'secrets']) {
+    const block = JOBS.get(job)!.block;
+    const name = 'Cache the Gitleaks archive';
+    const step = job === 'test-part' ? GITLEAKS : 'Install gitleaks with a checked digest';
+    const cache = stepText(block, name);
+    assert.ok(block.indexOf(name) < block.indexOf(step));
+    assert.equal(stepsOf(JOBS.get(job)!).get(name), stepsOf(JOBS.get(job)!).get(step));
+    assert.match(cache, /uses: actions\/cache@[a-f0-9]{40} /u);
+    assert.ok(
+      cache.includes(
+        'path: ${{ runner.temp }}/gitleaks_${{ env.GITLEAKS_VERSION }}_linux_x64.tar.gz\n',
+      ),
+    );
+    assert.ok(
+      cache.includes(
+        'key: gitleaks-linux-x64-${{ env.GITLEAKS_VERSION }}-${{ env.GITLEAKS_SHA256 }}',
+      ),
+    );
+    const install = stepText(block, step);
+    assert.ok(install.includes('if [[ ! -f "$RUNNER_TEMP/$archive" ]]; then\n            curl '));
+    assert.ok(
+      install.includes(
+        'fi\n          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict\n          tar ',
+      ),
+    );
+  }
+});
 
 test('ci.yml: the Windows jobs install the pinned pnpm from its release; version and digest are workflow constants', () => {
   const constant = (name: string) => new RegExp(`\\n {2}${name}: (\\S+)\\n`).exec(CI)?.[1];
