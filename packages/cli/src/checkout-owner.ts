@@ -41,6 +41,7 @@ import {
   jobProcesses,
   terminalStates,
 } from '@temrax/supervisor/host';
+import { folderAdvice, ownershipDenied } from './adapter-diagnostic.ts';
 import type { RunningStep } from './commands/leftovers.ts';
 import type { Host } from './host.ts';
 import { deniedAccess, isSandboxPlatform, macAdvice } from './mac-advice.ts';
@@ -66,6 +67,7 @@ const BUSY =
   'Another Temrax verification is running in this checkout. Start again when it has ended.';
 const BUSY_JOB =
   'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.';
+const OWNER_CHECK_REFUSED = 'not owned by the user alone, or writable by others: ';
 
 /** A checkout by its real path and by its folder's identity: either one alone names it. */
 interface Checkout {
@@ -183,11 +185,17 @@ function jobsIn(folder: string): readonly string[] {
 }
 
 /** What the last job of a job directory left behind. Only a confirmed end is `nothing`. */
-function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' {
+function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' | 'owner-denied' {
   const records = recordsOf(jobDirectory);
+  let ticket: ReturnType<typeof hostSupervisor.recover>;
   try {
-    const ticket = hostSupervisor.recover(records);
-    if (ticket === undefined) return 'nothing';
+    ticket = hostSupervisor.recover(records);
+  } catch (error) {
+    if (isGone(records)) return 'nothing';
+    return ownershipDenied(helperRecordOf(error)) ? 'owner-denied' : 'unconfirmed';
+  }
+  if (ticket === undefined) return 'nothing';
+  try {
     const state = hostSupervisor.inspect(ticket);
     if (terminalStates.includes(state.state)) return 'nothing';
     if (live(state)) return 'running';
@@ -200,10 +208,11 @@ function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' {
 }
 
 /** As `leftIn`, but records that are changing at this moment get time to say what became of it. */
-async function settled(jobDirectory: string): Promise<ReturnType<typeof leftIn>> {
+async function settled(jobDirectory: string): Promise<'nothing' | 'running'> {
   for (let look = 1; ; look += 1) {
     const left = leftIn(jobDirectory);
-    if (left !== 'unconfirmed' || look === LOOKS) return left;
+    if (left === 'running' || left === 'nothing') return left;
+    if (look === LOOKS) throw unconfirmed(jobDirectory, left === 'owner-denied');
     await delay(AGAIN_MS);
   }
 }
@@ -332,7 +341,6 @@ async function checkEarlierJobs(
     }
     for (const job of jobsIn(earlier)) {
       const left = await settled(job);
-      if (left === 'unconfirmed') throw unconfirmed(job);
       if (left !== 'running') continue;
       if (!starterEnded(join(jobRoot, name), identity)) throw await busy(BUSY_JOB, job);
       if (!(await endLeftBehind(job))) throw unconfirmed(job);
@@ -342,7 +350,6 @@ async function checkEarlierJobs(
   const refuse = async (jobDirectory: string, running: string) => {
     const left = await settled(jobDirectory);
     if (left === 'running') throw new CliRefusal('checkout_busy', running);
-    if (left === 'unconfirmed') throw unconfirmed(jobDirectory);
   };
   // Up to 1.0 all checkouts shared these two. A job there may belong to this checkout.
   for (const job of VERIFY_JOBS)
@@ -357,10 +364,10 @@ async function checkEarlierJobs(
 export const unconfirmedCure = (jobDirectory: string) =>
   `End every process it may have left (restart the computer), then move this folder away: ${jobDirectory}`;
 
-const unconfirmed = (jobDirectory: string) =>
+const unconfirmed = (jobDirectory: string, denied = false) =>
   new CliRefusal(
     'end_unconfirmed',
-    `An earlier Temrax verification left a job without a confirmed end. ${unconfirmedCure(jobDirectory)}`,
+    `An earlier Temrax verification left a job without a confirmed end. ${denied ? folderAdvice(recordsOf(jobDirectory)) + ' ' : ''}${unconfirmedCure(jobDirectory)}`,
   );
 
 /**
@@ -431,6 +438,20 @@ export async function ownCheckout<T>(
       throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
     if (helper) {
       const { cause } = helper;
+      if (
+        cause.call === 'owner-check' &&
+        cause.code === null &&
+        cause.signal === null &&
+        cause.status === 1 &&
+        cause.detail?.startsWith(OWNER_CHECK_REFUSED)
+      ) {
+        const folder = cause.detail.slice(OWNER_CHECK_REFUSED.length);
+        if (folder !== '')
+          throw new CliRefusal(
+            helper.outcome,
+            `The Windows helper folder is not owned by this user alone or is writable by other accounts: ${folder}. Check the folder's ownership and access list before retrying.`,
+          );
+      }
       // A port timeout in the storage reader has no system error code.
       const timedOut =
         cause.code === 'ETIMEDOUT' ||

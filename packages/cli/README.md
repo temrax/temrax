@@ -214,6 +214,8 @@ them. A setting in the installed files keeps them from starting by themselves: t
 read, and `agents/openai.yaml` for Codex. Antigravity 1.6.3 was seen to follow the field as well: it
 does not offer the commands to the model and starts them when the user calls them. A client that
 reads neither has the rule in the description of the command. A small, clear order needs no plan.
+For a larger request, see
+[Plan a larger request](https://github.com/temrax/temrax/blob/main/docs/delivery/plan-a-larger-request.md).
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
