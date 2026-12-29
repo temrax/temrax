@@ -153,6 +153,7 @@ export async function refusedWindows(
   );
   const own = new Map<string, MarkedSession>();
   const branches = new Map<string, Branch>();
+  const branchKey = (name: string, index: number) => `${name}\0${index}`;
   for (const [name, session] of sessions) {
     let works = false;
     const marks = session.marks.map((item) => {
@@ -163,17 +164,29 @@ export async function refusedWindows(
       return { ...item, aim };
     });
     if (!works) continue;
-    const [first] = marks;
-    const isNew = first!.aim !== session.marks[0]!.aim;
-    const branch =
-      isNew && first!.runsOn
-        ? beginOf(first!.mark.head, (commit) => commits.get(commit)?.parents)
-        : null;
-    if (branch) branches.set(name, branch);
+    for (const [index, item] of marks.entries()) {
+      if (index > 0 && !marks[index - 1]!.mark.elsewhere) continue;
+      const isNew = item.aim !== session.marks[index]!.aim;
+      const branch =
+        isNew && item.runsOn
+          ? beginOf(item.mark.head, (commit) => commits.get(commit)?.parents)
+          : null;
+      if (branch) branches.set(branchKey(name, index), branch);
+    }
     own.set(name, { ...session, marks });
   }
-  for (const [name, begun] of await branchStarts(repository, branches, input.merges))
-    own.set(name, { ...own.get(name)!, begun });
+  const started = await branchStarts(repository, branches, input.merges);
+  for (const [name, session] of own) {
+    let changed = false;
+    const marks = session.marks.map((item, index) => {
+      const begun = started.get(branchKey(name, index));
+      if (begun === undefined) return item;
+      changed = true;
+      return { ...item, begun };
+    });
+    const first = marks[0]?.begun;
+    if (changed) own.set(name, { ...session, marks, ...(first ? { begun: first } : {}) });
+  }
   const wanted = new Set(names.values());
   return markWindows(own, input).lines.filter((line) =>
     wanted.has(JSON.parse(line).context.delivery),

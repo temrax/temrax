@@ -799,6 +799,8 @@ interface TimedMark {
   readonly next: string;
   /** The command that left the mark works on, unlike a session that names a pull request. */
   readonly runsOn: boolean;
+  /** Before this time the branch of this mark cannot have existed. */
+  readonly begun?: string;
 }
 
 // A session keeps the role it named until it names another one. Its work before the first name was
@@ -845,6 +847,7 @@ export async function readMarkedSessions(
   const aims = await readAims(repository, input);
   const { branchOf, folderOf } = aims;
   const branches = new Map<string, Branch>();
+  const branchKey = (name: string, index: number) => `${name}\0${index}`;
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
     const all = withRoles(own, aims);
     const marks = all.flatMap(({ aim, ...item }, index): TimedMark[] =>
@@ -852,15 +855,28 @@ export async function readMarkedSessions(
     );
     if (marks.length === 0) continue;
     const name = pseudonym('session', id);
-    const { mark, aim, runsOn } = marks[0]!;
-    // Who names a pull request steers it, and that work begins before the branch.
-    const branch = aim && runsOn ? branchOf(mark.head, aim) : null;
-    if (branch) branches.set(name, branch);
-    const place = own.some((item) => before(item.at, mark.at)) ? null : folderOf(mark);
+    for (const [index, { mark, aim, runsOn }] of marks.entries()) {
+      if (index > 0 && !marks[index - 1]!.mark.elsewhere) continue;
+      // Who names a pull request steers it, and that work begins before the branch.
+      const branch = aim && runsOn ? branchOf(mark.head, aim) : null;
+      if (branch) branches.set(branchKey(name, index), branch);
+    }
+    const firstMark = marks[0]!.mark;
+    const place = own.some((item) => before(item.at, firstMark.at)) ? null : folderOf(firstMark);
     sessions.set(name, { id, marks, ...(place ? { place } : {}) });
   }
-  for (const [name, begun] of await branchStarts(repository, branches, input.merges))
-    sessions.set(name, { ...sessions.get(name)!, begun });
+  const started = await branchStarts(repository, branches, input.merges);
+  for (const [name, session] of sessions) {
+    let changed = false;
+    const marks = session.marks.map((item, index) => {
+      const begun = started.get(branchKey(name, index));
+      if (begun === undefined) return item;
+      changed = true;
+      return { ...item, begun };
+    });
+    const first = marks[0]?.begun;
+    if (changed) sessions.set(name, { ...session, marks, ...(first ? { begun: first } : {}) });
+  }
   return sessions;
 }
 
@@ -1025,14 +1041,23 @@ export function markWindows(
     };
     for (const [
       index,
-      { mark, at, aim, doubts: own, role, next, runsOn, following, against },
+      { mark, at, aim, begun: markBegun, doubts: own, role, next, runsOn, following, against },
     ] of marks.entries()) {
+      let clampedUnread: readonly string[] = [];
+      if (index > 0 && markBegun !== undefined) {
+        const early = later(from, markBegun);
+        const read = (usages.get(name) ?? []).some(
+          (when) => !before(when, from) && before(when, early),
+        );
+        if (read && aim) clampedUnread = [aim.delivery];
+        from = early;
+      }
       // An earlier collection gave this work to another change, and the journal keeps that. Now it counts for
       // neither, so both say that it may be missing.
       const earlier = placed.get(`${name} ${at}`) ?? new Set<string>();
       const other = aim ? [...earlier].filter((delivery) => delivery !== aim.delivery) : [];
       const both = aim && other.length > 0 ? [aim.delivery, ...other] : [];
-      const open = [...new Set([...own, ...(index === 0 ? unread : []), ...both])];
+      const open = [...new Set([...own, ...(index === 0 ? unread : clampedUnread), ...both])];
       const idOf = (...delivery: readonly string[]) =>
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;

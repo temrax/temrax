@@ -8,6 +8,7 @@ import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-
 import { readLandedLines, readMainLine, type LandedHead } from '../src/index.ts';
 import { commitTime } from '../src/local-git.ts';
 import { markWindows, readMarkedSessions, type PlacedMark } from '../src/mark-windows.ts';
+import { openCommits, refusedWindows } from '../src/refused.ts';
 import { pseudonym } from '../src/digest.ts';
 import { squashMemory } from '../src/squash-memory.ts';
 import type { SessionPlace } from '../src/work-windows.ts';
@@ -554,4 +555,93 @@ test('a squash is worked out once, and what is remembered in another form counts
     assert.deepEqual(await doubts(older), ['TOY.1']);
     assert.deepEqual(Object.keys(kept()), [name]);
   }
+});
+
+test('a delivery after a mark of another project begins no earlier than its branch', async (t) => {
+  const repo = toy(t);
+  repo.write(at('10:00'), 'other.txt', 'other\n', 'TOY.1 Another change (#1)');
+  const branch = repo.worktree('branch', 'toy/branch', at('10:10'));
+  repo.commitIn(branch, at('10:20'), 'one.txt', 'one\n', 'TOY.2 Work');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/branch', at('11:00'), 'TOY.2 The change (#2)');
+  const refusedBranch = repo.worktree('refused', 'toy/refused', at('11:10'));
+  repo.commitIn(refusedBranch, at('11:20'), 'refused.txt', 'refused\n', 'TOY.3 Refused work');
+  const refusedHead = git(refusedBranch, null, 'rev-parse', 'HEAD').trim();
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+
+  const foreign: PlacedMark = {
+    session: SESSION,
+    worktree: null,
+    head: 'f'.repeat(40),
+    at: at('09:00'),
+    elsewhere: true,
+  };
+  const own: PlacedMark = { session: SESSION, worktree: HERE, head, at: at('10:30') };
+  const eventAt = (minute: string) =>
+    parseObserverEvent(
+      JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
+    );
+  const run = async (marks: readonly PlacedMark[], minutes: readonly string[]) => {
+    const sessions = await readMarkedSessions(repo.repository, {
+      ...{ marks, merges, main: MAIN, roots: new Map([[HERE, branch]]) },
+    });
+    const result = markWindows(sessions, {
+      ...{ merges, visits: [], stream: 'operational', observedAt: at('12:00') },
+      events: minutes.map(eventAt),
+    });
+    const starts = result.lines
+      .map((line) => parseObserverEvent(line))
+      .filter(
+        (event) =>
+          event.kind === 'time_span' &&
+          event.payload.edge === 'start' &&
+          event.context.delivery === 'TOY.2',
+      )
+      .map((event) => event.occurredAt?.slice(11, 16));
+    return { starts, doubts: result.doubts.map((gap) => gap.context.delivery) };
+  };
+
+  // Work between the foreign mark (09:00) and the branch base (10:00) stays out of TOY.2,
+  // and TOY.2 discloses that earlier reading may be missing.
+  const withBetween = await run([foreign, own], ['08:30', '09:30', '10:25']);
+  assert.deepEqual(withBetween.starts, ['10:00', '10:30']);
+  assert.deepEqual(withBetween.doubts, ['TOY.2']);
+
+  // Without usage between 09:00 and 10:00, TOY.2 still starts at 10:00 and raises no doubt.
+  const withoutBetween = await run([foreign, own], ['08:30', '10:25']);
+  assert.deepEqual(withoutBetween.starts, ['10:00', '10:30']);
+  assert.deepEqual(withoutBetween.doubts, []);
+
+  // A steering mark naming the pull request still starts right after the foreign mark.
+  const steered = await run([foreign, { ...own, pullRequest: 2 }], ['08:30', '09:30', '10:25']);
+  assert.deepEqual(steered.starts, ['09:00']);
+  assert.deepEqual(steered.doubts, []);
+
+  // Refused delivery after a foreign mark also clamps to its branch base (11:00).
+  const foreignBeforeRefused: PlacedMark = { ...foreign, at: at('10:40') };
+  const refusedMark: PlacedMark = {
+    session: SESSION,
+    worktree: null,
+    head: refusedHead,
+    at: at('11:30'),
+  };
+  const refusedSessions = await readMarkedSessions(repo.repository, {
+    ...{ marks: [foreignBeforeRefused, refusedMark], merges, main: MAIN, roots: new Map() },
+  });
+  const refused = [{ pullRequest: 3, head: refusedHead, at: at('11:35') }];
+  const commits = await openCommits(repo.repository, refused, MAIN);
+  const refusedLines = await refusedWindows(repo.repository, refusedSessions, {
+    ...{ refused, commits, merges, visits: [], stream: 'operational', observedAt: at('12:00') },
+    events: ['10:50', '11:25'].map(eventAt),
+  });
+  const refusedStarts = refusedLines
+    .map((line) => parseObserverEvent(line))
+    .filter(
+      (event) =>
+        event.kind === 'time_span' &&
+        event.payload.edge === 'start' &&
+        event.context.delivery === '3',
+    )
+    .map((event) => event.occurredAt?.slice(11, 16));
+  assert.deepEqual(refusedStarts, ['11:00', '11:30']);
 });
