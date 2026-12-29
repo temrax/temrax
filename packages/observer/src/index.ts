@@ -218,3 +218,5 @@ export {
   type LandingProof,
   type OpenLanding,
 } from './landing-proof.ts';
+
+export { outcomeProofs, type OutcomeProof, type Check } from './outcome-proof.ts';

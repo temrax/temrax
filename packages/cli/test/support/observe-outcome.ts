@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
+import type { DeliveryProof } from '@temrax/schema/governance';
+import { canonicalJson } from '@temrax/verify';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { fixtureObject } from '../../../telemetry/test/support.ts';
@@ -35,6 +37,46 @@ export const digest = (digit: string) => digit.repeat(64);
 export const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 export type Gate = 'tests' | 'tests + review' | 'red';
+
+export function proofFor(
+  { base, head, tree }: DeliveryProof['subject'],
+  reviewed = false,
+): DeliveryProof {
+  return {
+    schemaVersion: 1,
+    kind: 'delivery-proof',
+    subject: { base, head, tree },
+    verify: digest('d'),
+    review: reviewed ? { request: true } : null,
+    criteria: [
+      {
+        id: 'total',
+        in: null,
+        text: 'The total is correct',
+        expected: '2',
+        state: 'proven',
+        by: 'test',
+        reason: null,
+        named: 'before',
+        changed: null,
+      },
+    ],
+    none: null,
+    unreadable: 0,
+  };
+}
+export function storeProof(
+  repository: string,
+  subject: DeliveryProof['subject'],
+  reviewed = false,
+) {
+  storeFast(
+    repository,
+    'proofs',
+    [canonicalJson(proofFor(subject, reviewed))],
+    '2030-01-02T03:00:15Z',
+  );
+}
 
 const CLAUDE_TRANSCRIPT = readFileSync(
   new URL('../../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
@@ -247,6 +289,8 @@ function projectTemplate(gate: Gate, resetMain: boolean): ProjectTemplate {
   const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
   const subject = { repository: 'toy-org/toy-repo', pullRequest: PULL, base, head, tree };
   storeFast(repository, 'decisions', [decisionText(gate, subject)], '2030-01-02T03:00:15Z');
+  // The by-hand histories below start before this clone stored proofs.
+  if (!resetMain && gate !== 'red') storeProof(repository, subject, gate === 'tests + review');
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
   if (resetMain) {
     git(repository, null, 'worktree', 'remove', '-f', worktree);

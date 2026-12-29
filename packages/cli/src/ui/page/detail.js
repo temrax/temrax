@@ -281,13 +281,26 @@ function checksOf(outcome) {
       check('Gate', decided && code(decided.decision)),
       line(
         'Result',
-        state(outcome.state),
-        outcome.level === null ? null : tag(outcome.level),
+        state(outcome.state, outcome.proof?.summary),
         outcome.reasons.map((name) =>
           h('span', null, reasonOf(name, outcome) ?? '', ' ', code(name)),
         ),
       ),
     ),
+    outcome.proof?.who ? h('p', null, outcome.proof.who) : null,
+    outcome.proof?.reasons.map((reason) => h('p', null, reason)),
+    outcome.proof?.criteria.length
+      ? h(
+          'div',
+          { class: 'ui-evidence ui-criteria' },
+          h('h4', null, 'Criteria'),
+          recordTable(
+            'Criteria',
+            [['Name'], ['What was asked'], ['Expected'], ['Answer']],
+            outcome.proof.criteria,
+          ),
+        )
+      : null,
     unreviewed ? muted('Was it reviewed? ', addReview()) : null,
   );
 }

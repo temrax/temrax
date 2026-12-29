@@ -8,6 +8,7 @@ import { placesOf } from '../../src/places.ts';
 import { PULL } from './gate-world.ts';
 import { setup } from './qa-world.ts';
 import { gitPath } from './world.ts';
+import { countedStock, stock } from './criteria.ts';
 
 /** One byte past the answer limit. The adapter has already reported its usage. */
 export const overLimit = 'x'.repeat(131073);
@@ -50,6 +51,12 @@ export async function delivered(t: TestContext, work: (w: QaWorld) => Promise<un
   w.row.base = w.local('rev-parse', 'HEAD');
   w.local('switch', '-qC', 'feature');
   w.local('cherry-pick', w.row.head);
+  const file = join(w.work, 'test', 'a.test.mjs');
+  writeFileSync(
+    file,
+    readFileSync(file, 'utf8') + `test('stock', async (t) => { ${countedStock} });\n`,
+  );
+  w.local('commit', '-qam', stock);
   w.row.head = w.local('rev-parse', 'HEAD');
   w.row.draft = false;
   const started = Date.now();

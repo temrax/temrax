@@ -160,6 +160,7 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
   const recent = (at) => since === -Infinity || (at !== null && Date.parse(at) >= since);
   const words = search.trim().replace(/^#/u, '').toLowerCase();
   return {
+    proofsStarted: model.proofsStarted,
     outcomes: model.outcomes.filter(
       (item) =>
         recent(item.landedAt ?? item.refusedAt ?? item.lastUsageAt) &&
@@ -248,10 +249,25 @@ function reviewsOf({ evidence }) {
 }
 const isClean = (reviews) => reviews.every((item) => item.verdict === 'approve');
 
+/** Keep the old figures until the selection contains a change with a proof. */
+function figureSelection(items, proofsStarted) {
+  const earlier = items.filter((item) => item.state === 'earlier');
+  const previous = earlier.length > 0 && !items.some((item) => item.state === 'verified');
+  // Before this clone stores its first proof, all costs still belong to one rule.
+  const legacy = previous && proofsStarted === false;
+  const outcomes = legacy
+    ? items
+    : previous
+      ? earlier
+      : items.filter((item) => item.state !== 'earlier');
+  return { outcomes, previous, legacy, oldCount: earlier.length };
+}
+const countedOutcome = (item) => item.state === 'verified' || item.state === 'earlier';
+
 /** What a set of outcomes cost for each one that landed verified, and how fast and clean it was. */
 function summaryOf(outcomes) {
   const landed = outcomes.filter((item) => item.landedAt !== null);
-  const verified = outcomes.filter((item) => item.state === 'verified');
+  const verified = outcomes.filter(countedOutcome);
   const priced = verified.filter((item) => item.cost.valued > 0);
   const total = costOf(outcomes);
   const reviews = landed.map(reviewsOf);
@@ -281,7 +297,10 @@ function unboundTotal(entries) {
   return { ...total, sure: Object.keys(total.gaps).length === 0 };
 }
 
-function figuresOf({ outcomes, unbound }) {
+function figuresOf({ outcomes: items, unbound: outsideWork, proofsStarted }) {
+  const selection = figureSelection(items, proofsStarted);
+  const { outcomes, previous } = selection;
+  const unbound = previous && !selection.legacy ? [] : outsideWork;
   const everything = [...outcomes, ...unbound];
   const count = (state) => outcomes.filter((item) => measurementOf(item) === state).length;
   const measured = outcomes.filter(isMeasured);
@@ -289,10 +308,12 @@ function figuresOf({ outcomes, unbound }) {
   const sure = outside.sure && measured.length === outcomes.length;
   return {
     ...summaryOf(outcomes),
+    ...selection,
+    proofOpen: outcomes.filter((item) => item.state === 'proof_open').length,
     refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
     recorded: { ...totalOf(costs(everything)), sure },
-    lost: { ...totalOf(costs(everything.filter((item) => item.state !== 'verified'))), sure },
+    lost: { ...totalOf(costs(everything.filter((item) => !countedOutcome(item)))), sure },
     unbound: outside,
     partial: count('partial'),
     unknown: count('unknown'),
@@ -308,11 +329,22 @@ const unpricedUsage = ({ total }) => Object.keys(total.gaps).length > 0;
 const costRank = (row) => (row.verified < MINIMUM || unpricedUsage(row) ? null : sizeOf(row.allIn));
 const timeRank = ({ verifiedTime }) => verifiedTime.value;
 
-const REVIEW_LEVELS = ['tests', 'tests + review'];
-const reviewGroups = (outcomes) =>
-  Map.groupBy(outcomes, ({ level }) => (REVIEW_LEVELS.includes(level) ? level : null));
+const REVIEW_LEVELS = [
+  'tests',
+  'tests + review',
+  'no test',
+  'earlier tests',
+  'earlier tests + review',
+];
+function checkGroup({ state, level }) {
+  if (state === 'earlier' && (level === 'tests' || level === 'tests + review'))
+    return 'earlier ' + level;
+  if (state === 'verified' && ['tests', 'tests + review', 'no test'].includes(level)) return level;
+  return null;
+}
+const reviewGroups = (outcomes) => Map.groupBy(outcomes, checkGroup);
 
-/** Keep every outcome in one setup row. Only rank within a known review level. */
+/** Keep every outcome in one setup row. Only rank within a known kind of check. */
 function setupsOf(outcomes, rank = costRank) {
   const groups = reviewGroups(outcomes);
   return [...REVIEW_LEVELS, null].flatMap((level) =>
