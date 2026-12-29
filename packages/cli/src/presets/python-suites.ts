@@ -64,14 +64,14 @@ export type SuiteSplitDecision =
     };
 
 const UNIT_SEGMENT = /^(?:unit|units|unit[-_]tests?)$/iu;
-const E2E_SEGMENT = /^(?:e2e|e2e[-_]tests?|end[-_]to[-_]end|playwright)$/iu;
+const E2E_SEGMENT = /^(?:e2e|e2e[-_]tests?|end[-_]to[-_]end|playwright|compatibility)$/iu;
 const INTEGRATION_SEGMENT =
   /^(?:integration|integration[-_]tests?|[a-z0-9_-]+[-_]integration[-_]tests?)$/iu;
 const HEAVY_SEGMENT =
   /^(?:benchmarks?|stress|performance|locust|testcases|live|browser|docker|evals)$/iu;
 const TEST_ROOT_SEGMENT = /^tests?$/iu;
 const NON_UNIT_PATH_SEGMENT =
-  /^(?:e2e|e2e[-_]tests?|end[-_]to[-_]end|playwright|integration|integration[-_]tests?|[a-z0-9_-]+[-_]integration[-_]tests?|benchmarks?|stress|performance|locust|testcases|live|browser|docker|evals)$/iu;
+  /^(?:e2e|e2e[-_]tests?|end[-_]to[-_]end|playwright|compatibility|integration|integration[-_]tests?|[a-z0-9_-]+[-_]integration[-_]tests?|benchmarks?|stress|performance|locust|testcases|live|browser|docker|evals)$/iu;
 
 const MAKEFILE_NAMES = ['Makefile', 'GNUmakefile', 'makefile'] as const;
 const JUSTFILE_NAMES = ['justfile', 'Justfile'] as const;
@@ -1481,6 +1481,7 @@ export function pytestExample(
 function buildRefusalMessage(
   manager: SuiteSplitInput['manager'],
   folders: FolderSplitAnalysis,
+  collectedTests: readonly string[],
   primaryInvocations: readonly PytestInvocation[],
   customRunners: readonly CustomRunnerSignal[],
   folder: string | null,
@@ -1518,7 +1519,12 @@ function buildRefusalMessage(
     extra.push(...first.paths);
     if (first.marker !== null && !/['"]/u.test(first.marker)) extra.push('-m', first.marker);
   } else {
-    extra.push(...nonUnitFolders.map((dir) => `--ignore=${dir}`));
+    const allInNonUnit = collectedTests.every((testPath) =>
+      nonUnitFolders.some((dir) => isWithin(testPath, dir)),
+    );
+    extra.push(
+      ...(allInNonUnit ? [nonUnitFolders[0]!] : nonUnitFolders.map((dir) => `--ignore=${dir}`)),
+    );
   }
 
   const projectLine =
@@ -1737,6 +1743,7 @@ export function inspectPythonSuiteSplit(input: SuiteSplitInput): SuiteSplitDecis
       message: buildRefusalMessage(
         manager,
         folders,
+        collectedTests,
         primaryInvocations,
         allCustomRunners,
         around?.folder ?? null,

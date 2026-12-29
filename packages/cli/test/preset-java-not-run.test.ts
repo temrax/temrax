@@ -423,3 +423,193 @@ test('A wired Gradle task must select both the tag and its class', () => {
   assert.deepEqual(missing('**/OtherTest.class'), []);
   assert.match(missing('**/CartTest.class')[0]?.[2] ?? '', /integration.*excludeTags/u);
 });
+
+test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and negated default profile properties', () => {
+  // 1. Surefire %regex includes/excludes (Guava shape): keeps unit tests selected while naming excluded classes.
+  const guavaShape = answerOf({
+    'pom.xml': root(
+      '<properties><test.include>%regex[.*.class]</test.include></properties>' +
+        '<modules><module>guava-tests</module></modules>' +
+        '<build><pluginManagement><plugins>' +
+        plugin(
+          'surefire',
+          config(
+            '<includes><include>${test.include}</include></includes>' +
+              '<excludes><exclude>%regex[.*PackageSanityTest.class]</exclude><exclude>%regex[.*Tester.class]</exclude></excludes>',
+          ),
+        ) +
+        '</plugins></pluginManagement></build>',
+    ),
+    'guava-tests/pom.xml': child(
+      '<build><testSourceDirectory>test</testSourceDirectory><plugins>' +
+        plugin('surefire', '') +
+        '</plugins></build>',
+    ),
+    'guava-tests/test/com/example/AsciiTest.java':
+      'package com.example; class AsciiTest { @Test void ok() {} }',
+    'guava-tests/test/com/example/PackageSanityTest.java':
+      'package com.example; class PackageSanityTest { @Test void sanity() {} }',
+  });
+  assert.equal(guavaShape.commands.length, 1);
+  assert.deepEqual(
+    (guavaShape.notRun ?? []).map(({ folder, reason }) => [folder, reason]),
+    [['guava-tests', 'shows no execution for PackageSanityTest — check the Surefire filters']],
+  );
+
+  // %regex[...] matches compiled .class paths only, never raw .java source extensions.
+  const javaExtensionRegex = answerOf({
+    'pom.xml': root(
+      build(
+        plugin(
+          'surefire',
+          config('<includes><include>%regex[.*CartTest.java]</include></includes>'),
+        ),
+      ),
+    ),
+    'src/test/java/shop/CartTest.java': 'package shop; class CartTest { @Test void works() {} }',
+  });
+  assert.deepEqual(javaExtensionRegex.commands, []);
+  assert.match(javaExtensionRegex.notRun?.[0]?.reason ?? '', /CartTest.*Surefire/u);
+
+  // 2. JUnit 3 TestSuite chains and JUnit 5 @Suite entry points credit ONLY referenced classes,
+  //    refuse empty suites, and still report unreferenced unit tests under notRun.
+  const jodaShape = answerOf({
+    'pom.xml': root(
+      build(
+        plugin(
+          'surefire',
+          config('<includes><include>**/TestAllPackages.java</include></includes>'),
+        ),
+      ),
+    ),
+    'src/test/java/org/example/TestAllPackages.java': [
+      'package org.example;',
+      'public class TestAllPackages extends TestCase {',
+      '  public static Test suite() {',
+      '    TestSuite suite = new TestSuite();',
+      '    suite.addTest(org.example.sub.TestAll.suite());',
+      '    return suite;',
+      '  }',
+      '}',
+    ].join('\n'),
+    'src/test/java/org/example/sub/TestAll.java': [
+      'package org.example.sub;',
+      'public class TestAll extends TestCase {',
+      '  public static Test suite() {',
+      '    TestSuite suite = new TestSuite();',
+      '    suite.addTestSuite(TestDateTime.class);',
+      '    return suite;',
+      '  }',
+      '}',
+    ].join('\n'),
+    'src/test/java/org/example/sub/TestDateTime.java':
+      'package org.example.sub; public class TestDateTime extends TestCase { public void testNow() {} }',
+  });
+  assert.equal(jodaShape.commands.length, 1);
+  assert.deepEqual(jodaShape.notRun ?? [], []);
+
+  const emptySuiteRefusal = answerOf({
+    'pom.xml': root(
+      build(
+        plugin(
+          'surefire',
+          config('<includes><include>**/TestAllPackages.java</include></includes>'),
+        ),
+      ),
+    ),
+    'src/test/java/org/example/TestAllPackages.java':
+      'package org.example; public class TestAllPackages extends TestCase { public static Test suite() { return new TestSuite(); } }',
+    'src/test/java/org/example/TestDateTime.java':
+      'package org.example; public class TestDateTime extends TestCase { public void testNow() {} }',
+  });
+  assert.deepEqual(emptySuiteRefusal.commands, []);
+  assert.match(emptySuiteRefusal.notRun?.[0]?.reason ?? '', /TestDateTime.*Surefire/u);
+
+  const suiteAnnotationShape = answerOf({
+    'pom.xml': root(
+      build(plugin('surefire', config('<includes><include>**/*Suite.java</include></includes>'))),
+    ),
+    'src/test/java/org/example/EurekaClientSuite.java':
+      'package org.example; @Suite @SelectClasses({ EurekaClientTests.class }) class EurekaClientSuite {}',
+    'src/test/java/org/example/EurekaClientTests.java':
+      'package org.example; class EurekaClientTests { @Test void ok() {} }',
+  });
+  assert.equal(suiteAnnotationShape.commands.length, 1);
+  assert.deepEqual(suiteAnnotationShape.notRun ?? [], []);
+
+  const partialSuiteAnnotation = answerOf({
+    'pom.xml': root(
+      build(plugin('surefire', config('<includes><include>**/*Suite.java</include></includes>'))),
+    ),
+    'src/test/java/org/example/ShopSuite.java':
+      'package org.example; @Suite @SelectClasses({ CartTest.class }) class ShopSuite {}',
+    'src/test/java/org/example/CartTest.java':
+      'package org.example; class CartTest { @Test void ok() {} }',
+    'src/test/java/org/example/BillTest.java':
+      'package org.example; class BillTest { @Test void ok() {} }',
+  });
+  assert.equal(partialSuiteAnnotation.commands.length, 1);
+  assert.deepEqual(
+    (partialSuiteAnnotation.notRun ?? []).map(({ reason }) => reason),
+    ['shows no execution for BillTest — check the Surefire filters'],
+  );
+
+  const nonSuiteInclude = notRun({
+    'pom.xml': root(
+      build(
+        plugin('surefire', config('<includes><include>**/OnlyOneTest.java</include></includes>')),
+      ),
+    ),
+    'src/test/java/org/example/OnlyOneTest.java':
+      'package org.example; class OnlyOneTest { @Test void ok() {} }',
+    'src/test/java/org/example/OtherTest.java':
+      'package org.example; class OtherTest { @Test void ok() {} }',
+  });
+  assert.match(nonSuiteInclude[0]?.[2] ?? '', /OtherTest.*Surefire/u);
+
+  // 3. Negated default property profile activation (!skipDocker, S3Mock shape): in Maven,
+  //    <activation><property> inspects CLI -D properties only (never pom.xml <properties> like
+  //    <skipDocker>false</skipDocker>), while positive properties or Temrax's own -D flags do not activate.
+  const s3Mock = (
+    propBlock = '',
+    activationProp = '!skipDocker',
+    extraFiles: Record<string, string> = {},
+  ) =>
+    answerOf({
+      'pom.xml': root(
+        `${propBlock}<modules><module>server</module><module>integration-tests</module><module>testsupport</module></modules>`,
+      ),
+      'server/pom.xml': child(),
+      'server/src/test/java/ServerTest.java': it,
+      'integration-tests/pom.xml': child(
+        `<profiles><profile><id>run-integration-tests</id><activation><property><name>${activationProp}</name></property></activation>${build(failsafe(verify))}</profile></profiles>`,
+      ),
+      'integration-tests/src/test/java/shop/BucketIT.java': `package shop; class BucketIT { ${it} }`,
+      'testsupport/pom.xml': child(
+        `<profiles><profile><id>build-testcontainers</id><activation><property><name>${activationProp}</name></property></activation><modules><module>testcontainers</module></modules></profile></profiles>`,
+      ),
+      'testsupport/testcontainers/pom.xml': child('', '<relativePath>../pom.xml</relativePath>'),
+      'testsupport/testcontainers/src/test/java/ContainerTest.java': it,
+      ...extraFiles,
+    });
+  assert.deepEqual(s3Mock().notRun ?? [], []);
+  assert.deepEqual(
+    s3Mock('<properties><skipDocker>false</skipDocker></properties>').notRun ?? [],
+    [],
+  );
+  assert.deepEqual(
+    s3Mock('<properties><skipDocker>false</skipDocker></properties>', '!skipDocker', {
+      '.mvn/maven.config': '-T 1C\n',
+    }).notRun ?? [],
+    [],
+  );
+  assert.ok(
+    s3Mock('<properties><skipDocker>false</skipDocker></properties>', '!skipDocker', {
+      '.mvn/maven.config': '-DskipDocker=true\n',
+    }).notRun?.some((e) => /BucketIT/u.test(e.reason)),
+  );
+  assert.ok(
+    s3Mock('', '!maven.build.cache.enabled').notRun?.some((e) => /BucketIT/u.test(e.reason)),
+  );
+  assert.ok(s3Mock('', 'runITs').notRun?.some((e) => /BucketIT/u.test(e.reason)));
+});

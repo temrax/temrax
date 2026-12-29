@@ -996,9 +996,9 @@ test('V1.192: Django manage.py with standard tests.py refuses accurately and pyt
   assert.match(djangoPytest.shown.join('\n'), /external Python virtual environment/u);
 });
 
-test('V1.192: official Hatch projects run pytest without bytecode while plain hatchling stays standard python', async (t) => {
-  // Official `hatch new` pyproject.toml (`[tool.hatch.envs.types]`, no pytest declared).
-  const hatchNew = project(t, {
+test('V1.192: Hatch projects declaring pytest in the default env run via hatch while markitdown/types-only Hatch envs stay standard python', async (t) => {
+  // Valid Hatch project: `[tool.hatch.envs.default]` declares pytest.
+  const hatchDefaultPytest = project(t, {
     'pyproject.toml': [
       '[build-system]',
       'requires = ["hatchling"]',
@@ -1006,17 +1006,17 @@ test('V1.192: official Hatch projects run pytest without bytecode while plain ha
       '[project]',
       'name = "hatch-demo"',
       'version = "0.1.0"',
-      '[tool.hatch.envs.types]',
-      'extra-dependencies = ["mypy>=1.0.0"]',
+      '[tool.hatch.envs.default]',
+      'dependencies = ["pytest>=8.0"]',
     ].join('\n'),
     'src/hatch_demo/greet.py': 'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
     'tests/test_greet.py':
       'from hatch_demo.greet import greet\ndef test_greet():\n    assert greet("world") == "Hello, world!"\n',
   });
-  const hatchRes = await hatchNew.init();
+  const hatchRes = await hatchDefaultPytest.init();
   assert.equal(hatchRes.exit, EXIT.passed, JSON.stringify(hatchRes.answer));
   assert.equal(hatchRes.answer.stack, 'command');
-  assert.deepEqual(hatchNew.stack(), {
+  assert.deepEqual(hatchDefaultPytest.stack(), {
     adapter: 'command',
     commands: [
       {
@@ -1046,6 +1046,105 @@ test('V1.192: official Hatch projects run pytest without bytecode while plain ha
     ],
   });
 
+  // Also valid: default env invokes pytest in a script or enables a feature declaring pytest.
+  for (const [label, pyproject] of [
+    [
+      'default env feature',
+      [
+        '[project]',
+        'name = "hatch-feat"',
+        'version = "0.1.0"',
+        '[project.optional-dependencies]',
+        'dev = ["pytest>=8.0"]',
+        '[tool.hatch.envs.default]',
+        'features = ["dev"]',
+      ].join('\n'),
+    ],
+    [
+      'default env test script invoking pytest',
+      [
+        '[project]',
+        'name = "hatch-script"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.default.scripts]',
+        'test = "pytest tests"',
+      ].join('\n'),
+    ],
+  ] as const) {
+    const hatchValid = project(t, {
+      'pyproject.toml': pyproject,
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const validRes = await hatchValid.init();
+    assert.equal(validRes.exit, EXIT.passed, `${label}: ${JSON.stringify(validRes.answer)}`);
+    assert.equal(hatchValid.stack().commands![0]!.tool, 'hatch', label);
+  }
+
+  // Markitdown & non-pytest Hatch controls: types-only, empty default env, default env beside
+  // hatch-test, or a help script merely echoing the word "pytest" must stay standard python.
+  for (const [label, pyproject] of [
+    [
+      'types-only Hatch env (markitdown-mcp shape)',
+      [
+        '[build-system]',
+        'requires = ["hatchling"]',
+        'build-backend = "hatchling.build"',
+        '[project]',
+        'name = "markitdown-mcp"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.types]',
+        'extra-dependencies = ["mypy>=1.0.0"]',
+      ].join('\n'),
+    ],
+    [
+      'empty default env',
+      [
+        '[build-system]',
+        'requires = ["hatchling"]',
+        'build-backend = "hatchling.build"',
+        '[project]',
+        'name = "hatch-empty-default"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.default]',
+      ].join('\n'),
+    ],
+    [
+      'default env without pytest beside hatch-test (markitdown shape)',
+      [
+        '[build-system]',
+        'requires = ["hatchling"]',
+        'build-backend = "hatchling.build"',
+        '[project]',
+        'name = "markitdown"',
+        'version = "0.1.0"',
+        '[project.optional-dependencies]',
+        'all = ["beautifulsoup4"]',
+        '[tool.hatch.envs.default]',
+        'features = ["all"]',
+        '[tool.hatch.envs.hatch-test]',
+        'extra-dependencies = ["pytest", "pyyaml"]',
+      ].join('\n'),
+    ],
+    [
+      'help script echoing the word pytest',
+      [
+        '[project]',
+        'name = "hatch-echo"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.default.scripts]',
+        'help = "echo run pytest in the tests environment"',
+      ].join('\n'),
+    ],
+  ] as const) {
+    const pipTwin = project(t, {
+      'pyproject.toml': pyproject,
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const res = await pipTwin.init();
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(pipTwin.read(), PYTHON_BEFORE, label);
+  }
+
   // Control: a plain pip project using hatchling only as build-backend (no [tool.hatch.envs])
   // must stay byte-for-byte on the standard python adapter.
   const hatchlingOnly = project(t, {
@@ -1063,22 +1162,26 @@ test('V1.192: official Hatch projects run pytest without bytecode while plain ha
   assert.equal(plainRes.exit, EXIT.passed, JSON.stringify(plainRes.answer));
   assert.equal(hatchlingOnly.read(), PYTHON_BEFORE);
 
-  // Control: uv.lock wins over leftover [tool.hatch.envs] sections.
-  const uvOverHatch = project(t, {
-    'pyproject.toml': [
-      '[project]',
-      'name = "uv-migrated"',
-      '[dependency-groups]',
-      'dev = ["pytest==9.2.0"]',
-      '[tool.hatch.envs.types]',
-      'extra-dependencies = ["mypy>=1.0.0"]',
-    ].join('\n'),
-    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
-    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
-  });
-  const uvRes = await uvOverHatch.init();
-  assert.equal(uvRes.exit, EXIT.passed, JSON.stringify(uvRes.answer));
-  assert.deepEqual(uvOverHatch.stack().commands, [UV_COMMAND]);
+  // Control: uv.lock wins over leftover [tool.hatch.envs] sections (both default and types).
+  for (const [label, hatchSection] of [
+    ['uv over default hatch env', '[tool.hatch.envs.default]\ndependencies = ["pytest==9.2.0"]'],
+    ['uv over hatch types env', '[tool.hatch.envs.types]\ndependencies = ["mypy"]'],
+  ] as const) {
+    const uvOverHatch = project(t, {
+      'pyproject.toml': [
+        '[project]',
+        'name = "uv-migrated"',
+        '[dependency-groups]',
+        'dev = ["pytest==9.2.0"]',
+        hatchSection,
+      ].join('\n'),
+      'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const uvRes = await uvOverHatch.init();
+    assert.equal(uvRes.exit, EXIT.passed, `${label}: ${JSON.stringify(uvRes.answer)}`);
+    assert.deepEqual(uvOverHatch.stack().commands, [UV_COMMAND], label);
+  }
 });
 
 test('V1.192: Conda environment.yml projects use command stack with CONDA_PREFIX and uv/Poetry print worktree sync advice', async (t) => {
@@ -1969,4 +2072,98 @@ test('V1.148: the example in a refusal works as it is printed', async (t) => {
   const [planned] = made.stack().commands!;
   assert.equal(planned!.cwd, 'svc');
   assert.equal(planned!.args![planned!.args!.indexOf('-m', 7) + 1], 'not live');
+});
+
+test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI unittest suites, and isolates compatibility suites', async (t) => {
+  // 1. Synapse shape: poetry.lock mentions pytest only in [package.extras] of a transitive package,
+  // with zero [[package]] name = "pytest" entries -> refused; valid twin with locked pytest passes.
+  const synapseLike = project(t, {
+    'pyproject.toml': '[tool.poetry]\nname = "homeserver"\n',
+    'poetry.lock': [
+      '[[package]]',
+      'name = "hypothesis"',
+      'version = "6.100.0"',
+      '',
+      '[package.extras]',
+      'pytest = ["pytest (>=4.6)"]',
+    ].join('\n'),
+    'tests/test_sync.py':
+      'import unittest\nclass SyncTest(unittest.TestCase):\n    def test_ok(self):\n        pass\n',
+  });
+  const synRes = await synapseLike.init();
+  assert.equal(synRes.exit, EXIT.refused, JSON.stringify(synRes.answer));
+  assert.match(String(synRes.answer.message), /without pytest declared/u);
+
+  const lockedPytest = project(t, {
+    'pyproject.toml': '[tool.poetry]\nname = "homeserver"\n',
+    'poetry.lock': [
+      '[[package]]',
+      'name = "hypothesis"',
+      'version = "6.100.0"',
+      '',
+      '[[package]]',
+      'name = "pytest"',
+      'version = "8.3.0"',
+    ].join('\n'),
+    'tests/test_sync.py':
+      'import unittest\nclass SyncTest(unittest.TestCase):\n    def test_ok(self):\n        pass\n',
+  });
+  const lockedRes = await lockedPytest.init();
+  assert.equal(lockedRes.exit, EXIT.passed, JSON.stringify(lockedRes.answer));
+
+  // 2. Apache AGE drivers/python shape: pip + unittest.TestCase reading CLI args in __main__
+  // without pytest declared -> refused; plain unittest.TestCase twin still sets up pytest.
+  const cliUnittest = project(t, {
+    'requirements.txt': 'psycopg==3.2.0\n',
+    'test_age_py.py': [
+      'import argparse',
+      'import unittest',
+      'class TestAgeBasic(unittest.TestCase):',
+      '    args = None',
+      '    def test_query(self):',
+      '        assert self.args.database',
+      'if __name__ == "__main__":',
+      '    parser = argparse.ArgumentParser()',
+      '    parser.add_argument("-db", "--database")',
+      '    TestAgeBasic.args = parser.parse_args()',
+      '    unittest.main()',
+    ].join('\n'),
+  });
+  const cliRes = await cliUnittest.init();
+  assert.equal(cliRes.exit, EXIT.refused, JSON.stringify(cliRes.answer));
+  assert.match(String(cliRes.answer.message), /__main__/u);
+
+  const plainUnittest = project(t, {
+    'requirements.txt': 'requests==2.32.0\n',
+    'tests/test_plain.py': [
+      'import unittest',
+      'class TestPlain(unittest.TestCase):',
+      '    def test_ok(self):',
+      '        self.assertTrue(True)',
+      'if __name__ == "__main__":',
+      '    unittest.main()',
+    ].join('\n'),
+  });
+  const plainRes = await plainUnittest.init();
+  assert.equal(plainRes.exit, EXIT.passed, JSON.stringify(plainRes.answer));
+
+  // 3. Myduckserver shape: root requirements.txt without pytest + only compatibility/ tests ->
+  // refused rather than emitting bare root pytest; explicit bare pytest workflow twin passes.
+  const compatOnly = project(t, {
+    'requirements.txt': 'sqlglot==30.0.0\n',
+    'compatibility/flightsql/python/flightsql_test.py':
+      'import unittest\nclass TestFlight(unittest.TestCase):\n    def test_conn(self):\n        pass\n',
+  });
+  const compatRes = await compatOnly.init();
+  assert.equal(compatRes.exit, EXIT.refused, JSON.stringify(compatRes.answer));
+  assert.match(String(compatRes.answer.message), /compatibility/u);
+  assert.doesNotMatch(String(compatRes.answer.message), /--ignore=compatibility/u);
+
+  const compatConfirmed = project(t, {
+    'requirements.txt': 'pytest==8.3.0\n',
+    'compatibility/flightsql/python/flightsql_test.py': 'def test_conn():\n    assert True\n',
+    '.github/workflows/ci.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest\n',
+  });
+  const confirmedRes = await compatConfirmed.init();
+  assert.equal(confirmedRes.exit, EXIT.passed, JSON.stringify(confirmedRes.answer));
 });
