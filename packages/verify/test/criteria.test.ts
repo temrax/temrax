@@ -1,0 +1,944 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import * as verify from '../src/index.ts';
+import type { Reported, Criterion } from '../src/index.ts';
+import { runGit } from '../src/git.ts';
+import { countGitStarts, subcommands } from './support/git-starts.ts';
+import { toyRepository } from './support/world.ts';
+
+const { readCriteria, criteriaDigest, judgeValue, lineIsNew, reportsName } = verify;
+
+const ask = 'Criterion amount: order total => 2';
+const update = 'Criterion amount: order total => 3';
+const drop = 'Criterion amount dropped: removed from order';
+const open = 'Criterion amount open: awaiting sales';
+const invalid = 'Criterion Total: 2';
+const lineId = 'line-' + createHash('sha256').update(invalid).digest('hex').slice(0, 8);
+const settle = 'Criterion ' + lineId + ' dropped: fixed spelling';
+
+function history(t: TestContext) {
+  const repo = toyRepository(t, { 'guide.txt': 'already here\n' });
+  const base = repo.run('rev-parse', 'HEAD');
+  const tree = repo.run('rev-parse', 'HEAD^{tree}');
+  const add = (parents: string[], message: string, snapshot = tree) =>
+    repo.feed(message + '\n', 'commit-tree', snapshot, ...parents.flatMap((id) => ['-p', id]));
+  const read = (head: string, main = base) => readCriteria(repo, main, head);
+  return { repo, base, tree, add, read };
+}
+
+test('the reader separates prose, attempts, and exact lines without exposing hidden values', async (t) => {
+  const { base, add, read } = history(t);
+  const secret = ['ghp', 'A'.repeat(36)].join('_');
+  const head = add(
+    [base],
+    [
+      'Criterion validation now handles umlauts.',
+      'The criterion name: a word',
+      invalid,
+      'Criterion amount: lacks an arrow',
+      'Criterion none: forged => 0',
+      'Criterion x: text => ' + 'a'.repeat(201),
+      'criterion x: reason => 2',
+      'Criterion s: value => ' + secret,
+      'Criterion right: hidden => a\u202eb',
+      'Criterion c: embedded => 1\t2',
+      '  * Criterion doc in docs/how to.md: text => a => b\r',
+      ' - Criterion due open: missing receipt',
+      'Criterion lost dropped: unknown',
+      'Criterion limit: long value => ' + 'z'.repeat(200),
+    ].join('\n'),
+  );
+  const r = await read(head);
+  assert.deepEqual(
+    r.criteria.map((c) => c.id),
+    ['doc', 'due', 'limit'],
+  );
+  assert.deepEqual(r.criteria[0], {
+    id: 'doc',
+    in: 'docs/how to.md',
+    text: 'text',
+    expected: 'a => b',
+    state: 'asked',
+    named: 'before',
+    reason: null,
+    changed: null,
+  });
+  assert.equal(r.criteria[1]!.reason, 'missing receipt');
+  assert.equal(r.criteria[2]!.expected?.length, 200);
+  assert.equal(r.unreadable.length, 8);
+  assert.deepEqual(r.unreadable[0], { id: lineId, line: invalid });
+  assert.ok(!JSON.stringify(r).includes(secret));
+});
+
+test('a package before Criterion cannot hide a malformed request on the subject line', async (t) => {
+  const { base, add, read } = history(t);
+  const bad = 'Criterion SUMMER10: 10 % off the total => 90.00';
+  const r = await read(
+    add([base], 'cart-discount ' + bad + '\nCriterion readme: named => SUMMER10'),
+  );
+  assert.deepEqual(
+    r.criteria.map((c) => [c.id, c.state]),
+    [['readme', 'asked']],
+  );
+  assert.deepEqual(
+    r.unreadable.map((u) => u.line),
+    [bad],
+  );
+});
+
+test('subjects and squash bullets may put a prefix before a clear declaration', async (t) => {
+  const { base, add, read } = history(t);
+  const line = 'Criterion total: a => 5';
+  for (const prefix of [
+    'SHIP-1 ',
+    'SHIP-1: ',
+    '[SHIP-1] ',
+    'Fix the ',
+    'feat: SHIP-1 ',
+    'SHIP-1 - ',
+    'SHIP-1 Shipping. ',
+    'Merge\n* feat: SHIP-1 ',
+    'Merge\n\n* SHIP-1 ',
+    'Merge\n  - SHIP-1 ',
+  ]) {
+    const r = await read(add([base], prefix + line));
+    assert.deepEqual(
+      r.criteria.map((c) => [c.id, c.expected]),
+      [['total', '5']],
+      prefix,
+    );
+    assert.deepEqual(r.unreadable, []);
+  }
+  assert.equal((await read(add([base], 'SHIP-1 Criterion none: only words'))).none, 'only words');
+  const r = await read(
+    add(
+      [base],
+      [
+        'Merge',
+        '* SHIP-1 Criterion due open: by hand',
+        '- SHIP-1 Criterion doc in docs/a b.md: title => title',
+      ].join('\n'),
+    ),
+  );
+  assert.deepEqual(
+    r.criteria.map((c) => [c.id, c.state]),
+    [
+      ['due', 'open'],
+      ['doc', 'asked'],
+    ],
+  );
+});
+
+test('a declaration keeps the rest of its line even when it mentions Criterion again', async (t) => {
+  const { base, add, read } = history(t);
+  for (const prefix of ['', 'SHIP-1 ']) {
+    const r = await read(add([base], prefix + 'Criterion count: previous Criterion total: a => 5'));
+    assert.deepEqual(
+      r.criteria.map((c) => [c.id, c.text]),
+      [['count', 'previous Criterion total: a']],
+    );
+  }
+});
+
+test('embedded separators after a prefix are unreadable on subjects and squash bullets', async (t) => {
+  const { base, add, read } = history(t);
+  for (const separator of ['\u2028', '\u2029', '\r']) {
+    const line = 'Criterion total: a' + separator + 'b => 5';
+    const plain = await read(add([base], line));
+    assert.equal(plain.unreadable[0]?.line, 'Criterion total: a�b => 5');
+    for (const prefix of ['SHIP-1 ', 'Merge\n* SHIP-1 ']) {
+      const result = await read(add([base], prefix + line));
+      assert.deepEqual(result, plain);
+    }
+  }
+  const clean = await read(add([base], 'SHIP-1 Criterion total: ab => 5\r'));
+  assert.equal(clean.criteria[0]?.expected, '5');
+  assert.deepEqual(clean.unreadable, []);
+});
+
+test('ordinary subjects and quoted prose still name no criterion', async (t) => {
+  const { base, add, read } = history(t);
+  for (const message of [
+    'Update Criterion benchmarks: faster',
+    'V1.332c Criterion reader: keep the order',
+    'SHIP-1 Criterion total: 5',
+    'Revert "SHIP-1 Criterion total: a => 5"',
+    'Explain `Criterion total: a => 5`',
+    'V1.332c Criterion reader keeps the order',
+    'V1.332c Read criterion lines: a => b',
+    'Docs\n\nWrite Criterion total: a => 5 into the commit.',
+    '> Criterion total: a => 5',
+    'Docs\n\n> Criterion total: a => 5',
+  ]) {
+    const r = await read(add([base], message));
+    assert.deepEqual([r.criteria, r.unreadable], [[], []], message);
+  }
+});
+
+test('a UTF-8 mark and indented bullets keep their names, but an empty first field is invalid', async (t) => {
+  const { base, add, read } = history(t);
+  const malformed = ['Criterion empty:  => not the description => 2', 'Criterion empty: => x => 2'];
+  const head = add(
+    [base],
+    '\ufeff' + ask + '\r\n\u00a0* Criterion name: client => X\r\n' + malformed.join('\n'),
+  );
+  const r = await read(head);
+  assert.deepEqual(
+    r.criteria.map((c) => c.id),
+    ['amount', 'name'],
+  );
+  assert.deepEqual(
+    r.unreadable.map((item) => item.line),
+    malformed,
+  );
+});
+
+test('only a withdrawal carries the unreadable text of an attempt without an expectation', async (t) => {
+  const { base, add, read } = history(t);
+  const bad = add([base], invalid);
+  const settled = add([bad], settle);
+  assert.equal((await read(settled)).criteria[0]?.text, invalid);
+  const reopened = add([settled], 'Criterion ' + lineId + ' open: review later');
+  const r = await read(reopened);
+  assert.deepEqual(r.unreadable, []);
+  assert.deepEqual(
+    r.criteria.map((c) => [c.state, c.text, c.expected]),
+    [['open', null, null]],
+  );
+});
+
+test('diagnostics can quote the first surviving line without changing the reading', async (t) => {
+  const { base, repo, add, read } = history(t);
+  const earlier = add([base], ask);
+  const audit = '  * Criterion audit: verify totals => 1  ';
+  const current = '\t- ' + update;
+  const secret = ['ghp', 'A'.repeat(36)].join('_');
+  const head = add(
+    [earlier],
+    [current, drop, audit, invalid, 'Criterion x: token => ' + secret].join('\r\n'),
+  );
+  const lines: [string, string][] = [];
+  const r = await readCriteria(repo, base, head, (id, line) => lines.push([id, line]));
+  assert.deepEqual(lines, [
+    ['amount', current],
+    ['audit', audit],
+  ]);
+  assert.equal(r.criteria[0]?.reason, 'named_twice');
+  assert.deepEqual(r, await read(head));
+  assert.equal(r.unreadable[1]?.line, '[hidden]');
+});
+
+test('the 51st active name stays visible and a later withdrawal can settle it', async (t) => {
+  const { base, read, add } = history(t);
+  const lines = Array.from({ length: 51 }, (_, i) => 'Criterion item' + i + ' open: pending');
+  const full = add([base], lines.join('\n'));
+  const r = await read(full);
+  assert.equal(r.criteria.length, 50);
+  assert.deepEqual(r.unreadable, [{ id: 'item50', line: lines[50] }]);
+  const fixed = await read(add([full], 'Criterion item50 dropped: surplus'));
+  assert.deepEqual(fixed.unreadable, []);
+  assert.equal(fixed.criteria.find((c) => c.id === 'item50')?.state, 'dropped');
+});
+
+test('use the first expectation and time through edits, withdrawal and reopening', async (t) => {
+  const { base, add, read, repo } = history(t);
+  const start = add([base], 'Criterion none: bookkeeping\n' + ask);
+  const work = repo.commit({ 'guide.txt': 'new\n' }, 'work');
+  const tree = repo.run('rev-parse', work + '^{tree}');
+  const words = add(
+    [start],
+    'Criterion amount: updated wording => 2\nCriterion late: after => 1',
+    tree,
+  );
+  const r = await read(words);
+  assert.deepEqual(
+    r.criteria.map((c) => [c.id, c.named, c.changed]),
+    [
+      ['amount', 'before', null],
+      ['late', 'after', null],
+    ],
+  );
+  assert.equal(r.none, null);
+  const gone = add([start], drop);
+  assert.equal((await read(gone)).none, 'bookkeeping');
+  const back = add([gone], open);
+  const c = (await read(back)).criteria[0]!;
+  assert.deepEqual(
+    [c.state, c.reason, c.expected, c.text],
+    ['open', 'awaiting sales', '2', 'order total'],
+  );
+  const again = add([back], update);
+  const first = await read(again);
+  assert.deepEqual(first.criteria[0]!.changed, { in: null, expected: '2' });
+  assert.equal(first.criteria[0]!.state, 'asked');
+  const moved = await read(add([start], 'Criterion amount in guide.txt: order total => 2'));
+  assert.deepEqual(moved.criteria[0]!.changed, { in: null, expected: '2' });
+  assert.equal(
+    (await read(add([words], 'Criterion later: late => 1', tree))).criteria.at(-1)!.named,
+    'after',
+  );
+});
+
+test('a base merge is not work, and a feature merge retains both sides in three Git starts', async (t) => {
+  const { base, add, read, repo } = history(t);
+  const main = repo.commit({ 'main.txt': 'hello' }, 'Criterion foreign: base => no');
+  const mainTree = repo.run('rev-parse', main + '^{tree}');
+  const tip = add([add([base], ask), main], 'Merge base', mainTree);
+  const done = add([tip], 'Criterion second: word => yes', mainTree);
+  const { result, starts } = await countGitStarts(repo.git, () => read(done, main));
+  assert.deepEqual(subcommands(starts), ['rev-parse', 'rev-list', 'cat-file']);
+  assert.ok(starts[0]!.args.includes('--is-shallow-repository'));
+  assert.ok(starts[2]!.args.includes('--batch'));
+  assert.deepEqual(
+    result.criteria.map((c) => [c.id, c.named]),
+    [
+      ['amount', 'before'],
+      ['second', 'before'],
+    ],
+  );
+  const left = add([base], ask + '\nCriterion same: visible => 1');
+  const right = add([base], update + '\nCriterion same: visible => 1\nCriterion right: other => 2');
+  for (const parents of [
+    [left, right],
+    [right, left],
+  ]) {
+    const merge = add(parents, 'Merge work');
+    const byName = new Map((await read(merge)).criteria.map((c) => [c.id, c]));
+    assert.equal(byName.get('amount')?.reason, 'named_twice');
+    assert.equal(byName.get('same')?.state, 'asked');
+    assert.equal(byName.get('right')?.state, 'asked');
+    assert.equal(
+      (await read(add([merge], update))).criteria.find((c) => c.id === 'amount')?.state,
+      'asked',
+    );
+  }
+});
+test('a short branch reads the same two commits above a short and a long full history', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const messages = Array.from({ length: 1500 }, (_, i) =>
+    [
+      'commit refs/heads/long',
+      'mark :' + (i + 1),
+      'committer Example <example@example.invalid> 1700000000 +0000',
+      'data 3',
+      'old',
+      'from ' + (i ? ':' + i : base),
+      '',
+    ].join('\n'),
+  );
+  repo.feed(messages.join('\n') + '\ndone\n', 'fast-import', '--quiet');
+  const long = repo.run('rev-parse', 'long');
+  assert.equal(repo.run('rev-list', '--count', base + '..' + long), '1500');
+  for (const main of [base, long]) {
+    const head = add([main], ask);
+    const { result, starts } = await countGitStarts(repo.git, () => read(head, main));
+    assert.equal(result.complete, true);
+    assert.deepEqual(
+      result.criteria.map((c) => c.id),
+      ['amount'],
+    );
+    assert.deepEqual(starts.find((s) => s.args[0] === 'cat-file')?.asked, [head, main]);
+    assert.ok(starts.find((s) => s.args[0] === 'rev-list')?.args.includes(main + '..' + head));
+  }
+});
+
+test('reasons written by the author cannot masquerade as automatic open reasons', async (t) => {
+  const { base, add, read } = history(t);
+  const codes = [
+    'not_reported',
+    'line_not_added',
+    'named_twice',
+    'reserved_name',
+    'too_long',
+    'not_plain',
+    'secret',
+    'too_many',
+    'unreadable_values',
+  ];
+  const lines = codes.map((code, i) => 'Criterion c' + i + ' open: ' + code);
+  const head = add([base], [...lines, ask, update, 'Criterion spare open: no paper'].join('\n'));
+  const { criteria } = await read(head);
+  assert.deepEqual(
+    criteria.slice(0, codes.length).map((c) => c.reason),
+    codes.map((code) => '"' + code + '"'),
+  );
+  assert.equal(criteria.find((c) => c.id === 'amount')?.reason, 'named_twice');
+  assert.equal(criteria.find((c) => c.id === 'spare')?.reason, 'no paper');
+  const dropped = await read(add([head], 'Criterion spare dropped: not_reported'));
+  assert.equal(dropped.criteria.find((c) => c.id === 'spare')?.reason, '"not_reported"');
+});
+
+test('squash order cannot resolve a disagreement, but a new statement can', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const changed = repo.commit({ 'guide.txt': 'written\n' }, 'work');
+  const tree = repo.run('rev-parse', changed + '^{tree}');
+  for (const other of [update, drop]) {
+    const squash = add(
+      [base],
+      ['Squashed commit', other, settle, ask, invalid].join('\n    '),
+      tree,
+    );
+    const r = await read(squash);
+    assert.deepEqual(r.unreadable, []);
+    const c = r.criteria.find((item) => item.id === 'amount')!;
+    assert.deepEqual([c.state, c.named, c.reason], ['open', 'after', 'named_twice']);
+    assert.equal(r.criteria.find((item) => item.id === lineId)?.state, 'dropped');
+    const fixed = (await read(add([squash], other, tree))).criteria.find(
+      (item) => item.id === 'amount',
+    )!;
+    assert.equal(fixed.state, other === drop ? 'dropped' : 'asked');
+    if (other === update) assert.deepEqual(fixed.changed, { in: null, expected: '2' });
+  }
+  const bad = add([base], invalid);
+  assert.equal((await read(add([bad], settle))).unreadable.length, 0);
+  assert.equal((await read(add([base], ask + '\n' + ask))).criteria[0]!.state, 'asked');
+});
+
+test('replaying an empty order on a new base still names the work before it begins', async (t) => {
+  const { base, repo, read } = history(t);
+  repo.run('branch', 'orders', base);
+  const main = repo.commit(
+    { news: 'base update' },
+    'Criterion elsewhere: not part of the order => 1',
+  );
+  repo.run('switch', '--quiet', 'orders');
+  repo.commit({}, ask);
+  repo.commit({ branch: 'done' });
+  repo.run('rebase', '--quiet', main);
+  const r = await read(repo.run('rev-parse', 'HEAD'), main);
+  assert.deepEqual(
+    r.criteria.map((c) => [c.id, c.named]),
+    [['amount', 'before']],
+  );
+});
+
+test('a history boundary or another encoding is visible beside readable commits', async (t) => {
+  const { base, add, repo, read, tree } = history(t);
+  const other = repo.feed(
+    'encoding\n',
+    '-c',
+    'i18n.commitEncoding=ISO-8859-1',
+    'commit-tree',
+    tree,
+    '-p',
+    base,
+  );
+  const r = await read(add([other], ask));
+  assert.equal(r.unreadable.length, 1);
+  assert.equal(r.criteria[0]!.expected, '2');
+  const head = add([base], ask);
+  assert.deepEqual((await read(head)).unreadable, []);
+  writeFileSync(join(repo.repository, '.git', 'shallow'), head + '\n');
+  const shallow = await read(head);
+  assert.equal(shallow.complete, false);
+  assert.deepEqual(shallow.unreadable, []);
+  assert.equal(r.complete, true);
+});
+
+test('withdrawing a synthetic name cannot hide a cut inside a merged branch', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const original = add([base], 'Criterion refused: reject the request => yes');
+  const boundary = add([original], ask);
+  const main = add([base], 'base change');
+  const merged = add([boundary, main], 'join main');
+  const oldLine = 'Criterion: incomplete history at ' + boundary;
+  const oldId = 'line-' + createHash('sha256').update(oldLine).digest('hex').slice(0, 8);
+  const head = add([merged], 'Criterion ' + oldId + ' dropped: written again');
+  const full = await read(head, main);
+  assert.deepEqual(
+    full.criteria.map((c) => c.id),
+    ['refused', 'amount'],
+  );
+  writeFileSync(join(repo.repository, '.git', 'shallow'), boundary + '\n');
+  const cut = await read(head, main);
+  assert.deepEqual(
+    cut.criteria.map((c) => c.id),
+    ['amount'],
+  );
+  assert.deepEqual(cut.unreadable, []);
+  assert.deepEqual([full.complete, cut.complete], [true, false]);
+});
+
+test('agreeing on an outcome keeps the same wording across peer orders and branches', async (t) => {
+  const { base, add, read } = history(t);
+  const words = 'Criterion amount: better wording => 2';
+  const squash = add([base], [ask, words].join('\n'));
+  const join = add([add([base], ask), add([base], words)], 'merge');
+  for (const head of [squash, join, add([base], [words, ask].join('\n'))]) {
+    const c = (await read(head)).criteria[0]!;
+    assert.deepEqual([c.state, c.expected, c.changed], ['asked', '2', null]);
+    assert.equal(c.text, 'better wording');
+  }
+  const reasons = add([base], open + '\nCriterion amount open: waiting again');
+  const reversed = add([base], 'Criterion amount open: waiting again\n' + open);
+  for (const head of [reasons, reversed])
+    assert.equal((await read(head)).criteria[0]?.reason, 'awaiting sales');
+  const conflict = add([base], [ask, update].join('\n'));
+  assert.equal((await read(conflict)).criteria[0]?.reason, 'named_twice');
+});
+
+test('a compound word is prose and a missing name is an attempt', async (t) => {
+  const { base, add, read } = history(t);
+  const bad = 'Criterion: missing => 1';
+  const r = await read(add([base], 'Criterion-based: a new idea\n' + bad));
+  assert.deepEqual(
+    r.unreadable.map((item) => item.line),
+    [bad],
+  );
+});
+
+test('a cut on main also makes history incomplete without a cut on the head', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const common = add([base], 'Criterion earlier: already on base => yes');
+  const main = add([common], 'main only');
+  const head = add([common], ask);
+  const full = await read(head, main);
+  assert.equal(full.complete, true);
+  assert.deepEqual(
+    full.criteria.map((c) => c.id),
+    ['amount'],
+  );
+  writeFileSync(join(repo.repository, '.git', 'shallow'), main + '\n');
+  assert.equal((await read(head, main)).complete, false);
+});
+
+test('the main boundary cannot disappear when its tip has already been joined', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const old = add([base], 'Criterion frommain: on main => 8');
+  const cut = add([old], 'cut');
+  const later = add([cut], 'later');
+  const work = add([old], ask);
+  const joins = [cut, later].map((main) => ({ main, head: add([work, main], 'joined') }));
+  for (const { main, head } of joins) {
+    const full = await read(head, main);
+    assert.equal(full.complete, true);
+    assert.deepEqual(
+      full.criteria.map((c) => c.id),
+      ['amount'],
+    );
+  }
+  writeFileSync(join(repo.repository, '.git', 'shallow'), cut + '\n');
+  for (const { main, head } of joins) {
+    const r = await read(head, main);
+    assert.equal(r.complete, false);
+    assert.deepEqual(r.unreadable, []);
+  }
+});
+
+test('invalid UTF-8 bytes are unreadable even without an encoding header', async (t) => {
+  const { repo, base, tree, read } = history(t);
+  const who = 'Name <test@example.invalid> 1000000000 +0000';
+  const header =
+    'tree ' + tree + '\nparent ' + base + '\nauthor ' + who + '\ncommitter ' + who + '\n\n';
+  writeFileSync(
+    join(repo.repository, 'message'),
+    Buffer.concat([Buffer.from(header + ask), Buffer.of(255, 10)]),
+  );
+  const bad = repo.run('hash-object', '-t', 'commit', '-w', 'message');
+  const r = await read(bad);
+  assert.equal(r.complete, true);
+  assert.equal(r.unreadable.length, 1);
+  assert.deepEqual(r.criteria, []);
+});
+
+test('an empty or padded path is unreadable but internal spaces are valid', async (t) => {
+  const { base, add, read } = history(t);
+  const lines = [' ', ' a.txt ', 'dir/../a.txt', 'docs/how to.md'].map(
+    (path, i) => 'Criterion doc' + i + ' in ' + path + ': note => yes',
+  );
+  const r = await read(add([base], lines.join('\n')));
+  assert.deepEqual(
+    r.unreadable.map((item) => item.line),
+    lines.slice(0, 3),
+  );
+  assert.deepEqual(
+    r.criteria.map((c) => c.in),
+    ['docs/how to.md'],
+  );
+});
+
+test('both squash orders disclose a differing first expectation even after settlement', async (t) => {
+  const { base, add, read } = history(t);
+  const a = add([base], ask + '\n' + update);
+  const b = add([base], update + '\n' + ask);
+  for (const next of [update, 'Criterion amount: total => 4', open, drop, null]) {
+    const settled = (head: string) => read(next ? add([head], next) : head);
+    const first = await settled(a);
+    const second = await settled(b);
+    if (next === update) {
+      for (const reading of [first, second])
+        assert.deepEqual(reading.criteria[0]!.changed, { in: null, expected: '2' });
+    }
+    assert.deepEqual(first, second);
+    assert.equal(criteriaDigest(first), criteriaDigest(second));
+  }
+});
+
+test('all orders of three peer statements agree on content and disclosures', async (t) => {
+  const { base, add, read } = history(t);
+  const all = [ask, update, 'Criterion amount in doc.txt: grand total => 4'];
+  const reference = await read(add([base], all.join('\n')));
+  for (const a of all) {
+    for (const b of all) {
+      if (a === b) continue;
+      const c = all.find((x) => x !== a && x !== b)!;
+      const result = await read(add([base], [a, b, c].join('\n')));
+      assert.deepEqual(result, reference);
+      assert.equal(criteriaDigest(result), criteriaDigest(reference));
+    }
+  }
+});
+
+test('naming time cannot choose a wording on joined branches or after withdrawal', async (t) => {
+  const { base, add, read, repo } = history(t);
+  const earlier = add([base], ask);
+  const words = 'Criterion amount: better wording => 2';
+  const work = repo.commit({ 'guide.txt': 'changed' });
+  const before = add([earlier, add([base], words)], 'join');
+  const after = add([earlier, add([work], words)], 'join');
+  for (const state of [null, drop, open]) {
+    const a = await read(state ? add([before], state) : before);
+    const b = await read(state ? add([after], state) : after);
+    assert.equal(criteriaDigest(a), criteriaDigest(b));
+    assert.equal(a.criteria[0]!.text, b.criteria[0]!.text);
+  }
+});
+
+test('a placeholder before work does not backdate a later expectation', async (t) => {
+  const { base, add, read, repo } = history(t);
+  const work = repo.commit({ 'guide.txt': 'changed' });
+  const tree = repo.run('rev-parse', work + '^{tree}');
+  const initial = add([base], open);
+  assert.equal((await read(initial)).criteria[0]?.named, 'before');
+  assert.equal((await read(add([initial], ask, tree))).criteria[0]?.named, 'after');
+  assert.equal((await read(add([add([base], ask)], open, tree))).criteria[0]?.named, 'before');
+});
+
+test('diagnostics clean a prefix even on a valid line and over the limit', async (t) => {
+  const { repo, base, add } = history(t);
+  const secret = ['ghp', 'A'.repeat(36)].join('_');
+  const head = add(
+    [base],
+    [
+      secret + ' ' + ask,
+      '* prefix\u202e Criterion due open: pending',
+      ...Array.from({ length: 48 }, (_, i) => 'Criterion c' + i + ' open: pending'),
+      '- ' + secret + ' Criterion extra: value => 1',
+      '- a\u202eb Criterion late open: pending',
+    ].join('\n'),
+  );
+  const lines = new Map<string, string>();
+  const r = await readCriteria(repo, base, head, (id, line) => lines.set(id, line));
+  assert.equal(lines.get('amount'), '[hidden]');
+  assert.equal(lines.get('due'), '* prefix� Criterion due open: pending');
+  assert.deepEqual(r.unreadable, [
+    { id: 'extra', line: '[hidden]' },
+    { id: 'late', line: '- a�b Criterion late open: pending' },
+  ]);
+});
+
+test('a nonregular base entry cannot prove a new line in its replacement', async (t) => {
+  const { repo, base, add } = history(t);
+  const blob = repo.run('rev-parse', base + ':guide.txt');
+  const head = repo.commit({ 'guide.txt': 'delivered\n' });
+  for (const entry of ['120000 blob ' + blob, '160000 commit ' + base]) {
+    const tree = repo.feed(entry + '\tguide.txt\n', 'mktree');
+    assert.equal(
+      await lineIsNew(repo, add([base], 'old', tree), head, 'guide.txt', 'delivered'),
+      false,
+    );
+  }
+});
+
+test('a missing base blob is not proof of a new line', async (t) => {
+  const { repo, base } = history(t);
+  const head = repo.commit({ 'guide.txt': 'already here\nnew\n' });
+  const added = () => lineIsNew(repo, base, head, 'guide.txt', 'already here');
+  assert.equal(await added(), false);
+  const object = repo.run('rev-parse', base + ':guide.txt');
+  const objects = repo.run('rev-parse', '--absolute-git-dir');
+  unlinkSync(join(objects, 'objects', object.slice(0, 2), object.slice(2)));
+  assert.equal(await added(), false);
+});
+
+test('an open or withdrawn name retains both values of a squash', async (t) => {
+  const { base, add, read } = history(t);
+  for (const state of [open, drop]) {
+    const squash = add([base], [state, update, ask].join('\n'));
+    const restored = (await read(add([squash], state))).criteria[0]!;
+    assert.deepEqual([restored.expected, restored.changed], ['2', { in: null, expected: '3' }]);
+  }
+});
+
+test('reversing merge parents preserves the disclosed history and digest', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const left = add([base], ask + '\nCriterion p open: printer\nCriterion x: left => 1');
+  const work = repo.commit({ 'guide.txt': 'work' });
+  const right = add([work], update + '\nCriterion p open: paper\nCriterion x: right => 1');
+  const a = add([left, right], 'join');
+  const b = add([right, left], 'join');
+  const first = await read(a);
+  const second = await read(b);
+  assert.equal(criteriaDigest(first), criteriaDigest(second));
+  for (const join of [a, b]) {
+    const settled = (await read(add([join], update))).criteria.find((c) => c.id === 'amount')!;
+    assert.deepEqual(
+      [settled.expected, settled.named, settled.changed],
+      ['3', 'before', { in: null, expected: '2' }],
+    );
+  }
+});
+
+test('the digest follows what was asked independently of history and order', async (t) => {
+  const { base, add, read } = history(t);
+  assert.equal(criteriaDigest(await read(base)), null);
+  const r = await read(add([base], ask + '\n' + invalid + '\nCriterion step open: pending'));
+  const digest = criteriaDigest(r);
+  assert.match(digest!, /^[a-f0-9]{64}$/u);
+  assert.equal(
+    criteriaDigest({
+      ...r,
+      criteria: r.criteria
+        .toReversed()
+        .map((c) => ({ ...c, named: 'after', changed: { in: null, expected: 'old' } })),
+    }),
+    digest,
+  );
+  for (const edits of [
+    { expected: '3' },
+    { id: 'qty' },
+    { text: 'updated' },
+    { in: 'stock.txt' },
+    { state: 'dropped' as const },
+    { reason: 'changed' },
+  ])
+    assert.notEqual(
+      criteriaDigest({ ...r, criteria: [{ ...r.criteria[0]!, ...edits }, r.criteria[1]!] }),
+      digest,
+    );
+  assert.notEqual(criteriaDigest({ ...r, criteria: r.criteria.slice(0, 1) }), digest);
+});
+
+test('a different value wins even beside partial or unreadable observations', () => {
+  const c: Criterion = {
+    id: 'amount',
+    in: null,
+    state: 'asked',
+    text: 'order total',
+    expected: '2',
+    changed: null,
+    named: 'before',
+    reason: null,
+  };
+  const report = (seen: string[]): Reported => ({
+    problem: null,
+    names: [{ name: 'amount', seen, withheld: null }],
+  });
+  const gap: Reported = { problem: 'unreadable_values', names: [] };
+  const good = report(['2']);
+  const different = report(['2', '-1']);
+  const judge = (...observations: Reported[]) => judgeValue(c, observations, new Set());
+  for (const rows of [
+    [gap, different],
+    [different, gap],
+    [{ ...different, problem: 'too_many' as const }, good],
+  ])
+    assert.deepEqual(judge(...rows), { state: 'differs', observed: '-1' });
+  assert.deepEqual(judge(good, gap), { state: 'open', reason: 'unreadable_values' });
+  assert.deepEqual(judge(good, good), { state: 'proven' });
+  assert.deepEqual(judge(), { state: 'open', reason: 'not_reported' });
+  assert.deepEqual(judge(report([' 2'])), { state: 'differs', observed: ' 2' });
+  for (const withheld of ['too_long', 'not_plain', 'secret'] as const)
+    assert.deepEqual(judge(good, { problem: null, names: [{ name: c.id, seen: [], withheld }] }), {
+      state: 'open',
+      reason: withheld,
+    });
+  assert.deepEqual(judgeValue(c, [good], new Set(['amount'])), {
+    state: 'open',
+    reason: 'reserved_name',
+  });
+});
+
+test('file evidence is a new whole line of a stored regular file, never a worktree edit', async (t) => {
+  const { repo, base } = history(t);
+  const head = repo.commit({
+    'guide.txt': ' already here \n\tnew line  \r\n',
+    'added.txt': 'new line\n',
+  });
+  repo.write({ 'guide.txt': 'wrong\n' });
+  const added = (line: string, path = 'guide.txt') => lineIsNew(repo, base, head, path, line);
+  assert.equal(await added('already here'), false);
+  assert.equal(await added('new'), false);
+  assert.equal(await added(' new line '), true);
+  assert.equal(await added('new line', 'added.txt'), true);
+  assert.equal(await added('new line', 'absent.txt'), false);
+  writeFileSync(join(repo.repository, 'guide.txt'), Buffer.from([0xff, 10, 65, 10]));
+  const broken = repo.commit({});
+  assert.equal(await lineIsNew(repo, head, broken, 'guide.txt', 'A'), false);
+  assert.equal(await lineIsNew(repo, broken, head, 'guide.txt', 'new line'), false);
+});
+
+test('searches use a fixed Git operation and distinguish a report from a bare word', async (t) => {
+  const { repo, base } = history(t);
+  const head = repo.commit({
+    'test.txt':
+      'stock\n\'single\'\n"double="\nplain=2\n' +
+      String.fromCharCode(96) +
+      'quoted' +
+      String.fromCharCode(96),
+  });
+  for (const id of ['single', 'double', 'plain', 'quoted'])
+    assert.equal(await reportsName(repo, head, id), true, id);
+  assert.equal(await reportsName(repo, head, 'stock'), false);
+  assert.equal(await reportsName(repo, base, 'single'), false);
+  await assert.rejects(runGit(repo, ['grep', 'single']), TypeError);
+});
+
+test('only literal reports of the expected value count as fixed in the delivered tree', async (t) => {
+  const { repo, base } = history(t);
+  const head = repo.commit({
+    'cases.txt': [
+      "await t.test('unknown-code=Unknown code', () => {});",
+      't.Run("remove-negative", func(t *testing.T) {',
+      't.Attr("remove-negative", "refused")',
+      't.Attr("refuse-overdraw", "refused, stock unchanged")',
+      't.Attr("remove-within-stock", "leaves count reduced")',
+      'record_property("subtotal", 107.70)',
+      'record_property("paid", True)',
+      "await annotate('refused', 'status');",
+      'reporter.publishEntry("note", "says \\"no\\"");',
+      "appendFileSync(proof, 'amount=5.00\\r\\n');",
+      't.Attr("price", "5.00")',
+      'record_property("price", "5.00")',
+      't.Attr("pattern", "[a].*")',
+      'await t.test(`ok=true`, () => {});',
+      'annotate(false, "closed")',
+    ].join('\n'),
+  });
+  repo.write({ 'cases.txt': 't.Attr("remove-negative", err.Error())' });
+  for (const [name, expected] of [
+    ['unknown-code', 'Unknown code'],
+    ['remove-negative', 'refused'],
+    ['refuse-overdraw', 'refused, stock unchanged'],
+    ['remove-within-stock', 'leaves count reduced'],
+    ['subtotal', '107.70'],
+    ['paid', 'True'],
+    ['status', 'refused'],
+    ['note', 'says "no"'],
+    ['amount', '5.00'],
+    ['price', '5.00'],
+    ['pattern', '[a].*'],
+    ['ok', 'true'],
+    ['closed', 'false'],
+  ] as const) {
+    assert.equal(await verify.reportsFixedValue(repo, head, name, expected), true, name);
+  }
+  assert.equal(await verify.reportsFixedValue(repo, base, 'amount', '5.00'), false);
+  assert.equal(await verify.reportsFixedValue(repo, head, 'price', '5x00'), false);
+  await assert.rejects(verify.reportsFixedValue(repo, 'HEAD', 'amount', '5.00'));
+  await assert.rejects(verify.reportsFixedValue(repo, head, '--all', '5.00'));
+});
+
+test('one computed report is enough, and unrelated literals never stand for a measurement', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const head = repo.commit({
+    'cases.txt': [
+      "await t.test('stock=' + take(stock, 2), () => {});",
+      't.Attr("left", fmt.Sprint(s.Take("pen", 2)))',
+      'record_property("answer", "refused" if error else "accepted")',
+      "await annotate(ok ? 'accepted' : 'refused', 'outcome');",
+      't.Attr("result", "refused")',
+      't.Attr("result", "accepted")',
+      't.Attr("item", "2")',
+      't.Attr("cost", "2"); t.Attr("cost", actual)',
+      "await t.test('code=E1' + suffix, () => {});",
+      'record_property("sum", 2 + order.extra)',
+      'reporter.publishEntry("size", "" + cart.size());',
+      'const status = "refused"; t.Attr("status", status)',
+      't.Run("state", func(t *testing.T) {',
+      'const table = { state: "open" };',
+      'state=open',
+      'audit passed',
+    ].join('\n'),
+    'second.txt': 'record_property("item", measured)',
+    'doc.txt': 'on disk\n',
+  });
+  for (const [name, expected] of [
+    ['stock', '2'],
+    ['left', '2'],
+    ['answer', 'refused'],
+    ['outcome', 'refused'],
+    ['result', 'refused'],
+    ['item', '2'],
+    ['cost', '2'],
+    ['code', 'E1'],
+    ['sum', '2'],
+    ['size', '3'],
+    ['status', 'refused'],
+    ['state', 'open'],
+    ['audit', 'passed'],
+  ] as const) {
+    assert.equal(await verify.reportsFixedValue(repo, head, name, expected), false, name);
+  }
+  assert.equal(await lineIsNew(repo, base, head, 'doc.txt', 'on disk'), true);
+  const reading = await read(add([base], 'Criterion item open: fixed_value'));
+  assert.equal(reading.criteria[0]?.reason, '"fixed_value"');
+});
+
+test('direct proof writes and trailing commas still report a literal', async (t) => {
+  const { repo } = history(t);
+  const head = repo.commit({
+    'examples.txt': [
+      'std::ofstream(p, std::ios::app) << "direct=2\\n";',
+      'out << "split=2" << \'\\n\';',
+      'out << "flush=2" << std::endl;',
+      'out << "newline=2" << "\\n";',
+      'File.open(p, "a") { |f| f.write "write=2\\n" }',
+      'File.open(p, "a") { |f| f << "ruby=2\\n" }',
+      'f.write "last=2\\n"',
+      'record_property("comma", "2", )',
+      't.Attr("go", "2",)',
+      'reporter.publishEntry("entry", "2", )',
+      "// Expected 'units=2' in the response",
+      "await t.test('units=2', () => {});",
+      'out << "actual=" << observed;',
+      'out << "suffix=2" << quantity;',
+      'f.write "interpolate=#{value}\\n" }',
+      'record_property("quantity", 2, measured)',
+      'f.write "amount=2" + suffix',
+      '// t.Attr("comment", "2")',
+      "test('title=2 after removal', t => { t.test('title=2', () => {}); });",
+    ].join('\n'),
+  });
+  const wrong: string[] = [];
+  for (const name of [
+    'direct',
+    'split',
+    'flush',
+    'newline',
+    'write',
+    'ruby',
+    'last',
+    'comma',
+    'go',
+    'entry',
+    'units',
+  ]) {
+    if (!(await verify.reportsFixedValue(repo, head, name, '2'))) wrong.push(name);
+  }
+  for (const name of [
+    'actual',
+    'suffix',
+    'interpolate',
+    'quantity',
+    'amount',
+    'comment',
+    'title',
+  ]) {
+    if (await verify.reportsFixedValue(repo, head, name, '2')) wrong.push(name);
+  }
+  assert.deepEqual(wrong, []);
+});
