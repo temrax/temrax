@@ -192,4 +192,4 @@ export {
   outcomeLevels,
   type OutcomeLevels,
 } from './report.ts';
-export { outcomeLine } from './outcome-line.ts';
+export { outcomeLine, type OutcomeLineContext } from './outcome-line.ts';
