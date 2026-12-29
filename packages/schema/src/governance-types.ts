@@ -68,7 +68,7 @@ type EarlierAttestation =
 
 export type ReviewAttestation =
   | EarlierAttestation
-  | { readonly schemaVersion: 4; readonly team: { readonly account: string } | null };
+  | { readonly schemaVersion: 4 | 5; readonly team: { readonly account: string } | null };
 
 /** Each non-null side fingerprints a Git mode and object at this path, even when withheld. */
 export interface ReviewUnit {
@@ -95,7 +95,7 @@ export type Verdict = ReviewRecordBase &
   (
     | EarlierAttestation
     | {
-        readonly schemaVersion: 4;
+        readonly schemaVersion: 4 | 5;
         readonly team: { readonly account: string } | null;
         readonly contentKey: ReviewContentKey;
         readonly toolRevision: string;
