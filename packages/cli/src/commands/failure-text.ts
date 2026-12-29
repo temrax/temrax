@@ -118,12 +118,16 @@ export function lastLinesBounded(
   let text = new TextDecoder('utf-8', { fatal: false }).decode(chunk);
   let startsInPrivateKey = false;
   if (sliced) {
+    const prev = bytes[bytes.length - RAW_TAIL_BYTES - 1];
     const dropped = new TextDecoder('utf-8', { fatal: false }).decode(
       bytes.subarray(0, bytes.length - RAW_TAIL_BYTES),
     );
-    const firstNewline = text.indexOf('\n');
-    const prefix = firstNewline >= 0 ? dropped + text.slice(0, firstNewline + 1) : dropped;
-    if (firstNewline >= 0) text = text.slice(firstNewline + 1);
+    const startsAtLineBoundary = prev === 10 || prev === 13;
+    const firstNewline = startsAtLineBoundary ? -1 : text.search(/[\r\n]/u);
+    // An incomplete mid-line fragment with no following line break could split an authenticated URL.
+    if (!startsAtLineBoundary && firstNewline < 0) return '';
+    const prefix = !startsAtLineBoundary ? dropped + text.slice(0, firstNewline + 1) : dropped;
+    if (!startsAtLineBoundary) text = text.slice(firstNewline + 1);
     if (prefix.includes('-----')) {
       for (const raw of prefix.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')) {
         const clean = stripControlSequences(raw);
