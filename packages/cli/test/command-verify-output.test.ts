@@ -689,7 +689,7 @@ test('V1.362: build-stop hint puts local environment prerequisite before branch 
     /If this computer lacks what the project asks for, install it and run Temrax again \(no commit needed\)\. Otherwise repair the cause on your branch/u,
   );
 
-  // Twin: a failing test report keeps redTestOfCommand and does not mention local prerequisites.
+  // Twin: a failing test report keeps cures.redTest and does not mention local prerequisites.
   const failingTest = await commandWorld(
     t,
     plan({ exit: 1, write: { 'target/a.xml': FAILED } }),
@@ -697,6 +697,6 @@ test('V1.362: build-stop hint puts local environment prerequisite before branch 
   ).verify();
   assert.equal(failingTest.exit, EXIT.domainBlocked);
   assert.equal(failingTest.line.reason, 'red_evidence');
-  assert.equal(failingTest.line.hint, cures.redTestOfCommand);
+  assert.equal(failingTest.line.hint, cures.redTest);
   assert.doesNotMatch(failingTest.line.hint, /If this computer lacks|no commit needed/u);
 });
