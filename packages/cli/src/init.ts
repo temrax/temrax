@@ -906,15 +906,17 @@ function phpAndNodeChoice(
   const found = 'Found package.json and composer.json.';
   if (php && node) return found + ' Setup includes both Node and PHP commands.';
   if (!php && !node) return null;
+  const sample = php
+    ? '{"name":"node","tool":"npx","args":["--no-install","jest","--ci","--json","--outputFile={reports}/jest.json"],"format":"jest-json","reports":[{"files":"{reports}/jest.json"}]}'
+    : '{"name":"phpunit","tool":"php","args":["vendor/bin/phpunit","--do-not-cache-result","--log-junit","{reports}/phpunit.xml"],"format":"junit-xml","reports":[{"files":"{reports}/phpunit.xml"}]}';
+  const where =
+    stack === 'node'
+      ? 'use schemaVersion 10 or later, set evidence.stack.adapter to "command" in temrax.config.json, and list each suite under evidence.stack.commands'
+      : 'add an entry for your runner under evidence.stack.commands in temrax.config.json';
   const choice = php
-    ? 'Setup selected PHP. To include Node tests, use the command for your runner.'
-    : 'Setup selected Node. To include PHP tests, use the command for your runner.';
-  return [
-    found,
-    choice,
-    hintForTechnology(php ? 'JavaScript' : 'PHP'),
-    'Include every suite you need. For an existing configuration, keep its settings and add the commands under evidence.stack.commands with the command adapter.',
-  ].join(' ');
+    ? `Setup selected PHP. To include Node tests as well, ${where}, for example: ${sample}.`
+    : `Setup selected Node. To include PHP tests as well, ${where}, for example: ${sample}.`;
+  return [found, choice, 'Include every suite you need and keep all other settings.'].join(' ');
 }
 
 /** The text of an ordinary file of the project, or `null`. */

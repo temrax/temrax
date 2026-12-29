@@ -5,7 +5,13 @@ import { decodeJsonText } from '@temrax/schema/json-text';
 import { UnreadableReport } from '../commands/formats/types.ts';
 import { readXml, type XmlElement } from '../commands/formats/xml.ts';
 import { shellWord } from '../shell-word.ts';
-import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import {
+  filteredTestsNotRun,
+  type NotRun,
+  type PresetAnswer,
+  type PresetCommand,
+  type PresetProject,
+} from './types.ts';
 
 export const title = '.NET';
 export const markers = [
@@ -1498,9 +1504,19 @@ function testAdvice(reason: string, file: string): string {
 }
 
 export function commands(
-  project: PresetProject,
+  rawProject: PresetProject,
   options?: { readonly platform?: NodeJS.Platform },
 ): PresetAnswer {
+  const readCache = new Map<string, string | null>();
+  const project: PresetProject = {
+    paths: rawProject.paths,
+    read: (path: string) => {
+      if (readCache.has(path)) return readCache.get(path)!;
+      const text = rawProject.read(path);
+      readCache.set(path, text);
+      return text;
+    },
+  };
   const pathByLower = new Map<string, string>();
   for (const path of project.paths) {
     const key = path.toLowerCase();
@@ -1699,11 +1715,69 @@ export function commands(
     }
   }
 
+  if (commands.length > 0) {
+    notRun.push(...dotnetTestFilters(project));
+  }
+
   return {
     commands,
     environment: commands.length ? environment : [],
     ...(notRun.length > 0 ? { notRun } : {}),
   };
+}
+
+const dotnetFilterHost =
+  /(?:^|\/)(?:[^/]+\.(?:cs|fs|vb)proj|Directory\.Build\.(?:props|targets))$/iu;
+const runsettingsFile = /\.runsettings$/iu;
+
+const xmlElementValues = (xml: string, tag: string): readonly string[] => {
+  const clean = xml.replace(/<!--[\s\S]*?-->/gu, '');
+  const values: string[] = [];
+  for (const match of clean.matchAll(
+    new RegExp(`<${tag}(?:\\s[^<>]*?)?>([\\s\\S]*?)<\\/${tag}>`, 'giu'),
+  )) {
+    const value = decodeXmlText(match[1]!).replace(/\s+/gu, ' ').trim();
+    if (value.length > 0 && !values.includes(value)) values.push(value);
+  }
+  return values;
+};
+
+/**
+ * Names non-empty `<VSTestTestCaseFilter>` in tracked project/props/targets files and non-empty
+ * `<TestCaseFilter>` in tracked `.runsettings` files referenced by `<RunSettingsFilePath>`.
+ */
+function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
+  const found: NotRun[] = [];
+  const referencedRunsettings = new Set<string>();
+  for (const file of project.paths) {
+    if (!projectPath(file) || !dotnetFilterHost.test(file)) continue;
+    const raw = project.read(file);
+    if (raw === null) continue;
+    const folder = posix.dirname(file);
+    for (const filter of xmlElementValues(raw, 'VSTestTestCaseFilter')) {
+      found.push(filteredTestsNotRun(folder, file, `VSTestTestCaseFilter (${filter})`));
+    }
+    for (const ref of xmlElementValues(raw, 'RunSettingsFilePath')) {
+      const base = posix
+        .basename(ref.replaceAll('\\', '/').replace(/\$\([^)]+\)/gu, '/'))
+        .trim()
+        .toLowerCase();
+      if (base.endsWith('.runsettings')) referencedRunsettings.add(base);
+    }
+  }
+  if (referencedRunsettings.size > 0) {
+    for (const file of project.paths) {
+      if (!projectPath(file) || !runsettingsFile.test(file)) continue;
+      if (!referencedRunsettings.has(posix.basename(file).toLowerCase())) continue;
+      const raw = project.read(file);
+      if (raw === null) continue;
+      const folder = posix.dirname(file);
+      for (const filter of xmlElementValues(raw, 'TestCaseFilter')) {
+        found.push(filteredTestsNotRun(folder, file, `TestCaseFilter (${filter})`));
+      }
+    }
+  }
+  return found;
 }
 
 const windowsOnlyTarget =

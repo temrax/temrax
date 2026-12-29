@@ -7,11 +7,16 @@ import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import {
   analyzeGradleReports,
-  gradleIncludeTagFilters,
+  gradleTestFilters,
   type GradleSplitTask,
 } from './java-gradle-reports.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
-import { excludedTagTests, gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
+import {
+  excludedTagTests,
+  gradleNotRunAnalysis,
+  mavenAnalysis,
+  mavenGroupFilters,
+} from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export { javaSetupNotes } from './java-gradle-settings.ts';
@@ -200,9 +205,9 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       : { kind: 'ok' as const, splits: [] as readonly GradleSplitTask[], excludedTags: [] };
     const tagged =
       reportCheck.kind === 'ok' ? excludedTagTests(project, reportCheck.excludedTags) : [];
-    const included = runs ? gradleIncludeTagFilters(project) : [];
+    const filtered = runs ? gradleTestFilters(project) : [];
     return {
-      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged, ...included]),
+      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged, ...filtered]),
       excludedModules: settings.excludedModules,
       gradleSplits:
         reportCheck.kind === 'ok' ? reportCheck.splits : ([] as readonly GradleSplitTask[]),
@@ -263,7 +268,12 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       })),
     ];
     return {
-      notRun: distinctNotRun([...analysis.notRun, ...tychoNotRun, ...unresolvedNotRun]),
+      notRun: distinctNotRun([
+        ...analysis.notRun,
+        ...tychoNotRun,
+        ...unresolvedNotRun,
+        ...(analysis.runs ? mavenGroupFilters(project) : []),
+      ]),
       excludedModules: analysis.excludedModules,
       optionalProfileModules: analysis.optionalProfileModules,
       customTestDirs: analysis.customTestDirs,
@@ -302,8 +312,13 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       runs: false,
     };
   }
+  const runs = analysis.runs || (found && analysis.notRun.length === 0);
   return {
-    notRun: distinctNotRun([...analysis.notRun, ...unresolvedNotRun]),
+    notRun: distinctNotRun([
+      ...analysis.notRun,
+      ...unresolvedNotRun,
+      ...(runs ? mavenGroupFilters(project) : []),
+    ]),
     excludedModules: analysis.excludedModules,
     optionalProfileModules: analysis.optionalProfileModules,
     customTestDirs: analysis.customTestDirs,
@@ -311,7 +326,7 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     refusal: null as string | null,
     failsafeOnly: analysis.failsafeOnly,
     skipGpg: analysis.skipGpg,
-    runs: analysis.runs || (found && analysis.notRun.length === 0),
+    runs,
   };
 }
 

@@ -243,7 +243,8 @@ configures the covered technologies and lists every refused part under `notRun`;
 refusal stops setup before writing files (naming refused parts largest-first). A root
 `package.json` with a leading UTF-8 BOM stops setup before writing. When an earlier setup keeps
 its root adapter alongside another covered technology, `notCovered` names that technology. `notRun`
-names tests that the project's own build leaves out, with the reason. Terminal output shows the
+lists what setup recognized as left out, with the reason. Filters in your test tool's own settings
+can leave out more tests. Terminal output shows the
 first 20 entries across `notCovered` and `notRun` (`omitted` gives the rest, and `--json`
 prints both lists in full). See [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
 for `--test-folder`, `--test-format`, `--test-environment` and the rules.

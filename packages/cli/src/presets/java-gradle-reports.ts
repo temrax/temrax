@@ -1046,26 +1046,175 @@ export function analyzeGradleReports(
   return { kind: 'ok', splits, excludedTags };
 }
 
-/** Names each tracked Gradle script that sets `includeTags` on `test` or `withType(Test)`. */
-export function gradleIncludeTagFilters(project: PresetProject): readonly NotRun[] {
+/** Splits a block body into its top-level text (sub-blocks masked) and direct `filter { ... }` bodies. */
+function splitDirectBlocks(body: string): {
+  readonly topLevel: string;
+  readonly filterBodies: readonly string[];
+} {
+  let topLevel = '';
+  const filterBodies: string[] = [];
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      if (body[i + 1] === quote && body[i + 2] === quote) {
+        const start = i;
+        i += 3;
+        while (
+          i < body.length &&
+          !(body[i] === quote && body[i + 1] === quote && body[i + 2] === quote)
+        ) {
+          i += quote === '"' && body[i] === '\\' ? 2 : 1;
+        }
+        i = Math.min(body.length, i + 3);
+        topLevel += body.slice(start, i);
+        continue;
+      }
+      const start = i;
+      i += 1;
+      while (i < body.length && body[i] !== quote && body[i] !== '\n') {
+        i += body[i] === '\\' ? 2 : 1;
+      }
+      if (body[i] === quote) i += 1;
+      topLevel += body.slice(start, i);
+      continue;
+    }
+    if (ch === '{') {
+      const balanced = readBalanced(body, i, '{', '}');
+      if (balanced) {
+        if (/(?<!\.)\bfilter\s*$/u.test(topLevel)) filterBodies.push(balanced.body);
+        topLevel += ' ';
+        i = balanced.end;
+        continue;
+      }
+    }
+    topLevel += ch;
+    i += 1;
+  }
+  return { topLevel, filterBodies };
+}
+
+type FilterCallState = { any: boolean; plain: boolean; readonly values: Set<string> };
+
+/** Records plain literal or dynamic arguments for named filter calls (`exclude`, `include`, etc.). */
+function collectGradleFilterCalls(
+  text: string,
+  names: ReadonlySet<string>,
+  byKind: Map<string, FilterCallState>,
+): void {
+  const tokens = tokenizeGradle(text);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok.kind !== 'ident' || !names.has(tok.value)) continue;
+    const prev = tokens[i - 1]?.value;
+    if (prev === 'val' || prev === 'var' || prev === 'def') continue;
+    if (prev === '.' && tokens[i - 2]?.value !== 'this' && tokens[i - 2]?.value !== 'it') continue;
+    const next = tokens[i + 1];
+    if (!next || next.value === '=') continue;
+    let args: ReturnType<typeof tokenizeGradle>;
+    if (next.value === '(') {
+      const start = i + 2;
+      let depth = 1;
+      for (i += 2; i < tokens.length && depth > 0; i += 1) {
+        depth += tokens[i]!.value === '(' ? 1 : tokens[i]!.value === ')' ? -1 : 0;
+      }
+      args = depth === 0 ? tokens.slice(start, i - 1) : [];
+      if (args.length > 1 && args.at(-1)!.value === ',') args = args.slice(0, -1);
+      i -= 1;
+      if (depth === 0 && args.length === 0) continue;
+    } else if (next.line === tok.line && next.value !== '}' && next.value !== ';') {
+      const start = i + 1;
+      while (
+        i + 1 < tokens.length &&
+        tokens[i + 1]!.value !== '}' &&
+        tokens[i + 1]!.value !== ';' &&
+        (tokens[i + 1]!.line === tokens[i]!.line || tokens[i]!.value === ',')
+      ) {
+        i += 1;
+      }
+      args = tokens.slice(start, i + 1);
+    } else {
+      continue;
+    }
+    const state = byKind.get(tok.value) ?? { any: false, plain: true, values: new Set<string>() };
+    state.any = true;
+    const isPlain =
+      args.length > 0 &&
+      args.length % 2 === 1 &&
+      args.every((t, k) =>
+        k % 2 ? t.value === ',' : t.kind === 'string' && !t.dynamic && t.value.length > 0,
+      );
+    if (isPlain) {
+      for (let k = 0; k < args.length; k += 2) state.values.add(args[k]!.value);
+    } else {
+      state.plain = false;
+    }
+    byKind.set(tok.value, state);
+  }
+}
+
+const DIRECT_TEST_FILTERS = new Set(['exclude', 'include']);
+const NESTED_TEST_FILTERS = new Set(['excludeTestsMatching', 'includeTestsMatching']);
+
+/**
+ * Names each tracked Gradle script that filters `test` or `withType(Test)` through JUnit
+ * `includeTags`, direct `exclude`/`include`, or `filter { excludeTestsMatching / includeTestsMatching }`.
+ */
+export function gradleTestFilters(project: PresetProject): readonly NotRun[] {
   const found: NotRun[] = [];
   for (const file of project.paths) {
     if (!/\.gradle(?:\.kts)?$/u.test(file) || /(?:^|\/)src\/[^/]*[tT]est[^/]*\//u.test(file))
       continue;
     const raw = project.read(file);
-    if (!raw?.includes('includeTags')) continue;
+    if (
+      !raw ||
+      !/\b(?:includeTags|exclude|include|excludeTestsMatching|includeTestsMatching)\b/u.test(raw)
+    )
+      continue;
     const stripped = stripGradleComments(raw);
-    const includes = TEST_FILTER_BLOCKS.flatMap((pattern) =>
-      findBlocks(stripped, pattern).flatMap(({ body }) =>
-        tagFilters(body, file, 'test', []).filter(({ exclude }) => !exclude),
-      ),
+    const folder = posix.dirname(file);
+    const bodies = TEST_FILTER_BLOCKS.flatMap((pattern) =>
+      findBlocks(stripped, pattern).map(({ body }) => body),
     );
-    if (includes.length === 0) continue;
-    const tags = [...new Set(includes.map(({ tag }) => tag))];
-    const label = tags.every((tag): tag is string => tag !== null)
-      ? `JUnit includeTags (${tags.map((tag) => JSON.stringify(tag)).join(', ')})`
-      : 'JUnit includeTags filter';
-    found.push(filteredTestsNotRun(posix.dirname(file), file, label));
+    if (bodies.length === 0) continue;
+
+    // 1. JUnit includeTags (preserves exact V1.362 wording).
+    const includes = bodies.flatMap((body) =>
+      body.includes('includeTags')
+        ? tagFilters(body, file, 'test', []).filter(({ exclude }) => !exclude)
+        : [],
+    );
+    if (includes.length > 0) {
+      const tags = [...new Set(includes.map(({ tag }) => tag))];
+      const label = tags.every((tag): tag is string => tag !== null)
+        ? `JUnit includeTags (${tags.map((tag) => JSON.stringify(tag)).join(', ')})`
+        : 'JUnit includeTags filter';
+      found.push(filteredTestsNotRun(folder, file, label));
+    }
+
+    // 2. Direct exclude/include on `test`/`withType(Test)` and pattern calls inside direct `filter { ... }`.
+    const byKind = new Map<string, FilterCallState>();
+    for (const body of bodies) {
+      const { topLevel, filterBodies } = splitDirectBlocks(body);
+      if (/\b(?:exclude|include)\b/u.test(topLevel)) {
+        collectGradleFilterCalls(topLevel, DIRECT_TEST_FILTERS, byKind);
+      }
+      for (const filterBody of filterBodies) {
+        const directFilter = splitDirectBlocks(filterBody).topLevel;
+        if (/\b(?:exclude|include)TestsMatching\b/u.test(directFilter)) {
+          collectGradleFilterCalls(directFilter, NESTED_TEST_FILTERS, byKind);
+        }
+      }
+    }
+    for (const [kind, state] of byKind) {
+      if (!state.any) continue;
+      const label =
+        state.plain && state.values.size > 0
+          ? `Gradle ${kind} (${[...state.values].map((v) => JSON.stringify(v)).join(', ')})`
+          : `Gradle ${kind} filter`;
+      found.push(filteredTestsNotRun(folder, file, label));
+    }
   }
   return found;
 }

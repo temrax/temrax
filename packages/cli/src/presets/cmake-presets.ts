@@ -17,6 +17,8 @@ export interface TestBuild {
   readonly buildJobs?: number | null;
   /** Explicit test job limit from `CMakePresets.json` `testPresets.execution.jobs`, or `null`. */
   readonly testJobs?: number | null;
+  /** Cache variables switched on by the matching configure preset. */
+  readonly enabledOptions?: readonly string[];
 }
 
 export interface TestPreset extends TestBuild {
@@ -45,6 +47,12 @@ const textOf = (value: unknown): string | null =>
   typeof value === 'string' && value !== '' ? value : null;
 const jobsOf = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : null;
+const isTruthyCacheVar = (entry: unknown): boolean => {
+  const value = isFields(entry) ? entry['value'] : entry;
+  return (
+    value === true || (typeof value === 'string' && /^(?:ON|TRUE|YES|1)$/iu.test(value.trim()))
+  );
+};
 
 function parsed(text: string): Fields | null {
   try {
@@ -156,7 +164,11 @@ export function readPresets(
   const untested = visible(configurePresets).filter(([name]) => !tested.has(name));
   return {
     usable: usable.map(([name, preset]) => {
-      const configured = textOf(configurePresets.get(name)?.['generator']);
+      const configure = configurePresets.get(name);
+      const configured = textOf(configure?.['generator']);
+      const enabledOptions = Object.entries(fieldsOf(configure?.['cacheVariables']))
+        .filter(([, value]) => isTruthyCacheVar(value))
+        .map(([key]) => key);
       return {
         name,
         generator: configured ?? commonGenerator,
@@ -167,6 +179,7 @@ export function readPresets(
         filter: filterOf(preset),
         buildJobs: buildJobsOf(buildPresets, name),
         testJobs: jobsOf(fieldsOf(preset['execution'])['jobs']),
+        ...(enabledOptions.length > 0 ? { enabledOptions } : {}),
       };
     }),
     misnamed: tests

@@ -439,7 +439,7 @@ test('real PHPUnit 11.5.58 and Pest 3.8.7 JUnit XML reports are judged accuratel
   assert.deepEqual(pestRed.failed, ['Tests.Unit.MathTest adds positive numbers']);
 });
 
-test('Hyde and Filament setups name the Node choice and how to select PHP tests', async (t) => {
+test('Hyde and Filament setups name the Node choice and send the user to temrax.config.json for PHP tests', async (t) => {
   for (const scripts of [{}, { test: 'echo "Error: no test specified" && exit 1' }]) {
     const mixed = initProject(t, {
       'composer.json': JSON.stringify({ name: 'example/site' }),
@@ -449,16 +449,25 @@ test('Hyde and Filament setups name the Node choice and how to select PHP tests'
     const { exit, answer } = await mixed.init('--json');
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
     assert.equal(answer.stack, 'node');
-    assert.match(String(answer.hint), /Node.*PHP.*--test-command.*phpunit.*--test-reports/iu);
+    const hint = String(answer.hint);
+    assert.match(
+      hint,
+      /Setup selected Node\..*schemaVersion 10 or later.*evidence\.stack\.adapter.*"command".*evidence\.stack\.commands/u,
+    );
+    assert.match(hint, /"tool":"php".*phpunit/u);
+    assert.doesNotMatch(hint, /temrax init --test-command/u);
   }
 });
 
-test('PHPUnit beside a frontend manifest explains how to include Node tests', async (t) => {
+test('PHPUnit beside a frontend manifest sends the user to temrax.config.json to include Node tests', async (t) => {
   const mixed = initProject(t, { ...basePhpunitFiles, 'package.json': '{}' });
   const { exit, answer } = await mixed.init('--json');
   assert.equal(exit, EXIT.passed, JSON.stringify(answer));
   assert.equal(mixed.stack().commands?.[0]?.tool, 'php');
-  assert.match(String(answer.hint), /PHP.*Node.*--test-command.*--test-reports/iu);
+  const hint = String(answer.hint);
+  assert.match(hint, /Setup selected PHP\..*evidence\.stack\.commands in temrax\.config\.json/u);
+  assert.match(hint, /"tool":"npx".*jest/u);
+  assert.doesNotMatch(hint, /temrax init --test-command/u);
 });
 
 test('the mixed setup hint includes saved Composer and workspace Node commands', async (t) => {

@@ -2222,3 +2222,107 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
     /Also missing Microsoft\.Testing\.Extensions\.TrxReport/u,
   );
 });
+
+test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCaseFilter in notRun', () => {
+  const proj = (extra = '') =>
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject>${extra}</PropertyGroup>` +
+    '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0"/><PackageReference Include="xunit" Version="2.9.0"/></ItemGroup></Project>';
+  const cs = {
+    'Shop.Tests/Cart.cs': 'using Xunit; public class Cart { [Fact] public void Fast() {} }',
+  };
+  const run = (body: string) =>
+    `<?xml version="1.0"?><RunSettings><RunConfiguration>${body}</RunConfiguration></RunSettings>`;
+
+  // Named in .csproj (with XML entity decoding).
+  const inCsproj = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(
+      '<VSTestTestCaseFilter>Category!=Slow&amp;Priority=1</VSTestTestCaseFilter>',
+    ),
+  });
+  assert.deepEqual(inCsproj.notRun, [
+    {
+      folder: 'Shop.Tests',
+      file: 'Shop.Tests/Shop.Tests.csproj',
+      reason: 'filters tests through VSTestTestCaseFilter (Category!=Slow&Priority=1)',
+    },
+  ]);
+
+  // Named in Directory.Build.props and Directory.Build.targets.
+  const inProps = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(),
+    'Directory.Build.props':
+      '<Project><PropertyGroup><VSTestTestCaseFilter>Category!=Slow</VSTestTestCaseFilter></PropertyGroup></Project>',
+  });
+  assert.deepEqual(inProps.notRun, [
+    {
+      folder: '.',
+      file: 'Directory.Build.props',
+      reason: 'filters tests through VSTestTestCaseFilter (Category!=Slow)',
+    },
+  ]);
+  const inTargets = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(),
+    'Directory.Build.targets':
+      '<Project><PropertyGroup><VSTestTestCaseFilter>Category=Unit</VSTestTestCaseFilter></PropertyGroup></Project>',
+  });
+  assert.deepEqual(inTargets.notRun, [
+    {
+      folder: '.',
+      file: 'Directory.Build.targets',
+      reason: 'filters tests through VSTestTestCaseFilter (Category=Unit)',
+    },
+  ]);
+
+  // Named in tracked .runsettings referenced by RunSettingsFilePath (both slash and $(MSBuildThisFileDirectory) forms).
+  for (const ref of [
+    '$(MSBuildProjectDirectory)/test.runsettings',
+    '$(MSBuildThisFileDirectory)test.runsettings',
+    '..\\Shop.Tests\\test.runsettings',
+  ]) {
+    const inRunsettings = configured({
+      ...cs,
+      'Shop.Tests/Shop.Tests.csproj': proj(`<RunSettingsFilePath>${ref}</RunSettingsFilePath>`),
+      'Shop.Tests/test.runsettings': run('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
+    });
+    assert.deepEqual(
+      inRunsettings.notRun,
+      [
+        {
+          folder: 'Shop.Tests',
+          file: 'Shop.Tests/test.runsettings',
+          reason: 'filters tests through TestCaseFilter (Category!=Slow)',
+        },
+      ],
+      ref,
+    );
+  }
+
+  // Quiet twins: plain project, empty/commented filter, referenced .runsettings without filter, unreferenced .runsettings.
+  for (const files of [
+    { ...cs, 'Shop.Tests/Shop.Tests.csproj': proj() },
+    {
+      ...cs,
+      'Shop.Tests/Shop.Tests.csproj': proj(
+        '<VSTestTestCaseFilter>  </VSTestTestCaseFilter><!-- <VSTestTestCaseFilter>Slow</VSTestTestCaseFilter> -->',
+      ),
+    },
+    {
+      ...cs,
+      'Shop.Tests/Shop.Tests.csproj': proj(
+        '<RunSettingsFilePath>$(MSBuildProjectDirectory)/test.runsettings</RunSettingsFilePath>',
+      ),
+      'Shop.Tests/test.runsettings': run('<MaxCpuCount>2</MaxCpuCount>'),
+    },
+    {
+      ...cs,
+      'Shop.Tests/Shop.Tests.csproj': proj(),
+      'Shop.Tests/test.runsettings': run('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
+    },
+  ] as Readonly<Record<string, string>>[]) {
+    const quiet = configured(files);
+    assert.equal(quiet.notRun, undefined, JSON.stringify(Object.keys(files)));
+  }
+});
