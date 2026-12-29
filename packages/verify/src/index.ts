@@ -217,12 +217,16 @@ export {
 export { localEvidenceStore } from './evidence-store.ts';
 export { runMeasuredEvaluation } from './evaluation.ts';
 export {
+  classifyRun,
+  createSlotStepRunner,
   environmentProfileDigest,
   executePlan,
   hidingIgnoreFiles,
+  type AcquiredSlotHold,
   type AdmittedPlan,
   type Attempt,
   type BlockReason,
+  type ClassifiedRun,
   type ExecutionHost,
   type ExecutionInput,
   type ExecutionRun,
@@ -231,6 +235,7 @@ export {
   type ReleaseFailure,
   type ReuseSummary,
   type RunVerdict,
+  type SlotStepRunner,
   type ToolCommand,
 } from './execution.ts';
 export {
