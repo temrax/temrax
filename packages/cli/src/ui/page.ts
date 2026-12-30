@@ -95,7 +95,7 @@ function pageDocument(data: PageData | null): { html: string; policy: string } {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="${data === null ? 'same-origin' : 'no-referrer'}">
 <title>Temrax</title>
 <link rel="icon" href="${svg('favicon')}" type="image/svg+xml">
 <!-- Inter and JetBrains Mono: SIL Open Font License 1.1, https://openfontlicense.org -->

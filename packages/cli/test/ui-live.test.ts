@@ -89,6 +89,7 @@ test('file and no-open avoid a listener even with a local terminal and browser',
     assert.deepEqual(shown, [page]);
     const html = readFileSync(page, 'utf8');
     assert.equal(dataOf(html).journal.state, 'collected');
+    assert.match(html, /<meta name="referrer" content="no-referrer">/u);
     assert.doesNotMatch(html, /connectPage\(|connect-src 'self'|#open=/u);
   }
   for (const setting of [
@@ -154,11 +155,14 @@ test('one launch admits one tab and only its own origin can read the complete fi
   const shell = await fetch(origin);
   assert.equal(shell.status, 200);
   assert.equal(shell.headers.get('cache-control'), 'no-store');
+  assert.equal(shell.headers.get('referrer-policy'), 'same-origin');
   const policy = shell.headers.get('content-security-policy')!;
   assert.match(policy, /default-src 'none'/u);
   assert.match(policy, /connect-src 'self'/u);
   assert.match(policy, /frame-ancestors 'none'/u);
   const html = await shell.text();
+  assert.match(html, /<meta name="referrer" content="same-origin">/u);
+  await refused(post('/open', { code }, { origin: 'null' }));
   assert.ok(!html.includes(first.project.name) && !html.includes(code));
   const other = {
     origin: 'http://127.0.0.1:' + (Number(port) === 65535 ? 65534 : Number(port) + 1),
