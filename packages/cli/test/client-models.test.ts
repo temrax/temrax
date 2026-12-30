@@ -156,6 +156,7 @@ const CLAUDE_INITIALIZE_RESPONSE = {
     subtype: 'success',
     request_id: 'temrax-models-1',
     response: {
+      claude_code_version: '2.1.348',
       account: { email: 'private@example.invalid', organizationUuid: 'secret-org-id' },
       models: [
         {
@@ -533,9 +534,11 @@ test('all three clients launch inside an empty isolated folder and never run hoo
   const agyRunner = makeRunner({
     run: (call) => {
       assertIsolated(call.cwd);
-      return call.args[0] === 'login'
-        ? { started: true, exitCode: 0, stdout: 'ok', stderr: '', timedOut: false }
-        : { started: true, exitCode: 0, stdout: AGY_LIVE_STDOUT, stderr: '', timedOut: false };
+      if (call.args[0] === 'login')
+        return { started: true, exitCode: 0, stdout: 'ok', stderr: '', timedOut: false };
+      if (call.args[0] === '--version')
+        return { started: true, exitCode: 0, stdout: '1.6.5\n', stderr: '', timedOut: false };
+      return { started: true, exitCode: 0, stdout: AGY_LIVE_STDOUT, stderr: '', timedOut: false };
     },
   });
   const codexRunner = makeRunner({
@@ -579,7 +582,7 @@ test('all three clients launch inside an empty isolated folder and never run hoo
   }
 
   assert.equal(existsSync(hookMarker), false);
-  assert.equal(seenCwds.length, 6);
+  assert.equal(seenCwds.length, 7);
   for (const dir of seenCwds) assert.equal(existsSync(dir), false);
 });
 
@@ -753,7 +756,39 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
   const fakeExe = join(home, 'fake-codex.exe');
   writeFileSync(fakeExe, 'stub');
 
-  // Signed-out reports status: 'not_signed_in' with keptPrevious: true (distinct from timeout/unavailable).
+  // Transient failure (timeout) preserves the previous snapshot byte-for-byte with keptPrevious: true.
+  const timeoutRunner = makeRunner({
+    run: () => ({ started: true, exitCode: null, stdout: '', stderr: '', timedOut: true }),
+  });
+  const timeoutSummary = await refreshClientModels(
+    { ...host, now: () => new Date(day8) },
+    { clients: ['codex'], executables: { codex: fakeExe }, runner: timeoutRunner.runner },
+  );
+  assert.deepEqual(timeoutSummary, [
+    {
+      source: 'codex',
+      status: 'timeout',
+      fetchedAt: initial.fetchedAt,
+      keptPrevious: true,
+      count: 1,
+    },
+  ]);
+  assert.equal(readFileSync(filePath, 'utf8'), beforeBytes);
+
+  // Fresh cache skips external lookup unless force: true.
+  const shouldNotRun = makeRunner({
+    run: () => {
+      throw new Error('fresh cache must not spawn client');
+    },
+  });
+  const cached = await ensureClientModels({ ...host, now: () => new Date(day3) }, 'codex', {
+    executables: { codex: fakeExe },
+    runner: shouldNotRun.runner,
+  });
+  assert.equal(cached.state, 'fresh_cached');
+
+  // Confirmed not_signed_in removes any previous account-derived snapshot so reopening the page
+  // does not serve stale signed-in models.
   const signedOutRunner = makeRunner({
     run: () => ({
       started: true,
@@ -771,35 +806,13 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
     {
       source: 'codex',
       status: 'not_signed_in',
-      fetchedAt: initial.fetchedAt,
-      keptPrevious: true,
-      count: 1,
+      fetchedAt: null,
+      keptPrevious: false,
+      count: null,
     },
   ]);
-  assert.equal(readFileSync(filePath, 'utf8'), beforeBytes);
-
-  // Timeout reports status: 'timeout' with keptPrevious: true.
-  const timeoutRunner = makeRunner({
-    run: () => ({ started: true, exitCode: null, stdout: '', stderr: '', timedOut: true }),
-  });
-  const timeoutSummary = await refreshClientModels(
-    { ...host, now: () => new Date(day8) },
-    { clients: ['codex'], executables: { codex: fakeExe }, runner: timeoutRunner.runner },
-  );
-  assert.equal(timeoutSummary[0]!.status, 'timeout');
-  assert.equal(timeoutSummary[0]!.keptPrevious, true);
-
-  // Fresh cache skips external lookup unless force: true.
-  const shouldNotRun = makeRunner({
-    run: () => {
-      throw new Error('fresh cache must not spawn client');
-    },
-  });
-  const cached = await ensureClientModels({ ...host, now: () => new Date(day3) }, 'codex', {
-    executables: { codex: fakeExe },
-    runner: shouldNotRun.runner,
-  });
-  assert.equal(cached.state, 'fresh_cached');
+  assert.equal(existsSync(filePath), false);
+  assert.equal(readModelSnapshot(host, 'codex'), null);
 });
 
 test('resolveClientExecutable refuses binaries inside repository checkout and force refresh strips private metadata', async (t) => {
@@ -847,17 +860,40 @@ test('resolveClientExecutable refuses binaries inside repository checkout and fo
   });
   assert.equal(first[0]!.status, 'updated');
   assert.equal(first[0]!.count, 4);
+  const stored = readModelSnapshot(host, 'claude-code');
+  assert.equal(stored?.program?.label, 'Claude Code 2.1.348');
+  assert.equal(stored?.program?.version, '2.1.348');
+  const view = availableModels(host, Date.parse('2026-12-30T02:05:00.000Z'));
+  assert.deepEqual(view.sources['claude-code']?.program, stored?.program);
+
+  // Binary under home abbreviates home prefix to `~` so personal usernames never enter state.
+  const inHomeBin = join(home, '.local', 'bin');
+  mkdirSync(inHomeBin, { recursive: true });
+  const inHomeExe = join(inHomeBin, 'claude.exe');
+  writeFileSync(inHomeExe, 'stub', { mode: 0o755 });
+  await ensureClientModels(host, 'claude-code', {
+    executables: { 'claude-code': inHomeExe },
+    runner: claudeRunner.runner,
+    force: true,
+  });
+  const inHomeStored = readModelSnapshot(host, 'claude-code');
+  assert.deepEqual(inHomeStored?.program, {
+    label: 'Claude Code 2.1.348',
+    version: '2.1.348',
+    location: '~/.local/bin/claude.exe',
+  });
   const rawStored = readFileSync(join(placesOf(realHome(home)).models, 'claude-code.json'), 'utf8');
+  assert.equal(rawStored.includes(home), false);
   assert.equal(rawStored.includes('never-store@example.invalid'), false);
   assert.equal(rawStored.includes('private@example.invalid'), false);
   assert.equal(rawStored.includes('secret-org-id'), false);
   assert.equal(rawStored.includes('displayName'), false);
 
   const forced = await ensureClientModels(host, 'claude-code', {
-    executables: { 'claude-code': outsideExe },
+    executables: { 'claude-code': inHomeExe },
     runner: claudeRunner.runner,
     force: true,
   });
   assert.equal(forced.state, 'refreshed');
-  assert.equal(claudeRunner.calls.length, 4);
+  assert.equal(claudeRunner.calls.length, 6);
 });
