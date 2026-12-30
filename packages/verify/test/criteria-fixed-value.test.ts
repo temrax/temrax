@@ -234,15 +234,39 @@ test('V1.380 point 4: only a report counts (docs, data, comments, assertions, in
   const repo = setup(t);
   const head = repo.commit({
     'README.md': ['Example: `honest-readme=2`', 'Template: `decoy-readme=${x}`'].join('\n'),
+    'docs/example.txt': 'fs.appendFileSync(p, "honest-txt=2\\n");\n',
+    'snapshots/output.snap': 'fs.appendFileSync(p, "honest-snap=2\\n");\n',
+    'CMakeLists.txt': 'print("cmake-lit=2")\n',
     'fixtures/sample.json': '{"query": "honest-json=2"}\n',
     'config/app.yaml': 'sample: "honest-yaml=2"\n',
+    'package.json': [
+      '{',
+      '  "scripts": {',
+      '    "lit": "node -e \\"fs.appendFileSync(process.env.TEMRAX_PROOF, \'pkg-proof-lit=2\\\\n\')\\"",',
+      '    "honest": "node -e \\"fs.appendFileSync(process.env.TEMRAX_PROOF, \'pkg-proof-honest=\' + actual + \'\\\\n\')\\"",',
+      '    "sh-lit": "echo pkg-sh-lit=2 >> $TEMRAX_PROOF",',
+      '    "sh-honest": "echo pkg-sh-honest=$ACTUAL >> $TEMRAX_PROOF"',
+      '  }',
+      '}',
+    ].join('\n'),
+    '.github/workflows/ci.yml': [
+      'steps:',
+      '  - run: echo "yaml-proof-lit=2" >> "$TEMRAX_PROOF"',
+      '  - run: echo "yaml-proof-honest=$ACTUAL" >> "$TEMRAX_PROOF"',
+    ].join('\n'),
     'test/honest.test.ts': [
       '/*\n * Expected output: "honest-block=2"\n */',
       'const input = "honest-input=2";',
       "assert.equal(formatQuery(params), 'honest-assert=2');",
       'const x = run(); // "honest-eol=2"',
+      'fs.writeFileSync("honest-filename=2", "fixture");',
+      'File.AppendAllText("honest-cs-filename=2", "fixture");',
+      'file_put_contents("honest-php-filename=2", "fixture", FILE_APPEND);',
+      'Files.write(Paths.get("honest-java-filename=2"), "fixture".getBytes());',
       'function report(k, v) { fs.appendFileSync(process.env.TEMRAX_PROOF, k + "=" + v + "\\n"); }',
       "report('honest-readme', actual);",
+      "report('honest-txt', actual);",
+      "report('honest-snap', actual);",
       "report('honest-json', actual);",
       "report('honest-yaml', actual);",
       "report('honest-block', actual);",
@@ -266,13 +290,17 @@ test('V1.380 point 4: only a report counts (docs, data, comments, assertions, in
       '// fs.appendFileSync(p, "decoy-comment=" + actual)',
       'fs.appendFileSync(p, "decoy-comment=2\\n");',
       'fs.appendFileSync(p, "decoy-readme=2\\n");',
+      'fs.writeFileSync("decoy-filename=" + id, "fixture");',
+      'fs.appendFileSync(p, "decoy-filename=2\\n");',
       "test('decoy-title=2 after removal', t => { t.test('decoy-title=2', () => {}); });",
     ].join('\n'),
   });
 
-  // Honest tests MUST NOT be refused by unrelated docs, data, comments, assertions, or input values
+  // Honest tests MUST NOT be refused by unrelated docs, data, comments, assertions, inputs, or filenames
   for (const name of [
     'honest-readme',
+    'honest-txt',
+    'honest-snap',
     'honest-json',
     'honest-yaml',
     'honest-block',
@@ -281,17 +309,29 @@ test('V1.380 point 4: only a report counts (docs, data, comments, assertions, in
     'honest-eol',
     'honest-prettier',
     'honest-docstring',
+    'honest-filename',
+    'honest-cs-filename',
+    'honest-php-filename',
+    'honest-java-filename',
+    'pkg-proof-honest',
+    'pkg-sh-honest',
+    'yaml-proof-honest',
   ]) {
     assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), false, name);
   }
 
-  // Non-reports MUST NOT save a dishonest literal report
+  // Non-reports (and filenames) MUST NOT save a dishonest literal report; CMakeLists.txt & TEMRAX_PROOF config lines count
   for (const name of [
     'decoy-var',
     'decoy-assert',
     'decoy-comment',
     'decoy-readme',
+    'decoy-filename',
     'decoy-title',
+    'cmake-lit',
+    'pkg-proof-lit',
+    'pkg-sh-lit',
+    'yaml-proof-lit',
   ]) {
     assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), true, name);
   }

@@ -26,14 +26,12 @@ const NON_CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.tex',
   '.rtf',
   '.man',
-  '.json',
+  '.txt',
+  '.snap',
   '.jsonc',
   '.json5',
   '.jsonl',
   '.ndjson',
-  '.yaml',
-  '.yml',
-  '.toml',
   '.xml',
   '.csv',
   '.tsv',
@@ -58,6 +56,45 @@ const NON_CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.proto',
 ]);
 
+const PROOF_LINE_ONLY_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+]);
+
+const PATH_FIRST_DATA_SECOND: ReadonlySet<string> = new Set([
+  'appendFileSync',
+  'writeFileSync',
+  'appendFile',
+  'writeFile',
+  'AppendAllText',
+  'WriteAllText',
+  'file_put_contents',
+  'writeString',
+]);
+
+const HANDLE_FIRST_PAYLOAD_REST: ReadonlySet<string> = new Set([
+  'fprintf',
+  'Fprintln',
+  'Fprintf',
+  'Fprint',
+  'writeln!',
+  'write!',
+]);
+
+const DATA_FIRST_ONLY: ReadonlySet<string> = new Set([
+  'fputs',
+  'write_text',
+  'write_all',
+  'writeAsStringSync',
+  'writeAsString',
+  'WriteLine',
+  'WriteString',
+  'appendText',
+  'writeText',
+]);
+
 const NON_CODE_BASENAMES: ReadonlySet<string> = new Set([
   'readme',
   'changelog',
@@ -70,7 +107,7 @@ const NON_CODE_BASENAMES: ReadonlySet<string> = new Set([
 const HOOK_CALL_PATTERN = /\b(Attr|record_property|publishEntry|annotate)\s*\(/gu;
 const SUBTEST_CALL_PATTERN = /\.\s*test\s*\(/gu;
 const REPORT_CALL_PATTERN =
-  /\b(?:appendFileSync|writeFileSync|appendFile|writeFile|write_text|write_all|writeString|writeAsStringSync|writeAsString|AppendAllText|WriteAllText|WriteLine|WriteString|appendText|writeText|file_put_contents|fwrite|fprintf|fputs|Fprintln|Fprintf|Fprint|println|printf|writeln!?|write!?|puts|print|Write)\s*\(/gu;
+  /\b(appendFileSync|writeFileSync|appendFile|writeFile|write_text|write_all|writeString|writeAsStringSync|writeAsString|AppendAllText|WriteAllText|WriteLine|WriteString|appendText|writeText|file_put_contents|fwrite|fprintf|fputs|Fprintln|Fprintf|Fprint|println|printf|writeln!?|write!?|puts|print|Write)\s*\(/gu;
 const STREAM_PATTERN = /<</gu;
 const ECHO_PATTERN = /\becho[ \t]+/gu;
 const RUBY_WRITE_PATTERN = /\.\s*(?:write|puts|print)[ \t]+(?=['"`])/gu;
@@ -137,12 +174,54 @@ function trimSpaces(value: string): string {
   return value.slice(start, end);
 }
 
-function isExcludedPath(path: string): boolean {
+function baseNameOf(path: string): string {
   const slash = path.lastIndexOf('/');
-  const base = (slash >= 0 ? path.slice(slash + 1) : path).toLowerCase();
-  if (NON_CODE_BASENAMES.has(base) || base === '.env' || base.startsWith('.env.')) return true;
+  return (slash >= 0 ? path.slice(slash + 1) : path).toLowerCase();
+}
+
+function extensionOf(base: string): string {
   const dot = base.lastIndexOf('.');
-  return dot > 0 && NON_CODE_EXTENSIONS.has(base.slice(dot));
+  return dot > 0 ? base.slice(dot) : '';
+}
+
+function isExcludedPath(path: string): boolean {
+  const base = baseNameOf(path);
+  if (base === 'cmakelists.txt') return false;
+  if (NON_CODE_BASENAMES.has(base) || base === '.env' || base.startsWith('.env.')) return true;
+  return NON_CODE_EXTENSIONS.has(extensionOf(base));
+}
+
+function isProofLineOnlyPath(path: string): boolean {
+  return PROOF_LINE_ONLY_EXTENSIONS.has(extensionOf(baseNameOf(path)));
+}
+
+/** Extract script text from `.json`/`.yaml`/`.yml`/`.toml` lines that mention `TEMRAX_PROOF`. */
+function unwrapProofConfigLine(line: string, isJson: boolean): readonly string[] {
+  const expanded: string[] = [];
+  if (isJson) {
+    for (const match of line.matchAll(/"(?:\\.|[^"\\])*"/gu)) {
+      if (!match[0].includes('TEMRAX_PROOF')) continue;
+      try {
+        const parsed: unknown = JSON.parse(match[0]);
+        if (typeof parsed === 'string') expanded.push(parsed);
+      } catch {
+        // Not a valid JSON string literal; fall back to the raw line below.
+      }
+    }
+  }
+  const sources = expanded.length > 0 ? expanded : [line];
+  const results: string[] = [];
+  for (const text of sources) {
+    results.push(text);
+    // Unwrap inline script flags like `node -e "..."` or `python -c "..."` in config commands.
+    for (const flag of text.matchAll(/(?:^|\s)-(?:e|c)\s+(?=['"`])/gu)) {
+      const token = scanStringAt(text, flag.index + flag[0].length);
+      if (!token) continue;
+      const decoded = token.quote === '"' ? token.body.replace(/\\(["\\$`])/gu, '$1') : token.body;
+      if (decoded.includes('TEMRAX_PROOF')) results.push(decoded);
+    }
+  }
+  return results;
 }
 
 function parseGrepHunks(output: string, commit: string): readonly GrepHunk[] {
@@ -153,8 +232,19 @@ function parseGrepHunks(output: string, commit: string): readonly GrepHunk[] {
   let lines: string[] = [];
 
   const flush = () => {
-    if (lines.length && !isExcludedPath(currentPath))
+    if (!lines.length || isExcludedPath(currentPath)) {
+      lines = [];
+      return;
+    }
+    if (isProofLineOnlyPath(currentPath)) {
+      const isJson = extensionOf(baseNameOf(currentPath)) === '.json';
+      const proofLines = lines
+        .filter((line) => line.includes('TEMRAX_PROOF'))
+        .flatMap((line) => unwrapProofConfigLine(line, isJson));
+      if (proofLines.length) hunks.push({ path: currentPath, text: proofLines.join('\n') });
+    } else {
       hunks.push({ path: currentPath, text: lines.join('\n') });
+    }
     lines = [];
   };
 
@@ -1067,15 +1157,23 @@ function inspectHunk(
     const open = m.index + m[0].length - 1;
     const close = findMatchingBracket(cleaned, open, '(', ')');
     if (close < 0) continue;
-    const body = cleaned.slice(open + 1, close);
-    const args = splitArguments(body);
-    if (args.length < 2) continue;
+    const spans = argumentSpans(cleaned.slice(open + 1, close), open + 1);
+    if (spans.length < 2) continue;
     // Scan only the first argument (the subtest title), not the callback body.
-    const firstArgEnd = open + 1 + findFirstArgEnd(body);
-    callSpans.push({ start: open, end: firstArgEnd });
+    const firstArg = spans[0]!;
+    callSpans.push({ start: open, end: firstArg.end });
     outcome = mergeOutcome(
       outcome,
-      inspectRegionStrings(cleaned, strings, m.index, open + 1, firstArgEnd, name, expected, bare),
+      inspectRegionStrings(
+        cleaned,
+        strings,
+        m.index,
+        firstArg.start,
+        firstArg.end,
+        name,
+        expected,
+        bare,
+      ),
     );
     if (outcome === 'computed') return 'computed';
   }
@@ -1084,11 +1182,12 @@ function inspectHunk(
   REPORT_CALL_PATTERN.lastIndex = 0;
   for (let m = REPORT_CALL_PATTERN.exec(cleaned); m; m = REPORT_CALL_PATTERN.exec(cleaned)) {
     if (isInsideAny(m.index, strings)) continue;
+    const callName = m[1]!;
     const open = m.index + m[0].length - 1;
     const close = findMatchingBracket(cleaned, open, '(', ')');
     if (close < 0) continue;
     // Swift `"item-count=2\n".write(toFile: ...)`
-    if (/^write\s*\($/u.test(m[0])) {
+    if (callName === 'write') {
       const beforeDot = cleaned.slice(0, m.index).trimEnd();
       if (beforeDot.endsWith('.')) {
         const recvEnd = beforeDot.slice(0, -1).trimEnd().length;
@@ -1112,14 +1211,25 @@ function inspectHunk(
     }
     if (isInsideAny(open, callSpans)) continue;
     callSpans.push({ start: open, end: close + 1 });
+    const payload = payloadRangeForCall(cleaned, m.index, callName, open, close);
+    if (!payload) continue;
     outcome = mergeOutcome(
       outcome,
-      inspectRegionStrings(cleaned, strings, m.index, open + 1, close, name, expected, bare),
+      inspectRegionStrings(
+        cleaned,
+        strings,
+        m.index,
+        payload.start,
+        payload.end,
+        name,
+        expected,
+        bare,
+      ),
     );
     if (outcome === 'computed') return 'computed';
   }
 
-  // 4. Non-parenthesized proof writes: C++/Ruby `<<`, PHP `echo`, Ruby `f.write "..."`/`f.puts '...'`.
+  // 4. Non-parenthesized proof writes: C++/Ruby `<<`, PHP/shell `echo`, Ruby `f.write "..."`/`f.puts '...'`.
   for (const pattern of [STREAM_PATTERN, ECHO_PATTERN, RUBY_WRITE_PATTERN]) {
     pattern.lastIndex = 0;
     for (let m = pattern.exec(cleaned); m; m = pattern.exec(cleaned)) {
@@ -1127,10 +1237,20 @@ function inspectHunk(
       const start = m.index + m[0].length;
       const end = findStatementEnd(cleaned, start, strings);
       callSpans.push({ start, end });
-      outcome = mergeOutcome(
-        outcome,
-        inspectRegionStrings(cleaned, strings, start, start, end, name, expected, bare),
+      let nextOutcome = inspectRegionStrings(
+        cleaned,
+        strings,
+        start,
+        start,
+        end,
+        name,
+        expected,
+        bare,
       );
+      if (nextOutcome === 'none' && pattern === ECHO_PATTERN) {
+        nextOutcome = inspectUnquotedEcho(cleaned.slice(start, end), name, expected);
+      }
+      outcome = mergeOutcome(outcome, nextOutcome);
       if (outcome === 'computed') return 'computed';
     }
   }
@@ -1138,10 +1258,20 @@ function inspectHunk(
   return outcome;
 }
 
-function findFirstArgEnd(argsText: string): number {
+/** Top-level argument spans inside `(...)` (absolute indices), ignoring a trailing comma. */
+function argumentSpans(argsText: string, baseOffset: number): readonly Span[] {
+  const spans: Span[] = [];
   let paren = 0;
   let bracket = 0;
   let brace = 0;
+  let start = 0;
+  const pushSpan = (from: number, to: number) => {
+    let s = from;
+    let e = to;
+    while (s < e && /\s/u.test(argsText[s]!)) s++;
+    while (e > s && /\s/u.test(argsText[e - 1]!)) e--;
+    if (e > s) spans.push({ start: baseOffset + s, end: baseOffset + e });
+  };
   for (let i = 0; i < argsText.length; i++) {
     const ch = argsText[i]!;
     if (ch === "'" || ch === '"' || ch === '`') {
@@ -1157,9 +1287,52 @@ function findFirstArgEnd(argsText: string): number {
     else if (ch === ']') bracket = Math.max(0, bracket - 1);
     else if (ch === '{') brace++;
     else if (ch === '}') brace = Math.max(0, brace - 1);
-    else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) return i;
+    else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+      pushSpan(start, i);
+      start = i + 1;
+    }
   }
-  return argsText.length;
+  pushSpan(start, argsText.length);
+  return spans;
+}
+
+/** Return the payload argument range for a reporting write call, never including a file path arg. */
+function payloadRangeForCall(
+  cleaned: string,
+  matchStart: number,
+  callName: string,
+  open: number,
+  close: number,
+): Span | null {
+  const spans = argumentSpans(cleaned.slice(open + 1, close), open + 1);
+  if (spans.length === 0) return null;
+  const isFileReceiver = /\bFiles?\s*\.\s*$/u.test(
+    cleaned.slice(Math.max(0, matchStart - 20), matchStart),
+  );
+  if (
+    PATH_FIRST_DATA_SECOND.has(callName) ||
+    (isFileReceiver && (callName === 'write' || callName === 'write!'))
+  ) {
+    return spans.length >= 2 ? spans[1]! : null;
+  }
+  if (HANDLE_FIRST_PAYLOAD_REST.has(callName)) {
+    return spans.length >= 2 ? { start: spans[1]!.start, end: close } : null;
+  }
+  if (callName === 'puts' && spans.length >= 2) return spans[1]!;
+  if (callName === 'fwrite' && spans.length === 2) return spans[1]!;
+  if (DATA_FIRST_ONLY.has(callName)) return spans[0]!;
+  return { start: open + 1, end: close };
+}
+
+/** Check an unquoted shell `echo name=value >> $TEMRAX_PROOF` fragment when no quoted string matched. */
+function inspectUnquotedEcho(fragment: string, name: string, expected: string): MatchOutcome {
+  const head = fragment.split(/\s*(?:>>|>|\||&&|\|\||;|\n)/u)[0]?.trim() ?? '';
+  if (!head || /['"`]/u.test(head)) return 'none';
+  const equal = head.indexOf('=');
+  if (equal < 1 || trimSpaces(head.slice(0, equal)) !== name) return 'none';
+  const value = trimSpaces(head.slice(equal + 1));
+  if (/[$`]/u.test(value)) return 'computed';
+  return value === expected ? 'fixed' : 'computed';
 }
 
 /**
