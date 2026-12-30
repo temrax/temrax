@@ -25,12 +25,49 @@ const CANARY_A =
 const CANARY_B =
   'narwhal-canary-bravo-7731-quartz-4429-falcon-8163-basalt-2945-copper-6078-harbor-9412-velvet-5180-cedar-6839';
 
+function humanSentencesOf(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const sentences: string[] = [];
+    const walk = (value: unknown): void => {
+      if (!value || typeof value !== 'object') return;
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item);
+        return;
+      }
+      for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        if (
+          typeof entry === 'string' &&
+          (key === 'message' ||
+            key === 'problem' ||
+            key === 'stopped' ||
+            key === 'cause' ||
+            key === 'next')
+        ) {
+          sentences.push(entry);
+        } else if (entry && typeof entry === 'object') {
+          walk(entry);
+        }
+      }
+    };
+    walk(parsed);
+    return sentences;
+  } catch {
+    return [];
+  }
+}
+
 function assertNoSecretTrace(haystack: string, secret: string, checkLength = true): void {
   assert.ok(!haystack.includes(secret), 'full secret leaked');
   for (let i = 0; i + 8 <= secret.length; i += 4) {
     assert.ok(!haystack.includes(secret.slice(i, i + 8)), '8-char slice leaked');
   }
-  if (checkLength) assert.ok(!haystack.includes(String(secret.length)), 'secret length leaked');
+  if (checkLength) {
+    const lengthText = String(secret.length);
+    for (const sentence of humanSentencesOf(haystack)) {
+      assert.ok(!sentence.includes(lengthText), 'secret length leaked');
+    }
+  }
   assert.ok(!haystack.includes(Buffer.from(secret).toString('hex')), 'hex secret leaked');
 }
 
@@ -1444,4 +1481,39 @@ test('d pre2: key feedback survives concurrent Look up again redraws in both arr
       }
     }
   }
+});
+
+test('P116: secret length check inspects human sentences only while value slices check the entire snapshot', () => {
+  const len = String(CANARY_A.length);
+  const cleanSnapshot = JSON.stringify({
+    generation: Number(len),
+    overview: {
+      agents: {
+        report: { workingFolder: { state: 'read', fingerprint: `a${len}f9c2b810` } },
+        hints: [{ cause: 'No key set.', next: 'Enter a key.' }],
+      },
+      journal: { state: 'collected', message: null },
+    },
+  });
+  assert.doesNotThrow(() => assertNoSecretTrace(cleanSnapshot, CANARY_A));
+  assert.throws(
+    () =>
+      assertNoSecretTrace(
+        JSON.stringify({ ok: false, message: `Refused key of length ${len}.` }),
+        CANARY_A,
+      ),
+    /secret length leaked/u,
+  );
+  assert.throws(
+    () =>
+      assertNoSecretTrace(
+        JSON.stringify({
+          overview: {
+            agents: { report: { workingFolder: { fingerprint: CANARY_A.slice(4, 12) } } },
+          },
+        }),
+        CANARY_A,
+      ),
+    /8-char slice leaked/u,
+  );
 });

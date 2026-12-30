@@ -50,7 +50,10 @@ function assertNoSecretLeak(serialized: string, secret: string): void {
     const slice = secret.slice(i, i + 8);
     assert.ok(!serialized.includes(slice), `secret slice "${slice}" leaked`);
   }
-  assert.ok(!serialized.includes(String(secret.length)), 'secret length leaked');
+  const parsed = JSON.parse(serialized) as { body?: { message?: unknown } };
+  if (typeof parsed.body?.message === 'string') {
+    assert.ok(!parsed.body.message.includes(String(secret.length)), 'secret length leaked');
+  }
 }
 
 test('handleKeyAction writes byte-for-byte identical keys.env to temrax keys set and leaks nothing', async (t) => {
