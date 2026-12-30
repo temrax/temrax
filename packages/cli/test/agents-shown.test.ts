@@ -384,7 +384,7 @@ test('the hints of a computer fit this computer', async (t) => {
   // The mark names every provider at once.
   assert.match(
     next({ ...READY, subscriptions: ['google'] }).next,
-    /mark-personal --subscription google,openai once/u,
+    /mark-personal --subscription "google,openai" once/u,
   );
   const ci = next({ ...READY, subscriptions: [], ci: true });
   assert.match(ci.cause, /This is a CI run/u);

@@ -7,6 +7,7 @@ import type { Host } from '../host.ts';
 import { parseOptions, requiredValue } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
+import { shellWord } from '../shell-word.ts';
 import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
 import { SECOND_REVIEW } from './hints.ts';
@@ -184,7 +185,7 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       );
       throw new CliRefusal(
         'role_unassigned',
-        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}${file.review?.familyMode === 'single-family' ? ' --reviewers <model>:<effort>' : ''}. Nothing was written.`,
+        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.length > 0 ? (shellWord(writers.join(',')) ?? '<names>') : '<names>'}${file.review?.familyMode === 'single-family' ? ' --reviewers <model>:<effort>' : ''}. Nothing was written.`,
       );
     }
     if (length > 1)
