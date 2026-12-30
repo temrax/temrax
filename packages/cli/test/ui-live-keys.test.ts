@@ -429,6 +429,7 @@ test('TR-11 K3 & K6: live key input is password + autocomplete=off + outside for
 
   // M2 & M4: live.js clears password inputs on disconnect/pagehide, defers redraws while typing,
   // and keeps the session alive on structured 403 or TimeoutError.
+  const liveSource = readFileSync(new URL('../src/ui/page/live.js', import.meta.url), 'utf8');
   assert.match(liveSource, /clearPasswordInputs\(\)/u);
   assert.match(liveSource, /hasActiveInteraction\(\)/u);
   assert.match(liveSource, /response\.status === 403 && !body\?\.code/u);
