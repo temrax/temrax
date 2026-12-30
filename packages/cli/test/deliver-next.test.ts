@@ -26,6 +26,15 @@ test('a conflict names at most five files and leaves the work and the decision a
       EXIT.domainBlocked,
     );
     const answer = world.last();
+    assert.equal(git(work, ['status', '--porcelain']), before);
+    assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+    if (dirty) {
+      assert.equal(answer.outcome, 'blocked');
+      assert.equal(answer.reason, 'dirty_tree');
+      assert.match(answer.hint, /commit what belongs to your change/iu);
+      assert.doesNotMatch(answer.hint, /git merge/iu);
+      continue;
+    }
     assert.equal(answer.outcome, 'merge_refused');
     assert.equal(answer.merge.refused, 'merge_conflict');
     assert.equal(answer.judgements, 0);
@@ -36,9 +45,7 @@ test('a conflict names at most five files and leaves the work and the decision a
       answer.message,
       /git fetch origin.*git merge origin\/develop.*resolve.*git add.*git commit.*git push.*temrax deliver/iu,
     );
-    assert.equal(/commit your .*changes first/iu.test(answer.message), dirty);
-    assert.equal(git(work, ['status', '--porcelain']), before);
-    assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+    assert.doesNotMatch(answer.message, /commit your .*changes first/iu);
   }
   assert.deepEqual(service.advances(), []);
 });

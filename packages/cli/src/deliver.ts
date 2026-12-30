@@ -1417,13 +1417,12 @@ export async function deliverProject(host: Host, target: Project, git = branchGi
   return exit;
 }
 
-function conflictMessage(files: readonly string[], main: string, clean: boolean): string {
+function conflictMessage(files: readonly string[], main: string): string {
   const names = files.slice(0, 5).join(', ');
   const more = files.length > 5 ? ` and ${files.length - 5} more` : '';
   const conflict = names ? `Merge conflict in ${names}${more}.` : 'Merge conflict.';
-  const first = clean ? '' : ' Commit your local changes first.';
   return (
-    `${conflict}${first} Run "git fetch origin", then "git merge origin/${main}". ` +
+    `${conflict} Run "git fetch origin", then "git merge origin/${main}". ` +
     'Resolve the conflicts, run "git add -- <file>" for each resolved file, then "git commit" and "git push". ' +
     `Run "${temraxCommand('deliver')}" again.`
   );
@@ -1498,11 +1497,7 @@ async function decide(
           exit: EXIT.domainBlocked,
           outcome: 'merge_refused',
           merge: { refused: 'merge_conflict' },
-          message: conflictMessage(
-            conflicts,
-            pull.main,
-            await isWorkingTreeClean(repo, head).catch(() => false),
-          ),
+          message: conflictMessage(conflicts, pull.main),
           judgements: 0,
           decision: null,
           report: null,
