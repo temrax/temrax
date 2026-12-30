@@ -2031,7 +2031,6 @@ test('c point 7: sendAction retries once on stale_generation when basis is uncha
   page.publish(makeSnapshot(initialAgents));
 
   // Real watcher on temrax.config.json republishing fresh snapshots (mimicking live-session watchProject).
-  let watcherPublishCount = 0;
   let watcherClosed = false;
   let watcherDone = Promise.resolve();
   const fsWatcher = watch(project.folder, (_event, filename) => {
@@ -2040,10 +2039,7 @@ test('c point 7: sendAction retries once on stale_generation when basis is uncha
       if (watcherClosed) return;
       try {
         const fresh = await agentsModel({ repository: project.folder, git }, project.host);
-        if (!watcherClosed) {
-          page.publish(makeSnapshot(fresh));
-          watcherPublishCount += 1;
-        }
+        if (!watcherClosed) page.publish(makeSnapshot(fresh));
       } catch {
         // Ignore teardown races once the watcher is closing.
       }
@@ -2212,13 +2208,10 @@ test('c point 7: sendAction retries once on stale_generation when basis is uncha
   assert.equal(save1.status, 200);
   api.publishAgents(save1.body.agents, save1.body.generation as number);
 
-  // Wait for fs.watch (or publish an equivalent watcher collection if OS coalesced events) so server generation > client generation while file fingerprint stays identical.
-  await new Promise((r) => setTimeout(r, 150));
-  await watcherDone;
-  if (watcherPublishCount === 0) {
-    const fresh = await agentsModel({ repository: project.folder, git }, project.host);
-    page.publish(makeSnapshot(fresh));
-  }
+  // Drain the watcher and publish one post-response collection deterministically so server generation > client generation while file fingerprint stays identical.
+  await stopWatcher();
+  const fresh = await agentsModel({ repository: project.folder, git }, project.host);
+  page.publish(makeSnapshot(fresh));
   const fpAfterSave1 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
   assert.notEqual(fpAfterSave1, fp0);
 
@@ -2289,7 +2282,6 @@ test('c point 7: sendAction retries once on stale_generation when basis is uncha
   assert.equal(afterRefusalState.baseBudget, 22);
   assert.equal(afterRefusalState.draft?.timeoutMinutes, 35);
   assert.equal(liveState.data?.agents?.report?.workingFolder?.state, 'read');
-  await stopWatcher();
 });
 
 test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on the live bar and never arms a second poll timer', async (t) => {
