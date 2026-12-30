@@ -23,6 +23,7 @@ import { lastPage } from '../src/ui/last-page.ts';
 import { startLivePage, type LivePage } from '../src/ui/live-service.ts';
 import { runLivePage, windowsReaderEnvironment } from '../src/ui/live-session.ts';
 import { writeStartFile } from '../src/ui/start-file.ts';
+import { fetchAndClose } from './support/fetch-and-close.ts';
 import { MAIN, PATTERN, observed } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
 import { gitPath, makeWorld } from './support/world.ts';
@@ -123,7 +124,7 @@ for (const saved of [true, false]) {
           origin = url.origin;
           const headers: Record<string, string> = { origin, 'content-type': 'application/json' };
           const post = async (route: string, data: object) => {
-            const response = await fetch(origin + route, {
+            const response = await fetchAndClose(origin + route, {
               method: 'POST',
               headers,
               body: JSON.stringify(data),
@@ -162,7 +163,7 @@ for (const saved of [true, false]) {
       );
       assert.equal(existsSync(file), false);
       assert.equal(process.listenerCount('SIGINT'), interrupts);
-      await assert.rejects(fetch(origin));
+      await assert.rejects(fetchAndClose(origin));
       // Windows can finish closing watchers on a later I/O turn. waitFor has its own timers.
       await t.waitFor(() => assert.equal(watcherCount(resources()), watcherCount(before)), {
         timeout: 30_000,
@@ -259,7 +260,7 @@ test('a reader that exits unexpectedly tells the tab and terminal and returns on
     this.once('exit', () => lost.resolve());
     void this.terminate();
   });
-  const notice = Promise.withResolvers<string>();
+  const notice = Promise.withResolvers<{ origin: string; reason: string }>();
   const exit = await run(['ui', ...args], {
     ...world.host,
     terminal: () => ({ show() {}, ask: async () => null }),
@@ -267,7 +268,7 @@ test('a reader that exits unexpectedly tells the tab and terminal and returns on
       const { origin, hash } = new URL(address);
       const headers: Record<string, string> = { origin, 'content-type': 'application/json' };
       const post = async (route: string, body: object) => {
-        const response = await fetch(origin + route, {
+        const response = await fetchAndClose(origin + route, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
@@ -278,16 +279,17 @@ test('a reader that exits unexpectedly tells the tab and terminal and returns on
       headers.authorization = 'Bearer ' + right;
       await post('/state', { since: 0 });
       await lost.promise;
-      notice.resolve((await post('/state', { since: 0 })).stopped);
+      notice.resolve({ origin, reason: (await post('/state', { since: 0 })).stopped });
       return true;
     },
   });
   assert.equal(exit, EXIT.failed);
   assert.equal(world.lines.length, 1);
   assert.equal(JSON.parse(world.lines[0]!).exit, EXIT.failed);
-  const reason = await notice.promise;
+  const { origin, reason } = await notice.promise;
   assert.match(reason, /reader stopped unexpectedly.*ui --file/u);
   assert.ok(world.output.stderr.includes(reason));
+  await assert.rejects(fetchAndClose(origin));
 });
 
 for (const failure of ['busy', 'thrown'] as const) {
