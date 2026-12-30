@@ -714,13 +714,14 @@ function ensureReleases(
       if (at >= 0) releases = releases.filter((r) => r.provider !== share.provider);
       continue;
     }
-    const existingEntry = at >= 0 ? releases[at]! : null;
+    const previous = existing?.find((entry) => entry.provider === share.provider);
+    const exclude = previous ? previous.exclude : withheld.length > 0 ? withheld : undefined;
     const nextEntry: Release = {
       provider: share.provider,
       operations: [...share.operations],
       sides: [...share.sides],
       attachments: share.attachments,
-      ...(existingEntry?.exclude ? { exclude: existingEntry.exclude } : {}),
+      ...(exclude ? { exclude } : {}),
     };
     if (at >= 0) releases[at] = nextEntry;
     else releases.push(nextEntry);
@@ -1181,6 +1182,11 @@ function noticesFor(
       notices.push({ check: false, text: `${labelOf(provider)} no longer receives project data.` });
       continue;
     }
+    if (!old && now.withheld.length > 0 && routerEdits.shares.some((s) => s.provider === provider))
+      notices.push({
+        check: false,
+        text: `${labelOf(provider)} inherited ${now.withheld.length} exclusion pattern${now.withheld.length === 1 ? '' : 's'} from the other vendors.`,
+      });
     const more =
       now.operations.some((op) => !old?.operations.includes(op)) ||
       now.sides.some((side) => !old?.sides.includes(side)) ||

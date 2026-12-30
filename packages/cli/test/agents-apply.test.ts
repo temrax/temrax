@@ -321,6 +321,42 @@ test('a short time limit is raised openly, and a model without a price reviews o
   assert.equal(file.credentials, undefined);
 });
 
+for (const budgetPolicy of ['stop', 'warn']) {
+  test(`agents apply refuses an inherited API route at zero with ${budgetPolicy}`, async (t) => {
+    const project = makeProject(t, {
+      ...verifyOnly,
+      schemaVersion: 10,
+      router: { route: 'api-first', maxBudgetUsd: 0, budgetPolicy },
+    });
+    const setup = ['--setup', 'review', '--writers', 'claude'];
+    const before = textOf(project);
+    const answer = await project.run('agents', 'apply', '--repository', project.folder, ...setup);
+    assert.equal(answer.exit, EXIT.refused);
+    const refusal = JSON.parse(answer.text);
+    assert.equal(refusal.refusal, 'budget_exceeded', answer.text);
+    assert.match(refusal.message, /router\.maxBudgetUsd/u);
+    assert.equal(textOf(project), before);
+
+    const image = ['--setup', 'verify', '--image'];
+    const enable = await project.run(
+      'agents',
+      'apply',
+      '--repository',
+      project.folder,
+      ...image,
+      'on',
+    );
+    assert.equal(JSON.parse(enable.text).refusal, 'budget_exceeded');
+    assert.equal(textOf(project), before);
+    await apply(project, ...image, 'off');
+    assert.equal(fileOf(project).router.maxBudgetUsd, 0);
+
+    await apply(project, ...setup, '--pay', 'subscription');
+    assert.equal(fileOf(project).router.route, 'subscription-only');
+    assert.equal(fileOf(project).router.maxBudgetUsd, 0);
+  });
+}
+
 test('a review over an API key gets a budget, since without one it would never start', async (t) => {
   const project = makeProject(t, verifyOnly);
   const setup = ['--setup', 'review', '--writers', 'claude'];
