@@ -133,10 +133,11 @@ For `TargetFramework` and `TargetFrameworks`, setup evaluates plain OS condition
 `Condition="'$(OS)' == 'Windows_NT'"` (and `'$(OS)' != 'Windows_NT'`) as well as
 `$([MSBuild]::IsOSPlatform('Windows'|'Linux'|'OSX'|'FreeBSD'))` (and its `!` negation) for the
 operating system `temrax init` runs on, and lists frameworks skipped for other systems under
-`notRun`. Setup names non-empty `<VSTestTestCaseFilter>` elements in tracked project files,
-`Directory.Build.props`, and `Directory.Build.targets`, and non-empty `<TestCaseFilter>` elements in
-tracked `.runsettings` files named by `<RunSettingsFilePath>`, under `notRun`. It does not evaluate
-other conditional properties, MSBuild functions, variables, or unreferenced `.runsettings` files (see
+`notRun`. Setup lists non-empty `<VSTestTestCaseFilter>` elements in tracked project files,
+`Directory.Build.props`, and `Directory.Build.targets` under `notRun`. For a `RunSettingsFilePath`
+reference, setup lists tracked files with the same filename and a non-empty `TestCaseFilter`.
+It reports a possible filter on the referring file without deciding which path MSBuild uses.
+Setup does not evaluate other conditional properties, MSBuild functions or variables (see
 [Gaps](../delivery/gaps.md)). If a project
 computes `<IsTestProject>` dynamically (for example with an MSBuild condition or variable),
 `temrax init` cannot evaluate it without running MSBuild: a build helper with a non-literal
