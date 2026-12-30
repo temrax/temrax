@@ -60,6 +60,84 @@ function reviewersOf(
     : answer.reason.code;
 }
 
+test('a missing QA planner does not excuse a new first model from the wrong vendor', async (t) => {
+  const project = await reviewed(t);
+  const file = fileOf(project);
+  file.schemaVersion = 10;
+  file.qa = { required: [{ role: 'second-review', paths: 'repository' }] };
+  file.router.assignments = file.router.assignments.filter(
+    ({ role }: { role: string }) => role !== 'second-review',
+  );
+  project.write(file);
+  const before = textOf(project);
+  const missing = /No model is assigned to the QA agent second-review/u;
+  assert.match((await project.show()).text, missing);
+  const choice = ['--written-by', 'anthropic', '--by', 'openai', '--second'];
+  const invalid = await write(project, 'review', ...choice, 'google');
+  assert.equal(invalid.exit, EXIT.refused, invalid.text);
+  assert.match(
+    invalid.text,
+    /The first model of the agent second-review must be one of Anthropic/u,
+  );
+  assert.equal(textOf(project), before);
+  const unchanged = await written(project, 'review', '--written-by', 'anthropic', '--by', 'openai');
+  assert.match(unchanged, missing);
+});
+
+test('agents review keeps an existing QA stop visible while changing reviewers', async (t) => {
+  const project = await reviewed(t);
+  const file = fileOf(project);
+  file.schemaVersion = 10;
+  file.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+  const model = file.models.find((m: { provider: string }) => m.provider === 'openai');
+  const assignment = { role: 'qa-engineer', profiles: [model.id] };
+  file.router.assignments.push(assignment);
+  project.write(file);
+  const stop = /STOPS: The first model of the agent qa-engineer must be one of Anthropic/u;
+  assert.match((await project.show()).text, stop);
+  const text = await written(project, 'review', '--written-by', 'openai', '--by', 'anthropic');
+  assert.match(text, stop);
+  assert.deepEqual(
+    fileOf(project).router.assignments.find(
+      (entry: { role: string }) => entry.role === 'qa-engineer',
+    ),
+    assignment,
+  );
+  assert.equal(fileOf(project).review.writtenBy[0].family, 'gpt');
+  const before = textOf(project);
+  const invalid = await write(project, 'review', '--written-by', 'openai', '--by', 'openai');
+  assert.equal(invalid.exit, EXIT.refused);
+  assert.equal(textOf(project), before);
+});
+
+test('review edits grant access to named first, fallback and second reviewers but not to QA', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  await written(project, 'apply', '--setup', 'review-and-qa', '--writers', 'claude');
+  const file = fileOf(project);
+  file.security.providerData = [];
+  project.write(file);
+  const args = ['--written-by', 'anthropic', '--by', `${ASTRA},${NEON}`, '--second', OPUS];
+  const ungranted = /Anthropic may not receive project data for qa/u;
+  assert.match((await project.show()).text, ungranted);
+  assert.match(await written(project, 'review', ...args), ungranted);
+  const byProvider = () =>
+    fileOf(project).security.providerData.sort((a: { provider: string }, b: { provider: string }) =>
+      a.provider.localeCompare(b.provider),
+    );
+  const access = (provider: string) => ({
+    provider,
+    operations: ['review'],
+    sides: ['base', 'candidate'],
+    attachments: false,
+  });
+  assert.deepEqual(byProvider(), [access('anthropic'), access('google'), access('openai')]);
+  const before = textOf(project);
+  await written(project, 'review', ...args);
+  assert.equal(textOf(project), before);
+  await written(project, 'apply', '--setup', 'review-and-qa', '--writers', 'claude');
+  assert.deepEqual(byProvider()[0], { ...access('anthropic'), operations: ['review', 'qa'] });
+});
+
 test('a whole matrix of reviewers for three vendors and one model chooses exactly these agents', async (t) => {
   const project = await reviewed(t);
   const others = ['--by', `${OPUS},${FABLE},${NEON}`, '--second', `${ASTRA},${OPUS},${CARBON}`];

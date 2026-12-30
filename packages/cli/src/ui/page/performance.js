@@ -208,7 +208,7 @@ const COMPARISONS = {
   setup: {
     name: 'Two implementer setups',
     sides({ outcomes }, view) {
-      const groups = Map.groupBy(
+      const groups = groupBy(
         outcomes.filter((item) => isSetup(item.implementer)),
         (item) => keyOf(item.implementer),
       );

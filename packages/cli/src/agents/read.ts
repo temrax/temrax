@@ -1,10 +1,23 @@
 // The project folder and its two configurations, as both `temrax agents` commands read them.
 import { originDefault } from '../origin-default.ts';
+import { isUtf8 } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
-import { blobBytes, fileBlob, isAncestor, resolveCommit } from '@temrax/verify';
+import {
+  blobBytes,
+  fileBlob,
+  gitEnvironment,
+  gitSettings,
+  isAncestor,
+  resolveCommit,
+} from '@temrax/verify';
+import { readSingleOriginUrl } from '../collection.ts';
+import { parsePushOrigin, resolveSshConfigHost } from '../git-push.ts';
+import { pinnedGithubHost } from '../github-site.ts';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
@@ -15,7 +28,14 @@ import type { Reading } from './text.ts';
 
 type NotRead = Exclude<Reading, { readonly state: 'read' }>;
 export type FileRead =
-  | { readonly state: 'read'; readonly config: EffectiveConfig; readonly fingerprint: string }
+  | {
+      readonly state: 'read';
+      readonly config: EffectiveConfig;
+      readonly fingerprint: string;
+      readonly budgetInFile: boolean;
+      readonly routeInFile: boolean;
+      readonly reviewRounds: number | undefined;
+    }
   | NotRead;
 
 export function checkout(host: Host, options: ParsedOptions): string {
@@ -48,7 +68,18 @@ export async function readFile(
   const read = async (from: ConfigSource) => (text = await readConfigSource(from));
   try {
     const config = await loadConfig({ source }, { read });
-    return { state: 'read', config, fingerprint: fingerprintOf(text) };
+    const raw = JSON.parse(text) as { router?: unknown; review?: { rounds?: number } } | null;
+    const router = raw?.router;
+    const hasSetting = (name: string) =>
+      router !== null && typeof router === 'object' && Object.hasOwn(router, name);
+    return {
+      state: 'read',
+      config,
+      fingerprint: fingerprintOf(text),
+      budgetInFile: hasSetting('maxBudgetUsd'),
+      routeInFile: hasSetting('route'),
+      reviewRounds: raw?.review?.rounds,
+    };
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     const { code } = error;
@@ -135,4 +166,53 @@ export async function baseKnowsCriteria(
   const repo = { repository, git };
   const file = await fileBlob(repo, commit, 'AGENTS.md');
   return file !== null && (await blobBytes(repo, file)).includes(criterionLine);
+}
+
+/** Short name of the current branch (works on unborn `HEAD` too), or `null` when detached or unreadable. */
+export function currentBranch(repository: string, git: string): string | null {
+  const { status, stdout } = spawnSync(
+    git,
+    [...gitSettings, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+    { cwd: repository, env: gitEnvironment(), windowsHide: true },
+  );
+  if (status !== 0 || !isUtf8(stdout)) return null;
+  const name = stdout.toString('utf8').replace(/\r?\n$/u, '');
+  return name.length > 0 && !/[\0\r\n]/u.test(name) ? name : null;
+}
+
+/** True when Git has a configured `origin` remote URL. */
+export function hasOriginRemote(repository: string, git: string): boolean {
+  const remote = spawnSync(git, [...gitSettings, 'remote', 'get-url', 'origin'], {
+    cwd: repository,
+    env: gitEnvironment(),
+    windowsHide: true,
+  });
+  return remote.status === 0;
+}
+
+/** True only when `origin` is configured and Git holds zero `refs/remotes/origin/*` tracking refs yet. */
+export function isUnpushedOrigin(repository: string, git: string): boolean {
+  if (!hasOriginRemote(repository, git)) return false;
+  const refs = spawnSync(
+    git,
+    [...gitSettings, 'for-each-ref', '--count=1', 'refs/remotes/origin'],
+    { cwd: repository, env: gitEnvironment(), windowsHide: true },
+  );
+  return refs.status === 0 && isUtf8(refs.stdout) && refs.stdout.toString('utf8').trim() === '';
+}
+
+/** Whether `origin` points to a non-GitHub remote host (never true for github.com, GHE, or local fixture paths). */
+export async function isNonGithubOrigin(
+  repository: string,
+  git: string,
+  home: string,
+): Promise<boolean> {
+  const address = readSingleOriginUrl(repository, git);
+  if (address === null) return false;
+  if (isAbsolute(address) || /^[a-z]:[\\/]/iu.test(address) || address.startsWith('.'))
+    return false;
+  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(home, alias));
+  if (parsed.kind === 'github') return false;
+  if ((await pinnedGithubHost({ repository, git })) !== null) return false;
+  return true;
 }

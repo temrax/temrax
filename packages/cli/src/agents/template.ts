@@ -3,7 +3,7 @@
 import { reviewDefaults } from '@temrax/core/config';
 import type { ConfigLayer, FamilyPolicyEntry, WrittenBy } from '@temrax/core/config';
 import { authorId, isNumberedAuthor, providerOf, PROVIDERS } from './computer.ts';
-import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
+import { canRunQaProvider, IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 import { usualKeyName } from '../keys.ts';
 
@@ -92,7 +92,7 @@ const plannerIn = (file: ConfigFile, role: string) =>
   profilesOf(file, role)
     .slice(0, 1)
     // `temrax qa` starts no other one.
-    .filter(({ provider }) => provider === 'anthropic');
+    .filter(({ provider }) => canRunQaProvider(provider));
 
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
@@ -385,11 +385,24 @@ function inOrderOf(file: ConfigFile, next: ConfigFile): ConfigFile {
 
 type Operation = 'review' | 'qa';
 
+/** Ending review may leave QA with the base alone, but cannot grant a new side. */
+export function remainingSides(
+  release: Release,
+  operations: Release['operations'],
+): Release['sides'] {
+  return operations.length < release.operations.length &&
+    operations.every((name) => name === 'qa') &&
+    release.sides.includes('base')
+    ? ['base']
+    : release.sides;
+}
+
 /** What each provider may receive: what these jobs need more, and what they no longer need less. */
 function releasesOf(
   before: ConfigFile,
   after: ConfigFile,
   roles: Readonly<Record<Operation, readonly string[]>>,
+  editedReviews?: readonly Reviewers[],
 ) {
   const providers = (file: ConfigFile, operation: Operation, listed = allProfilesOf) =>
     new Set(roles[operation].flatMap((role) => listed(file, role)).map(({ provider }) => provider));
@@ -413,7 +426,12 @@ function releasesOf(
     qa: providers(after, 'qa'),
   };
   // Nobody gets a release for a job that it never does. What the project released stays while it is listed.
-  const needed = { review: now.review, qa: providers(after, 'qa', plannerIn) };
+  // Editing one author's lists must not restore access withheld from another
+  // reviewer or a QA planner. Only a whole setup grants all required access.
+  const named = editedReviews?.flatMap(({ by, second }) => [...by, ...(second ?? [])]);
+  const needed = named
+    ? { review: now.review.intersection(new Set(named.map(({ provider }) => provider))), qa: [] }
+    : { review: now.review, qa: providers(after, 'qa', plannerIn) };
   const releases = (before.security?.providerData ?? []).flatMap((release): Release[] => {
     const { provider } = release;
     const ended = (['review', 'qa'] as const).filter(
@@ -425,9 +443,7 @@ function releasesOf(
     const operations = release.operations.filter((name) => !ended.some((other) => other === name));
     if (operations.length === release.operations.length) return [release];
     if (operations.length === 0) return [];
-    // A QA plan reads the base alone.
-    const planOnly = operations.every((name) => name === 'qa');
-    return [{ ...release, operations, sides: planOnly ? ['base'] : release.sides }];
+    return [{ ...release, operations, sides: remainingSides(release, operations) }];
   });
   const withheld = [
     ...new Set((before.security?.providerData ?? []).flatMap(({ exclude = [] }) => exclude)),
@@ -512,17 +528,25 @@ function withoutReview(file: ConfigFile): ConfigFile {
   };
 }
 
+/** Preserve an existing job's implicit API route. New setups default to subscriptions. */
+export function routeAfter(file: ConfigFile, { setup, pay }: Pick<Choice, 'setup' | 'pay'>) {
+  const existing = setup === 'verify' ? file.router?.assignments : file.review?.required;
+  const route = pay
+    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[pay]
+    : (file.router?.route ?? (existing?.length ? undefined : 'subscription-only'));
+  return {
+    route,
+    payment: route === 'subscription-only' ? ('subscription' as const) : ('api' as const),
+  };
+}
+
 /** What these jobs need to start: who pays, the names of the keys, a budget and enough time. */
 function startOf(
   file: ConfigFile,
   jobs: readonly ModelProfile[],
-  pay: Choice['pay'],
-  hadJobs: boolean,
+  { route, payment }: ReturnType<typeof routeAfter>,
 ): Pick<ConfigFile, 'router' | 'credentials'> {
-  const route = pay
-    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[pay]
-    : (file.router?.route ?? (hadJobs ? undefined : 'subscription-only'));
-  const byKey = route !== 'subscription-only';
+  const byKey = payment === 'api';
   const limit = file.router?.timeoutMs;
   const tooShort =
     limit !== undefined &&
@@ -541,7 +565,11 @@ function startOf(
 }
 
 /** The image checker beside any setup. Pictures count as attachments, which a release names apart. */
-function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): ConfigFile {
+function withImage(
+  file: ConfigFile,
+  { image }: Choice,
+  route: ReturnType<typeof routeAfter>,
+): ConfigFile {
   if (image === undefined) return file;
   const writers = (file.models ?? [])
     .filter(({ id }) => AUTHOR_IDS.has(id))
@@ -593,12 +621,16 @@ function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): 
   }
   return {
     ...next,
-    ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), pay, hadJobs)),
+    ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), route)),
     security: { ...file.security, providerData: releases.length > 0 ? releases : undefined },
     review: { ...file.review, familyPolicy },
   };
 }
-function withReview(file: ConfigFile, choice: Choice): ConfigFile {
+function withReview(
+  file: ConfigFile,
+  choice: Choice,
+  route: ReturnType<typeof routeAfter>,
+): ConfigFile {
   const roles = { review: reviewRoleOf(file), qa: qaRoleOf(file) };
   const plans = choice.setup === 'review-and-qa';
   const isOn = (file.review?.required?.length ?? 0) > 0;
@@ -656,7 +688,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     ...next,
     // Version 8 brought the QA plan.
     schemaVersion: plans ? Math.max(file.schemaVersion, 8) : file.schemaVersion,
-    ...startOf(next, jobs, choice.pay, isOn),
+    ...startOf(next, jobs, route),
     security: {
       ...file.security,
       providerData: releasesOf(
@@ -790,17 +822,17 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
   const jobs = reviewing.flatMap((role) => allProfilesOf(next, role));
   return tidy(file, {
     ...next,
-    ...startOf(next, jobs, undefined, true),
+    ...startOf(next, jobs, routeAfter(file, { setup: 'review' })),
     security: {
       ...file.security,
-      providerData: releasesOf(file, next, { review: reviewing, qa: plannersOf(file) }),
+      providerData: releasesOf(file, next, { review: reviewing, qa: plannersOf(file) }, rows),
     },
   });
 }
 
 /** The file with the chosen setup. The same input gives the same answer. */
 export function applyTemplate(file: ConfigFile, choice: Choice): ConfigFile {
-  const next = choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice);
-  const hadJobs = (file.router?.assignments?.length ?? 0) > 0;
-  return tidy(file, withImage(next, choice, hadJobs));
+  const route = routeAfter(file, choice);
+  const next = choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice, route);
+  return tidy(file, withImage(next, choice, route));
 }
