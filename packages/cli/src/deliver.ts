@@ -1002,6 +1002,27 @@ function missingBaseMessage(repo: GitRepository, target: string, host: string) {
   return targetBranchMovedMessage(target, host);
 }
 
+/** Blocks delivery with `dirty_tree` before any branch or pull-request check when uncommitted edits exist. */
+async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
+  if (await isWorkingTreeClean(repo, head)) return false;
+  const dirty = await safeDirtyTreeStatus(repo);
+  const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
+  const hint =
+    (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
+    dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] });
+  host.write(
+    JSON.stringify({
+      command: 'deliver',
+      exit: EXIT.domainBlocked,
+      outcome: 'blocked',
+      stage: 'admission',
+      reason: 'dirty_tree',
+      hint,
+    }),
+  );
+  return true;
+}
+
 /**
  * Single-user delivery to any non-GitHub Git host (GitLab, Bitbucket, Gitea, self-hosted).
  * Verifies the exact commit locally, requires that the commit is already pushed to the user's
@@ -1061,6 +1082,8 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `This branch has no commits yet. Commit your changes, push your branch, and run "${deliver}" again.`,
     );
 
+  if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
+
   const objectFormat = head.length === 64 ? 'sha256' : 'sha1';
   const remote = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
   if (branch === remote.target)
@@ -1069,28 +1092,8 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `This checkout is on the default branch ${remote.target}. Create a branch for your change, push it, and run "${deliver}" again.`,
     );
   // The isolated push runs no local hooks, so require that the user already pushed this exact commit.
-  // Report uncommitted changes first so the user does not push an empty or incomplete branch first.
-  if (remote.branchTip !== head) {
-    if (!(await isWorkingTreeClean(repo, head))) {
-      const dirty = await safeDirtyTreeStatus(repo);
-      const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
-      const hint =
-        (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
-        dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] });
-      host.write(
-        JSON.stringify({
-          command: 'deliver',
-          exit: EXIT.domainBlocked,
-          outcome: 'blocked',
-          stage: 'admission',
-          reason: 'dirty_tree',
-          hint,
-        }),
-      );
-      return EXIT.domainBlocked;
-    }
+  if (remote.branchTip !== head)
     throw new CliRefusal('branch_unpushed', pushBranchFirstMessage(branch));
-  }
 
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${remote.target}`);
 
@@ -1406,6 +1409,7 @@ async function decide(
   configured: (config: EffectiveConfig, pullRequest: number, main: string) => void,
 ) {
   const { repo, head } = target;
+  if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
   const pull = await checkoutPull(host, target, 'deliver');
   await fetchMovedMain(target, pull);
   let unusable: string | null = null;
@@ -1650,7 +1654,7 @@ async function verifyAndDeliver(
             : (reason ?? verification?.result.reason ?? 'verification_failed'),
         // JSON leaves out what verification did not say.
         detail,
-        hint: refresh ? [hint, localMergeHint].filter(Boolean).join(' ') : hint,
+        hint: refresh ? [hint, localMergeHint()].filter(Boolean).join(' ') : hint,
         failures,
         ...found,
       }),
@@ -1659,7 +1663,7 @@ async function verifyAndDeliver(
   }
   if ((verification ? verification.result.candidate : originalCandidate) !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const finish = await proof.compare(green, head, refresh ? localMergeHint : undefined);
+  const finish = await proof.compare(green, head, refresh ? localMergeHint() : undefined);
   if (!finish) return EXIT.domainBlocked;
   const verifiedCases = collectVerifiedCases(
     originalCases,

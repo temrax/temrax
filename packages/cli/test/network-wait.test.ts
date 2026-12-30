@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -300,6 +301,192 @@ test('observe --fetch on GitHub remote warns when fetch fails and stays silent w
     /Could not fetch main from github\.com\. Run "git fetch origin" and then "temrax observe" instead\./u,
   );
   assert.doesNotMatch(world.output.stderr, /Waiting for /u);
+});
+
+test('non-GitHub wait notices omit explicit port in inspectRemoteBranches and pushConditionally', async (t) => {
+  const world = makeWorld(t);
+  const repoDir = join(world.root, 'port-repo');
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, 'init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(join(repoDir, 'a.txt'), 'hello\n');
+  git(repoDir, 'add', 'a.txt');
+  git(repoDir, 'commit', '--quiet', '--no-gpg-sign', '-m', 'init');
+  const base = git(repoDir, 'rev-parse', 'HEAD');
+  git(repoDir, 'switch', '--quiet', '-c', 'feat/port');
+  writeFileSync(join(repoDir, 'a.txt'), 'hello2\n');
+  git(repoDir, 'commit', '--quiet', '--no-gpg-sign', '-am', 'feat');
+  const head = git(repoDir, 'rev-parse', 'HEAD');
+
+  const parsed = parsePushOrigin('https://gitlab.example:8443/team/demo.git');
+  assert.equal(parsed.kind, 'push');
+  assert.equal(parsed.origin.displayHost, 'gitlab.example:8443');
+  assert.equal(parsed.origin.host, 'gitlab.example');
+  const repo = { repository: repoDir, git: gitPath() };
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const contactStarted = Promise.withResolvers<void>();
+  const slowContact = Promise.withResolvers<{
+    exit: number | null;
+    stdout: string;
+    stderr: string;
+  }>();
+  const contactRun = inspectRemoteBranches(
+    {
+      ...world.host,
+      gitPush: () => ({
+        run() {
+          contactStarted.resolve();
+          return slowContact.promise;
+        },
+      }),
+    },
+    repo,
+    parsed.origin,
+    'feat/port',
+    'sha1',
+  );
+  await contactStarted.promise;
+  t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS);
+  assert.equal(world.output.stderr, 'Waiting for gitlab.example, at most 60 seconds.\n');
+  slowContact.resolve({
+    exit: 0,
+    stdout: `ref: refs/heads/main\tHEAD\n${base}\tHEAD\n${head}\trefs/heads/feat/port\n`,
+    stderr: '',
+  });
+  await contactRun;
+
+  const pushWorld = makeWorld(t);
+  const pushStarted = Promise.withResolvers<void>();
+  const slowPush = Promise.withResolvers<{
+    exit: number | null;
+    stdout: string;
+    stderr: string;
+  }>();
+  const pushRun = pushConditionally(
+    {
+      ...pushWorld.host,
+      gitPush: () => ({
+        run() {
+          pushStarted.resolve();
+          return slowPush.promise;
+        },
+      }),
+    },
+    repo,
+    parsed.origin,
+    { target: 'main', base, head },
+  );
+  await pushStarted.promise;
+  t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS);
+  assert.equal(pushWorld.output.stderr, 'Waiting for gitlab.example, at most 60 seconds.\n');
+  slowPush.resolve({ exit: 128, stdout: '', stderr: 'fatal: unable to access' });
+  await pushRun;
+});
+
+test('observe --fetch emits hostname-only wait notice during a real delayed local fetch and prints one git fetch origin on failed GitHub fetch without tracking branch', async (t) => {
+  // Part 1: real local TCP server on ephemeral port holds the fetch connection open until
+  // the wait-notice timer fires (event-driven, zero fixed waits), asserting hostname without port.
+  const sockets: Socket[] = [];
+  const connected = Promise.withResolvers<void>();
+  const server = createServer((socket) => {
+    sockets.push(socket);
+    connected.resolve();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const s of sockets) s.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const { port } = server.address() as AddressInfo;
+
+  const slowWorld = makeWorld(t);
+  const slowRepo = join(slowWorld.root, 'slow-fetch-repo');
+  const slowObsRoot = join(slowWorld.root, 'slow-obs');
+  const slowResults = join(slowWorld.root, 'slow-results');
+  mkdirSync(slowRepo, { recursive: true });
+  mkdirSync(slowObsRoot, { recursive: true });
+  mkdirSync(slowResults, { recursive: true });
+  git(slowRepo, 'init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(
+    join(slowRepo, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  );
+  git(slowRepo, 'add', 'temrax.config.json');
+  git(slowRepo, 'commit', '--quiet', '--no-gpg-sign', '-m', 'init');
+  const tip = git(slowRepo, 'rev-parse', 'HEAD');
+  git(slowRepo, 'remote', 'add', 'origin', `https://127.0.0.1:${port}/team/demo.git`);
+  git(slowRepo, 'update-ref', 'refs/remotes/origin/main', tip);
+  git(slowRepo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const slowRun = run(
+    [
+      'observe',
+      '--repository',
+      slowRepo,
+      '--root',
+      slowObsRoot,
+      '--fetch',
+      '--verify-results',
+      slowResults,
+    ],
+    slowWorld.host,
+  );
+  let slowExit: number;
+  try {
+    await connected.promise;
+    t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS);
+    assert.match(slowWorld.output.stderr, /^Waiting for 127\.0\.0\.1, at most 35 seconds\.\n/u);
+    assert.doesNotMatch(
+      slowWorld.output.stderr,
+      new RegExp(`Waiting for 127\\.0\\.0\\.1:${port}`, 'u'),
+    );
+  } finally {
+    for (const s of sockets) s.destroy();
+    slowExit = await slowRun;
+  }
+  assert.equal(slowExit, EXIT.passed);
+  assert.match(slowWorld.output.stderr, /Could not fetch main from /u);
+
+  // Part 2: failed GitHub observe --fetch without a tracking branch names "git fetch origin" once.
+  const noTrackWorld = makeWorld(t);
+  const noTrackRepo = join(noTrackWorld.root, 'gh-no-track');
+  const noTrackObsRoot = join(noTrackWorld.root, 'no-track-obs');
+  const noTrackResults = join(noTrackWorld.root, 'no-track-results');
+  mkdirSync(noTrackRepo, { recursive: true });
+  mkdirSync(noTrackObsRoot, { recursive: true });
+  mkdirSync(noTrackResults, { recursive: true });
+  git(noTrackRepo, 'init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(join(noTrackRepo, 'a.txt'), 'one\n');
+  git(noTrackRepo, 'add', 'a.txt');
+  git(noTrackRepo, 'commit', '--quiet', '--no-gpg-sign', '-m', 'init');
+  git(noTrackRepo, 'remote', 'add', 'origin', 'https://github.com/example-org/no-track.git');
+  git(noTrackRepo, 'config', 'core.sshCommand', 'false');
+
+  const noTrackExit = await run(
+    [
+      'observe',
+      '--repository',
+      noTrackRepo,
+      '--root',
+      noTrackObsRoot,
+      '--fetch',
+      '--verify-results',
+      noTrackResults,
+    ],
+    noTrackWorld.host,
+  );
+  assert.equal(noTrackExit, EXIT.refused);
+  const refusal = JSON.parse(noTrackWorld.lines.at(-1)!);
+  assert.equal(refusal.refusal, 'repository_unreadable', JSON.stringify(refusal));
+  const matches = String(refusal.message ?? '').match(/git fetch origin/gu) ?? [];
+  assert.equal(matches.length, 1, JSON.stringify(refusal));
 });
 
 test('GitHub deliver and init first contact emits one wait line only when slow', async (t) => {

@@ -26,6 +26,7 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
+import { temraxCommand } from '../cli-name.ts';
 import { fetchGithubCommit } from '../collection.ts';
 import type { checkoutPull, project } from '../deliver.ts';
 import { checkTipHost } from '../github-site.ts';
@@ -39,8 +40,8 @@ type Project = Awaited<ReturnType<typeof project>>;
 type Pull = Awaited<ReturnType<typeof checkoutPull>>;
 type ReadPull = typeof checkoutPull;
 
-export const localMergeHint =
-  'Check the local merge and the PR branch. Fix any failures, verify, then push any unpublished work before running "temrax deliver" again.';
+export const localMergeHint = () =>
+  `Check the local merge and the PR branch. Fix any failures, verify, then push any unpublished work before running "${temraxCommand('deliver')}" again.`;
 
 function stop(message: string): never {
   throw new CliRefusal('base_changed', message);
@@ -130,7 +131,7 @@ export async function fetchMovedMain(target: Project, pull: Pull) {
   );
   if (!fetched || (await resolveCommit(repo, pull.base)) !== pull.base)
     stop(
-      'Git could not fetch the current main commit with GitHub CLI. Check repository access, run "git fetch origin" and retry "temrax deliver".',
+      `Git could not fetch the current main commit with GitHub CLI. Check repository access, run "git fetch origin" and retry "${temraxCommand('deliver')}".`,
     );
   await checkTipHost(repo, pull.base, target.githubHost);
 }
@@ -265,7 +266,7 @@ async function confirmPush(host: Host, updated: Project, pull: Pull, read: ReadP
   }
   throw new CliRefusal(
     'update_unconfirmed',
-    'The branch push completed, but GitHub still showed the previous pull request head. Check the remote branch and run "temrax deliver" again once both heads agree.',
+    `The branch push completed, but GitHub still showed the previous pull request head. Check the remote branch and run "${temraxCommand('deliver')}" again once both heads agree.`,
   );
 }
 
@@ -296,7 +297,7 @@ export async function mergeMain(
     );
   if (moved.some((path) => path === 'package-lock.json' || path === 'package.json'))
     stop(
-      `Main changed the npm manifest or lockfile. Run "git merge --no-edit --no-overwrite-ignore ${pull.base}" and only after a clean merge with a matching npm lock run "npm ci". Then verify, push and run "temrax deliver" again.`,
+      `Main changed the npm manifest or lockfile. Run "git merge --no-edit --no-overwrite-ignore ${pull.base}" and only after a clean merge with a matching npm lock run "npm ci". Then verify, push and run "${temraxCommand('deliver')}" again.`,
     );
   if (!(await ordinary(repo, base, pull.base, moved)))
     stop(
@@ -312,19 +313,19 @@ export async function mergeMain(
   await checkCheckout(target, git);
   progress(
     host,
-    `Merging main once, verifying here and pushing this PR branch if green. To check only, use temrax verify run --repository "${repo.repository}" --base ${base}`,
+    `Merging main once, verifying here and pushing this PR branch if green. To check only, use ${temraxCommand('verify run')} --repository "${repo.repository}" --base ${base}`,
   );
   if (
     git(repo, ['merge', '--no-edit', '--no-autostash', '--no-overwrite-ignore', pull.base]) === null
   )
-    stop('The merge stopped. ' + localMergeHint);
+    stop('The merge stopped. ' + localMergeHint());
   const merged = await resolveCommit(repo, 'HEAD');
   if (
     !merged ||
     git(repo, ['show', '-s', '--format=%P', merged]) !== head + ' ' + pull.base ||
     (await treeOf(repo, merged)) !== tree
   )
-    stop('The local merge does not match the expected parents and tree. ' + localMergeHint);
+    stop('The local merge does not match the expected parents and tree. ' + localMergeHint());
   const updated = { ...target, head: merged };
   await checkCheckout(updated, git);
   return {
@@ -335,7 +336,7 @@ export async function mergeMain(
         await checkCheckout(updated, git);
       } catch (error) {
         if (error instanceof CliRefusal)
-          throw new CliRefusal(error.code, error.message + ' ' + localMergeHint);
+          throw new CliRefusal(error.code, error.message + ' ' + localMergeHint());
         throw error;
       }
       if (
@@ -347,7 +348,7 @@ export async function mergeMain(
           merged + ':refs/heads/' + branch,
         ]) === null
       )
-        stop('The branch push was refused or unconfirmed. ' + localMergeHint);
+        stop('The branch push was refused or unconfirmed. ' + localMergeHint());
       await confirmPush(host, updated, pull, read);
     },
   };
