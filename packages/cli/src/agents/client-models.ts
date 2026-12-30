@@ -982,12 +982,9 @@ export function parseClaudeInitializeResponse(controlResponse: unknown): ClientL
 
   for (const item of inner.models) {
     if (!isRecord(item)) return { status: 'malformed', detail: 'claude_invalid_entry' };
-    const resolved =
-      typeof item.resolvedModel === 'string' && item.resolvedModel.trim() !== ''
-        ? item.resolvedModel.trim()
-        : typeof item.value === 'string'
-          ? item.value.trim()
-          : '';
+    if (typeof item.resolvedModel !== 'string' || item.resolvedModel.trim() === '')
+      return { status: 'malformed', detail: 'claude_missing_resolved_model' };
+    const resolved = item.resolvedModel.trim();
     if (!isValidModelName(resolved)) return { status: 'malformed', detail: 'claude_invalid_id' };
 
     let efforts: readonly string[];
