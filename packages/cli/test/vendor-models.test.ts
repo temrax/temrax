@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import {
   availableModels,
+  deleteModelSnapshot,
   MAX_SNAPSHOT_BYTES,
   readModelSnapshot,
   writeModelSnapshot,
@@ -465,4 +466,104 @@ test('model-store refuses invalid names and payloads exceeding MAX_SNAPSHOT_BYTE
   assert.equal(refreshed[0]?.count, 1);
   assert.deepEqual(availableModels(host, day8.getTime()).bySource.openai, ['gpt-6.3-astra']);
   assert.equal(readModelSnapshot(host, 'openai')?.fetchedAt, day0.toISOString());
+});
+
+test('model-store persists optional program descriptor and clears snapshots on confirmed no_key / keys remove', async (t) => {
+  const day0 = new Date('2026-12-20T00:00:00Z');
+  const day2 = new Date('2026-12-22T00:00:00Z');
+  const { home, host } = testHost(t, { now: day0 });
+
+  // 1. Optional QueriedProgram round-trips cleanly through readModelSnapshot and availableModels.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'claude-code',
+    fetchedAt: day0.toISOString(),
+    models: [
+      { name: 'claude-opus-5-5', efforts: ['low', 'medium', 'high'], effortBasis: 'source' },
+    ],
+    program: {
+      label: 'Claude Code',
+      version: '2.1.348',
+      path: '/usr/local/bin/claude',
+    },
+  });
+  const avail = availableModels(host, day2.getTime());
+  assert.deepEqual(avail.sources['claude-code']?.program, {
+    label: 'Claude Code',
+    version: '2.1.348',
+    path: '/usr/local/bin/claude',
+  });
+  assert.throws(() => {
+    writeModelSnapshot(host, {
+      schemaVersion: 1,
+      source: 'claude-code',
+      fetchedAt: day0.toISOString(),
+      models: [],
+      program: { label: 'bad\nlabel' },
+    });
+  }, /invalid program descriptor/);
+
+  // 2. deleteModelSnapshot deletes existing file and returns false when already absent.
+  assert.equal(deleteModelSnapshot(host, 'claude-code'), true);
+  assert.equal(deleteModelSnapshot(host, 'claude-code'), false);
+  assert.equal(readModelSnapshot(host, 'claude-code'), null);
+
+  // 3. Confirmed no_key removes even a fresh prior vendor snapshot so page falls back cleanly.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' }],
+  });
+  const noKey = await refreshVendorModels(host, null, { vendors: ['openai'], now: day2 });
+  assert.equal(noKey[0]?.status, 'no_key');
+  assert.equal(noKey[0]?.keptPrevious, false);
+  assert.equal(noKey[0]?.fetchedAt, null);
+  assert.equal(readModelSnapshot(host, 'openai'), null);
+  assert.equal(availableModels(host, day2.getTime()).bySource.openai, undefined);
+
+  // 4. Direct snapshot remains removable cleanly when key file is cleared and no env key exists.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'anthropic',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'claude-opus-5-6', efforts: null, effortBasis: 'unknown' }],
+  });
+  assert.ok(existsSync(join(placesOf(home).models, 'anthropic.json')));
+  assert.equal(deleteModelSnapshot(host, 'anthropic'), true);
+  assert.equal(existsSync(join(placesOf(home).models, 'anthropic.json')), false);
+});
+
+test('temrax keys remove clears vendor snapshot unless an environment key still provides that vendor', async (t) => {
+  const now = new Date('2026-12-30T02:30:00Z');
+  const { host, lines } = testHost(t, {
+    now,
+    askHidden: CANARY_KEY,
+    transport: async () =>
+      jsonResponse({
+        data: [{ id: 'gpt-6.3-astra' }],
+        has_more: false,
+      }),
+  });
+
+  assert.equal(await keys(['set', 'openai'], host), EXIT.passed, lines.join('\n'));
+  assert.deepEqual(availableModels(host, now.getTime()).bySource.openai, ['gpt-6.3-astra']);
+
+  // Removing key with no env var clears the snapshot.
+  assert.equal(await keys(['remove', 'openai'], host), EXIT.passed, lines.join('\n'));
+  assert.equal(readModelSnapshot(host, 'openai'), null);
+
+  // If an env var still supplies the key, removing the key-file line keeps the snapshot.
+  const withEnv: Host = {
+    ...host,
+    environment: { ...host.environment, TEMRAX_OPENAI_API_KEY: CANARY_KEY },
+  };
+  writeModelSnapshot(withEnv, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: now.toISOString(),
+    models: [{ name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' }],
+  });
+  assert.equal(await keys(['remove', 'openai'], withEnv), EXIT.passed);
+  assert.deepEqual(availableModels(withEnv, now.getTime()).bySource.openai, ['gpt-6.3-astra']);
 });

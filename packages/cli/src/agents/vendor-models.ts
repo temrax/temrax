@@ -9,6 +9,7 @@ import type { Host } from '../host.ts';
 import { cliCredentials, usualKeyName } from '../keys.ts';
 import { placesOf, realHome } from '../places.ts';
 import {
+  deleteModelSnapshot,
   isSnapshotStale,
   readModelSnapshot,
   VENDOR_MODEL_SOURCES,
@@ -75,6 +76,19 @@ export async function refreshVendorModels(
 
   const results: VendorRefreshEntry[] = [];
   for (const vendor of vendors) {
+    const rawKey = credentials.read(keyNameFor(config, vendor))?.trim();
+    if (!rawKey) {
+      deleteModelSnapshot(host, vendor);
+      results.push({
+        source: vendor,
+        status: 'no_key',
+        fetchedAt: null,
+        keptPrevious: false,
+        count: null,
+      });
+      continue;
+    }
+
     const existing = readModelSnapshot(host, vendor);
     if (!force && existing !== null && !isSnapshotStale(existing, nowMs)) {
       results.push({
@@ -83,18 +97,6 @@ export async function refreshVendorModels(
         fetchedAt: existing.fetchedAt,
         keptPrevious: true,
         count: existing.models.length,
-      });
-      continue;
-    }
-
-    const rawKey = credentials.read(keyNameFor(config, vendor))?.trim();
-    if (!rawKey) {
-      results.push({
-        source: vendor,
-        status: 'no_key',
-        fetchedAt: existing?.fetchedAt ?? null,
-        keptPrevious: existing !== null,
-        count: existing?.models.length ?? null,
       });
       continue;
     }

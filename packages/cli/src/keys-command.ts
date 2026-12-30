@@ -26,6 +26,7 @@ import { labelOf, PROVIDERS, readComputer } from './agents/computer.ts';
 import { describeAgents } from './agents/matrix.ts';
 import { readFile } from './agents/read.ts';
 import { OWN_FILE } from './agents/template.ts';
+import { deleteModelSnapshot } from './agents/model-store.ts';
 import { saveVendorModels } from './agents/vendor-models.ts';
 
 type Vendor = keyof typeof PROVIDERS;
@@ -246,6 +247,13 @@ async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = optionsOf(argv.slice(1), REMOVE_OPTIONS);
   const name = await ownName(vendor, options, host);
   const wasThere = await changeKeyFile(host, name, null);
+  if (!inEnvironment(host, name)) {
+    try {
+      deleteModelSnapshot(host, vendor);
+    } catch {
+      // Snapshot cleanup failure never hides key removal.
+    }
+  }
   host.write(
     [
       wasThere
