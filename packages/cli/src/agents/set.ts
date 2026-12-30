@@ -3,7 +3,7 @@
 // atomically through the product's schema reader, preserves unrelated sections byte for byte
 // via `json-edit.ts`, and writes nothing on mismatch or refusal.
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ConfigRefusal,
@@ -13,30 +13,20 @@ import {
   reviewSettings,
 } from '@temrax/core/config';
 import type { ClientAgent, EffectiveConfig, FamilyPolicyEntry } from '@temrax/core/config';
-import { deriveRequired } from '@temrax/gate';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
-import { resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { configuredKeyNames, usualKeyName } from '../keys.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
-import { splitTokens, tokenItemsOf } from './apply.ts';
+import { deliveryPlanFor, expectedEdit, splitTokens, tokenItemsOf } from './apply.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
-import { IMAGE_ROLE } from './hints.ts';
+import { canRunQaProvider, IMAGE_ROLE } from './hints.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
-import {
-  baseKnowsCriteria,
-  checkout,
-  fingerprintOf,
-  freeBranch,
-  headInBase,
-  isCommitted,
-  readMain,
-} from './read.ts';
-import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
+import { checkout, fingerprintOf } from './read.ts';
+import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE, remainingSides } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
 import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
 import { VENDOR_MODEL_SOURCES } from './model-store.ts';
@@ -44,7 +34,7 @@ import type { ModelSourceKey } from './model-store.ts';
 import { clientProviders, lookUpModels, nearestModel, sourceLabel } from './selection.ts';
 import type { Lists } from './selection.ts';
 import { appliedText } from './text.ts';
-import type { Applied, Notice } from './text.ts';
+import type { Notice } from './text.ts';
 
 type ClientName = ClientAgent['client'];
 type Release = NonNullable<NonNullable<ConfigFile['security']>['providerData']>[number];
@@ -58,14 +48,6 @@ const SIDES: readonly ReleaseSide[] = ['base', 'candidate'];
 const IDENTIFIER = /^[a-z][a-z0-9_-]{0,63}$/u;
 const FINGERPRINT = /^[0-9a-f]{12}$/u;
 const MAX_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000);
-const SETUP_FILES = [
-  OWN_FILE,
-  'AGENTS.md',
-  'CLAUDE.md',
-  '.claude/settings.json',
-  '.claude/skills',
-  '.agents/skills',
-];
 
 export interface CellEdit {
   readonly agent: string;
@@ -683,12 +665,11 @@ function ensureReleases(
     if (ended.length === 0 && !imageEnded) return [release];
     const operations = release.operations.filter((op) => !ended.some((e) => e === op));
     if (operations.length === 0) return [];
-    const qaOnly = operations.every((op) => op === 'qa');
     return [
       {
         ...release,
         operations,
-        sides: qaOnly ? ['base'] : release.sides,
+        sides: remainingSides(release, operations),
         attachments: imageEnded ? false : release.attachments,
       },
     ];
@@ -732,13 +713,14 @@ function ensureReleases(
       if (at >= 0) releases = releases.filter((r) => r.provider !== share.provider);
       continue;
     }
-    const existingEntry = at >= 0 ? releases[at]! : null;
+    const previous = existing?.find((entry) => entry.provider === share.provider);
+    const exclude = previous ? previous.exclude : withheld.length > 0 ? withheld : undefined;
     const nextEntry: Release = {
       provider: share.provider,
       operations: [...share.operations],
       sides: [...share.sides],
       attachments: share.attachments,
-      ...(existingEntry?.exclude ? { exclude: existingEntry.exclude } : {}),
+      ...(exclude ? { exclude } : {}),
     };
     if (at >= 0) releases[at] = nextEntry;
     else releases.push(nextEntry);
@@ -763,6 +745,16 @@ export function applyAgentEdits(
       'agents_unsupported',
       'operation.merge is only available in single-user mode. In team mode, repository protection and the merge queue control merges. Nothing was written.',
     );
+  if (routerEdits.pay === 'api' && (routerEdits.budget ?? file.router?.maxBudgetUsd) === 0) {
+    const policy =
+      routerEdits.atBudget ?? file.router?.budgetPolicy ?? config.router.budgetPolicy ?? 'stop';
+    throw new CliRefusal(
+      'budget_exceeded',
+      policy === 'warn'
+        ? 'The budget of a job is 0 USD with "warn" (which allows charges with a warning), so --pay api refuses to switch at 0 USD. Pass --budget with what one job over an API key may cost, for example --budget 10.'
+        : 'The budget of a job is 0 USD with "stop", so no paid job starts. Pass --budget with what one job over an API key may cost, for example --budget 10.',
+    );
+  }
 
   const nextRoute =
     routerEdits.pay === 'api'
@@ -915,14 +907,39 @@ export function applyAgentEdits(
     }
   }
 
+  for (const role of touchedTemraxAgents) {
+    if (!qaRequired?.some((entry) => entry.role === role)) continue;
+    const assignment = assignments.find((entry) => entry.role === role);
+    if (!assignment) continue;
+    const first = models.find((profile) => profile.id === assignment.profiles[0]);
+    if (!canRunQaProvider(first?.provider)) {
+      const option =
+        role === IMAGE_ROLE &&
+        routerEdits.image !== undefined &&
+        !edits.some((edit) => !edit.remove && edit.client === null && edit.agent === IMAGE_ROLE)
+          ? '--image'
+          : '--models';
+      throw invalid(
+        option,
+        `a model of Anthropic first for ${role}, because only Anthropic models write a QA plan`,
+      );
+    }
+  }
+
   // Prune only profiles that were replaced/removed by this command and are now unreferenced.
   const stillUsed = new Set<string>([
     ...assignments.flatMap(({ profiles }) => profiles),
     ...clientList.flatMap(({ profiles = [] }) => profiles),
     ...(writtenBy ?? []).flatMap(({ profiles }) => profiles),
   ]);
+  const writtenByModels = new Set<string>(
+    (writtenBy ?? []).flatMap(({ model }) => (model !== undefined ? [model] : [])),
+  );
   const prunedModels = models.filter(
-    (profile) => stillUsed.has(profile.id) || !touchedProfileIds.has(profile.id),
+    (profile) =>
+      stillUsed.has(profile.id) ||
+      writtenByModels.has(profile.model) ||
+      !touchedProfileIds.has(profile.id),
   );
 
   const nextReview =
@@ -1121,6 +1138,7 @@ function noticesFor(
     readonly matrix: AgentMatrix;
     readonly file: ConfigFile;
   },
+  routerEdits: RouterEdits,
 ): ChangeNotice[] {
   const notices: ChangeNotice[] = [];
   const oldReview = new Set(reviewSettings(before.config).required.map(({ role }) => role));
@@ -1163,6 +1181,11 @@ function noticesFor(
       notices.push({ check: false, text: `${labelOf(provider)} no longer receives project data.` });
       continue;
     }
+    if (!old && now.withheld.length > 0 && routerEdits.shares.some((s) => s.provider === provider))
+      notices.push({
+        check: false,
+        text: `${labelOf(provider)} inherited ${now.withheld.length} exclusion pattern${now.withheld.length === 1 ? '' : 's'} from the other vendors.`,
+      });
     const more =
       now.operations.some((op) => !old?.operations.includes(op)) ||
       now.sides.some((side) => !old?.sides.includes(side)) ||
@@ -1173,6 +1196,20 @@ function noticesFor(
         grantsData: true,
         text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}${now.attachments ? ', with attachments' : ''}.`,
       });
+  }
+  if (
+    routerEdits.pay === 'api' &&
+    routerEdits.budget === undefined &&
+    before.file.router?.maxBudgetUsd === undefined &&
+    after.file.router?.maxBudgetUsd === BUDGET_USD
+  ) {
+    notices.push({
+      check: true,
+      text:
+        after.matrix.limits.budgetPolicy === 'warn'
+          ? `Default budget set to ${BUDGET_USD} USD per job over an API key (warn at limit); change it with --budget.`
+          : `Default budget set to ${BUDGET_USD} USD per job over an API key; change it with --budget.`,
+    });
   }
   const oldMerge = before.file.operation?.merge ?? 'default';
   const nowMerge = after.file.operation?.merge ?? 'default';
@@ -1217,8 +1254,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   const root = checkout(host, fakeOptions);
   const git = gitExecutable(host, fakeOptions);
   const text = readOwnFile(join(root, OWN_FILE));
-  if (parsed.expect !== undefined && parsed.expect !== fingerprintOf(text))
-    throw changedMeanwhile();
+  const request = expectedEdit(text, parsed.expect);
 
   const config = accepted(
     text,
@@ -1256,7 +1292,13 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
       needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
   }
   if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
-  const { lists, details } = await lookUpModels(host, root, config, needed, false);
+  const { lists, details } = await lookUpModels(
+    host,
+    root,
+    config,
+    request.stale ? new Set<ModelSourceKey>() : needed,
+    false,
+  );
   const selection: Selection = {
     lists,
     unchecked: parsed.unchecked,
@@ -1291,45 +1333,39 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
       ? file
       : applyAgentEdits(file, config, effectiveEdits, parsed.router, selection);
   for (const message of selection.messages) extraNotices.push({ check: false, text: message });
-  const changes = changesOf(file, next);
+  const changes = request.changes(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next }, { keepOneLine: true });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = await readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer), file };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer), file: next };
 
-  const main = await readMain(root, git);
-  const head = await resolveCommit({ repository: root, git }, 'HEAD');
-  const isFirst = head === null || !(await isCommitted(root, head, git));
-  const base = main.file;
-  const canDeliver = base.state === 'read';
-  const assignments = canDeliver
-    ? deriveRequired({ config: base.config, changed: [OWN_FILE], contract: null }).assignments
-    : [];
-  const settingsOnlyCriteria =
-    (await headInBase(root, head, main.commit, git)) &&
-    (await baseKnowsCriteria(root, main.commit, git));
+  const commands = next.evidence?.stack?.commands ?? [];
+  const edit = (version: string) => {
+    try {
+      const other = JSON.parse(version) as ConfigFile;
+      const nextOther =
+        parsed.standard && effectiveEdits.length === 0
+          ? other
+          : applyAgentEdits(other, accepted(version, ''), effectiveEdits, parsed.router, {
+              ...selection,
+              messages: new Set(),
+            });
+      return changesOf(other, nextOther).length === 0
+        ? version
+        : editJson(version, { ...nextOther }, { keepOneLine: true });
+    } catch (error) {
+      if (error instanceof CliRefusal || error instanceof SyntaxError) return null;
+      throw error;
+    }
+  };
+  const {
+    main,
+    next: nextStep,
+    notices: deliveryNotices,
+  } = await deliveryPlanFor(root, git, host, commands, { edited, edit });
 
-  let nextStep: Applied['next'];
-  if (isFirst && (base.state === 'missing' || (canDeliver && assignments.length === 0))) {
-    nextStep = {
-      kind: 'setup',
-      files: SETUP_FILES.filter((path) => existsSync(join(root, path))),
-      knowsCriteria: settingsOnlyCriteria,
-    };
-  } else if (base.state !== 'read') {
-    nextStep = { kind: 'wait', reason: base.state };
-  } else {
-    nextStep = {
-      kind: 'pr',
-      branch: await freeBranch(root, git),
-      isReviewed: assignments.some(({ qa }) => qa !== 'only'),
-      needsQa: assignments.some(({ qa }) => qa !== undefined),
-      knowsCriteria: settingsOnlyCriteria,
-    };
-  }
-
-  const notices = noticesFor(before, after);
+  const notices = noticesFor(before, after, parsed.router);
   if (changes.length > 0) {
     for (const notice of notices) {
       if (notice.grantsData)
@@ -1342,7 +1378,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   host.write(
     appliedText({
       changes,
-      notices: [...extraNotices, ...notices],
+      notices: [...extraNotices, ...notices, ...deliveryNotices],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,

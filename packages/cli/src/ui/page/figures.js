@@ -1,5 +1,20 @@
 // Sums and selections of the page. Nothing is drawn here, so a test runs this file as it is.
 
+/** Plain-Map grouping helper so browsers without `Map.groupBy` (Safari 16.4) open every area. */
+function groupBy(items, keyOf) {
+  const groups = new Map();
+  for (const item of items) {
+    const key = keyOf(item);
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(item);
+  }
+  return groups;
+}
+
 /** Adds amounts as `sumValuations` does: an end that one usage leaves open stays open. */
 function totalOf(amounts) {
   const count = (key) => amounts.reduce((sum, amount) => sum + amount[key], 0);
@@ -355,7 +370,7 @@ function checkGroup({ state, level }) {
   if (state === 'verified' && ['tests', 'tests + review', 'no test'].includes(level)) return level;
   return null;
 }
-const reviewGroups = (outcomes) => Map.groupBy(outcomes, checkGroup);
+const reviewGroups = (outcomes) => groupBy(outcomes, checkGroup);
 
 /** Keep every outcome in one setup row. Only rank within a known kind of check. */
 function setupsOf(outcomes, rank = costRank) {
@@ -366,7 +381,7 @@ function setupsOf(outcomes, rank = costRank) {
 }
 
 function setupSummaries(outcomes, level, rank) {
-  const groups = Map.groupBy(outcomes, ({ implementer }) =>
+  const groups = groupBy(outcomes, ({ implementer }) =>
     isSetup(implementer) ? keyOf(implementer) : implementer,
   );
   const rows = [...groups.values()].map((group) => {
@@ -398,7 +413,7 @@ const spansOf = ({ secondsByPhase, secondsWaited }) => [
 ];
 /** The median of each recorded phase, the longest first. */
 function phasesOf(outcomes) {
-  const spans = Map.groupBy(outcomes.flatMap(spansOf), ({ key }) => key);
+  const spans = groupBy(outcomes.flatMap(spansOf), ({ key }) => key);
   return [...spans]
     .map(([key, group]) => ({ key, ...medianOf(group.map(({ seconds }) => seconds)) }))
     .sort((a, b) => bySize(a.value, b.value) || b.count - a.count);
@@ -432,7 +447,7 @@ function rolesOf(outcomes) {
   return [...roles].flatMap((role) => {
     const own = works.filter((work) => roleOf(work) === role);
     if (own.length === 0) return [];
-    const setups = [...Map.groupBy(own, keyOf).values()].map((group) => ({
+    const setups = [...groupBy(own, keyOf).values()].map((group) => ({
       setup: { model: group[0].model, effort: group[0].effort },
       ...sum(group),
     }));
