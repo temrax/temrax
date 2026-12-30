@@ -845,8 +845,8 @@
   color: var(--temrax-fg);
 }
 .tx .ui-rm-fallback {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: baseline;
   gap: 0.375rem;
   color: var(--temrax-muted);

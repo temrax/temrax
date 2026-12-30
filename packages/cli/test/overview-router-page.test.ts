@@ -591,13 +591,34 @@ test('Smart API Router shows Set/Not set, no budget set (never 0 USD), accurate 
   assert.match(r1Text, /to another model of the same vendor when a model is unavailable/u);
   assert.doesNotMatch(r1Text, /to a replacement when a vendor is unavailable/u);
 
-  // Zero password / text inputs for API keys anywhere in router DOM
+  // Zero password / text inputs for API keys anywhere in router DOM, and Connect vs Replace matches keySources even when computer.keys is unknown
+  const r1WithSources = {
+    ...r1Agents,
+    report: {
+      ...r1Agents.report,
+      computer: {
+        ...r1Agents.report.computer,
+        keys: {
+          TEMRAX_ANTHROPIC_API_KEY: 'unknown',
+          TEMRAX_OPENAI_API_KEY: 'unknown',
+          TEMRAX_GOOGLE_API_KEY: 'unknown',
+        },
+      },
+    },
+    keySources: {
+      TEMRAX_ANTHROPIC_API_KEY: 'not_set',
+      TEMRAX_OPENAI_API_KEY: 'key_file',
+      TEMRAX_GOOGLE_API_KEY: 'not_set',
+    },
+  };
   const routerNodes = renderInVm(
-    { ...BASE_FACTS, agents: r1Agents as unknown as PageData['agents'] },
+    { ...BASE_FACTS, agents: r1WithSources as unknown as PageData['agents'] },
     'drawRouter()',
   ).result as FakeNode[];
   const wrapper = makeNode('div');
   wrapper.append(...routerNodes.filter(Boolean));
+  const keyButtons = findAll(wrapper, (n) => n.tag === 'button').map((b) => textOf(b));
+  assert.deepEqual(keyButtons.slice(0, 3), ['Connect', 'Replace', 'Connect']);
   const inputs = findAll(wrapper, (n) => n.tag === 'input');
   for (const inp of inputs) {
     assert.ok(
@@ -881,7 +902,7 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
   const state = renderInVm(
     { ...BASE_FACTS, agents: initialAgents as unknown as PageData['agents'] },
     `(() => {
-      rtSetField(DATA.agents, 'merge', 'owner');
+      rtSetField(DATA.agents, 'merge', 'default');
       const beforeDraftFp = RT_STATE.draftFingerprint;
       const beforePanel = rtPendingPanel(
         DATA.agents,
@@ -889,12 +910,12 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
         rtCurrent(DATA.agents),
         rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
       );
-      DATA = { ...DATA, agents: ${JSON.stringify(refreshedAgents)} };
+      const refreshed = ${JSON.stringify(refreshedAgents)};
       const afterPanel = rtPendingPanel(
-        DATA.agents,
-        rtBaseline(DATA.agents),
-        rtCurrent(DATA.agents),
-        rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
+        refreshed,
+        rtBaseline(refreshed),
+        rtCurrent(refreshed),
+        rtChanges(rtBaseline(refreshed), rtCurrent(refreshed)),
       );
       return {
         beforeDraftFp,

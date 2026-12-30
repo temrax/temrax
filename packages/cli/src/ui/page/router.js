@@ -217,11 +217,7 @@ function rtKeysPanel(agentsData) {
     const keyState = agKeyStateFor(agentsData, id);
     const keySource = agKeySourceFor(agentsData, id);
     const isSet =
-      keySource === 'environment' ||
-      keySource === 'key_file' ||
-      keySource === 'key_file_present' ||
-      keyState === 'set' ||
-      keyState === 'unknown';
+      keySource === 'environment' || keySource === 'key_file' || keySource === 'key_file_present';
     const open = RT_STATE.keyFor === id;
     return h(
       'tr',
@@ -374,7 +370,7 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     type: 'number',
     min: '0',
     step: '0.5',
-    placeholder: 'no budget set',
+    placeholder: '–',
     'aria-label': 'Budget per job in USD',
     value: current.budget > 0 ? String(current.budget) : '',
     disabled: !editable,
