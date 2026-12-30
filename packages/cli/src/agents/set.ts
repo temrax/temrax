@@ -1221,16 +1221,19 @@ export async function executeSetAgents(
   const text = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
   const request = expectedEdit(text, parsed.expect);
 
-  const config = accepted(
-    text,
-    `Temrax does not accept the present ${OWN_FILE}. Correct it first.`,
-  );
-  const file = JSON.parse(text) as ConfigFile;
-  if (file.schemaVersion < 7)
-    throw new CliRefusal(
-      'config_refused',
-      `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init on an untouched setup, or update schemaVersion in ${OWN_FILE} by hand, then try again.`,
+  const { config, file } = request.parse(() => {
+    const config = accepted(
+      text,
+      `Temrax does not accept the present ${OWN_FILE}. Correct it first.`,
     );
+    const file = JSON.parse(text) as ConfigFile;
+    if (file.schemaVersion < 7)
+      throw new CliRefusal(
+        'config_refused',
+        `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init on an untouched setup, or update schemaVersion in ${OWN_FILE} by hand, then try again.`,
+      );
+    return { config, file };
+  });
 
   let effectiveEdits = parsed.edits;
   let template: Parameters<typeof standardPlan>[0] | undefined;

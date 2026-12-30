@@ -1161,8 +1161,8 @@ function rtPendingPanel(agentsData, base, current, changes) {
               }
             },
             onConfigChanged: (freshAgents) => {
-              const nextFp = freshAgents?.report?.workingFolder?.fingerprint ?? null;
-              if (nextFp) RT_STATE.draftFingerprint = nextFp;
+              const working = freshAgents?.report?.workingFolder;
+              RT_STATE.draftFingerprint = working?.state === 'read' ? working.fingerprint : null;
             },
             lead: [
               'Run this command in your project folder to write ',
@@ -1238,6 +1238,13 @@ function drawRouter() {
     needsUpgrade ? agSchemaUpgradeNote() : null,
     agSavedBanner(),
     agLiveNoticeBanner(),
+    report.workingFolder.state === 'refused'
+      ? note(`Working folder temrax.config.json refused: ${report.workingFolder.cause}`, [
+          code(report.workingFolder.code),
+          ' ',
+          report.workingFolder.next,
+        ])
+      : null,
     rtKeysPanel(agentsData),
     rtPaymentAndLimits(agentsData, current, editable),
     rtSharesPanel(agentsData, current, editable),

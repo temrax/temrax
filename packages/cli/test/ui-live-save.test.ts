@@ -2,7 +2,7 @@
 // loopback service (`startLivePage` + `liveActionsFor`) on disposable projects. Zero live vendor calls.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, watch, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -480,7 +480,7 @@ test('static file renders zero Save buttons while live agActionBar wires Save, c
   assert.equal(saveBtn.disabled, false);
   for (const fn of (saveBtn.listeners as Record<string, (() => void)[]>).click ?? []) fn();
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(order, ['onSaved', 'publishAgents']);
+  assert.deepEqual(order, ['show', 'onSaved', 'publishAgents']);
   const bannerJson = JSON.stringify(liveHarness.banner());
   assert.match(bannerJson, /Not in effect yet/u);
   assert.match(bannerJson, /origin\/trunk/u);
@@ -2360,6 +2360,7 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
   let currentBar: FakeNode | null = null;
   let redrawCount = 0;
 
+  let renderNow: (() => void) | null = null;
   const harness = await runInNewContext(
     `(async () => {
       let LIVE = null;
@@ -2377,6 +2378,7 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
         });
         setBar(bar);
       }
+      setRender(renderBar);
       await connectPage((data, liveApi) => {
         Object.assign(DATA, data);
         LIVE = liveApi;
@@ -2387,10 +2389,13 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
           renderBar();
         };
       }, 'temrax ui');
-      return { renderBar };
+      return { renderBar, clearFeedback: () => { AG_LIVE_ACTION_FEEDBACK = null; } };
     })()`,
     {
       expectedFp: fp,
+      setRender: (fn: () => void) => {
+        renderNow = fn;
+      },
       document: {
         documentElement: { dataset: {} as Record<string, string> },
         hidden: false,
@@ -2424,7 +2429,7 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
       },
       setInterval: () => 0,
       requestAnimationFrame: (cb: () => void) => cb(),
-      show: () => {},
+      show: () => renderNow?.(),
       standing: () => null,
       addArea: () => {},
       arrow: () => null,
@@ -2540,6 +2545,7 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
   );
 
   // 2. Ordinary 400 refusal after stale_generation retry renders visibly on the live bar.
+  harness.clearFeedback();
   harness.renderBar();
   serverGen = 3;
   retryOutcome = 'refusal';
@@ -2550,6 +2556,7 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
   assert.equal(activeTimers.size, 1);
 
   // 3. Second stale_generation on retry stops after 1 repeat and renders visibly on the live bar.
+  harness.clearFeedback();
   harness.renderBar();
   serverGen = 4;
   retryOutcome = 'double_stale';
@@ -2561,4 +2568,579 @@ test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on
     /The page updated\. Review the current settings and try again\./u,
   );
   assert.equal(activeTimers.size, 1);
+});
+
+test('Save action feedback survives concurrent Look up again redraws in both arrival orders (confirm and refusal)', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const fp = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const uiJs = ['parts.js', 'overview.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+    disabled: false,
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+      if (k === 'disabled') this.disabled = true;
+    },
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    },
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+
+  const findNodes = (
+    root: unknown,
+    pred: (n: Record<string, unknown>) => boolean,
+  ): Record<string, unknown>[] => {
+    const out: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        for (const item of n) walk(item);
+        return;
+      }
+      const rec = n as Record<string, unknown>;
+      if (pred(rec)) out.push(rec);
+      if (Array.isArray(rec.children)) for (const c of rec.children) walk(c);
+    };
+    walk(root);
+    return out;
+  };
+
+  for (const order of ['refresh-first', 'save-first'] as const) {
+    for (const outcome of ['confirm', 'refusal'] as const) {
+      let currentBar: ReturnType<typeof makeNode> | null = null;
+      let resolveSave!: (res: unknown) => void;
+      let resolveRefresh!: (res: unknown) => void;
+      const doc = {
+        getElementById: () => ({
+          textContent: JSON.stringify({
+            project: { name: 'save-order' },
+            journal: { state: 'collected' },
+            cost: null,
+            agents,
+          }),
+        }),
+        createElement: makeNode,
+      };
+      const renderHolder: { fn: (() => void) | null } = { fn: null };
+      const vm = runInNewContext(
+        `${uiJs};
+        function drawBar() {
+          const bar = agActionBar({
+            commandText: 'temrax agents set --share google:review:base,candidate:no-attachments --expect ' + expectedFp,
+            savePayload: { kind: 'set', expect: expectedFp, shares: [] },
+            lead: 'Run this command:',
+          });
+          setBar(bar);
+        }
+        setRender(drawBar);
+        drawBar();
+        ({
+          startRefresh: () => agRunModelsRefresh(),
+          drawBar,
+        })`,
+        {
+          expectedFp: fp,
+          document: doc,
+          setBar: (b: ReturnType<typeof makeNode>) => {
+            currentBar = b;
+          },
+          setRender: (fn: () => void) => {
+            renderHolder.fn = fn;
+          },
+          show: () => renderHolder.fn?.(),
+          LIVE: {
+            isConnected: () => true,
+            saveAgents: () =>
+              new Promise((resolve) => {
+                resolveSave = resolve;
+              }),
+            refreshModels: () =>
+              new Promise((resolve) => {
+                resolveRefresh = resolve;
+              }),
+            publishAgents: () => renderHolder.fn?.(),
+            flushPending: () => {},
+          },
+        },
+      );
+
+      // Start both "Look up again" and Save concurrently.
+      const refreshPromise = vm.startRefresh();
+      const saveBtn = findNodes(
+        currentBar,
+        (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+      )[0] as { listeners: Record<string, (() => void)[]> };
+      for (const fn of saveBtn.listeners.click ?? []) fn();
+      await new Promise((r) => setImmediate(r));
+
+      const saveResponse =
+        outcome === 'confirm'
+          ? {
+              status: 409,
+              body: {
+                ok: false,
+                code: 'confirmation_required',
+                message: 'Confirm this change before saving.',
+                warnings: ['Google will newly receive reviews.'],
+              },
+            }
+          : {
+              status: 400,
+              body: { ok: false, code: 'invalid_option', message: 'Save refused cleanly.' },
+            };
+      const refreshResponse = {
+        status: 200,
+        body: { ok: true, generation: 2, results: [], agents },
+      };
+
+      if (order === 'refresh-first') {
+        resolveRefresh(refreshResponse);
+        await refreshPromise;
+        // During in-flight Save after refresh redraw, current bar still shows Saving…
+        assert.match(JSON.stringify(currentBar), /Saving…/u, `${order}/${outcome}`);
+        resolveSave(saveResponse);
+        for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+      } else {
+        resolveSave(saveResponse);
+        for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+        resolveRefresh(refreshResponse);
+        await refreshPromise;
+      }
+
+      const rendered = JSON.stringify(currentBar);
+      if (outcome === 'confirm') {
+        assert.match(rendered, /Confirm this change before saving\./u, `${order}/${outcome}`);
+        assert.match(rendered, /Confirm and save/u, `${order}/${outcome}`);
+      } else {
+        assert.match(rendered, /Save refused cleanly\./u, `${order}/${outcome}`);
+      }
+    }
+  }
+});
+
+test('c pre2-1: workingDeliverySteps uses the single isFirstSetup rule across the 2x2x4 setup x mode x git-state table', async (t) => {
+  const runGit = (folder: string, ...args: string[]) =>
+    execFileSync(
+      git,
+      [
+        '-C',
+        folder,
+        '-c',
+        'user.name=Example',
+        '-c',
+        'user.email=e@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        ...args,
+      ],
+      { encoding: 'utf8', stdio: 'pipe' },
+    );
+
+  const states = ['uncommitted', 'committed-branch', 'committed-default', 'pushed'] as const;
+  for (const setUp of [true, false] as const) {
+    for (const mode of ['verify', 'review'] as const) {
+      for (const gitState of states) {
+        const label = `setUp=${setUp} mode=${mode} gitState=${gitState}`;
+        const project = makeProject(t, verifyOnly);
+        const cfgPath = join(project.folder, 'temrax.config.json');
+        const bare = join(project.root, `origin-${setUp}-${mode}-${gitState}.git`);
+        execFileSync(git, ['init', '--bare', bare], { stdio: 'pipe' });
+        runGit(project.folder, 'branch', '-M', 'main');
+        runGit(project.folder, 'remote', 'set-url', 'origin', bare);
+
+        if (!setUp) {
+          // Remove temrax.config.json from origin/main so the project is not set up yet.
+          runGit(project.folder, 'rm', 'temrax.config.json');
+          writeFileSync(join(project.folder, 'README.md'), 'demo\n', 'utf8');
+          runGit(project.folder, 'add', 'README.md');
+          runGit(project.folder, 'commit', '-m', 'Initial code without Temrax');
+        } else if (mode === 'review') {
+          const applyRes = await project.run(
+            'agents',
+            'apply',
+            '--setup',
+            'review',
+            '--writers',
+            'claude',
+            '--repository',
+            project.folder,
+          );
+          assert.equal(applyRes.exit, 0, `${label}: ${applyRes.text}`);
+          runGit(project.folder, 'add', 'temrax.config.json');
+          runGit(project.folder, 'commit', '-m', 'Enable review');
+        }
+        runGit(project.folder, 'push', '-u', 'origin', 'main');
+        runGit(project.folder, 'remote', 'set-head', 'origin', 'main');
+
+        // Prepare the working temrax.config.json change.
+        if (!setUp) {
+          writeFileSync(cfgPath, `${JSON.stringify(verifyOnly, null, 2)}\n`, 'utf8');
+          if (mode === 'review') {
+            const applyRes = await project.run(
+              'agents',
+              'apply',
+              '--setup',
+              'review',
+              '--writers',
+              'claude',
+              '--repository',
+              project.folder,
+            );
+            assert.equal(applyRes.exit, 0, `${label}: ${applyRes.text}`);
+          } else {
+            const setRes = await project.run(
+              'agents',
+              'set',
+              '--timeout',
+              '25',
+              '--repository',
+              project.folder,
+            );
+            assert.equal(setRes.exit, 0, `${label}: ${setRes.text}`);
+          }
+        } else {
+          const setRes = await project.run(
+            'agents',
+            'set',
+            '--timeout',
+            '25',
+            '--repository',
+            project.folder,
+          );
+          assert.equal(setRes.exit, 0, `${label}: ${setRes.text}`);
+        }
+
+        if (gitState === 'committed-default') {
+          runGit(project.folder, 'add', 'temrax.config.json');
+          runGit(project.folder, 'commit', '-m', 'Commit settings on default branch');
+        } else if (gitState === 'committed-branch' || gitState === 'pushed') {
+          runGit(project.folder, 'switch', '-c', 'temrax/edit-table');
+          runGit(project.folder, 'add', 'temrax.config.json');
+          runGit(project.folder, 'commit', '-m', 'Commit settings on feature branch');
+          if (gitState === 'pushed') {
+            runGit(project.folder, 'push', '-u', 'origin', 'temrax/edit-table');
+          }
+        }
+
+        const model = await agentsModel({ repository: project.folder, git }, project.host);
+        const steps = model.workingDelivery ?? [];
+        const cmds = steps.filter((s) => s.kind === 'command').map((s) => s.text);
+        const allText = steps.map((s) => s.text).join('\n');
+
+        if (setUp) {
+          // Already configured (verify-only OR review): MUST route through temrax deliver, NEVER bare `git push` to default branch!
+          assert.ok(
+            cmds.includes('temrax deliver'),
+            `${label}: expected temrax deliver, got ${allText}`,
+          );
+          assert.equal(
+            cmds.includes('git push'),
+            false,
+            `${label}: must never print bare git push to default branch, got ${allText}`,
+          );
+          if (gitState === 'uncommitted') {
+            assert.ok(
+              cmds.some((c) => c.startsWith('git switch -c ')),
+              `${label}: ${allText}`,
+            );
+            assert.ok(cmds.includes('git add temrax.config.json'), `${label}: ${allText}`);
+            assert.ok(
+              cmds.some((c) => c.startsWith('git commit ')),
+              `${label}: ${allText}`,
+            );
+            assert.ok(
+              cmds.some((c) => c.startsWith('git push -u origin ')),
+              `${label}: ${allText}`,
+            );
+          } else if (gitState === 'committed-default') {
+            assert.ok(
+              cmds.some((c) => c.startsWith('git switch -c ')),
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.includes('git add temrax.config.json'),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.some((c) => c.startsWith('git commit ')),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.ok(
+              cmds.some((c) => c.startsWith('git push -u origin ')),
+              `${label}: ${allText}`,
+            );
+          } else if (gitState === 'committed-branch') {
+            assert.equal(
+              cmds.some((c) => c.startsWith('git switch -c ')),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.includes('git add temrax.config.json'),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.some((c) => c.startsWith('git commit ')),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.ok(
+              cmds.includes('git push -u origin temrax/edit-table'),
+              `${label}: ${allText}`,
+            );
+          } else {
+            // pushed
+            assert.equal(
+              cmds.some((c) => c.startsWith('git switch -c ')),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.includes('git add temrax.config.json'),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.some((c) => c.startsWith('git commit ')),
+              false,
+              `${label}: ${allText}`,
+            );
+            assert.equal(
+              cmds.some((c) => c.startsWith('git push')),
+              false,
+              `${label}: ${allText}`,
+            );
+          }
+        } else if (gitState === 'uncommitted') {
+          // First-time uncommitted setup goes to default branch directly, matching CLI.
+          assert.ok(
+            cmds.some((c) => c.startsWith('git add ')),
+            `${label}: ${allText}`,
+          );
+          assert.ok(
+            cmds.some((c) => c.includes('Set up Temrax')),
+            `${label}: ${allText}`,
+          );
+          assert.ok(cmds.includes('git push'), `${label}: ${allText}`);
+        } else {
+          // Setup committed locally or on a branch while origin/main has no config yet: matches CLI wait/missing.
+          assert.match(
+            allText,
+            /Bring the setup commit with temrax\.config\.json to origin\/main first\./u,
+            `${label}: ${allText}`,
+          );
+          assert.equal(cmds.length, 0, `${label}: ${allText}`);
+        }
+      }
+    }
+  }
+});
+
+test('c pre2-2: invalid or broken temrax.config.json on disk returns 409 config_changed with fresh refused state and keeps draft, while deletion stays 400', async (t) => {
+  const openSession = async (project: ReturnType<typeof makeProject>) => {
+    const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+    const page = await startLivePage(
+      liveShell(),
+      undefined,
+      liveActionsFor(project.host, project.folder, git),
+    );
+    t.after(() => page.stop());
+    page.publish({
+      format: 'temrax-ui/1',
+      generatedAt: '2030-01-01T00:00:00.000Z',
+      project: { name: 'pre2-invalid', github: null },
+      journal: { state: 'collected', code: null, message: null, lastCollection: null },
+      overview: null,
+      cost: null,
+      agents: initialAgents,
+    });
+    const url = new URL(page.address);
+    const origin = url.origin;
+    const code = url.hash.slice('#open='.length);
+    const headers = { origin, 'content-type': 'application/json' };
+    const { right } = (await (
+      await fetch(origin + '/open', { method: 'POST', headers, body: JSON.stringify({ code }) })
+    ).json()) as { right: string };
+    const auth = { ...headers, authorization: 'Bearer ' + right };
+    const s0 = (await (
+      await fetch(origin + '/state', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ since: 0 }),
+      })
+    ).json()) as { generation: number };
+    const fp0 = fingerprintOf(readFileSync(join(project.folder, 'temrax.config.json'), 'utf8'));
+    return { page, origin, auth, generation: s0.generation, fp0, initialAgents };
+  };
+
+  // 1. Valid JSON with invalid config content (schemaVersion 9999 / invalid field) and broken JSON -> 409 config_changed with refused workingFolder and no usable fingerprint.
+  for (const [label, content, kind] of [
+    ['invalid-schema-set', '{"schemaVersion":9999}\n', 'set'],
+    ['invalid-schema-apply', '{"schemaVersion":9999}\n', 'apply'],
+    ['invalid-content-set', '{"schemaVersion":7,"router":{"timeoutMs":"bad"}}\n', 'set'],
+    ['broken-json-set', '{ broken json\n', 'set'],
+  ] as const) {
+    const project = makeProject(t, verifyOnly);
+    const live = await openSession(project);
+    writeFileSync(join(project.folder, 'temrax.config.json'), content, 'utf8');
+
+    const payload =
+      kind === 'apply'
+        ? { kind: 'apply', expect: live.fp0, setup: 'verify', confirmed: true }
+        : { kind: 'set', expect: live.fp0, timeoutMinutes: 25, confirmed: true };
+    const res = await fetch(live.origin + '/action/agents', {
+      method: 'POST',
+      headers: live.auth,
+      body: JSON.stringify({ generation: live.generation, payload }),
+    });
+    assert.equal(res.status, 409, `${label}: expected 409`);
+    const body = (await res.json()) as {
+      ok: boolean;
+      code: string;
+      generation: number;
+      agents?: PageData['agents'];
+    };
+    assert.equal(body.ok, false, label);
+    assert.equal(body.code, 'config_changed', label);
+    assert.ok(body.generation > live.generation, `${label}: expected fresh generation`);
+    assert.equal(body.agents?.report.workingFolder.state, 'refused', label);
+    assert.equal(
+      'fingerprint' in (body.agents?.report.workingFolder ?? {}),
+      false,
+      `${label}: refused reading must have no usable fingerprint`,
+    );
+
+    // Also verify Router UI keeps draft intact, clears usable fingerprint, and shows refused note.
+    if (label === 'invalid-schema-set') {
+      const pageDir = new URL('../src/ui/page/', import.meta.url);
+      const source = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+        .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+        .join('\n');
+      const makeNode = (tag: string) => ({
+        tag,
+        attrs: {} as Record<string, string>,
+        children: [] as unknown[],
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        },
+        addEventListener() {},
+        append(...items: unknown[]) {
+          this.children.push(...items);
+        },
+        replaceChildren(...items: unknown[]) {
+          this.children = [...items];
+        },
+      });
+      const textOf = (n: unknown): string => {
+        if (typeof n === 'string') return n;
+        if (Array.isArray(n)) return n.map(textOf).join(' ');
+        if (!n || typeof n !== 'object') return '';
+        return textOf((n as { children?: unknown[] }).children ?? []);
+      };
+      const uiCheck = runInNewContext(
+        `${source};
+        rtSetField(DATA.agents, 'timeoutMinutes', 25);
+        DATA.agents = freshAgents;
+        RT_STATE.draftFingerprint = freshAgents.report.workingFolder.state === 'read' ? freshAgents.report.workingFolder.fingerprint : null;
+        const routerNodes = drawRouter();
+        ({
+          draft: RT_STATE.draft,
+          draftFp: RT_STATE.draftFingerprint,
+          routerText: textOf(routerNodes),
+        })`,
+        {
+          document: {
+            getElementById: () => ({
+              textContent: JSON.stringify({
+                generatedAt: '2030-01-01T00:00:00.000Z',
+                project: { name: 'pre2-router-refused' },
+                journal: { state: 'collected' },
+                cost: null,
+                agents: live.initialAgents,
+              }),
+            }),
+            createElement: makeNode,
+          },
+          show: () => {},
+          standing: () => null,
+          addArea: () => {},
+          arrow: () => null,
+          LIVE: { isConnected: () => true, saveAgents: async () => ({ status: 409, body: {} }) },
+          freshAgents: body.agents,
+          textOf,
+        },
+      ) as {
+        draft: { timeoutMinutes?: number } | null;
+        draftFp: string | null;
+        routerText: string;
+      };
+      assert.equal(uiCheck.draft?.timeoutMinutes, 25, 'Router draft must stay');
+      assert.equal(uiCheck.draftFp, null, 'Refused file must leave no usable draftFingerprint');
+      assert.match(uiCheck.routerText, /refused|not available/iu);
+    }
+  }
+
+  // 2. Valid control (`{"schemaVersion":7}`) -> 409 config_changed with readable workingFolder and usable fingerprint.
+  {
+    const project = makeProject(t, verifyOnly);
+    const live = await openSession(project);
+    writeFileSync(join(project.folder, 'temrax.config.json'), '{"schemaVersion":7}\n', 'utf8');
+    const res = await fetch(live.origin + '/action/agents', {
+      method: 'POST',
+      headers: live.auth,
+      body: JSON.stringify({
+        generation: live.generation,
+        payload: { kind: 'set', expect: live.fp0, timeoutMinutes: 25, confirmed: true },
+      }),
+    });
+    assert.equal(res.status, 409);
+    const body = (await res.json()) as {
+      code: string;
+      agents?: PageData['agents'];
+    };
+    assert.equal(body.code, 'config_changed');
+    assert.equal(body.agents?.report.workingFolder.state, 'read');
+    assert.match(
+      body.agents?.report.workingFolder.state === 'read'
+        ? body.agents.report.workingFolder.fingerprint
+        : '',
+      /^[0-9a-f]{12}$/u,
+    );
+  }
+
+  // 3. Deleted temrax.config.json stays 400 config_refused.
+  {
+    const project = makeProject(t, verifyOnly);
+    const live = await openSession(project);
+    rmSync(join(project.folder, 'temrax.config.json'));
+    const res = await fetch(live.origin + '/action/agents', {
+      method: 'POST',
+      headers: live.auth,
+      body: JSON.stringify({
+        generation: live.generation,
+        payload: { kind: 'set', expect: live.fp0, timeoutMinutes: 25, confirmed: true },
+      }),
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, 'config_refused');
+  }
 });

@@ -275,7 +275,9 @@ export async function agentsModel(
     .map(([vendor, name]) => ({ vendor, name }));
   const verifiedKeys = verifiedStore?.currentMatches(host, keyFileCandidates);
   const workingDelivery =
-    folder.state === 'read' && report.workingFolder.state === 'read' && report.workingFolder.differs
+    folder.state === 'read' &&
+    report.workingFolder.state === 'read' &&
+    report.workingFolder.differs !== false
       ? await workingDeliverySteps(
           repository.repository,
           repository.git,

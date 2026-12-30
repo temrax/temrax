@@ -241,6 +241,7 @@ function agHintLink(code) {
 
 let AG_LIVE_SAVED = null;
 let AG_LIVE_NOTICE = null;
+let AG_LIVE_ACTION_FEEDBACK = null;
 
 function agLiveConnection() {
   return typeof LIVE !== 'undefined' && LIVE !== null ? LIVE : null;
@@ -450,25 +451,21 @@ function agActionBar({
     );
   }
 
-  const statusSlot = h('div', { class: 'ui-ag-live-feedback' });
-  const saveButton = h(
-    'button',
-    {
-      class: 'tx-btn tx-primary',
-      type: 'button',
-      'data-live-action': 'save',
-      disabled: !live.isConnected(),
-    },
-    'Save',
-  );
+  const actionKey = commandText || JSON.stringify(savePayload);
+  const feedback =
+    AG_LIVE_ACTION_FEEDBACK && AG_LIVE_ACTION_FEEDBACK.key === actionKey
+      ? AG_LIVE_ACTION_FEEDBACK
+      : null;
+  const isBusy = feedback?.kind === 'busy';
 
   async function submit(confirmed) {
     if (!live.isConnected()) return;
-    saveButton.disabled = true;
-    statusSlot.replaceChildren(h('p', { class: 'tx-muted', role: 'status' }, 'Saving…'));
+    AG_LIVE_ACTION_FEEDBACK = { key: actionKey, kind: 'busy' };
+    show();
     const body = confirmed ? { ...savePayload, confirmed: true } : savePayload;
     const response = await live.saveAgents(body);
     if (response.status === 200 && response.body?.ok) {
+      AG_LIVE_ACTION_FEEDBACK = null;
       AG_LIVE_NOTICE = null;
       AG_LIVE_SAVED = {
         changed: response.body.changed !== false,
@@ -485,39 +482,13 @@ function agActionBar({
       return;
     }
     if (response.status === 409 && response.body?.code === 'confirmation_required') {
-      saveButton.disabled = !live.isConnected();
-      const confirmButton = h(
-        'button',
-        {
-          class: 'tx-btn tx-primary',
-          type: 'button',
-          'data-live-action': 'confirm',
-          disabled: !live.isConnected(),
-          onclick: () => void submit(true),
-        },
-        'Confirm and save',
-      );
-      const cancelButton = h(
-        'button',
-        {
-          class: 'tx-btn',
-          type: 'button',
-          onclick: () => {
-            statusSlot.replaceChildren();
-            live.flushPending?.();
-          },
-        },
-        'Cancel',
-      );
-      statusSlot.replaceChildren(
-        h(
-          'div',
-          { class: 'tx-note tx-warn', role: 'alert', 'data-confirmation': 'required' },
-          h('strong', null, response.body.message || 'Confirm this change before saving.'),
-          ...(response.body.warnings ?? []).map((text) => h('p', null, text)),
-          h('div', { class: 'tx-row' }, confirmButton, cancelButton),
-        ),
-      );
+      AG_LIVE_ACTION_FEEDBACK = {
+        key: actionKey,
+        kind: 'confirm',
+        message: response.body.message || 'Confirm this change before saving.',
+        warnings: response.body.warnings ?? [],
+      };
+      show();
       return;
     }
     if (
@@ -525,6 +496,7 @@ function agActionBar({
       (response.body?.code === 'config_changed' ||
         (response.body?.code === 'stale_generation' && response.body?.agents))
     ) {
+      AG_LIVE_ACTION_FEEDBACK = null;
       AG_LIVE_NOTICE = {
         kind: 'warn',
         message:
@@ -537,15 +509,69 @@ function agActionBar({
       live.flushPending?.();
       return;
     }
-    saveButton.disabled = !live.isConnected();
-    statusSlot.replaceChildren(
-      h(
-        'div',
-        { class: 'tx-note tx-error', role: 'alert' },
-        h('p', null, response.body?.message || 'Save was refused.'),
-      ),
-    );
+    AG_LIVE_ACTION_FEEDBACK = {
+      key: actionKey,
+      kind: 'error',
+      message: response.body?.message || 'Save was refused.',
+    };
+    show();
   }
+
+  const saveButton = h(
+    'button',
+    {
+      class: 'tx-btn tx-primary',
+      type: 'button',
+      'data-live-action': 'save',
+      disabled: !live.isConnected() || isBusy,
+      onclick: () => void submit(false),
+    },
+    'Save',
+  );
+  const statusSlot = h(
+    'div',
+    { class: 'ui-ag-live-feedback' },
+    feedback?.kind === 'busy'
+      ? h('p', { class: 'tx-muted', role: 'status' }, 'Saving…')
+      : feedback?.kind === 'confirm'
+        ? h(
+            'div',
+            { class: 'tx-note tx-warn', role: 'alert', 'data-confirmation': 'required' },
+            h('strong', null, feedback.message),
+            ...(feedback.warnings ?? []).map((text) => h('p', null, text)),
+            h(
+              'div',
+              { class: 'tx-row' },
+              h(
+                'button',
+                {
+                  class: 'tx-btn tx-primary',
+                  type: 'button',
+                  'data-live-action': 'confirm',
+                  disabled: !live.isConnected(),
+                  onclick: () => void submit(true),
+                },
+                'Confirm and save',
+              ),
+              h(
+                'button',
+                {
+                  class: 'tx-btn',
+                  type: 'button',
+                  onclick: () => {
+                    if (AG_LIVE_ACTION_FEEDBACK?.key === actionKey) AG_LIVE_ACTION_FEEDBACK = null;
+                    show();
+                    live.flushPending?.();
+                  },
+                },
+                'Cancel',
+              ),
+            ),
+          )
+        : feedback?.kind === 'error'
+          ? h('div', { class: 'tx-note tx-error', role: 'alert' }, h('p', null, feedback.message))
+          : null,
+  );
 
   function agLiveLead(lead) {
     if (!lead) return null;
@@ -554,8 +580,6 @@ function agActionBar({
       return ['Or r' + lead[0].slice(1), ...lead.slice(1)];
     return lead;
   }
-
-  saveButton.addEventListener('click', () => void submit(false));
 
   const liveLead = agLiveLead(lead);
   return h(
