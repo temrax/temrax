@@ -5,7 +5,7 @@
 // it removes afterwards. The command runs in the architect's session, never the implementer's: the
 // launcher only checks and publishes what it stored.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
@@ -19,6 +19,8 @@ import {
   type GitRepository,
   type PredictedMerge,
 } from '@temrax/verify';
+import { recoverCheckouts } from '@temrax/vcs-github';
+import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import { CliRefusal, type ExitCode } from './outcome.ts';
@@ -89,26 +91,32 @@ export async function confirm<R extends ConfirmRequest>(
     );
   const parent = join(placesOf(host.home).state, 'verify', 'confirm');
   mkdirSync(parent, { recursive: true });
-  const folder = mkdtempSync(join(parent, 'merge-'));
-  rmSync(folder, { recursive: true, force: true });
-  if (!(await addWorktree(target, folder, merge.commit))) {
-    rmSync(folder, { recursive: true, force: true });
-    await git(request.git, request.repository, ['worktree', 'prune']);
-    throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not made');
-  }
-  const admin = adminFolder(folder);
+  const folder = newCheckout(parent, 'merge');
   try {
-    const { issue } = await checkSubmodules(target, merge.commit, request.base, { output: folder });
-    if (issue) throw new CliRefusal('unsupported_submodule', issue.hint);
-    return await run(
-      host,
-      { ...request, repository: folder, moduleSource: target.repository },
-      merge,
-    );
+    await recoverCheckouts(target, parent);
+    rmSync(folder, { recursive: true, force: true });
+    if (!(await addWorktree(target, folder, merge.commit))) {
+      await removeWorktree(request.git, request.repository, folder, adminFolder(folder));
+      throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not made');
+    }
+    const admin = adminFolder(folder);
+    try {
+      const { issue } = await checkSubmodules(target, merge.commit, request.base, {
+        output: folder,
+      });
+      if (issue) throw new CliRefusal('unsupported_submodule', issue.hint);
+      return await run(
+        host,
+        { ...request, repository: folder, moduleSource: target.repository },
+        merge,
+      );
+    } finally {
+      if (!(await removeWorktree(request.git, request.repository, folder, admin)))
+        // eslint-disable-next-line no-unsafe-finally
+        throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not removed');
+    }
   } finally {
-    if (!(await removeWorktree(request.git, request.repository, folder, admin)))
-      // eslint-disable-next-line no-unsafe-finally
-      throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not removed');
+    forgetMaker(folder);
   }
 }
 
@@ -137,9 +145,9 @@ function adminFolder(folder: string): string | null {
 }
 
 /**
- * Removes the worktree and its registration, a locked one too: Git's own removal first (twice
- * `--force` removes a locked worktree), else the folder, the lock and a prune. True only when
- * neither the folder nor its administrative folder in the repository is left.
+ * Ask Git to remove this worktree even if locked. On failure retry for this path alone
+ * after removing the folder. Return true only when both the checkout and its registration
+ * are gone.
  */
 async function removeWorktree(
   executable: string,
@@ -147,17 +155,11 @@ async function removeWorktree(
   folder: string,
   admin: string | null,
 ): Promise<boolean> {
-  const removed = await git(executable, repository, [
-    'worktree',
-    'remove',
-    '--force',
-    '--force',
-    folder,
-  ]);
+  const remove = ['worktree', 'remove', '--force', '--force', folder];
+  const removed = await git(executable, repository, remove);
   if (removed.code !== 0 || existsSync(folder) || (admin !== null && existsSync(admin))) {
     rmSync(folder, { recursive: true, force: true });
-    await git(executable, repository, ['worktree', 'unlock', folder]);
-    await git(executable, repository, ['worktree', 'prune']);
+    await git(executable, repository, remove);
   }
   return admin !== null && !existsSync(folder) && !existsSync(admin);
 }
