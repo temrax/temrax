@@ -600,6 +600,21 @@ with QA whatever its name. Another agent of Temrax without such a word stands wh
 example with review, and an agent of a client at the end in the order of the file. With `--json` the same table is
 `matrix` in `inEffect` and `workingFolder`.
 
+### Putting agent changes into effect
+
+`temrax agents apply`, `temrax agents review` and `temrax agents set` print the Git steps.
+Read them in order. A change takes effect when it reaches the default branch.
+
+- For the first setup, inspect the named files before committing. The list includes the files
+  from `temrax init` that still match setup. Temrax leaves out unrelated files and warns about
+  setup files with other edits or a different staged version. Check those separately.
+  The suggested commit takes the **whole** working copy of `temrax.config.json`.
+- If there is no `origin`, add it with `git remote add origin <url>`. For the first push,
+  follow the printed order for the setup commit, `git push -u origin <branch>` and
+  `git remote set-head origin <branch>`. Use your actual default branch name.
+- If the change needs a pull request, follow the steps for your Git host. On GitHub the
+  instructions use `gh pr create --fill`. Elsewhere open the request at the host.
+
 ## `temrax agents models`
 
 ```text
@@ -623,8 +638,8 @@ For `key_name_shared`, check the [vendor key names](#temrax-keys).
 
 A complete empty list offers no models. With no list yet, Temrax marks names as unchecked.
 If the vendor confirms specific effort levels, choose one of them. Use `:none` when the
-source confirms that there is no effort setting. If a vendor reports support without saying
-which levels are available, Temrax uses the adapter's levels and marks them as unconfirmed.
+source confirms that there is no effort setting. If the vendor does not say which levels are available,
+Temrax uses the adapter's levels and marks them as unconfirmed.
 
 ## `temrax agents apply`
 
@@ -637,7 +652,7 @@ temrax agents apply --setup verify|review|review-and-qa [--writers <names>]
 ```
 
 Writes one of three setups into `temrax.config.json` of the working folder. The command is
-experimental.
+experimental. It does not consult the local model lists or accept `--unchecked`.
 
 | Setup           | What decides about a merge                                             |
 | --------------- | ---------------------------------------------------------------------- |
@@ -684,10 +699,7 @@ and for an image check.
 What the project withholds from one provider (`exclude`) is withheld from a new one too.
 The output marks each new release and each protection that ends with `Check`.
 
-The first time, the printed commands also commit the files of `temrax init`. A file goes along only when Git would store the
-committed version or exactly what setup writes there. When somebody changed it since, or staged another version of it, the command
-names the file and leaves it out: look at it and commit it yourself. `temrax.config.json` goes along as a whole, and a
-sentence says so when it held other changes before.
+See [Putting agent changes into effect](#putting-agent-changes-into-effect) for the Git steps.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
 family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
@@ -752,7 +764,8 @@ model of its own family. When models with different lists wrote one change, the 
 
 It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
 the release of project data, the time and, over an API key, a budget. A project without a review turns
-it on first (`role_unassigned`).
+it on first (`role_unassigned`). See [Putting agent changes into effect](#putting-agent-changes-into-effect)
+for the Git steps.
 
 ## `temrax agents set`
 
@@ -793,8 +806,19 @@ files with several review agents or `review.writtenBy` lists).
   `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
   try the caller's model before fallbacks.
 - For a model outside the price catalog, prefix its provider: `<provider>/<model>:<effort>`.
-- Use `--pay`, `--budget`, `--at-budget`, `--timeout`, `--share`, and `--image` to adjust payment
-  routing, per-job limits, provider data releases, or the OpenAI image checker.
+- When you change a router assignment listed in `qa.required`, put an Anthropic model first.
+  This also applies to custom roles and to `image-checker` if listed there. `--unchecked` leaves
+  this rule in place. You can still read an older setup and change unrelated settings.
+- With `--pay api`, use `--budget` to set the amount in USD per job. If neither the command nor
+  `router.maxBudgetUsd` sets an amount, Temrax sets 10 USD and tells you. An explicit or saved
+  budget of zero stops the switch (`budget_exceeded`, exit 3, no write) under both `stop` and
+  `warn`. In an existing API setup, `warn` can still allow charges even at zero.
+- Use `--at-budget` for the budget policy, `--timeout` for the time limit and `--share` for the
+  project data a provider may receive.
+- `--image on` uses the [same default model and effort as agents apply](#temrax-agents-apply).
+  Only OpenAI models check images. Enabling the checker adds the `review` operation and allows
+  attachments for OpenAI. Check that release before committing. If `image-checker` is also a
+  required QA role, give QA a separate role before enabling image checks.
 - Use `--merge owner` (single-user projects only; upgrades `schemaVersion` to `11`) to reserve the
   final merge for the owner, or `--merge default` to return to direct delivery.
 - Use `--collect-after-delivery on|off` (configuration version 10 or newer) to toggle post-delivery
@@ -803,6 +827,8 @@ files with several review agents or `review.writtenBy` lists).
   changed meanwhile (`config_changed`). Unrelated sections stay byte for byte, no API key value
   ever enters the command or file, and notices mark when a review ends, a provider may receive more
   project data, or direct merges turn back on.
+
+See [Putting agent changes into effect](#putting-agent-changes-into-effect) for the Git steps.
 
 ## `temrax keys`
 
@@ -1663,15 +1689,19 @@ temrax verify plan
 temrax verify run
 temrax verify check   [--repository <dir>] [--command <name>]... [tools]
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
+                      [--enforcing <prefix>]...
 temrax verify approve --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
+                      [--enforcing <prefix>]...
+                      [--vcs local|github] [--ci github-actions|none] [--gh <file>]
 temrax verify confirm --repository <dir> --base <commit> --head <commit> --contract <file>
                       [tools] --approver-profile <id> --evidence <path>:<line>...
-                      [--exclude <group>]...
+                      [--exclude <group>]... [--enforcing <prefix>]...
+                      [--vcs local|github] [--ci github-actions|none] [--gh <file>]
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
 temrax verify run     --repository <dir> --base <commit> [--contract <file>] [tools]
-                      [--approval <digest> [--known-failing <digest>]]
+                      [--approval <digest> [--known-failing <digest>]] [--enforcing <prefix>]...
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest> --assign-candidate <commit>
 temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
@@ -1841,12 +1871,14 @@ command, are later work.
 
 ```text
 temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
+               [--vcs local|github] [--ci github-actions|none] [--git <file>] [--gh <file>]
                [--stream operational|evaluation] [--main <ref>] [--delivery-pattern <pattern>]
                [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
                [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
+               [--antigravity-conversation <dir>]... [--verify-evidence <dir>]...
                [--verify-results <dir>]... [--queue-runs <dir>]... [--record-repository <owner/name>]
                [--github-repository <owner/name>] [--github-pull-request <n>]
-               [--expect <adapter>]... [--measurement-line <delivery>] [--fetch]
+               [--expect <adapter>]... [--measurement-line <delivery>] [--report-version 2|3|4] [--fetch]
 temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]
 temrax observe emit --kind <kind> --repository <dir> --root <dir> [options]
 temrax observe hook --client claude-code
