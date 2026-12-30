@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { processHost } from '../host.ts';
-import { ui } from '../ui.ts';
+import { failureOf, ui } from '../ui.ts';
 import { writer, positionOf, type ReadPosition } from './live-inputs.ts';
 
 const parent = parentPort;
@@ -73,8 +73,9 @@ parent.on('message', async (command) => {
       const { page, journal, code } = JSON.parse(line);
       parent.postMessage({ kind: 'failed', result: { page, journal, code, message } });
     }
-  } catch {
-    // Refusals must never disclose diagnostics or discard the last complete publication.
-    parent.postMessage({ kind: 'failed' });
+  } catch (error) {
+    // Use the same path-free system diagnostic as the file. Never forward a raw exception.
+    const { message } = failureOf(error);
+    parent.postMessage({ kind: 'failed', message });
   }
 });

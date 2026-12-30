@@ -50,9 +50,10 @@ function problemFor(result?: Result): string {
   if (result?.code === 'busy') return 'Another collection is still running. Wait for it to finish.';
   if (result?.journal === 'not_set_up')
     return 'This project is not set up. Run ' + temraxCommand('init') + ' in the project.';
-  if (result?.code === 'account_unknown' && result.message) return result.message;
-  const reason = result?.message || result?.code || 'Collection failed';
-  return reason + ' Check the project configuration and run ' + temraxCommand('ui') + ' again.';
+  return (
+    result?.message ||
+    'Collection failed. Check the repository and run ' + temraxCommand('ui') + ' again.'
+  );
 }
 
 type ReaderNotice =
@@ -67,7 +68,8 @@ type ReaderNotice =
   | { readonly kind: 'warning'; readonly text: string }
   | { readonly kind: 'deferred' }
   | { readonly kind: 'finished'; readonly saved: boolean }
-  | { readonly kind: 'failed' | 'done'; readonly result?: Result };
+  | { readonly kind: 'done' }
+  | { readonly kind: 'failed'; readonly result?: Result; readonly message?: string };
 
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
 function watchProject(repository: string, changed: (store: boolean) => void) {
@@ -116,7 +118,7 @@ function watchPublications(
   repository: string,
   page: LivePage,
   announce: (result: Result) => void,
-  failed: (result?: Result) => void,
+  failed: (result?: Result, message?: string) => void,
   readerStopped: () => void,
   published: boolean,
   warn: (text: string) => void,
@@ -208,7 +210,7 @@ function watchPublications(
     }
     running = false;
     if (message.kind === 'failed') {
-      failed(message.result);
+      failed(message.result, message.message);
       // A failed attempt never proves we caught up, even if the journal did not move.
       projectChanged = true;
       scheduled = setTimeout(refresh, retries[failures++] ?? 30_000);
@@ -299,9 +301,12 @@ export async function runLivePage(
     const warn = (text: string) => host.output('stderr', Buffer.from(text + '\n'));
     let missing: string | undefined;
     let lost = false;
-    const failed = (attempt?: Result) => {
-      const reason = problemFor(attempt);
-      page.stale(reason);
+    const failed = (attempt?: Result, message?: string) => {
+      const reason = message || problemFor(attempt);
+      const at = (host.now?.() ?? new Date()).toISOString().slice(0, 16).replace('T', ' ');
+      const notice = 'Attempted ' + at + ' UTC. ' + reason;
+      page.stale(notice);
+      warn(notice);
       if (attempt) announce(attempt);
       else {
         missing = reason;
@@ -346,7 +351,6 @@ export async function runLivePage(
     // Emit just one terminal result, once the outcome of the command is known.
     if (lost) throw new Error('UI reader stopped');
     if (!result) {
-      if (missing) warn(missing);
       throw new Error('UI file unavailable');
     }
     const { page: file, journal, code } = result;

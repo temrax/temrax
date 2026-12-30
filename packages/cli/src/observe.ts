@@ -51,6 +51,7 @@ import {
   DECISION_STORE,
   measurementLine,
   originDefault,
+  lastSuccessfulCollection,
   readCollectionState,
   readCommitDeliveries,
   checkKnownCommits,
@@ -2871,6 +2872,7 @@ export async function observedProject(host: Host, options: ParsedOptions) {
           );
         },
         state: () => readCollectionState(request.root, settings, request.stream),
+        lastSuccess: () => lastSuccessfulCollection(request.root, settings, request.stream),
       };
     },
   };
