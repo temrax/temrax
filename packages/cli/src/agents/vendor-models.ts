@@ -101,15 +101,26 @@ export async function refreshVendorModels(
 
     const answer = await fetchVendorModels(vendor, new Secret(rawKey), host.transport, { nowMs });
     if (answer.state === 'connected') {
-      saveVendorModels(host, vendor, answer.models, now);
-      results.push({
-        source: vendor,
-        status: 'updated',
-        fetchedAt: now.toISOString(),
-        keptPrevious: false,
-        count: answer.models.length,
-      });
-      continue;
+      try {
+        saveVendorModels(host, vendor, answer.models, now);
+        results.push({
+          source: vendor,
+          status: 'updated',
+          fetchedAt: now.toISOString(),
+          keptPrevious: false,
+          count: answer.models.length,
+        });
+        continue;
+      } catch {
+        results.push({
+          source: vendor,
+          status: 'unconfirmed',
+          fetchedAt: existing?.fetchedAt ?? null,
+          keptPrevious: existing !== null,
+          count: existing?.models.length ?? null,
+        });
+        continue;
+      }
     }
 
     results.push({

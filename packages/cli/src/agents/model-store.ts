@@ -30,7 +30,8 @@ export type EffortBasis = 'source' | 'unknown';
 /** Lists older than seven days trigger a refresh on the next command that asks for them. */
 export const MODEL_LIST_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
-const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+/** Maximum serialized size accepted for one model snapshot file (enforced on write and read). */
+export const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 const MODEL_NAME = /^[^\s\p{Cc}]{1,200}$/u;
 const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,31}$/u;
 
@@ -72,18 +73,28 @@ function snapshotPath(host: StoreHost, source: ModelSourceKey): string {
   return join(placesOf(realHome(host.home)).models, `${source}.json`);
 }
 
-function sanitizeModels(models: readonly StoredModel[]): StoredModel[] {
+function validateModels(models: readonly StoredModel[]): StoredModel[] {
   const seen = new Map<string, StoredModel>();
   for (const item of models) {
-    if (typeof item.name !== 'string' || !MODEL_NAME.test(item.name)) continue;
-    let efforts: readonly string[] | null = null;
-    let effortBasis: EffortBasis = 'unknown';
-    if (item.effortBasis === 'source' && Array.isArray(item.efforts)) {
-      const valid = item.efforts.filter((e) => typeof e === 'string' && EFFORT_NAME.test(e));
-      efforts = [...new Set(valid)];
-      effortBasis = 'source';
+    if (typeof item.name !== 'string' || !MODEL_NAME.test(item.name))
+      throw new Error('model snapshot contains an invalid model name');
+    let efforts: readonly string[] | null;
+    if (item.effortBasis === 'source') {
+      if (
+        !Array.isArray(item.efforts) ||
+        !item.efforts.every((e) => typeof e === 'string' && EFFORT_NAME.test(e))
+      )
+        throw new Error('model snapshot contains invalid effort levels');
+      efforts = [...new Set(item.efforts)];
+    } else if (item.effortBasis === 'unknown') {
+      if (item.efforts !== null)
+        throw new Error('model snapshot with unknown effort basis must use null efforts');
+      efforts = null;
+    } else {
+      throw new Error('model snapshot contains an invalid effort basis');
     }
-    if (!seen.has(item.name)) seen.set(item.name, { name: item.name, efforts, effortBasis });
+    if (!seen.has(item.name))
+      seen.set(item.name, { name: item.name, efforts, effortBasis: item.effortBasis });
   }
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -144,18 +155,29 @@ export function readModelSnapshot(
   }
 }
 
-/** Writes one complete snapshot atomically to `<home>/.temrax/state/models/<source>.json`. */
+/**
+ * Writes one complete snapshot atomically to `<home>/.temrax/state/models/<source>.json`.
+ * Refuses invalid entries or payloads exceeding `MAX_SNAPSHOT_BYTES` before writing so an existing
+ * complete snapshot is never replaced by a partial or unreadable file.
+ */
 export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot): void {
-  const home = realHome(host.home);
-  const { root, models: folder } = placesOf(home);
-  createOwnFolder(root, folder, host.platform, host.environment);
+  if (!MODEL_SOURCES.includes(snapshot.source))
+    throw new Error('model snapshot has an invalid source');
+  if (!Number.isFinite(Date.parse(snapshot.fetchedAt)))
+    throw new Error('model snapshot has an invalid fetchedAt timestamp');
   const clean: ModelListSnapshot = {
     schemaVersion: 1,
     source: snapshot.source,
     fetchedAt: snapshot.fetchedAt,
-    models: sanitizeModels(snapshot.models),
+    models: validateModels(snapshot.models),
   };
   const payload = `${JSON.stringify(clean, null, 2)}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > MAX_SNAPSHOT_BYTES)
+    throw new Error('model snapshot exceeds maximum allowed size');
+
+  const home = realHome(host.home);
+  const { root, models: folder } = placesOf(home);
+  createOwnFolder(root, folder, host.platform, host.environment);
   const target = join(folder, `${snapshot.source}.json`);
   const draft = join(folder, `.${snapshot.source}.${randomBytes(6).toString('hex')}.tmp`);
   try {
