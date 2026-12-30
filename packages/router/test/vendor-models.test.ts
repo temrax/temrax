@@ -16,7 +16,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-test('fetchVendorModels paginates Anthropic, filters retired/non-text, extracts efforts and ignores unknown fields', async () => {
+test('fetchVendorModels paginates Anthropic, filters retired entries, extracts efforts and ignores unknown fields', async () => {
   const urls: string[] = [];
   const transport: Transport = async (url, init) => {
     urls.push(url);
@@ -30,13 +30,19 @@ test('fetchVendorModels paginates Anthropic, filters retired/non-text, extracts 
             display_name: 'Opus 5.6',
             unknown_extra_field: 'never-keep',
             capabilities: {
-              text: true,
-              effort: { supported_levels: ['low', 'medium', 'high', 'max'] },
+              effort: {
+                supported: true,
+                high: { supported: true },
+                low: { supported: true },
+                max: { supported: true },
+                medium: { supported: true },
+                xhigh: null,
+              },
             },
           },
           {
             id: 'claude-retired-1',
-            retired: true,
+            lifecycle: 'retired',
           },
         ],
         has_more: true,
@@ -47,15 +53,19 @@ test('fetchVendorModels paginates Anthropic, filters retired/non-text, extracts 
       data: [
         {
           id: 'claude-haiku-4-5-20251001',
-          capabilities: { thinking: { supported: false } },
+          lifecycle: 'deprecated',
+          retires_at: '2020-01-01T00:00:00Z',
+          capabilities: { effort: { supported: false }, thinking: { supported: false } },
         },
         {
           id: 'claude-sonnet-5-6',
+          lifecycle: 'active',
+          capabilities: null,
           extra_vendor_note: { nested: true },
         },
         {
-          id: 'claude-image-only',
-          capabilities: { text: false },
+          id: 'claude-retired-2',
+          lifecycle: 'retired',
         },
       ],
       has_more: false,
@@ -85,7 +95,13 @@ test('fetchVendorModels paginates OpenAI, drops non-text and past shutdown model
     if (!url.includes('after=')) {
       return jsonResponse({
         data: [
-          { id: 'gpt-6.3-astra', object: 'model', owned_by: 'openai', extra_flag: 42 },
+          {
+            id: 'gpt-6.3-astra',
+            object: 'model',
+            owned_by: 'openai',
+            extra_flag: 42,
+            shutdown_date: null,
+          },
           { id: 'text-embedding-3-large', object: 'model' },
           { id: 'whisper-1', object: 'model' },
           { id: 'tts-1-hd', object: 'model' },
@@ -105,8 +121,8 @@ test('fetchVendorModels paginates OpenAI, drops non-text and past shutdown model
     }
     return jsonResponse({
       data: [
-        { id: 'gpt-6.1-sol', shutdown_date: '2027-06-01T00:00:00Z' },
-        { id: 'gpt-4-old', shutdown_date: '2026-01-01T00:00:00Z' },
+        { id: 'gpt-6.1-sol', shutdown_date: '2027-06-01' },
+        { id: 'gpt-4-old', shutdown_date: '2026-01-01' },
         { id: 'gpt-6-luna' },
       ],
       has_more: false,
@@ -334,12 +350,12 @@ test('fetchVendorModels refuses malformed model names and malformed record field
     { name: 'gemini-4-neon', efforts: null, effortBasis: 'unknown' },
   ]);
 
-  // 4. Anthropic capability object `{ text: { supported: false } }` filters cleanly; malformed field fails closed.
+  // 4. A deprecated model stays visible until retirement. A malformed lifecycle rejects the page.
   const anthropicCapObj = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
     jsonResponse({
       data: [
-        { id: 'claude-text-ok', capabilities: { text: { supported: true } } },
-        { id: 'claude-img-only', capabilities: { text: { supported: false } } },
+        { id: 'claude-text-ok', lifecycle: 'deprecated' },
+        { id: 'claude-retired', lifecycle: 'retired' },
       ],
       has_more: false,
     }),
@@ -350,7 +366,7 @@ test('fetchVendorModels refuses malformed model names and malformed record field
   ]);
 
   const anthropicBadCap = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
-    jsonResponse({ data: [{ id: 'claude-bad', capabilities: { text: 42 } }], has_more: false }),
+    jsonResponse({ data: [{ id: 'claude-bad', lifecycle: 42 }], has_more: false }),
   );
   assert.equal(anthropicBadCap.state, 'unconfirmed');
   assert.equal(anthropicBadCap.models, null);
@@ -464,4 +480,79 @@ test('unknown capabilities and effort without levels do not confirm an empty eff
       { name: 'claude-text-ok', efforts: null, effortBasis: 'unknown' },
     ]);
   }
+});
+
+test('per-level flags include new efforts and exclude unsupported levels, including on later pages', async () => {
+  const fetchList = (effort: unknown) =>
+    fetchVendorModels('anthropic', new Secret(FAKE_KEY), async (url) =>
+      url.includes('after_id=')
+        ? jsonResponse({
+            data: [{ id: 'claude-future', capabilities: { effort } }],
+            has_more: false,
+          })
+        : jsonResponse({
+            data: [{ id: 'claude-base', capabilities: null }],
+            has_more: true,
+            last_id: 'claude-base',
+          }),
+    );
+  const result = await fetchList({
+    supported: true,
+    low: { supported: true },
+    medium: { supported: false },
+    high: { supported: true },
+    xhigh: { supported: false },
+    max: { supported: true },
+    future: { supported: true },
+  });
+  assert.equal(result.state, 'connected');
+  assert.deepEqual(result.models, [
+    { name: 'claude-base', efforts: null, effortBasis: 'unknown' },
+    { name: 'claude-future', efforts: ['low', 'high', 'max', 'future'], effortBasis: 'source' },
+  ]);
+  for (const high of [true, {}, { supported: 'yes' }]) {
+    const bad = await fetchList({ supported: true, high });
+    assert.equal(bad.state, 'unconfirmed');
+    assert.equal(bad.models, null);
+  }
+});
+
+test('OpenAI must confirm completion or provide a cursor, including on a later page', async () => {
+  for (const page of [
+    { data: [{ id: 'gpt-new' }] },
+    { data: [], has_more: true },
+    { data: [{ id: 'gpt-new' }], has_more: true, last_id: null },
+    { data: [{ id: 'gpt-new' }], has_more: true, last_id: ' ' },
+  ]) {
+    let requests = 0;
+    const result = await fetchVendorModels('openai', new Secret(FAKE_KEY), async () => {
+      requests++;
+      if (requests === 1)
+        return jsonResponse({ data: [{ id: 'gpt-first' }], has_more: true, last_id: 'gpt-first' });
+      return jsonResponse(page);
+    });
+    assert.equal(requests, 2);
+    assert.equal(result.state, 'unconfirmed');
+    assert.equal(result.models, null);
+  }
+});
+
+test('a malformed shutdown date or a doubled resource prefix cannot replace a complete list', async () => {
+  for (const shutdown_date of ['', '2026-02-30', 'tomorrow']) {
+    const invalid = await fetchVendorModels('openai', new Secret(FAKE_KEY), async () =>
+      jsonResponse({
+        data: [{ id: 'gpt-example', shutdown_date }],
+        has_more: false,
+      }),
+    );
+    assert.equal(invalid.state, 'unconfirmed');
+    assert.equal(invalid.models, null);
+  }
+  const invalid = await fetchVendorModels('google', new Secret(FAKE_KEY), async () =>
+    jsonResponse({
+      models: [{ name: 'models/models/example', supportedGenerationMethods: ['generateContent'] }],
+    }),
+  );
+  assert.equal(invalid.state, 'unconfirmed');
+  assert.equal(invalid.models, null);
 });

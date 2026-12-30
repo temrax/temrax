@@ -677,3 +677,28 @@ test('temrax keys set guards env-overridden cache, drops old list on --no-check/
   assertNoKeyTrace(out, keyA);
   assert.ok(readFileSync(placesOf(unwritableWorld.home).keyFile, 'utf8').includes(keyA));
 });
+
+test('a confirmed replacement key cannot inherit the previous list when the new snapshot exceeds the store limit', async (t) => {
+  const replacement = CANARY_KEY + '-NEW';
+  const { host, lines } = testHost(t, {
+    askHidden: CANARY_KEY,
+    transport: async () => jsonResponse({ data: [{ id: 'gpt-previous' }], has_more: false }),
+  });
+  assert.equal(await keys(['set', 'openai'], host), EXIT.passed);
+  assert.deepEqual(availableModels(host).bySource.openai, ['gpt-previous']);
+  const tooLarge = Array.from({ length: 9000 }, (_, i) => ({
+    id: 'gpt-' + i + '-' + 'x'.repeat(180),
+  }));
+  const next: Host = {
+    ...host,
+    terminal: () => ({ show: () => {}, ask: async () => null, askHidden: async () => replacement }),
+    transport: async () => jsonResponse({ data: tooLarge, has_more: false }),
+  };
+  assert.equal(await keys(['set', 'openai'], next), EXIT.passed);
+  const text = lines.at(-1)!;
+  assert.match(text, /Connected: OpenAI accepts this key/u);
+  assert.match(text, /model list of OpenAI could not be saved/u);
+  assertNoKeyTrace(text, replacement);
+  assert.equal(readModelSnapshot(host, 'openai'), null);
+  assert.equal(availableModels(host).bySource.openai, undefined);
+});

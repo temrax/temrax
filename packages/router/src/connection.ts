@@ -86,60 +86,44 @@ const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,31}$/u;
 const OPENAI_NON_TEXT =
   /^(?:text-embedding|embedding|whisper|tts|dall-e|gpt-image|chatgpt-image|omni-moderation|text-moderation|sora|babbage|davinci)|(?:^|[-_])(?:audio|realtime|transcribe|tts|embedding|image|moderation)(?:[-_]|$)/iu;
 
-function parseEffortList(value: unknown): readonly string[] | null | 'invalid' {
-  if (value === undefined) return null;
-  if (!Array.isArray(value)) return 'invalid';
-  const levels: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'string' || !EFFORT_NAME.test(item)) return 'invalid';
-    if (!levels.includes(item)) levels.push(item);
-  }
-  return levels;
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// The Models API reports a support flag per level. A null level carries no information.
+function anthropicLevels(effort: unknown): readonly string[] | null | 'invalid' {
+  if (effort === undefined) return null;
+  if (!isPlainObject(effort) || typeof effort.supported !== 'boolean') return 'invalid';
+  if (!effort.supported) return [];
+  const levels: string[] = [];
+  let stated = false;
+  const order = new Set(['low', 'medium', 'high', 'xhigh', 'max', ...Object.keys(effort)]);
+  for (const level of order) {
+    if (level === 'supported') continue;
+    const flag = effort[level];
+    if (flag === null || flag === undefined) continue;
+    if (!EFFORT_NAME.test(level) || !isPlainObject(flag) || typeof flag.supported !== 'boolean')
+      return 'invalid';
+    stated = true;
+    if (flag.supported) levels.push(level);
+  }
+  return stated ? levels : null;
 }
 
 function anthropicEntry(entry: unknown): VendorModel | null | 'invalid' {
   const id = field(entry, 'id');
   if (typeof id !== 'string' || !MODEL_NAME.test(id)) return 'invalid';
-  const retired = field(entry, 'retired');
-  if (retired !== undefined && typeof retired !== 'boolean') return 'invalid';
-  if (retired === true) return null;
+  const lifecycle = field(entry, 'lifecycle');
+  if (lifecycle === 'retired') return null;
+  // A scheduled retirement can move. Only the lifecycle confirms retirement.
+  if (lifecycle !== undefined && lifecycle !== 'active' && lifecycle !== 'deprecated')
+    return 'invalid';
   const capabilities = field(entry, 'capabilities');
   if (capabilities !== undefined && capabilities !== null && !isPlainObject(capabilities))
     return 'invalid';
-  const textCap = field(capabilities, 'text');
-  if (textCap !== undefined) {
-    if (typeof textCap === 'boolean') {
-      if (!textCap) return null;
-    } else if (isPlainObject(textCap)) {
-      const textSupported = field(textCap, 'supported');
-      if (textSupported !== undefined && typeof textSupported !== 'boolean') return 'invalid';
-      if (textSupported === false) return null;
-    } else {
-      return 'invalid';
-    }
-  }
-  const effort = field(capabilities, 'effort');
-  if (effort !== undefined && !isPlainObject(effort)) return 'invalid';
-  const capLevels = parseEffortList(field(effort, 'supported_levels'));
-  if (capLevels === 'invalid') return 'invalid';
-  const topLevels = parseEffortList(field(entry, 'supported_effort_levels'));
-  if (topLevels === 'invalid') return 'invalid';
-  const supported = capLevels ?? topLevels;
-  if (supported !== null) return { name: id, efforts: supported, effortBasis: 'source' };
-  const effortSupported = field(effort, 'supported');
-  if (effortSupported !== undefined && typeof effortSupported !== 'boolean') return 'invalid';
-  if (effortSupported === false) return { name: id, efforts: [], effortBasis: 'source' };
-  const thinking = field(capabilities, 'thinking');
-  if (thinking !== undefined && !isPlainObject(thinking)) return 'invalid';
-  const thinkingSupported = field(thinking, 'supported');
-  if (thinkingSupported !== undefined && typeof thinkingSupported !== 'boolean') return 'invalid';
-  if (effortSupported !== true && thinkingSupported === false)
-    return { name: id, efforts: [], effortBasis: 'source' };
-  return { name: id, efforts: null, effortBasis: 'unknown' };
+  const efforts = anthropicLevels(field(capabilities, 'effort'));
+  if (efforts === 'invalid') return 'invalid';
+  return { name: id, efforts, effortBasis: efforts === null ? 'unknown' : 'source' };
 }
 
 function openAiEntry(entry: unknown, nowMs: number): VendorModel | null | 'invalid' {
@@ -147,9 +131,11 @@ function openAiEntry(entry: unknown, nowMs: number): VendorModel | null | 'inval
   if (typeof id !== 'string' || !MODEL_NAME.test(id)) return 'invalid';
   const shutdown = field(entry, 'shutdown_date');
   if (shutdown !== undefined && shutdown !== null && typeof shutdown !== 'string') return 'invalid';
-  if (typeof shutdown === 'string' && shutdown !== '') {
+  if (typeof shutdown === 'string') {
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(shutdown)) return 'invalid';
     const parsed = Date.parse(shutdown);
-    if (!Number.isFinite(parsed)) return 'invalid';
+    if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== shutdown)
+      return 'invalid';
     if (parsed <= nowMs) return null;
   }
   // For `ft:<base>:<org>:<suffix>:<id>`, classify only the base model so custom suffixes like `my-image-assistant` stay.
@@ -162,7 +148,7 @@ function googleEntry(entry: unknown): VendorModel | null | 'invalid' {
   const rawName = field(entry, 'name');
   if (typeof rawName !== 'string' || rawName !== rawName.trim()) return 'invalid';
   const name = rawName.replace(/^models\//u, '');
-  if (!MODEL_NAME.test(name)) return 'invalid';
+  if (!MODEL_NAME.test(name) || name.startsWith('models/')) return 'invalid';
   const methods = field(entry, 'supportedGenerationMethods');
   if (
     methods !== undefined &&
@@ -234,7 +220,6 @@ export async function fetchVendorModels(
       const entries = field(list, listKey);
       if (!Array.isArray(entries)) return { state: 'unconfirmed', host, status, models: null };
 
-      let lastIdInPage: string | null = null;
       for (const entry of entries) {
         const parsed =
           provider === 'anthropic'
@@ -243,8 +228,6 @@ export async function fetchVendorModels(
               ? googleEntry(entry)
               : openAiEntry(entry, nowMs);
         if (parsed === 'invalid') return { state: 'unconfirmed', host, status, models: null };
-        const rawId = field(entry, LISTS[provider].entryKey);
-        if (typeof rawId === 'string' && rawId.trim() !== '') lastIdInPage = rawId.trim();
         if (parsed !== null && !collected.has(parsed.name)) collected.set(parsed.name, parsed);
       }
 
@@ -256,22 +239,13 @@ export async function fetchVendorModels(
         nextCursor = typeof token === 'string' && token !== '' ? token : null;
       } else {
         const hasMore = field(list, 'has_more');
-        if (
-          provider === 'anthropic'
-            ? typeof hasMore !== 'boolean'
-            : hasMore !== undefined && typeof hasMore !== 'boolean'
-        )
+        if (typeof hasMore !== 'boolean')
           return { state: 'unconfirmed', host, status, models: null };
-        if (hasMore === true) {
-          const explicit = field(list, 'last_id');
-          const candidate =
-            typeof explicit === 'string' && explicit.trim() !== ''
-              ? explicit.trim()
-              : provider === 'openai'
-                ? lastIdInPage
-                : null;
-          if (!candidate) return { state: 'unconfirmed', host, status, models: null };
-          nextCursor = candidate;
+        if (hasMore) {
+          const lastId = field(list, 'last_id');
+          if (typeof lastId !== 'string' || !lastId.trim() || lastId !== lastId.trim())
+            return { state: 'unconfirmed', host, status, models: null };
+          nextCursor = lastId;
         }
       }
 
