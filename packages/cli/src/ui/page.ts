@@ -10,7 +10,7 @@ export interface PageData {
   readonly format: 'temrax-ui/1';
   readonly generatedAt: string;
   readonly collectedAt?: string | null;
-  readonly refreshing?: number;
+  readonly collectionStartedAt?: string;
   readonly project: {
     readonly name: string;
     /** `owner/name` on GitHub, for the links to pull requests. */
