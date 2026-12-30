@@ -899,6 +899,7 @@ function agOpenEditor(agentsData, mode, agent, starter, initialChoice, returnFoc
 }
 
 function agStageEdit(workingMatrix, edit) {
+  if (typeof agClearEffectiveBanner === 'function') agClearEffectiveBanner();
   const key = agCellKey(edit.agent, edit.starter);
   const original = workingMatrix?.matrix.find((row) => row.agent === edit.agent)?.set[edit.starter];
   const nextChoice = agEditToChoice(edit);
@@ -1415,9 +1416,16 @@ function agEditorPanel(agentsData, workingMatrix) {
 
 function agAcceptConflictFingerprint(freshAgents) {
   const nextFp = freshAgents?.report?.workingFolder?.fingerprint ?? null;
-  if (nextFp) {
-    AG_STATE.fingerprint = nextFp;
-    AG_STATE.stale = null;
+  if (!nextFp) return;
+  const hasActiveDraft =
+    Boolean(AG_STATE.editor) ||
+    AG_STATE.staged.size > 0 ||
+    Boolean(AG_STATE.review.author) ||
+    AG_STATE.reviewEdits.size > 0 ||
+    Boolean(AG_STATE.setup?.edited);
+  AG_STATE.fingerprint = nextFp;
+  if (!hasActiveDraft && AG_STATE.stale) {
+    agReconsiderDraft();
   }
 }
 
@@ -3175,6 +3183,7 @@ function agStandardPanel(data) {
 }
 
 function drawAgents() {
+  if (typeof agSyncSavedBanner === 'function') agSyncSavedBanner(DATA.agents);
   const head = h(
     'div',
     { class: 'tx-intro' },

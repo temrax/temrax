@@ -394,3 +394,51 @@ test('when ~/.temrax cannot be created or protected, terminal agents set/apply/r
   if (!liveRes.body.ok) assert.equal(liveRes.body.code, 'config_unwritable');
   assert.equal(readFileSync(cfgPath, 'utf8'), beforeLive);
 });
+
+test('paused writer whose lock expires while another writer saves refuses with config_changed instead of overwriting', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const before = readFileSync(cfgPath, 'utf8');
+  const makeEdited = (budget: number) => {
+    const parsed = JSON.parse(before);
+    parsed.router = { ...(parsed.router ?? {}), maxBudgetUsd: budget };
+    return `${JSON.stringify(parsed, null, 2)}\n`;
+  };
+  const editedA = makeEdited(19);
+  const editedB = makeEdited(44);
+  const lockOwnerFile = join(
+    lockFolderForCheckout(project.host.home, project.folder),
+    'collector.lock',
+    'owner.json',
+  );
+
+  // Writer A pauses before rename long enough for its 30 s lease to expire; writer B steals the
+  // expired lock and saves budget 44 cleanly. When writer A resumes, it must re-check its lease
+  // and bytes right before rename and refuse with `config_changed` without overwriting B's write.
+  await assert.rejects(
+    () =>
+      replaceOwnConfig(project.host, project.folder, before, editedA, {
+        beforeRename: async () => {
+          const owner = JSON.parse(readFileSync(lockOwnerFile, 'utf8')) as {
+            pid: number;
+            startedAt: string;
+            token: string;
+          };
+          owner.startedAt = new Date(Date.now() - 60_000).toISOString();
+          writeFileSync(lockOwnerFile, `${JSON.stringify(owner)}\n`, 'utf8');
+          await replaceOwnConfig(project.host, project.folder, before, editedB);
+        },
+      }),
+    (error: unknown) => error instanceof CliRefusal && error.code === 'config_changed',
+  );
+  assert.equal(readFileSync(cfgPath, 'utf8'), editedB);
+
+  // Counterpart: when the lease stays valid and no other writer intervened, replaceOwnConfig succeeds.
+  const editedC = makeEdited(51);
+  await replaceOwnConfig(project.host, project.folder, editedB, editedC, {
+    beforeRename: async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    },
+  });
+  assert.equal(readFileSync(cfgPath, 'utf8'), editedC);
+});

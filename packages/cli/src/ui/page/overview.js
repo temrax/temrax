@@ -242,25 +242,114 @@ function agLiveConnection() {
   return typeof LIVE !== 'undefined' && LIVE !== null ? LIVE : null;
 }
 
-/** Shows the exact delivery lines returned by the live service after saving `temrax.config.json`. */
-function agSavedBanner() {
-  if (!AG_LIVE_SAVED) return null;
+/** Clears the post-landing "In effect on <branch> now." line once the user starts a new edit. */
+function agClearEffectiveBanner() {
+  if (AG_LIVE_SAVED?.effectiveBranch) AG_LIVE_SAVED = null;
+}
+
+/**
+ * Reconciles the live Save banner with the latest observed `agents` state:
+ * - working file changed by somebody else (or moved after landing) -> drops our banner
+ * - working file now matches default branch -> collapses to one short "In effect on <branch> now." line
+ * - still different -> replaces displayed steps with the current Git state's remaining steps.
+ */
+function agSyncSavedBanner(agentsData) {
+  if (!AG_LIVE_SAVED) return;
   const saved = AG_LIVE_SAVED;
-  const rawLines = saved.delivery ?? [];
-  const beforeProse = [];
-  const commandLines = [];
-  const afterProse = [];
-  for (const line of rawLines) {
-    if (line.startsWith('  ')) {
-      const cmd = line.slice(2).trim();
-      if (cmd) commandLines.push(cmd);
-    } else if (line.trim()) {
-      if (commandLines.length === 0) beforeProse.push(line);
-      else afterProse.push(line);
+  if (saved.effectiveBranch) {
+    const hasPendingUiEdit =
+      (typeof AG_STATE !== 'undefined' &&
+        (AG_STATE.staged.size > 0 ||
+          AG_STATE.reviewEdits.size > 0 ||
+          Boolean(AG_STATE.setup?.edited))) ||
+      (typeof RT_STATE !== 'undefined' && Boolean(RT_STATE.draft));
+    if (hasPendingUiEdit) {
+      AG_LIVE_SAVED = null;
+      return;
     }
   }
-  const deliveryCommand = commandLines.join('\n');
+  const working = agentsData?.report?.workingFolder;
+  const inEffect = agentsData?.report?.inEffect;
+  const hasWorkingReading =
+    working &&
+    (working.state === 'read' || working.state === 'refused' || working.state === 'missing');
+  if (hasWorkingReading && saved.fingerprint) {
+    const workingFp = working.state === 'read' ? working.fingerprint : null;
+    if (workingFp !== saved.fingerprint) {
+      AG_LIVE_SAVED = null;
+      return;
+    }
+    const inEffectFp = inEffect?.state === 'read' ? inEffect.fingerprint : null;
+    if (inEffectFp === saved.fingerprint) {
+      if (!saved.inEffect) {
+        saved.effectiveBranch = inEffect?.branch ?? 'the default branch';
+      }
+      return;
+    }
+    saved.effectiveBranch = null;
+    if (Array.isArray(agentsData?.workingDelivery)) {
+      saved.deliverySteps = agentsData.workingDelivery;
+    }
+  }
+}
+
+/** Shows the live Save banner driven by the current observed Git and configuration state. */
+function agSavedBanner() {
+  agSyncSavedBanner(DATA.agents);
+  if (!AG_LIVE_SAVED) return null;
+  const saved = AG_LIVE_SAVED;
   const targetBranch = DATA.agents?.report?.inEffect?.branch ?? 'the default branch';
+  if (saved.effectiveBranch) {
+    return h(
+      'section',
+      { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
+      h(
+        'div',
+        { class: 'tx-pad ui-rm-pending' },
+        h(
+          'div',
+          { class: 'ui-rm-editor-head' },
+          h('strong', null, `In effect on ${saved.effectiveBranch} now.`),
+          h(
+            'button',
+            {
+              class: 'tx-btn ui-rm-icon-btn',
+              type: 'button',
+              onclick: () => {
+                AG_LIVE_SAVED = null;
+                show();
+              },
+            },
+            'Dismiss',
+          ),
+        ),
+      ),
+    );
+  }
+  const deliveryNodes = [];
+  if (!saved.inEffect) {
+    const steps = Array.isArray(saved.deliverySteps)
+      ? saved.deliverySteps
+      : (saved.delivery ?? []).map((line) => ({ kind: 'text', text: String(line).trim() }));
+    let commandBuffer = [];
+    const flushCommands = () => {
+      if (commandBuffer.length === 0) return;
+      deliveryNodes.push(command(commandBuffer.join('\n')));
+      commandBuffer = [];
+    };
+    for (const step of steps) {
+      const text = typeof step?.text === 'string' ? step.text.trim() : '';
+      if (!text) continue;
+      if (step.kind === 'command') {
+        commandBuffer.push(text);
+      } else {
+        flushCommands();
+        deliveryNodes.push(h('p', null, text));
+      }
+    }
+    flushCommands();
+  }
+  const heading = saved.inEffect ? 'Saved to temrax.config.json.' : 'Saved. Not in effect yet.';
   return h(
     'section',
     { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
@@ -270,11 +359,7 @@ function agSavedBanner() {
       h(
         'div',
         { class: 'ui-rm-editor-head' },
-        h(
-          'strong',
-          null,
-          saved.inEffect ? 'Saved to temrax.config.json.' : 'Saved. Not in effect yet.',
-        ),
+        h('strong', null, heading),
         h(
           'button',
           {
@@ -304,9 +389,7 @@ function agSavedBanner() {
             ` from ${targetBranch}. In effect on ${targetBranch} is unchanged until you deliver this file:`,
           )
         : null,
-      ...beforeProse.map((line) => h('p', null, line)),
-      deliveryCommand ? command(deliveryCommand) : null,
-      ...afterProse.map((line) => h('p', null, line)),
+      ...deliveryNodes,
     ),
   );
 }
@@ -377,7 +460,9 @@ function agActionBar({
     if (response.status === 200 && response.body?.ok) {
       AG_LIVE_NOTICE = null;
       AG_LIVE_SAVED = {
+        fingerprint: response.body.fingerprint ?? null,
         delivery: response.body.delivery ?? [],
+        deliverySteps: response.body.deliverySteps ?? null,
         changes: response.body.changes ?? [],
         inEffect: Boolean(response.body.inEffect),
       };
@@ -1242,6 +1327,7 @@ function ovUnlistedModels(data) {
 }
 
 function drawOverview() {
+  agSyncSavedBanner(DATA.agents);
   const head = h(
     'div',
     { class: 'tx-intro' },

@@ -217,6 +217,7 @@ function rtSetAction(changes, current, fingerprint) {
 }
 
 function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep = null) {
+  if (typeof agClearEffectiveBanner === 'function') agClearEffectiveBanner();
   const base = rtBaseline(agentsData);
   const current = rtCurrent(agentsData);
   const prev = RT_STATE.draft ?? {};
@@ -1153,6 +1154,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
 }
 
 function drawRouter() {
+  if (typeof agSyncSavedBanner === 'function') agSyncSavedBanner(DATA.agents);
   const head = h(
     'div',
     { class: 'tx-intro' },

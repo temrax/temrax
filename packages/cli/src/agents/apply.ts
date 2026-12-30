@@ -9,7 +9,7 @@ import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { deriveRequired } from '@temrax/gate';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
-import { enforcingCovers, resolveCommit } from '@temrax/verify';
+import { enforcingCovers, isAncestor, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { configuredKeyNames } from '../keys.ts';
 import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
@@ -39,6 +39,7 @@ import {
   readFile,
   readMain,
 } from './read.ts';
+import type { FileRead } from './read.ts';
 import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
 import {
   applyTemplate,
@@ -53,8 +54,8 @@ import {
   writersIn,
 } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
-import { appliedText, deliveryLines } from './text.ts';
-import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
+import { appliedText, deliveryLines, deliverySteps } from './text.ts';
+import type { AgentWriteOutcome, AgentWritePolicy, Applied, DeliveryStep, Notice } from './text.ts';
 
 /** The options of a command that writes the file. */
 export const WRITE_OPTIONS = {
@@ -244,6 +245,143 @@ export async function deliveryPlanFor(
       : []),
   ];
   return { main, next, notices };
+}
+
+/**
+ * Computes the remaining Git delivery steps for a working-tree `temrax.config.json` that differs
+ * from the default branch, omitting steps already completed (commit, push) so the live UI stays
+ * accurate across commit -> push -> landed refreshes.
+ */
+export async function workingDeliverySteps(
+  root: string,
+  git: string,
+  host: Host,
+  main: {
+    readonly branch: string | null;
+    readonly commit: string | null;
+    readonly file: FileRead;
+  },
+  workingFingerprint: string,
+  workingConfig: EffectiveConfig,
+): Promise<readonly DeliveryStep[] | null> {
+  const head = await resolveCommit({ repository: root, git }, 'HEAD');
+  const headConfig =
+    head === null
+      ? null
+      : await readFile(
+          { kind: 'base', repository: root, commit: head, gitExecutable: git },
+          '',
+          '',
+        );
+  const committed = headConfig?.state === 'read' && headConfig.fingerprint === workingFingerprint;
+  const branch = currentBranch(root, git);
+  const safeBranch = branch !== null && shellWord(branch) !== null ? branch : null;
+  const defaultShort = main.branch?.replace(/^(?:refs\/remotes\/)?origin\//u, '') ?? null;
+  const onFeatureBranch = Boolean(safeBranch && defaultShort && safeBranch !== defaultShort);
+
+  let pushed = false;
+  if (committed && head !== null && safeBranch !== null) {
+    const remoteCommit =
+      (await resolveCommit({ repository: root, git }, `refs/remotes/origin/${safeBranch}`)) ??
+      (await resolveCommit({ repository: root, git }, '@{u}'));
+    if (remoteCommit === head) {
+      pushed = true;
+    } else if (
+      remoteCommit !== null &&
+      (await isAncestor({ repository: root, git }, head, remoteCommit))
+    ) {
+      const remoteConfig = await readFile(
+        { kind: 'base', repository: root, commit: remoteCommit, gitExecutable: git },
+        '',
+        '',
+      );
+      pushed = remoteConfig.state === 'read' && remoteConfig.fingerprint === workingFingerprint;
+    }
+  }
+
+  let next: Applied['next'];
+  if (!committed) {
+    let edited: string;
+    try {
+      edited = readOwnConfigFile(join(root, OWN_FILE));
+    } catch {
+      return null;
+    }
+    const commands =
+      'evidence' in workingConfig && workingConfig.evidence.stack.adapter === 'command'
+        ? (workingConfig.evidence.stack.commands ?? [])
+        : [];
+    const planned = await deliveryPlanFor(root, git, host, commands, {
+      edited,
+      edit: () => null,
+    });
+    next =
+      planned.next.kind === 'pr' && onFeatureBranch && safeBranch
+        ? { ...planned.next, branch: safeBranch, onBranch: true }
+        : planned.next;
+  } else if (main.file.state === 'unknown' && safeBranch !== null && isUnpushedOrigin(root, git)) {
+    next = {
+      kind: 'setup',
+      files: [],
+      committed: true,
+      pushed,
+      firstPush: {
+        branch: safeBranch,
+        pushBeforeSetup: true,
+        hasOrigin: true,
+        committedSetup: 'direct',
+      },
+    };
+  } else if (main.file.state !== 'read') {
+    next = { kind: 'wait', reason: main.file.state };
+  } else {
+    const assignments = deriveRequired({
+      config: main.file.config,
+      changed: [OWN_FILE],
+      contract: null,
+    }).assignments;
+    if (assignments.length === 0 && !onFeatureBranch) {
+      next = {
+        kind: 'setup',
+        files: [OWN_FILE],
+        committed: true,
+        pushed,
+      };
+    } else {
+      const targetBranch = onFeatureBranch && safeBranch ? safeBranch : await freeBranch(root, git);
+      next = {
+        kind: 'pr',
+        branch: targetBranch,
+        isReviewed: assignments.some(({ qa }) => qa !== 'only'),
+        needsQa: assignments.some(({ qa }) => qa !== undefined),
+        knowsCriteria: await baseKnowsCriteria(root, main.commit, git),
+        github: !(await isNonGithubOrigin(root, git, host.home)),
+        committed: true,
+        pushed: onFeatureBranch && pushed,
+        onBranch: onFeatureBranch,
+      };
+    }
+  }
+
+  return deliverySteps({
+    changes: [],
+    notices: [],
+    matrix: {
+      schemaVersion: workingConfig.schemaVersion,
+      gate: 'required',
+      setup: 'verify',
+      matrix: [],
+      agents: [],
+      pairings: [],
+      shares: [],
+      limits: { maxBudgetUsd: 0, budgetPolicy: 'stop', timeoutMs: 0 },
+      hints: [],
+    },
+    fingerprint: workingFingerprint,
+    main: main.branch,
+    inEffect: false,
+    next,
+  });
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -763,6 +901,7 @@ export async function executeChangeAgents(
     notices,
     inEffect,
     delivery: deliveryLines(applied),
+    deliverySteps: deliverySteps(applied),
     output: appliedText(applied),
   };
 }

@@ -38,7 +38,7 @@ import {
   sourceLabel,
 } from './selection.ts';
 import type { Lists } from './selection.ts';
-import { appliedText, deliveryLines } from './text.ts';
+import { appliedText, deliveryLines, deliverySteps } from './text.ts';
 import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
 
 type ClientName = ClientAgent['client'];
@@ -1352,6 +1352,7 @@ export async function executeSetAgents(
     notices: allNotices,
     inEffect,
     delivery: deliveryLines(applied),
+    deliverySteps: deliverySteps(applied),
     output: appliedText(applied),
   };
 }
