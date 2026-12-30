@@ -143,7 +143,7 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>, hasSetup: boolean): Hin
         const known = rows
           .filter(({ author }) => author.named)
           .flatMap((r) => writerNameOf(r) ?? []);
-        const writers = [...new Set([...known, writer])].join(',');
+        const writers = shellWord([...new Set([...known, writer])].join(',')) ?? '<names>';
         return `temrax agents apply --setup ${setup} --writers ${writers}`;
       };
       if (stopped.length < rows.length)
@@ -264,7 +264,7 @@ function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly stri
           : `This computer is not marked for your ${label} subscription.`,
         next: computer.ci
           ? 'Run the review on your own computer, or pay by API key.'
-          : `Run temrax host mark-personal --subscription ${wanted.join(',')} once.`,
+          : `Run temrax host mark-personal --subscription ${shellWord(wanted.join(',')) ?? wanted.join(',')} once.`,
       };
     default:
       return {

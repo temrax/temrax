@@ -98,7 +98,9 @@ function agProviderLabel(id) {
 }
 
 function agShellQuote(value) {
-  return /^[A-Za-z0-9._:/,@+-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+  if (/^[A-Za-z0-9._:/+-]+$/u.test(value)) return value;
+  if (!/["$`\\!]/u.test(value)) return `"${value}"`;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 function agKeyNameFor(agentsData, providerId) {
@@ -394,7 +396,7 @@ function ovFiguresPanel() {
               { class: 'ui-notes' },
               DATA.journal.code ? [code(DATA.journal.code), ' · '] : null,
               reason,
-              ' ',
+              ' Run temrax observe to check the journal, then refresh with temrax ui. ',
               h('a', { href: '#/cost' }, 'Cost area'),
             ),
           ),
@@ -714,7 +716,7 @@ function ovConnectionsPanel(agentsData) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'ov-conn-title' },
         h(
           'thead',
           null,

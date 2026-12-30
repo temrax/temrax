@@ -295,7 +295,7 @@ function rtKeysPanel(agentsData) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'rt-keys-title' },
         h(
           'thead',
           null,
@@ -543,7 +543,10 @@ function rtSharesPanel(agentsData, current, editable) {
         : h('span', { class: 'tx-muted' }, 'nothing yet');
 
     const filesCell = !enabled
-      ? h('span', { class: 'tx-muted' }, '–')
+      ? [
+          h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
+          h('span', { class: 'tx-sr' }, 'not released'),
+        ]
       : editable
         ? h(
             'select',
@@ -569,7 +572,10 @@ function rtSharesPanel(agentsData, current, editable) {
         : share.sides.join(' and ');
 
     const attachCell = !enabled
-      ? h('span', { class: 'tx-muted' }, '–')
+      ? [
+          h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
+          h('span', { class: 'tx-sr' }, 'not released'),
+        ]
       : editable
         ? h(
             'select',
@@ -616,7 +622,7 @@ function rtSharesPanel(agentsData, current, editable) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'rt-shares-title' },
         h(
           'thead',
           null,

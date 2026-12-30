@@ -5,7 +5,7 @@
 import type { Host } from './host.ts';
 import { configuredKeyNames } from './keys.ts';
 import { parseOptions } from './options.ts';
-import { EXIT } from './outcome.ts';
+import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { applyAgents } from './agents/apply.ts';
 import { readComputer } from './agents/computer.ts';
@@ -91,10 +91,48 @@ export async function agentsReport(
   return (await agentsState(repository, git, host)).report;
 }
 
+const ALREADY_UNCHANGED = /\b(?:nothing was written|is unchanged|nothing was changed)\b/iu;
+
+/**
+ * Ensures every write-command refusal states once that nothing was written, and points unknown
+ * options or stray positional arguments to `--help` in one shared place.
+ */
+export function formatAgentWriteRefusal(
+  subcommand: 'apply' | 'set' | 'review',
+  error: CliRefusal,
+): CliRefusal {
+  let message = error.message.trim();
+  if (
+    error.code === 'invalid_option' &&
+    /^(?:unknown option\b|positional arguments are not accepted\b)/iu.test(message) &&
+    !message.includes('--help')
+  ) {
+    const base = /[.!?]$/u.test(message) ? message : `${message}.`;
+    message = `${base} Run temrax agents ${subcommand} --help to see valid options.`;
+  }
+  if (!ALREADY_UNCHANGED.test(message)) {
+    const base = /[.!?]$/u.test(message) ? message : `${message}.`;
+    message = `${base} Nothing was written.`;
+  }
+  return message === error.message ? error : new CliRefusal(error.code, message);
+}
+
+async function runAgentWrite(
+  subcommand: 'apply' | 'set' | 'review',
+  action: () => Promise<ExitCode>,
+): Promise<ExitCode> {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof CliRefusal) throw formatAgentWriteRefusal(subcommand, error);
+    throw error;
+  }
+}
+
 export async function agents(argv: readonly string[], host: Host): Promise<ExitCode> {
-  if (argv[0] === 'apply') return applyAgents(argv.slice(1), host);
-  if (argv[0] === 'set') return setAgents(argv.slice(1), host);
-  if (argv[0] === 'review') return reviewAgents(argv.slice(1), host);
+  if (argv[0] === 'apply') return runAgentWrite('apply', () => applyAgents(argv.slice(1), host));
+  if (argv[0] === 'set') return runAgentWrite('set', () => setAgents(argv.slice(1), host));
+  if (argv[0] === 'review') return runAgentWrite('review', () => reviewAgents(argv.slice(1), host));
   const options = parseOptions(argv, AGENTS_OPTIONS);
   const { report: answer } = await agentsState(
     checkout(host, options),

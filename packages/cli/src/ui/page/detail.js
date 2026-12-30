@@ -462,7 +462,7 @@ function measurementOfRow(outcome) {
       ? h(
           'p',
           null,
-          `Work on this change began before Temrax was set up. What ended before ${day(COST.setup.since)} is not part of its cost.`,
+          `Work on this change began before Temrax was set up. What ended before ${day(COST.setup.since)} UTC is not part of its cost.`,
         )
       : null,
     reasonList(unknown),
