@@ -10,6 +10,13 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.6.1
+
+We tagged 1.6.0 but did not publish it to npm. Version 1.6.1 includes all
+changes listed under [1.6.0](#160), with the same guarantees, non-promises,
+qualified environments and gaps. Since then only tests and version references
+changed.
+
 ## 1.6.0
 
 - **Existing 1.5.0 projects without criteria keep their delivery message and
