@@ -122,7 +122,7 @@ terminal, for a client and on Linux for `xdg-open`, it skips every folder of the
 | --- | --- | --- | --- |
 | `git`, `gh` | `git` in nearly every command; `gh` in `init`, `deliver`, `qa`, `doctor`, and in `observe` with GitHub | Read the state of the repository and write Temrax's own records to `refs/temrax/*`; ask the GitHub API; land the change | The caller's environment. `gh` runs without `GH_HOST`, `GH_REPO`, `GH_DEBUG` and `DEBUG` and uses its own sign-in. The checking calls of `git` run without hooks and without the configuration of the user and the system |
 | The test tools of the project | See the table above | The tests, as the configuration on the main branch names them | A short fixed list of variables and the names that the project lists; no tokens |
-| `node`, the same program that runs Temrax | Everywhere; after `deliver`, one run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
+| `node`, the same program that runs Temrax | Everywhere. After Temrax merges on GitHub, one optional run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
 | The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py` (and a separate `python.exe` child started by a Node worker running `check-storage.py`), on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run; on Windows `check-storage.py` checks folder ownership and access lists once helper provisioning makes the reader active | No sign-in |
 | Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | During `init`, while provisioning the helper before the `python.exe` storage reader is active, and whenever a folder under `~/.temrax` is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
 | Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind, or to check whether a cloned repository belongs to Administrators | Read the state of Smart App Control, which goes into the record; name the processes that were left; advise when a checkout belongs to Administrators | Reading only |
@@ -146,17 +146,21 @@ command), an installer, or anything with raised rights.
 | Address | Who connects | When |
 | --- | --- | --- |
 | The configured Git server for direct delivery | `git` | `init` when checking the HTTPS origin, `deliver` when reading the remote, pushing and confirming the default branch |
-| `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
-| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, `temrax keys set openai` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local OpenAI list exists yet |
+| `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, optional background collection after Temrax merges on GitHub. In team mode `ui` as well |
+| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job (including an image check) over the OpenAI API, `temrax keys set openai` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local OpenAI list exists yet |
 | `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, `temrax keys set google` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local Google list exists yet |
 | `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself for model lists | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), `temrax keys set anthropic` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local Anthropic list exists yet |
-| The addresses of Claude Code, Codex and Antigravity | The client | With a review or QA through this client on its subscription (only on a computer marked with `temrax host mark-personal`), or when a signed-in client reads its offered model list during `temrax agents models --refresh` or once in `temrax agents set` for a missing client list. Their makers name the addresses |
+| The addresses of Claude Code, Codex and Antigravity | The client | With a review or QA through this client on its subscription (only on a computer marked with `temrax host mark-personal`), with `doctor --probe-profiles`, or when a signed-in client reads its offered model list during `temrax agents models --refresh` or once in `temrax agents set` for a missing client list. Their makers name the addresses |
 | The npm registry or your mirror | `npm` | When you install, and with `npx` |
 
 A custom provider gateway is not supported yet. `temrax ui` writes one file that the
 browser opens, and the content policy of the page forbids every request. Temrax itself opens no
 network port: on macOS the keeper uses a local socket in a folder that only the user can read, and
 with a resource that needs Docker it is Docker that publishes a database on `127.0.0.1`.
+
+To check a key or read a vendor's model list, Temrax sends a `GET` request to the vendor's
+models endpoint. It sends authentication and, where needed, the API version and pagination
+parameters. These calls send no project content or prompts and use no model tokens.
 
 **GitHub Enterprise (one user).** With `githubHost` configured on the default branch for a
 `*.ghe.com` or GitHub Enterprise Server 3.21+ repository, `gh` and `git` connect to that confirmed
@@ -226,14 +230,16 @@ file. Temrax writes nothing into system folders and nothing into the registry. A
 virus scanner is not needed and not recommended. For Python `uv` or Poetry projects that use
 `unittest`, `temrax init` also writes `.config/temrax-unittest.py` in the repository.
 
-Outside the repository Temrax reads the session files of the clients (next section); the key file
-`~/.temrax/keys.env`, only when a review is billed over an API key, when refreshing API vendor model
-lists (`temrax agents models --refresh` or once in `temrax agents set` for a missing vendor list),
-or when managing keys with `temrax keys` / `temrax keys set` / `temrax keys remove` (it is plain text, so give it to yourself
-alone, or hand the key over as a variable `TEMRAX_<NAME>` from your secret store); on
-Windows one value of the registry (`…\CI\Policy`) and the log of code integrity, on Linux
-`/proc`; and for the probe of the strict read profile every file of the Codex installation, to
-form its digest. It does not read the sign-in files of `gh`, Git, npm or the clients, the keychain
+Temrax can read `~/.temrax/keys.env` for API jobs (reviews, QA and role jobs including image
+checks), vendor model lists, key management and the key status shown by `temrax ui`. Showing
+status makes no request to the vendor and puts no key value in the page. Plain `temrax agents`
+checks the environment and whether the file exists without reading its contents. The file is
+plain text. Keep it private or supply `TEMRAX_<NAME>` from your secret store.
+
+Outside the repository Temrax also reads the session files of the clients (next section).
+On Windows it reads one registry value (`…\CI\Policy`) and the code integrity log. On Linux it
+reads `/proc`. The strict read profile probe reads the files of the Codex installation to
+compute a digest. It does not read the sign-in files of `gh`, Git, npm or the clients, the keychain
 of the system, or the data of a browser.
 
 ## Cost figures: what is opened, processed and kept
@@ -246,8 +252,8 @@ of the system, or the data of a browser.
 | Kept | Figures: model, effort, tokens, times. Free fields can hold field names, the first word of a merge subject and parts of paths. The store keeps an entry after the client has deleted its file |
 | Sent | Nothing |
 
-Direct Git delivery starts no background collector. After GitHub delivery, a background `node`
-process can fetch the landed state
+Direct Git delivery and a merge left to the owner start no background collector. After Temrax
+merges on GitHub, a background `node` process can fetch the landed state
 (`git fetch`, 35 seconds at most), ask GitHub for the times of this pull request, read the
 figures and exit. `"observation": { "collectAfterDelivery": false }` turns off only this run. No
 setting stops the reading altogether: `temrax observe` and `temrax ui` read these files when
