@@ -120,6 +120,19 @@ function finishedReviews(outcome: Outcome) {
 
 const countedOutcome = (item: Outcome) => item.state === 'verified' || item.state === 'earlier';
 
+/** Keep the old figures only while the selection has no change under the new rule. */
+function figureSelection(items: readonly Outcome[], proofsStarted: boolean | undefined) {
+  const earlier = items.filter((item) => item.state === 'earlier');
+  const current = items.filter((item) => item.state !== 'earlier');
+  const legacy =
+    earlier.length > 0 &&
+    proofsStarted === false &&
+    !current.some((item) => item.state === 'verified' || item.state === 'proof_open');
+  const previous = earlier.length > 0 && (legacy || current.length === 0);
+  const outcomes = legacy ? items : previous ? earlier : current;
+  return { outcomes, previous, legacy, oldCount: earlier.length };
+}
+
 /** Builds the compact headline summary for Overview from one `CostModel`. */
 export function overviewSummary(cost: CostModel | null): OverviewSummary | null {
   if (cost === null) return null;
@@ -144,14 +157,7 @@ export function overviewSummary(cost: CostModel | null): OverviewSummary | null 
       askedForChangesShare: null,
     };
   }
-  const earlier = items.filter((item) => item.state === 'earlier');
-  const previous = earlier.length > 0 && !items.some((item) => item.state === 'verified');
-  const legacy = previous && cost.proofsStarted === false;
-  const outcomes = legacy
-    ? items
-    : previous
-      ? earlier
-      : items.filter((item) => item.state !== 'earlier');
+  const { outcomes, previous, oldCount } = figureSelection(items, cost.proofsStarted);
   const landed = outcomes.filter((item) => item.landedAt !== null);
   const verified = outcomes.filter(countedOutcome);
   const total = totalOf(
@@ -178,7 +184,7 @@ export function overviewSummary(cost: CostModel | null): OverviewSummary | null 
     verified: verified.length,
     landed: landed.length,
     proofOpen: outcomes.filter((item) => item.state === 'proof_open').length,
-    oldCount: earlier.length,
+    oldCount,
     refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
     allIn: perOutcome(total, verified.length),

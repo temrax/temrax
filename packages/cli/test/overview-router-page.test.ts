@@ -3035,3 +3035,162 @@ test('Image checker names the candidate side inherited from another operation', 
       /OpenAI may receive project data for .*review.*\(base and candidate, with attachments\)/u,
     );
 });
+
+test('V1.384: cards switch to the new rule as soon as any post-update delivery exists while keeping pure-earlier and legacy views unchanged', () => {
+  const expensiveEarlier = makeOutcome({
+    id: 'OLD-1',
+    state: 'earlier',
+    cost: {
+      valued: 1,
+      min: '9000000000',
+      max: '9000000000',
+      upper: 0,
+      lower: 0,
+      interval: false,
+      gaps: {},
+    },
+  });
+  const cheapNew = (
+    id: string,
+    state: Outcome['state'],
+    landedAt: string | null = '2026-12-30T10:00:00.000Z',
+  ) =>
+    makeOutcome({
+      id,
+      state,
+      landedAt,
+      refusedAt: state === 'refused' ? '2026-12-30T10:00:00.000Z' : null,
+      cost: {
+        valued: 1,
+        min: '2000000000',
+        max: '2000000000',
+        upper: 0,
+        lower: 0,
+        interval: false,
+        gaps: {},
+      },
+    });
+
+  // 1. P132 tierA-54 / g10: 1 earlier + 1 proof_open (0 verified, proofsStarted: true)
+  const proofOpenModel = makeCostModel([expensiveEarlier, cheapNew('NEW-PO', 'proof_open')], true);
+  const poCompact = overviewSummary(proofOpenModel);
+  assert.ok(poCompact);
+  assert.equal(poCompact.previous, false);
+  assert.equal(poCompact.verified, 0);
+  assert.equal(poCompact.landed, 1);
+  assert.equal(poCompact.proofOpen, 1);
+  assert.equal(poCompact.oldCount, 1);
+  assert.equal(poCompact.outcomeCount, 1);
+  const poFromFull = textOf(
+    renderInVm({ ...BASE_FACTS, cost: proofOpenModel, overview: poCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  const poFromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: poCompact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(poFromCompact, poFromFull);
+  assert.match(poFromFull, /0 of 1 landed/u);
+  assert.match(poFromFull, /1 change with checks passed, proof open/u);
+  assert.match(poFromFull, /1 earlier before 1\.6\.0/u);
+  // Earlier $9.00 stays out of figuresOf recorded / lost (only new $2.00 appears)
+  const poFigs = renderInVm(
+    { ...BASE_FACTS, cost: proofOpenModel, overview: poCompact },
+    '(() => { const f = figuresOf(COST); return { previous: f.previous, verified: f.verified, landed: f.landed, proofOpen: f.proofOpen, oldCount: f.oldCount, recorded: money(f.recorded), lost: money(f.lost) }; })()',
+  ).result as {
+    previous: boolean;
+    verified: number;
+    landed: number;
+    proofOpen: number;
+    oldCount: number;
+    recorded: string | null;
+    lost: string | null;
+  };
+  assert.deepEqual(
+    { ...poFigs },
+    {
+      previous: false,
+      verified: 0,
+      landed: 1,
+      proofOpen: 1,
+      oldCount: 1,
+      recorded: '2.00',
+      lost: '2.00',
+    },
+  );
+
+  // 2. P132 tierA-498: 1 earlier + 1 not_verified (0 verified, proofsStarted: true)
+  const notVerModel = makeCostModel([expensiveEarlier, cheapNew('NEW-NV', 'not_verified')], true);
+  const nvCompact = overviewSummary(notVerModel);
+  assert.ok(nvCompact);
+  assert.equal(nvCompact.previous, false);
+  assert.equal(nvCompact.verified, 0);
+  assert.equal(nvCompact.landed, 1);
+  assert.equal(nvCompact.proofOpen, 0);
+  assert.equal(nvCompact.oldCount, 1);
+  const nvFromFull = textOf(
+    renderInVm({ ...BASE_FACTS, cost: notVerModel, overview: nvCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  const nvFromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: nvCompact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(nvFromCompact, nvFromFull);
+  assert.match(nvFromFull, /0 of 1 landed/u);
+  assert.match(nvFromFull, /1 landed without proof/u);
+  assert.match(nvFromFull, /1 earlier before 1\.6\.0/u);
+
+  // 3. 1 earlier + 1 refused / 1 open (0 verified, proofsStarted: true)
+  const refOpenModel = makeCostModel(
+    [expensiveEarlier, cheapNew('NEW-REF', 'refused', null), cheapNew('NEW-OPEN', 'open', null)],
+    true,
+  );
+  const roCompact = overviewSummary(refOpenModel);
+  assert.ok(roCompact);
+  assert.equal(roCompact.previous, false);
+  assert.equal(roCompact.refused, 1);
+  assert.equal(roCompact.open, 1);
+  assert.equal(roCompact.oldCount, 1);
+  assert.equal(
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: null, overview: roCompact }, 'ovFiguresPanel()').result,
+    ),
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: refOpenModel, overview: roCompact }, 'ovFiguresPanel()')
+        .result,
+    ),
+  );
+
+  // 4. Valid counterpart A: project with nothing but earlier deliveries keeps the earlier-rule view unchanged
+  const pureEarlierModel = makeCostModel([expensiveEarlier], true);
+  const peCompact = overviewSummary(pureEarlierModel);
+  assert.ok(peCompact);
+  assert.equal(peCompact.previous, true);
+  assert.equal(peCompact.verified, 1);
+  assert.equal(peCompact.landed, 1);
+  assert.equal(peCompact.oldCount, 1);
+  const peOverview = textOf(
+    renderInVm({ ...BASE_FACTS, cost: pureEarlierModel, overview: peCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  assert.match(peOverview, /Changes with passed checks/u);
+  assert.match(peOverview, /1 of 1 landed/u);
+  assert.match(peOverview, /earlier rule before 1\.6\.0/u);
+
+  // 5. Valid counterpart B: pre-1.6.0 repo (proofsStarted: false) with earlier + not_verified keeps legacy view unchanged
+  const legacyModel = makeCostModel([expensiveEarlier, cheapNew('OLD-NV', 'not_verified')], false);
+  const legCompact = overviewSummary(legacyModel);
+  assert.ok(legCompact);
+  assert.equal(legCompact.previous, true);
+  assert.equal(legCompact.verified, 1);
+  assert.equal(legCompact.landed, 2);
+  assert.equal(legCompact.oldCount, 1);
+  assert.equal(
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: null, overview: legCompact }, 'ovFiguresPanel()').result,
+    ),
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: legacyModel, overview: legCompact }, 'ovFiguresPanel()')
+        .result,
+    ),
+  );
+});

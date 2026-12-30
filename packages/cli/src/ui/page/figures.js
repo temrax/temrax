@@ -276,17 +276,17 @@ function reviewsOf({ evidence }) {
 }
 const isClean = (reviews) => reviews.every((item) => item.verdict === 'approve');
 
-/** Keep the old figures until the selection contains a change with a proof. */
+/** Keep the old figures only while the selection has no change under the new rule. */
 function figureSelection(items, proofsStarted) {
   const earlier = items.filter((item) => item.state === 'earlier');
-  const previous = earlier.length > 0 && !items.some((item) => item.state === 'verified');
+  const current = items.filter((item) => item.state !== 'earlier');
   // Before this clone stores its first proof, all costs still belong to one rule.
-  const legacy = previous && proofsStarted === false;
-  const outcomes = legacy
-    ? items
-    : previous
-      ? earlier
-      : items.filter((item) => item.state !== 'earlier');
+  const legacy =
+    earlier.length > 0 &&
+    proofsStarted === false &&
+    !current.some((item) => item.state === 'verified' || item.state === 'proof_open');
+  const previous = earlier.length > 0 && (legacy || current.length === 0);
+  const outcomes = legacy ? items : previous ? earlier : current;
   return { outcomes, previous, legacy, oldCount: earlier.length };
 }
 const countedOutcome = (item) => item.state === 'verified' || item.state === 'earlier';
