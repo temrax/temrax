@@ -425,6 +425,10 @@ async function projectName(host: Host, repository: string) {
     if (!(error instanceof GitReadFailure)) throw error;
     throw unreadableProject(repository);
   }
+  return await originName(host, repository, main);
+}
+
+async function originName(host: Host, repository: string, main: string) {
   const origin = await hostedOrigin(repository);
   if (!origin) return nameOf(host, main);
   const { host: server, port, path } = origin;
@@ -470,7 +474,11 @@ export async function previousPageProject(host: Host, options: ParsedOptions) {
     const git = observationGit(host, options, repository);
     if (!(await resolveCommit({ repository, git }, main))) return null;
   }
-  const { folder } = await projectName(host, repository);
+  // In a main checkout, listing all linked worktrees can take longer than opening the page.
+  const direct = lstatSync(join(repository, '.git'), { throwIfNoEntry: false })?.isDirectory();
+  const { folder } = direct
+    ? await originName(host, repository, realpathSync.native(repository))
+    : await projectName(host, repository);
   return { repository, folder, account: () => observerAccount(host, options, repository) };
 }
 

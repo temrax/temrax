@@ -89,7 +89,7 @@ export async function ui(
   const show = options.flag('--no-open') ? undefined : host.showPage;
   const interactive = show !== undefined && !!host.terminal?.();
   let early: boolean | undefined;
-  let previous: PageSnapshot | null = null;
+  let previous: Awaited<ReturnType<typeof lastPage>> = null;
   const preview = async (source: Parameters<typeof lastPage>[1]) => {
     previous = await lastPage(host, source, argv, interactive);
     if (!previous) {
@@ -99,7 +99,8 @@ export async function ui(
     }
     onSnapshot?.(previous, 'prior');
     early = (await show?.(previous.page, source.repository)) ?? false;
-    say(`Last complete observation: ${previous.data.generatedAt}. Updating the figures.`);
+    const at = previous.at;
+    say(`Last complete observation: ${at ?? 'time unknown'}. Updating the figures.`);
   };
   const quick =
     show || onSnapshot ? await previousPageProject(host, options).catch(() => null) : null;
@@ -119,14 +120,10 @@ export async function ui(
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
   const history = await configHistory(project.repository, bases);
   const plans = view === null ? undefined : await planChanges(project.repository, view);
-  if (
-    journal.state !== 'collected' &&
-    !previous &&
-    !show &&
-    !onSnapshot &&
-    journal.state === 'stored'
-  )
-    previous = await lastPage(host, { ...project, account: async () => account }, argv);
+  if (options.flag('--no-open') && journal.state !== 'collected' && !previous) {
+    const associated = { ...project, account: async () => account ?? null };
+    previous = await lastPage(host, associated, argv);
+  }
   const snapshot = await publishPage(
     host,
     project,
@@ -135,6 +132,8 @@ export async function ui(
     {
       format: 'temrax-ui/1',
       generatedAt: (host.now?.() ?? new Date()).toISOString(),
+      collectedAt:
+        journal.state === 'collected' ? (view?.report.observedAt ?? null) : journal.lastCollection,
       project: {
         name: github ?? project.name,
         github,

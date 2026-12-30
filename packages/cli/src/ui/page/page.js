@@ -36,8 +36,16 @@ function showAreas(current) {
 // A file can reopen itself, but does not ask a server or store anything in the browser.
 // A killed writer leaves the last complete figures here. Even then the reloads must end.
 const firstCollection = () => DATA.journal.state === 'loading';
+const compact = () => Number.isInteger(DATA.outcomeCount) && DATA.cost === null;
 const progress = h('p', { class: 'tx-muted', role: 'status' });
-const pending = () => Number.isFinite(DATA.refreshing) && location.protocol === 'file:';
+const fromFile = location.protocol === 'file:';
+const pending = () => Number.isFinite(DATA.refreshing);
+function collectionAge(at, now) {
+  if (!at || !Number.isFinite(Date.parse(at))) return 'Collection time unknown.';
+  const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
+  return `Collected ${utc(at)} UTC · ${plural(minutes, 'minute')} ago`;
+}
+
 function updateTime() {
   const now = Date.now();
   const elapsed = now - DATA.refreshing;
@@ -47,8 +55,7 @@ function updateTime() {
       ? 'First collection running…'
       : 'No complete observation yet. Run temrax ui to collect again.';
   } else {
-    const at = DATA.journal.lastCollection ?? DATA.generatedAt;
-    const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
+    const at = DATA.collectedAt ?? DATA.journal.lastCollection;
     const status = running
       ? 'Updating…'
       : pending()
@@ -56,22 +63,47 @@ function updateTime() {
         : DATA.journal.state === 'stored'
           ? 'Not refreshed.'
           : 'Saved observation.';
-    progress.textContent = `${status} Collected ${utc(at)} UTC · ${plural(minutes, 'minute')} ago`;
+    progress.textContent = `${status} ${collectionAge(at, now)}`;
   }
   if (running) setTimeout(() => location.reload(), elapsed < 30_000 ? 2000 : 5000);
-  else if (!firstCollection()) setTimeout(updateTime, 30_000);
+  else if (!firstCollection() && typeof setTimeout === 'function') {
+    const at = Date.parse(DATA.collectedAt ?? DATA.journal.lastCollection);
+    if (Number.isFinite(at)) setTimeout(updateTime, 60_000 - (Math.max(0, now - at) % 60_000));
+  }
 }
 
 function show() {
   if (firstCollection()) {
-    main.replaceChildren(progress);
+    main.replaceChildren(...(fromFile ? [progress] : []));
+    return;
+  }
+  if (compact() && !DATA.overview) {
+    main.replaceChildren(
+      ...(fromFile ? [progress] : []),
+      h('strong', { class: 'ui-value' }, plural(DATA.outcomeCount, 'recorded outcome')),
+    );
     return;
   }
   const { area, rest, query } = placeOf(location.hash);
   document.title = `${area.title} · Temrax`;
   showAreas(area);
   const drawn = drawArea(area, rest, query).flat(Infinity);
-  main.replaceChildren(...(DATA.cost ? [progress] : []), ...drawn.filter((node) => node !== null));
+  main.replaceChildren(
+    ...(fromFile && (DATA.cost || compact()) ? [progress] : []),
+    ...drawn.filter((node) => node !== null),
+  );
+}
+
+/** Replaces the active generation in place and redraws the current area. */
+function applyGeneration(nextData) {
+  if (typeof nextData === 'object' && nextData !== null) {
+    Object.assign(DATA, nextData);
+    COST = DATA.cost;
+    MATRIX = COST?.matrix ?? [];
+    RESULTS.earlier[2] = COST?.proofsStarted ? 'Checks passed (before 1.6.0)' : 'Checks passed';
+  }
+  document.getElementById('project').textContent = DATA.project.name;
+  show();
 }
 
 const theme = document.getElementById('theme');
@@ -98,6 +130,19 @@ addEventListener('hashchange', () => {
   document.getElementById('title')?.focus({ preventScroll: true });
   scrollTo(0, 0);
 });
-if (firstCollection() || DATA.cost) updateTime();
+if (fromFile && (firstCollection() || DATA.cost || compact())) updateTime();
 show();
 toRow();
+
+// Keep the full file usable while a refresh runs, including when the writer was interrupted.
+if (compact()) {
+  addEventListener(
+    'DOMContentLoaded',
+    () => {
+      const full = JSON.parse(document.getElementById('data').textContent);
+      applyGeneration(full);
+      toRow();
+    },
+    { once: true },
+  );
+}

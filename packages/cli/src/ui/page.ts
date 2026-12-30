@@ -7,6 +7,8 @@ import type { CostModel } from './cost-model.ts';
 export interface PageData {
   readonly format: 'temrax-ui/1';
   readonly generatedAt: string;
+  readonly collectedAt?: string | null;
+  readonly refreshing?: number;
   readonly project: {
     readonly name: string;
     /** `owner/name` on GitHub, for the links to pull requests. */
@@ -18,7 +20,7 @@ export interface PageData {
    * was; `not_set_up`: the main line holds no configuration yet; `unreadable`: nothing was read.
    */
   readonly journal: {
-    readonly state: 'loading' | 'collected' | 'stored' | 'not_set_up' | 'unreadable';
+    readonly state: 'collected' | 'stored' | 'not_set_up' | 'unreadable' | 'loading';
     readonly code: string | null;
     readonly message: string | null;
     readonly lastCollection: string | null;
@@ -41,7 +43,24 @@ const SCRIPTS = [
   ...['cost.js', 'performance.js', 'page.js'],
 ];
 
-export function renderPage(data: PageData): string {
+/** The body is kept verbatim across a refresh. Never allow a tag in this inert block. */
+export const encodePage = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+
+export interface FilePage extends PageData {
+  readonly saved?: { readonly team: boolean; readonly digest: string };
+}
+
+export const openingOf = (data: FilePage) => ({
+  ...data,
+  cost: null,
+  outcomeCount: data.cost?.outcomes.length ?? 0,
+});
+
+export const openingTag = '<script type="application/json" id="opening">';
+export const dataTag = '<script type="application/json" id="data">';
+
+/** Only inert JSON goes between these two parts. The script can draw a summary before reading details. */
+export function pageFrame(opening: ReturnType<typeof openingOf> | null) {
   const fonts = text('brand/fonts.css').replace(
     /url\("(fonts\/[A-Za-z-]+\.woff2)"\)/gu,
     (_, name: string) => `url("${dataUrl('font/woff2', `brand/${name}`)}")`,
@@ -57,9 +76,7 @@ export function renderPage(data: PageData): string {
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');
-  // `<` never stands in the data, so no value can end the block or start a tag.
-  const json = JSON.stringify(data).replaceAll('<', '\\u003c');
-  return `<!doctype html>
+  const before = `<!doctype html>
 <html lang="en" class="tx" data-theme="dark">
 <head>
 <meta charset="utf-8">
@@ -85,9 +102,19 @@ export function renderPage(data: PageData): string {
 </header>
 <main class="tx-wrap tx-stack" id="main" tabindex="-1"><noscript>This page needs JavaScript to draw its figures. It loads nothing from the network.</noscript></main>
 <footer class="ui-foot tx-wrap tx-muted">This page is a file on your computer. It sends nothing and stores nothing in the browser.</footer>
-<script type="application/json" id="data">${json}</script>
-<script>${script}</script>
-</body>
-</html>
 `;
+  const run = `<script>${script}</script>`;
+  const end = '\n</body>\n</html>\n';
+  if (opening) {
+    return {
+      before: `${before}${openingTag}${encodePage(opening)}</script>\n${run}${dataTag}`,
+      after: '</script>' + end,
+    };
+  }
+  return { before: before + dataTag, after: `</script>\n${run}${end}` };
+}
+
+export function renderPage(data: FilePage): string {
+  const frame = pageFrame(data.saved && data.cost ? openingOf(data) : null);
+  return frame.before + encodePage(data) + frame.after;
 }
