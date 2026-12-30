@@ -14,7 +14,7 @@ import {
   testsPerFolder,
   type CMakeFile,
 } from './cmake-folders.ts';
-import { testOptions } from './cmake-options.ts';
+import { offTestOptions, testOptions } from './cmake-options.ts';
 import {
   filteredTestsNotRun,
   type NotRun,
@@ -494,7 +494,7 @@ function chooseBuild(
   if (preset) {
     if (usable.length + misnamed.length > 1) return choosePreset(presets);
     const enabled = new Set(preset.enabledOptions ?? []);
-    const offOptions = testOptions(own, registered).notRun.flatMap((entry) => {
+    const offOptions = offTestOptions(own, registered).flatMap((entry) => {
       const name = /^leaves option (\S+) off$/u.exec(entry.reason)?.[1];
       if (name !== undefined && enabled.has(name)) return [];
       return [

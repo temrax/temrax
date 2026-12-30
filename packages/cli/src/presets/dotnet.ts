@@ -1750,7 +1750,8 @@ const xmlElementValues = (xml: string, tag: string): readonly string[] => {
  */
 function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
   const found: NotRun[] = [];
-  const referencedRunsettings = new Set<string>();
+  const referencedPaths = new Set<string>();
+  const suffixRefs: { readonly hostDir: string; readonly suffix: string }[] = [];
   const repo = project.repository;
   const projectFolder = repo?.folder ?? '.';
   const scanPaths = repo?.paths ?? project.paths;
@@ -1769,6 +1770,55 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
     return directoryBuildFile.test(posix.basename(file)) && ancestors.has(posix.dirname(file));
   };
 
+  const inScopeProjectDirs = new Set<string>();
+  for (const file of scanPaths) {
+    if (!inScopeHost(file) || directoryBuildFile.test(posix.basename(file))) continue;
+    inScopeProjectDirs.add(posix.dirname(file));
+  }
+
+  const trailingLiteralSuffix = (ref: string): string | null => {
+    const parts = ref.split('/');
+    const kept: string[] = [];
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const part = parts[i]!.trim();
+      if (!part || part === '.' || part === '..' || /[$(:*?)]/u.test(part)) break;
+      kept.unshift(part);
+    }
+    const suffix = kept.join('/').toLowerCase();
+    return suffix.endsWith('.runsettings') ? suffix : null;
+  };
+
+  const recordRunsettingsRef = (hostFile: string, rawRef: string): void => {
+    const ref = rawRef.replaceAll('\\', '/').trim();
+    if (!ref.toLowerCase().endsWith('.runsettings')) return;
+    const hostDir = posix.dirname(hostFile);
+    const isShared = directoryBuildFile.test(posix.basename(hostFile));
+    const bases =
+      isShared && inScopeProjectDirs.size > 0 && !/\$\(MSBuildThisFileDirectory\)/iu.test(ref)
+        ? [...inScopeProjectDirs, hostDir]
+        : [hostDir];
+    let resolvedAny = false;
+    for (const base of bases) {
+      const expanded = ref
+        .replace(/\$\(MSBuildThisFileDirectory\)\/?/giu, hostDir === '.' ? '' : `${hostDir}/`)
+        .replace(/\$\(MSBuildProjectDirectory\)\/?/giu, base === '.' ? '' : `${base}/`)
+        .replace(/\$\(SolutionDir\)\/?/giu, '');
+      if (/\$\([^)]+\)/u.test(expanded) || /^(?:\/|[A-Za-z]:)/u.test(expanded)) continue;
+      const usesDirVar =
+        /\$\((?:MSBuildThisFileDirectory|MSBuildProjectDirectory|SolutionDir)\)/iu.test(ref);
+      const joined = usesDirVar ? expanded : posix.join(base, expanded);
+      const normalized = posix.normalize(joined).replace(/^\.\//u, '');
+      if (normalized && !normalized.startsWith('../') && normalized !== '..') {
+        referencedPaths.add(normalized.toLowerCase());
+        resolvedAny = true;
+      }
+    }
+    if (!resolvedAny) {
+      const suffix = trailingLiteralSuffix(ref);
+      if (suffix !== null) suffixRefs.push({ hostDir, suffix });
+    }
+  };
+
   for (const file of scanPaths) {
     if (!inScopeHost(file)) continue;
     const raw = readRepo(file);
@@ -1779,17 +1829,42 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
       found.push(filteredTestsNotRun(relFolder, relFile, `VSTestTestCaseFilter (${filter})`));
     }
     for (const ref of xmlElementValues(raw, 'RunSettingsFilePath')) {
-      const base = posix
-        .basename(ref.replaceAll('\\', '/').replace(/\$\([^)]+\)/gu, '/'))
-        .trim()
-        .toLowerCase();
-      if (base.endsWith('.runsettings')) referencedRunsettings.add(base);
+      recordRunsettingsRef(file, ref);
     }
   }
-  if (referencedRunsettings.size > 0) {
-    for (const file of scanPaths) {
-      if (!projectPath(file) || !runsettingsFile.test(file)) continue;
-      if (!referencedRunsettings.has(posix.basename(file).toLowerCase())) continue;
+
+  const trackedRunsettings = scanPaths.filter(
+    (file) => projectPath(file) && runsettingsFile.test(file),
+  );
+  const distanceFrom = (hostDir: string, candidate: string): readonly [number, number] => {
+    const rel = posix.relative(hostDir, candidate);
+    const segments = rel.split('/').filter(Boolean);
+    const ups = segments.filter((seg) => seg === '..').length;
+    return [ups, segments.length];
+  };
+  for (const { hostDir, suffix } of suffixRefs) {
+    const matches = trackedRunsettings.filter((file) => {
+      const lower = posix.normalize(file).replace(/^\.\//u, '').toLowerCase();
+      return lower === suffix || lower.endsWith(`/${suffix}`);
+    });
+    if (matches.length === 1) {
+      referencedPaths.add(posix.normalize(matches[0]!).replace(/^\.\//u, '').toLowerCase());
+    } else if (matches.length > 1) {
+      const ranked = matches
+        .map((file) => ({ file, dist: distanceFrom(hostDir, file) }))
+        .sort((a, b) => a.dist[0] - b.dist[0] || a.dist[1] - b.dist[1]);
+      const best = ranked[0]!;
+      const second = ranked[1]!;
+      if (best.dist[0] < second.dist[0] || best.dist[1] < second.dist[1]) {
+        referencedPaths.add(posix.normalize(best.file).replace(/^\.\//u, '').toLowerCase());
+      }
+    }
+  }
+
+  if (referencedPaths.size > 0) {
+    for (const file of trackedRunsettings) {
+      const lowerPath = posix.normalize(file).replace(/^\.\//u, '').toLowerCase();
+      if (!referencedPaths.has(lowerPath)) continue;
       const raw = readRepo(file);
       if (raw === null) continue;
       const relFile = toLocal(file);

@@ -2349,6 +2349,27 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
     },
   ]);
 
+  // Suffix comparison + nearest-to-project selection for unexpanded MSBuild variables:
+  // $(CustomRoot)/config/unit.runsettings picks the nearest matching suffix and ignores unrelated files.
+  const suffixNearest = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(
+      '<RunSettingsFilePath>$(CustomRoot)/config/unit.runsettings</RunSettingsFilePath>',
+    ),
+    'Shop.Tests/config/unit.runsettings': runSettings(
+      '<TestCaseFilter>Category=Nearest</TestCaseFilter>',
+    ),
+    'Other/config/unit.runsettings': runSettings('<TestCaseFilter>Category=Far</TestCaseFilter>'),
+    'Other/unit.runsettings': runSettings('<TestCaseFilter>Category=WrongDir</TestCaseFilter>'),
+  });
+  assert.deepEqual(suffixNearest.notRun, [
+    {
+      folder: 'Shop.Tests/config',
+      file: 'Shop.Tests/config/unit.runsettings',
+      reason: 'filters tests through TestCaseFilter (Category=Nearest)',
+    },
+  ]);
+
   // Quiet twins: plain project, empty/commented filter, referenced .runsettings without filter, unreferenced .runsettings.
   for (const files of [
     { ...cs, 'Shop.Tests/Shop.Tests.csproj': proj() },
@@ -2369,6 +2390,14 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
       ...cs,
       'Shop.Tests/Shop.Tests.csproj': proj(),
       'Shop.Tests/test.runsettings': runSettings('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
+    },
+    {
+      ...cs,
+      'Shop.Tests/Shop.Tests.csproj': proj(
+        '<RunSettingsFilePath>unit.runsettings</RunSettingsFilePath>',
+      ),
+      'Shop.Tests/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
+      'Other/unit.runsettings': runSettings('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
     },
   ] as Readonly<Record<string, string>>[]) {
     const quiet = configured(files);

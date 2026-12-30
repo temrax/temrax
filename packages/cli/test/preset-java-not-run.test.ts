@@ -423,6 +423,22 @@ test('V1.363: Maven names non-empty Surefire/Failsafe groups and excludedGroups 
     notRun(mavenFiles(root(build(plugin('failsafe', config('<groups>integration</groups>')))))),
     [['.', 'pom.xml', 'filters tests through Maven Failsafe <groups> (integration)']],
   );
+  // Opening tags with XML attributes (e.g. combine.self="override") are still recognized.
+  assert.deepEqual(
+    notRun(
+      mavenFiles(
+        root(
+          build(
+            plugin(
+              'surefire',
+              '<configuration combine.self="override"><groups combine.self="override">fast</groups></configuration>',
+            ),
+          ),
+        ),
+      ),
+    ),
+    [['.', 'pom.xml', 'filters tests through Maven Surefire <groups> (fast)']],
+  );
 
   // Quiet twins: empty tags, comments, <properties>, <profiles>, and non-test plugins.
   for (const xml of [
@@ -481,6 +497,14 @@ test('V1.363: Gradle names direct exclude/include and filter tests-matching call
   assert.deepEqual(notRun(kotlin('exclude(dynamicPattern)')), [
     ['.', 'build.gradle.kts', 'filters tests through Gradle exclude filter'],
   ]);
+  // Closure-based dynamic exclude/include filters name the filter kind.
+  assert.deepEqual(
+    notRun(groovy('exclude { element -> element.name.endsWith("SlowTest.class") }')),
+    [['.', 'build.gradle', 'filters tests through Gradle exclude filter']],
+  );
+  assert.deepEqual(notRun(kotlin('include { it.name.contains("Fast") }')), [
+    ['.', 'build.gradle.kts', 'filters tests through Gradle include filter'],
+  ]);
   assert.deepEqual(
     notRun({
       'settings.gradle.kts': 'rootProject.name = "shop"\n',
@@ -491,8 +515,12 @@ test('V1.363: Gradle names direct exclude/include and filter tests-matching call
     [['.', 'build.gradle.kts', 'filters tests through Gradle exclude ("**/Slow*")']],
   );
 
-  // Quiet twins: filter block without pattern, deeper sub-blocks, fileTree.exclude, and extra tasks.
+  // Quiet twins: filter block without pattern, variable references before )/,/=, deeper sub-blocks, fileTree.exclude, and extra tasks.
   assert.deepEqual(notRun(kotlin('filter { isFailOnNoMatchingTests = false }')), []);
+  assert.deepEqual(
+    notRun(kotlin('val include = true\n  println(include)\n  listOf(include, false)')),
+    [],
+  );
   assert.deepEqual(
     notRun(
       kotlin(

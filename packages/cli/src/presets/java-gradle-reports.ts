@@ -1084,6 +1084,12 @@ function splitDirectBlocks(body: string): {
       const balanced = readBalanced(body, i, '{', '}');
       if (balanced) {
         if (/(?<!\.)\bfilter\s*$/u.test(topLevel)) filterBodies.push(balanced.body);
+        else if (
+          /(?:^|[\s;{(])(?:(?:this|it)\.)?(?:exclude|include)\s*$/u.test(topLevel) &&
+          !/\b(?:val|var|def)\s+(?:exclude|include)\s*$/u.test(topLevel)
+        ) {
+          topLevel += '(__closure__)';
+        }
         topLevel += ' ';
         i = balanced.end;
         continue;
@@ -1111,7 +1117,7 @@ function collectGradleFilterCalls(
     if (prev === 'val' || prev === 'var' || prev === 'def') continue;
     if (prev === '.' && tokens[i - 2]?.value !== 'this' && tokens[i - 2]?.value !== 'it') continue;
     const next = tokens[i + 1];
-    if (!next || next.value === '=') continue;
+    if (!next || next.value === '=' || next.value === ')' || next.value === ',') continue;
     let args: ReturnType<typeof tokenizeGradle>;
     if (next.value === '(') {
       const start = i + 2;

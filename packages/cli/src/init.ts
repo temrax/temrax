@@ -911,7 +911,7 @@ function phpAndNodeChoice(
     : '{"name":"phpunit","tool":"php","args":["vendor/bin/phpunit","--do-not-cache-result","--log-junit","{reports}/phpunit.xml"],"format":"junit-xml","reports":[{"files":"{reports}/phpunit.xml"}]}';
   const where =
     stack === 'node'
-      ? 'use schemaVersion 10 or later, set evidence.stack.adapter to "command" in temrax.config.json, and list each suite under evidence.stack.commands'
+      ? 'use schemaVersion 10 or later, set evidence.stack.adapter to "command" in temrax.config.json, list each suite under evidence.stack.commands, and move any evidence.stack.checks entries into evidence.stack.commands because command setup does not accept it'
       : 'add an entry for your runner under evidence.stack.commands in temrax.config.json';
   const choice = php
     ? `Setup selected PHP. To include Node tests as well, ${where}, for example: ${sample}.`

@@ -49,9 +49,12 @@ const jobsOf = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : null;
 const isTruthyCacheVar = (entry: unknown): boolean => {
   const value = isFields(entry) ? entry['value'] : entry;
-  return (
-    value === true || (typeof value === 'string' && /^(?:ON|TRUE|YES|1)$/iu.test(value.trim()))
-  );
+  if (value === true) return true;
+  if (typeof value === 'number') return Number.isFinite(value) && value !== 0;
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  if (/^(?:ON|TRUE|YES|Y)$/iu.test(text)) return true;
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(text) && Number(text) !== 0;
 };
 
 function parsed(text: string): Fields | null {

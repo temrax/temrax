@@ -1116,6 +1116,11 @@ const decodePomEntities = (text: string) =>
     .replaceAll('&quot;', '"')
     .replaceAll('&apos;', "'");
 
+const xmlTagBlocks = (text: string, name: string) =>
+  [...text.matchAll(new RegExp(`<${name}(?:\\s[^<>]*?(?<!/))?>([\\s\\S]*?)</${name}>`, 'gu'))].map(
+    (match) => match[1]!,
+  );
+
 /** Names non-empty `<groups>` or `<excludedGroups>` in Surefire or Failsafe `<configuration>` per tracked `pom.xml`. */
 export function mavenGroupFilters(project: PresetProject): readonly NotRun[] {
   const found: NotRun[] = [];
@@ -1127,7 +1132,7 @@ export function mavenGroupFilters(project: PresetProject): readonly NotRun[] {
     const raw = project.read(file);
     if (!raw || !/<(?:excluded)?[gG]roups\b/u.test(raw)) continue;
     const text = without(raw.replace(/<!--[\s\S]*?-->/gu, ''), 'profiles');
-    for (const plugin of blocks(text, 'plugin')) {
+    for (const plugin of xmlTagBlocks(text, 'plugin')) {
       const artifact = valueOf(without(plugin, 'dependencies'), 'artifactId');
       const label =
         artifact === PLUGINS.surefire
@@ -1136,9 +1141,9 @@ export function mavenGroupFilters(project: PresetProject): readonly NotRun[] {
             ? 'Maven Failsafe'
             : null;
       if (label === null) continue;
-      for (const cfg of blocks(plugin, 'configuration')) {
+      for (const cfg of xmlTagBlocks(plugin, 'configuration')) {
         for (const tag of ['groups', 'excludedGroups'] as const) {
-          for (const rawValue of blocks(cfg, tag)) {
+          for (const rawValue of xmlTagBlocks(cfg, tag)) {
             const value = decodePomEntities(rawValue).replace(/\s+/gu, ' ').trim();
             if (value.length === 0) continue;
             found.push(filteredTestsNotRun(folder, file, `${label} <${tag}> (${value})`));

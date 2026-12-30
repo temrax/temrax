@@ -454,6 +454,7 @@ test('Hyde and Filament setups name the Node choice and send the user to temrax.
       hint,
       /Setup selected Node\..*schemaVersion 10 or later.*evidence\.stack\.adapter.*"command".*evidence\.stack\.commands/u,
     );
+    assert.match(hint, /evidence\.stack\.checks.*evidence\.stack\.commands/u);
     assert.match(hint, /"tool":"php".*phpunit/u);
     assert.doesNotMatch(hint, /temrax init --test-command/u);
   }
