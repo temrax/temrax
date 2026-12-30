@@ -871,7 +871,12 @@ function isTargetCovered(
     const existingSelection = testSelection(existing);
     const targetSelection = testSelection(target);
     if (existingSelection === targetSelection || sameTestSelection(existing, target)) {
-      return !coverage || Boolean(existing.coverage) || existingSelection === '';
+      return (
+        !coverage ||
+        Boolean(existing.coverage) ||
+        existingSelection === '' ||
+        (runner === 'vitest' && vitestProjectArgs(args).length > 0)
+      );
     }
     if (
       (runner === 'jest' || runner === 'vitest') &&
