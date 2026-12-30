@@ -18,6 +18,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   const skill = readFileSync(join(root, '.agents/skills/temrax-ship/SKILL.md'), 'utf8');
   assert.ok(skill.includes('temrax image check --from-tests') && withinBudget(skill));
   assert.ok(skill.includes(criterionLine));
+  assert.ok(skill.includes('lowercase name, e.g. `Criterion empty-order:'));
   assert.ok(skill.includes('temrax review run --request-file <file>'));
   const block = text.match(/<!-- temrax:start -->([\s\S]+)<!-- temrax:end -->/u)?.[1];
   assert.ok(block);

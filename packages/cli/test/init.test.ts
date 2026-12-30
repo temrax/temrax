@@ -137,7 +137,19 @@ test('the three commands are the same for every client and wait for the user', a
   ).entries()) {
     const text = p.read(`.agents/skills/${name}/SKILL.md`).replace(/\s+/gu, ' ');
     const calls = [...text.matchAll(/temrax observe session [^`]+/gu)].map(([call]) => call);
-    assert.deepEqual(calls, [`temrax observe session --role ${role}`, ...stops.map(() => named)]);
+    const switchRole = 'temrax observe session --role implementer';
+    const handoff = name === 'temrax-define';
+    assert.deepEqual(calls, [
+      `temrax observe session --role ${role}`,
+      ...stops.map(() => named),
+      ...(handoff ? [switchRole] : []),
+    ]);
+    if (handoff)
+      assert.ok(
+        text.includes(
+          'Show the draft and stop. If you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
+        ),
+      );
     for (const stop of stops)
       assert.ok(
         text.includes(
@@ -155,7 +167,7 @@ test('the three commands are the same for every client and wait for the user', a
       assert.equal(p.answer().session, 'marked');
       assert.deepEqual(
         p.marks().flatMap((mark) => (mark.at === at ? [[mark.role, mark.pullRequest]] : [])),
-        [[role, minute === 0 ? null : 21]],
+        [[call === switchRole ? 'implementer' : role, call === named ? 21 : null]],
       );
     }
   }

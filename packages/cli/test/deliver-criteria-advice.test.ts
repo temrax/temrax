@@ -278,6 +278,43 @@ test('no ordering of missing history, naming and evidence stops more than twice 
   }
 });
 
+test('unreadable forms share result guidance, while duplicate and reserved names keep their own advice', async (t) => {
+  const at = await setup(t);
+  const long = 'x'.repeat(201);
+  const lines = [
+    'Criterion 2bad: count => 2',
+    'Criterion not.valid: count => 2',
+    'Criterion ' + 'a'.repeat(65) + ': count => 2',
+    'Criterion none open: no result',
+    'Criterion none in file: no result',
+    'Criterion none: count => 2',
+    'Criterion none: ' + long,
+    'Criterion units open: ' + long,
+    'Criterion split: no arrow',
+    'Criterion path in ../file: count => 2',
+    'Criterion missing:  => 2',
+    'Criterion request: ' + long + ' => 2',
+    'Criterion value: count => ' + long,
+  ];
+  commit(at.world.work, lines.join('\n'));
+  const { answer } = await deliveries(at).deliver();
+  assert.equal(answer.reason, 'criteria_unreadable');
+  assert.equal(answer.unreadable.length, lines.length);
+  assert.equal(answer.message.match(/lowercase name like nan-discount/gu)?.length, 1);
+  for (const why of ['named_twice', 'reserved_name'] as const) {
+    const unreadable = [{ id: 'audit', line: 'Criterion audit: count => 2', why }];
+    const advice = criteriaStop({ ...gaps, tests: [], unreadable }, { adapter: 'node' });
+    assert.doesNotMatch(advice.message, /nan-discount/u);
+    assert.ok(
+      advice.next[0]!.endsWith(
+        why === 'named_twice'
+          ? 'Criterion audit: <request> => <value>'
+          : 'Criterion audit dropped: written again as <another name>',
+      ),
+    );
+  }
+});
+
 test('the stop quotes requested values but leaves secrets and control characters out', async (t) => {
   const at = await setup(t);
   const privateValue = ['ghp', 'A'.repeat(36)].join('_');
@@ -295,6 +332,7 @@ test('the stop quotes requested values but leaves secrets and control characters
   assert.equal(answer.reason, 'criteria_unreadable');
   assert.ok(!JSON.stringify(answer).includes(privateValue));
   assert.equal(answer.unreadable.length, 2);
+  assert.match(answer.message, /Leave out secrets and control characters/u);
   assert.ok(answer.unreadable.some(({ line }: { line: string }) => line === '[hidden]'));
   assert.ok(answer.unreadable.every(({ line }: { line: string }) => !line.includes('\u001b')));
   assert.ok(

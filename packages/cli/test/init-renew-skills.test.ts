@@ -48,11 +48,14 @@ const claude = '.claude/skills/temrax-ship/SKILL.md';
 const agents = '.agents/skills/temrax-ship/SKILL.md';
 
 test('init renews the earlier client guidance but preserves a local edit', async (t) => {
-  const current = skillFiles.find((file) => file.name === agents)!.text;
-  const old = current.replace(
-    'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
-    'Follow its SHIP section for the\norder given with this command.',
-  );
+  const { text: current, previous } = skillFiles.find((file) => file.name === agents)!;
+  const old = previous
+    .at(-1)!
+    .replace(
+      'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
+      'Follow its SHIP section for the\norder given with this command.',
+    );
+  assert.equal(old, previous.at(-2));
   assert.notEqual(old, current);
   const own = old.replace('Follow its SHIP section', 'Follow our project rules');
   const p = project(t, { ...files, [claude]: old, [agents]: own });
