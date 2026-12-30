@@ -12,7 +12,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -330,10 +329,11 @@ test('live lock contention refuses with busy ("Try again") without writing, and 
 test('when ~/.temrax cannot be created or protected, terminal agents set/apply/review succeed silently while live Save refuses', async (t) => {
   const project = makeProject(t, verifyOnly);
   const cfgPath = join(project.folder, 'temrax.config.json');
-  // Blocking `~/.temrax` with a regular file makes `~/.temrax/state` impossible to create/protect
-  // on both POSIX and Windows (same failure path as unwritable home or missing icacls).
-  rmSync(join(project.host.home, '.temrax'), { recursive: true, force: true });
-  writeFileSync(join(project.host.home, '.temrax'), 'blocked-home\n', 'utf8');
+  // Block `~/.temrax/state/config-locks` with a regular file so `createOwnFolder` cannot create or
+  // protect the lock folder on Windows, POSIX, or root Linux containers without blocking `keys.env`.
+  const stateDir = placesOf(realHome(project.host.home)).state;
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, 'config-locks'), 'blocked-locks\n', 'utf8');
 
   // 1. `temrax agents apply` succeeds silently with compare-and-replace and no lock note.
   const applyRes = await project.run(
