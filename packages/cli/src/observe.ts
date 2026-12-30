@@ -2542,7 +2542,7 @@ export function directCommitsSinceFirstDelivery(
 }
 
 export const directCommitsSentence = (count: number): string =>
-  `At least ${count} ${count === 1 ? 'commit' : 'commits'} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+  `At least ${count} ${count === 1 ? 'commit' : 'commits'} on the main branch ${count === 1 ? 'has' : 'have'} no matching delivery record in this clone since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
 
 /** The timeline reader checked repository, pull and merge commit together. No extra GitHub calls. */
 function proofFacts(

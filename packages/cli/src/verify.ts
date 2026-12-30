@@ -664,7 +664,7 @@ export function hasDispatchedAttempt(run: Verification['execution']): boolean {
   );
 }
 
-function dirtyTreeHint(status: DirtyTreeStatus): string {
+export function dirtyTreeHint(status: DirtyTreeStatus): string {
   const paths = [...status.trackedOrStaged, ...status.untracked];
   if (paths.length === 0)
     return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run the same command again.';
