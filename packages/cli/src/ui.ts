@@ -16,7 +16,7 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { agentsModel } from './ui/agents-model.ts';
-import { updateBrowserCopy, whereToOpen } from './ui/browser.ts';
+import { browserFor, updateBrowserCopy, whereToOpen } from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { overviewSummary } from './ui/overview-model.ts';
@@ -103,7 +103,7 @@ async function readAgentsOf(
 /** The browser opens once. The caller can also consume each complete observation as a whole. */
 export async function ui(
   argv: readonly string[],
-  host: Host,
+  host: Host & { readonly canOpenPage?: (file: string, repository: string) => boolean },
   onSnapshot?: (snapshot: PageSnapshot, phase: 'prior' | 'fresh') => void,
 ): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
@@ -113,15 +113,27 @@ export async function ui(
     !options.flag('--no-open') &&
     !environment.SSH_TTY &&
     !environment.SSH_CONNECTION &&
+    !environment.SSH_CLIENT &&
     !isCiEnvironment(environment);
   const desktop = mayOpen ? host.showPage : undefined;
   let early: boolean | undefined;
   let previous: Awaited<ReturnType<typeof lastPage>> = null;
   const preview = async (source: Parameters<typeof lastPage>[1]) => {
-    previous = await lastPage(host, source, argv, !!desktop);
+    let available = false;
+    const canOpen = (page: string) => {
+      try {
+        available =
+          host.canOpenPage?.(page, source.repository) ??
+          browserFor(page, host.platform, environment, undefined, source.repository) !== null;
+      } catch {
+        available = false;
+      }
+      return available;
+    };
+    previous = await lastPage(host, source, argv, desktop ? canOpen : undefined);
     if (!previous) return;
     onSnapshot?.(previous, 'prior');
-    if (desktop) early = await desktop(previous.page, source.repository);
+    if (desktop && available) early = await desktop(previous.page, source.repository);
     const at = previous.at;
     say(`Last complete observation: ${at ?? 'time unknown'}. Updating the figures.`);
   };

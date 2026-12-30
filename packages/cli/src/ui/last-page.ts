@@ -156,10 +156,12 @@ export async function lastPage(
   host: Host,
   project: Address & { account(): Promise<string | null | undefined> },
   argv: readonly string[],
-  prepare?: boolean,
+  canOpen?: (page: string) => boolean,
 ): Promise<PreviousPage | null> {
   const folder = await pageFolder(host, 'ui');
   const page = join(folder, `${project.folder}.html`);
+  // A host can offer an opener even where the operating system has no desktop.
+  const prepare = !!canOpen && !!lstatSync(page, { throwIfNoEntry: false }) && canOpen(page);
   const read = async () => {
     const prior = readPage(page);
     if (!prior) return null;

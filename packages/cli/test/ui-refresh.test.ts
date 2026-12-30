@@ -16,7 +16,8 @@ import { dataOf } from './support/page.ts';
 import { makeWorld } from './support/world.ts';
 
 function projectPage(t: TestContext) {
-  const world = makeWorld(t);
+  const fixture = makeWorld(t);
+  const world = { ...fixture, host: { ...fixture.host, canOpenPage: () => true } };
   const project = observed(world, { schemaVersion: 2 });
   const args = [
     'ui',
@@ -195,6 +196,29 @@ test('a journal alone is not a page, but the next call from an agent with a desk
   assert.equal(world.lines.length, count + 2);
 });
 
+test(
+  'without a desktop the browser helper receives only a finished page',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const { world, args, html, last } = projectPage(t);
+    assert.equal(await run([...args, '--no-open'], world.host), EXIT.passed);
+    const saved = html();
+    const { canOpenPage: _mock, ...host } = world.host;
+    let attempts = 0;
+    const showPage = async (file: string) => {
+      attempts++;
+      const shown = readFileSync(file, 'utf8');
+      assert.notEqual(shown, saved);
+      assert.ok(!('collectionStartedAt' in dataOf(shown)));
+      assert.equal(dataOf(shown).journal.state, 'collected');
+      return false;
+    };
+    assert.equal(await run(args, { ...host, showPage }), EXIT.passed);
+    assert.equal(attempts, 1);
+    assert.equal(last().opened, false);
+  },
+);
+
 test('a remote call or CI writes a finished page without an early browser', async (t) => {
   const { world, args, last, html } = projectPage(t);
   assert.equal(await run([...args, '--no-open'], world.host), EXIT.passed);
@@ -228,6 +252,7 @@ test(
     import { ui } from '${new URL('../src/ui.ts', import.meta.url).href}';
     await ui(process.argv.slice(1), {
       ...processHost(),
+      canOpenPage: () => true,
       showPage: async () => {
         process.kill(process.pid, 'SIGINT');
         return true;
@@ -482,8 +507,8 @@ test('a refused team configuration still shows the actual cause over the matchin
   git(repo, null, 'add', '--', 'temrax.config.json');
   git(repo, '2030-02-03T00:00:00Z', 'commit', '-m', 'Unreadable configuration');
   for (const flags of [[], ['--no-open']]) {
-    const showPage = async () => true;
-    assert.equal(await run([...args, ...flags], { ...world.host, showPage }), EXIT.passed);
+    const host = { ...world.host, showPage: async () => true, canOpenPage: () => true };
+    assert.equal(await run([...args, ...flags], host), EXIT.passed);
     assert.equal(page().journal.code, 'config_refused');
     assert.match(page().journal.message!, /unsupported_version/);
     assert.deepEqual(page().cost, old.cost);
