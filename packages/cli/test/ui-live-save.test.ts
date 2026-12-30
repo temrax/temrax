@@ -2264,6 +2264,7 @@ test('c point 7: sendAction retries once on stale_generation when basis is uncha
   page.publish(makeSnapshot(afterEditorAgents));
 
   const actionsBeforeRefused = postedActions.length;
+  const diskBeforeRefused = readFileSync(cfgPath, 'utf8');
   const refusedSave = await api.saveAgents({
     kind: 'set',
     expect: staleExpect,
@@ -2271,10 +2272,16 @@ test('c point 7: sendAction retries once on stale_generation when basis is uncha
     confirmed: true,
   });
   assert.equal(refusedSave.status, 409, JSON.stringify(refusedSave));
+  assert.equal(refusedSave.body.code, 'config_changed');
   assert.equal(
     postedActions.length - actionsBeforeRefused,
-    1,
-    'changed temrax.config.json must never trigger a retry',
+    2,
+    'stale_generation retries once so expectedEdit distinguishes already-saved from a foreign change',
+  );
+  assert.equal(
+    readFileSync(cfgPath, 'utf8'),
+    diskBeforeRefused,
+    'foreign change on disk must never be overwritten by the retry',
   );
   assert.ok(refusedSave.body.agents, 'refusal carries refreshed agents');
   // Page was really updated to show the editor's budget 22, and the Router draft stayed intact!
@@ -3143,4 +3150,632 @@ test('c pre2-2: invalid or broken temrax.config.json on disk returns 409 config_
     const body = (await res.json()) as { code: string };
     assert.equal(body.code, 'config_refused');
   }
+});
+
+test('c agentsEpoch: a held collection started before a Save keeps its figures without regressing agents, both after Save and while Save is in flight', async (t) => {
+  // Part A: held collection finishes AFTER Save completes (`startedAgentsEpoch < agentsEpoch`).
+  {
+    const project = makeProject(t, verifyOnly);
+    const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+    const fp0 = fingerprintOf(readFileSync(join(project.folder, 'temrax.config.json'), 'utf8'));
+    const page = await startLivePage(
+      liveShell(),
+      undefined,
+      liveActionsFor(project.host, project.folder, git),
+    );
+    t.after(() => page.stop());
+
+    const baseSnap = (
+      projectName: string,
+      agents: PageData['agents'],
+      cost: PageData['cost'] = null,
+    ): PageData => ({
+      format: 'temrax-ui/1',
+      generatedAt: '2030-01-01T00:00:00.000Z',
+      project: { name: projectName, github: null },
+      journal: { state: 'collected', code: null, message: null, lastCollection: null },
+      overview: null,
+      cost,
+      agents,
+    });
+    page.publish(baseSnap('before-save', initialAgents));
+
+    const url = new URL(page.address);
+    const origin = url.origin;
+    const code = url.hash.slice('#open='.length);
+    const headers = { origin, 'content-type': 'application/json' };
+    const { right } = (await (
+      await fetch(origin + '/open', { method: 'POST', headers, body: JSON.stringify({ code }) })
+    ).json()) as { right: string };
+    const auth = { ...headers, authorization: 'Bearer ' + right };
+    const s0 = (await (
+      await fetch(origin + '/state', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ since: 0 }),
+      })
+    ).json()) as { generation: number };
+    assert.equal(s0.generation, 1);
+
+    // Simulate watchPublications starting a Worker collection before Save.
+    const collectEpoch = page.agentsEpoch?.();
+    assert.equal(collectEpoch, 0, 'startLivePage must expose initial agentsEpoch === 0');
+
+    // User saves while the Worker collection is held in flight.
+    const save1 = await fetch(origin + '/action/agents', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        generation: 1,
+        payload: { kind: 'set', expect: fp0, timeoutMinutes: 25, confirmed: true },
+      }),
+    });
+    assert.equal(save1.status, 200);
+    const save1Body = (await save1.json()) as { generation: number; agents: PageData['agents'] };
+    assert.equal(save1Body.generation, 2);
+    const fp1 = fingerprintOf(readFileSync(join(project.folder, 'temrax.config.json'), 'utf8'));
+    assert.notEqual(fp1, fp0);
+    assert.equal(
+      save1Body.agents?.report.workingFolder.state === 'read'
+        ? save1Body.agents.report.workingFolder.fingerprint
+        : null,
+      fp1,
+    );
+
+    // Now the older held collection finishes with fresh figures + stale pre-Save agents (fp0).
+    const freshCost = {
+      schemaVersion: 1,
+      observedAt: '2030-01-01T00:05:00.000Z',
+      outcomes: [],
+      runs: [],
+      totals: { usd: 1.25, tokens: 4200, runs: 1 },
+    } as unknown as PageData['cost'];
+    const staleCollection = baseSnap('fresh-figures', initialAgents, freshCost);
+    const preserved = page.publish(staleCollection, undefined, collectEpoch);
+    assert.equal(preserved, true, 'stale collection must report preservedAgents === true');
+
+    // Figures are adopted on gen 3 while agents stays at fp1 (timeoutMinutes 25).
+    const s3 = (await (
+      await fetch(origin + '/state', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ since: 2 }),
+      })
+    ).json()) as { generation: number; overview?: PageData };
+    assert.equal(s3.generation, 3);
+    assert.equal(s3.overview?.project.name, 'fresh-figures');
+    assert.equal(
+      s3.overview?.agents?.report.workingFolder.state === 'read'
+        ? s3.overview.agents.report.workingFolder.fingerprint
+        : null,
+      fp1,
+    );
+    assert.equal(
+      s3.overview?.agents?.report.workingFolder.state === 'read'
+        ? s3.overview.agents.report.workingFolder.matrix.limits.timeoutMs
+        : null,
+      25 * 60_000,
+    );
+
+    const snap3 = (await (
+      await fetch(origin + '/snapshot', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ generation: 3 }),
+      })
+    ).json()) as PageData;
+    assert.equal(snap3.project.name, 'fresh-figures');
+    assert.deepEqual(snap3.cost, freshCost);
+    assert.equal(
+      snap3.agents?.report.workingFolder.state === 'read'
+        ? snap3.agents.report.workingFolder.fingerprint
+        : null,
+      fp1,
+    );
+
+    // Encoded full payload with stale agents also preserves fp1 without dropping full cost.
+    const fullEncoded = Buffer.from(
+      JSON.stringify(baseSnap('encoded-figures', initialAgents, freshCost)),
+    );
+    const overviewOnly = baseSnap('encoded-figures', initialAgents, null);
+    assert.equal(page.publish(overviewOnly, fullEncoded, collectEpoch), true);
+    const snap4 = (await (
+      await fetch(origin + '/snapshot', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ generation: 4 }),
+      })
+    ).json()) as PageData;
+    assert.equal(snap4.project.name, 'encoded-figures');
+    assert.deepEqual(snap4.cost, freshCost);
+    assert.equal(
+      snap4.agents?.report.workingFolder.state === 'read'
+        ? snap4.agents.report.workingFolder.fingerprint
+        : null,
+      fp1,
+    );
+
+    // Immediate next Save from gen 2 hits 409 stale_generation, refreshes gen 4, sees unchanged fp1, and retries cleanly.
+    const staleSave = await fetch(origin + '/action/agents', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        generation: 2,
+        payload: { kind: 'set', expect: fp1, timeoutMinutes: 30, confirmed: true },
+      }),
+    });
+    assert.equal(staleSave.status, 409);
+    const staleBody = (await staleSave.json()) as { code: string };
+    assert.equal(staleBody.code, 'stale_generation');
+
+    const retrySave = await fetch(origin + '/action/agents', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        generation: 4,
+        payload: { kind: 'set', expect: fp1, timeoutMinutes: 30, confirmed: true },
+      }),
+    });
+    assert.equal(retrySave.status, 200);
+    const retryBody = (await retrySave.json()) as {
+      generation: number;
+      agents: PageData['agents'];
+    };
+    assert.equal(retryBody.generation, 5);
+    assert.equal(
+      retryBody.agents?.report.workingFolder.state === 'read'
+        ? retryBody.agents.report.workingFolder.matrix.limits.timeoutMs
+        : null,
+      30 * 60_000,
+    );
+
+    // A follow-up collection started at the current agentsEpoch publishes normally (`preserved === false`).
+    const currentEpoch = page.agentsEpoch?.();
+    assert.equal(currentEpoch, 2);
+    const freshAgents = await agentsModel({ repository: project.folder, git }, project.host);
+    const preservedFresh = page.publish(
+      baseSnap('caught-up-figures', freshAgents, freshCost),
+      undefined,
+      currentEpoch,
+    );
+    assert.equal(preservedFresh, false);
+  }
+
+  // Part B: held collection finishes WHILE Save is still in flight (`actionInFlight > 0`).
+  {
+    const project = makeProject(t, verifyOnly);
+    const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+    assert.equal(initialAgents.report.workingFolder.state, 'read');
+    const ancientAgents: NonNullable<PageData['agents']> = {
+      ...initialAgents,
+      report: {
+        ...initialAgents.report,
+        workingFolder: {
+          ...initialAgents.report.workingFolder,
+          fingerprint: 'aaaaaaaaaaaa',
+        },
+      },
+    };
+    const savedAgents: NonNullable<PageData['agents']> = {
+      ...initialAgents,
+      report: {
+        ...initialAgents.report,
+        workingFolder: {
+          ...initialAgents.report.workingFolder,
+          fingerprint: 'bbbbbbbbbbbb',
+        },
+      },
+    };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const page = await startLivePage(liveShell(), undefined, {
+      async saveAgents() {
+        entered.resolve();
+        await release.promise;
+        return {
+          status: 200,
+          body: { ok: true, agents: savedAgents },
+          nextAgents: savedAgents,
+        };
+      },
+    });
+    t.after(() => page.stop());
+
+    const makeSnap = (name: string, agents: PageData['agents']): PageData => ({
+      format: 'temrax-ui/1',
+      generatedAt: '2030-01-01T00:00:00.000Z',
+      project: { name, github: null },
+      journal: { state: 'collected', code: null, message: null, lastCollection: null },
+      overview: null,
+      cost: null,
+      agents,
+    });
+    page.publish(makeSnap('initial', initialAgents));
+
+    const url = new URL(page.address);
+    const origin = url.origin;
+    const code = url.hash.slice('#open='.length);
+    const headers = { origin, 'content-type': 'application/json' };
+    const { right } = (await (
+      await fetch(origin + '/open', { method: 'POST', headers, body: JSON.stringify({ code }) })
+    ).json()) as { right: string };
+    const auth = { ...headers, authorization: 'Bearer ' + right };
+    await fetch(origin + '/state', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ since: 0 }),
+    });
+
+    const collectEpoch = page.agentsEpoch?.();
+    assert.equal(collectEpoch, 0);
+
+    const savePromise = fetch(origin + '/action/agents', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ generation: 1, payload: { kind: 'set' } }),
+    });
+    await entered.promise;
+
+    // Collection finishes while Save is still in flight (agentsEpoch is still 0, actionInFlight === 1).
+    const preserved = page.publish(
+      makeSnap('in-flight-figures', ancientAgents),
+      undefined,
+      collectEpoch,
+    );
+    assert.equal(preserved, true);
+
+    const snap2 = (await (
+      await fetch(origin + '/snapshot', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ generation: 2 }),
+      })
+    ).json()) as PageData;
+    assert.equal(snap2.project.name, 'in-flight-figures');
+    assert.notEqual(
+      snap2.agents?.report.workingFolder.state === 'read'
+        ? snap2.agents.report.workingFolder.fingerprint
+        : null,
+      'aaaaaaaaaaaa',
+    );
+
+    release.resolve();
+    const saveRes = await savePromise;
+    assert.equal(saveRes.status, 200);
+    const saveBody = (await saveRes.json()) as { generation: number };
+    assert.equal(saveBody.generation, 3);
+
+    const snap3 = (await (
+      await fetch(origin + '/snapshot', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ generation: 3 }),
+      })
+    ).json()) as PageData;
+    assert.equal(snap3.project.name, 'in-flight-figures');
+    assert.equal(
+      snap3.agents?.report.workingFolder.state === 'read'
+        ? snap3.agents.report.workingFolder.fingerprint
+        : null,
+      'bbbbbbbbbbbb',
+    );
+  }
+});
+
+test('c P108: dropped/truncated action answers and keep-alive replays read state and retry once to show Already saved without disconnecting, while unreachable state reconnects and keeps draft', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  const makeSnap = (agents: PageData['agents']): PageData => ({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'p108-project', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  });
+  const page = await startLivePage(
+    liveShell(),
+    undefined,
+    liveActionsFor(project.host, project.folder, git),
+  );
+  t.after(() => page.stop());
+  page.publish(makeSnap(initialAgents));
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const openCode = url.hash.slice('#open='.length);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const liveJs = readFileSync(new URL('live.js', pageDir), 'utf8');
+  const uiJs = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  const realFetch = globalThis.fetch;
+  const statusEl = { textContent: '' };
+  const docEl = { dataset: {} as Record<string, string> };
+  const activeTimers = new Map<number, { cb: () => void; ms: number }>();
+  let nextTimerId = 1;
+  let nowMs = 1_000;
+  type FaultMode =
+    | 'none'
+    | 'drop_after_write'
+    | 'truncate_after_write'
+    | 'replay_409_after_write'
+    | 'all_down'
+    | 'always_drop_action'
+    | 'stall_state_16s';
+  let faultMode: FaultMode = 'none';
+  let actionPosts = 0;
+
+  type HarnessApi = {
+    isConnected: () => boolean;
+    saveAgents: (p: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    publishAgents: (a: unknown, g: number) => void;
+  };
+  let liveApiRef: HarnessApi | null = null;
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+    disabled: false,
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+      if (k === 'disabled') this.disabled = true;
+    },
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    },
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+
+  const harness = await runInNewContext(
+    `(async () => {
+      let LIVE = null;
+      ${uiJs};
+      ${liveJs};
+      await connectPage((data, liveApi) => {
+        Object.assign(DATA, data);
+        LIVE = liveApi;
+        onConnected(liveApi);
+        return (patch) => {
+          Object.assign(DATA, patch);
+        };
+      }, 'temrax ui');
+      return {
+        editTimeout: (m) => rtSetField(DATA.agents, 'timeoutMinutes', m),
+        getDraft: () => RT_STATE.draft,
+        bannerFor: (resp) => {
+          AG_LIVE_SAVED = {
+            changed: resp.changed !== false,
+            fingerprint: resp.fingerprint,
+            delivery: resp.delivery,
+            deliverySteps: resp.deliverySteps,
+            changes: resp.changes,
+            inEffect: resp.inEffect,
+          };
+          return JSON.stringify(agSavedBanner());
+        },
+      };
+    })()`,
+    {
+      document: {
+        documentElement: docEl,
+        hidden: false,
+        activeElement: null,
+        getElementById: (id: string) =>
+          id === 'live-status'
+            ? statusEl
+            : { textContent: JSON.stringify(makeSnap(initialAgents)) },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: makeNode,
+      },
+      location: { hash: `#open=${openCode}`, reload: () => {} },
+      history: { replaceState: () => {} },
+      sessionStorage: {
+        store: new Map<string, string>(),
+        getItem(k: string) {
+          return this.store.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          this.store.set(k, v);
+        },
+        removeItem(k: string) {
+          this.store.delete(k);
+        },
+      },
+      performance: { now: () => nowMs },
+      AbortSignal,
+      addEventListener: () => {},
+      setTimeout: (cb: () => void, ms: number) => {
+        const id = nextTimerId++;
+        activeTimers.set(id, { cb, ms });
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        activeTimers.delete(id);
+      },
+      setInterval: () => 0,
+      requestAnimationFrame: (cb: () => void) => cb(),
+      show: () => {},
+      standing: () => null,
+      addArea: () => {},
+      arrow: () => null,
+      onConnected: (api: HarnessApi) => {
+        liveApiRef = api;
+      },
+      fetch: async (path: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set('origin', origin);
+        if (path === '/state' && faultMode === 'stall_state_16s') {
+          faultMode = 'none';
+          nowMs += 16_000;
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        }
+        if (faultMode === 'all_down') {
+          if (path === '/action/agents') actionPosts += 1;
+          throw new TypeError('Failed to fetch');
+        }
+        if (path === '/action/agents') {
+          actionPosts += 1;
+          if (faultMode === 'always_drop_action') {
+            throw new TypeError('Failed to fetch');
+          }
+          if (faultMode === 'drop_after_write') {
+            faultMode = 'none';
+            const realRes = await realFetch(origin + path, { ...init, headers });
+            assert.equal(realRes.status, 200);
+            throw new TypeError('Failed to fetch');
+          }
+          if (faultMode === 'truncate_after_write') {
+            faultMode = 'none';
+            const realRes = await realFetch(origin + path, { ...init, headers });
+            assert.equal(realRes.status, 200);
+            return {
+              ok: true,
+              status: 200,
+              json: async () => {
+                throw new SyntaxError('Unexpected end of JSON input');
+              },
+            };
+          }
+          if (faultMode === 'replay_409_after_write') {
+            faultMode = 'none';
+            // Simulate first POST writing disk & bumping gen, then Chrome replaying the exact same POST over a broken keep-alive socket!
+            const firstRes = await realFetch(origin + path, { ...init, headers });
+            assert.equal(firstRes.status, 200);
+            return realFetch(origin + path, { ...init, headers });
+          }
+        }
+        return realFetch(origin + path, { ...init, headers });
+      },
+    },
+  );
+
+  const api = liveApiRef!;
+  assert.ok(api && api.isConnected());
+
+  // 1. S4b (F2 second half): TCP drop after HTTP 200 disk write -> reads state, retries ONCE, returns 200 Already saved + delivery steps, never disconnects.
+  const fp0 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  actionPosts = 0;
+  faultMode = 'drop_after_write';
+  const s4b = await api.saveAgents({
+    kind: 'set',
+    expect: fp0,
+    timeoutMinutes: 25,
+    confirmed: true,
+  });
+  assert.equal(s4b.status, 200, JSON.stringify(s4b));
+  assert.equal(s4b.body.ok, true);
+  assert.equal(s4b.body.changed, false);
+  assert.equal(actionPosts, 2);
+  assert.equal(api.isConnected(), true);
+  assert.equal(docEl.dataset.connection, 'live');
+  api.publishAgents(s4b.body.agents, s4b.body.generation as number);
+  assert.match(harness.bannerFor(s4b.body), /Already saved\. Not in effect yet\./u);
+
+  // 2. S5a/S5b (F4): truncated JSON HTTP 200 after disk write -> reads state, retries ONCE, returns 200 Already saved + delivery steps.
+  const fp1 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  assert.notEqual(fp1, fp0);
+  actionPosts = 0;
+  faultMode = 'truncate_after_write';
+  const s5a = await api.saveAgents({
+    kind: 'set',
+    expect: fp1,
+    timeoutMinutes: 30,
+    confirmed: true,
+  });
+  assert.equal(s5a.status, 200, JSON.stringify(s5a));
+  assert.equal(s5a.body.changed, false);
+  assert.equal(actionPosts, 2);
+  api.publishAgents(s5a.body.agents, s5a.body.generation as number);
+  assert.match(harness.bannerFor(s5a.body), /Already saved\. Not in effect yet\./u);
+
+  // 3. S4a (F3): Chrome keep-alive replay returns 409 stale_generation after disk write -> reads state, retries ONCE, returns 200 Already saved + delivery steps.
+  const fp2 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  assert.notEqual(fp2, fp1);
+  actionPosts = 0;
+  faultMode = 'replay_409_after_write';
+  const s4a = await api.saveAgents({
+    kind: 'set',
+    expect: fp2,
+    timeoutMinutes: 35,
+    confirmed: true,
+  });
+  assert.equal(s4a.status, 200, JSON.stringify(s4a));
+  assert.equal(s4a.body.changed, false);
+  assert.equal(actionPosts, 2);
+  api.publishAgents(s4a.body.agents, s4a.body.generation as number);
+  assert.match(harness.bannerFor(s4a.body), /Already saved\. Not in effect yet\./u);
+
+  // 4. Unreachable service (both action AND /state fail): no second POST, no disconnect, shows Reconnecting…, keeps draft.
+  const fp3 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  harness.editTimeout(40);
+  actionPosts = 0;
+  faultMode = 'all_down';
+  const downRes = await api.saveAgents({
+    kind: 'set',
+    expect: fp3,
+    timeoutMinutes: 40,
+    confirmed: true,
+  });
+  assert.equal(downRes.status, 0);
+  assert.equal(actionPosts, 1, 'unreachable /state must not send a second POST');
+  assert.equal(api.isConnected(), true, 'single failed action must never disconnect');
+  assert.equal(docEl.dataset.connection, 'live');
+  assert.match(statusEl.textContent, /Reconnecting…/u);
+  assert.equal(harness.getDraft()?.timeoutMinutes, 40);
+
+  // 5. Double dropped action (service /state reachable, both action attempts drop): at most one retry (2 POSTs), never disconnects.
+  actionPosts = 0;
+  faultMode = 'always_drop_action';
+  const doubleDrop = await api.saveAgents({
+    kind: 'set',
+    expect: fp3,
+    timeoutMinutes: 40,
+    confirmed: true,
+  });
+  assert.equal(doubleDrop.status, 0);
+  assert.equal(actionPosts, 2, 'must send at most one retry');
+  assert.equal(api.isConnected(), true, 'failed retry must not disconnect');
+  assert.equal(harness.getDraft()?.timeoutMinutes, 40);
+
+  // 6. F1 (S8): a single 16 s /state stall starts retryUntil AFTER failure -> shows Reconnecting…, does NOT disconnect with 0 retries.
+  faultMode = 'none';
+  // First clear retryUntil via one healthy poll.
+  const healthyPoll = [...activeTimers.values()][0];
+  assert.ok(healthyPoll);
+  activeTimers.clear();
+  await healthyPoll.cb();
+  assert.match(statusEl.textContent, /Live\./u);
+
+  faultMode = 'stall_state_16s';
+  const stallPoll = [...activeTimers.values()][0];
+  assert.ok(stallPoll);
+  activeTimers.clear();
+  await stallPoll.cb();
+  assert.equal(docEl.dataset.connection, 'live', 'single 16s /state stall must not disconnect');
+  assert.match(statusEl.textContent, /Reconnecting…/u);
+  assert.equal(activeTimers.size, 1, 'must schedule reconnect retry');
+
+  // 7. F2 first half: disconnect cancels scheduled poll timer, and no poll updates #live-status back to "Live." after closed.
+  await page.stop();
+  // Trigger uncoded 403 disconnect via simulated poll expiry (advance > 15s and fail).
+  nowMs += 20_000;
+  faultMode = 'all_down';
+  const finalPoll = [...activeTimers.values()][0];
+  assert.ok(finalPoll);
+  activeTimers.clear();
+  await finalPoll.cb();
+  assert.equal(docEl.dataset.connection, 'closed');
+  assert.equal(activeTimers.size, 0, 'disconnect must leave zero active poll timers');
+  assert.match(statusEl.textContent, /Live updates stopped/u);
 });

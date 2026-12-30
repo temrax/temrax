@@ -359,3 +359,47 @@ test('Ctrl+C after a complete page reports the process exit in JSON', async (t) 
   assert.equal(world.lines.length, 1);
   assert.equal(JSON.parse(world.lines[0]!).exit, 130);
 });
+
+test('watchPublications passes startedAgentsEpoch and schedules a follow-up collection when publish preserves newer agents', async (t) => {
+  const { world, args, repository } = readerProject(t);
+  const closed = Promise.withResolvers<void>();
+  let epoch = 0;
+  const seenEpochs: Array<number | undefined> = [];
+  const page: LivePage = {
+    address: '',
+    consumed: new AbortController().signal,
+    claimed: Promise.resolve(true),
+    closed: closed.promise,
+    agentsEpoch() {
+      return epoch;
+    },
+    refreshing() {},
+    stale: assert.fail,
+    publish(_data, _encoded, startedAgentsEpoch) {
+      seenEpochs.push(startedAgentsEpoch);
+      if (seenEpochs.length === 1) {
+        if (startedAgentsEpoch !== 0) {
+          closed.resolve();
+          return false;
+        }
+        epoch = 1;
+        return true;
+      }
+      closed.resolve();
+      return false;
+    },
+    readerStopped: assert.fail,
+    async stop() {
+      closed.resolve();
+    },
+  };
+  await runLivePage(
+    world.host,
+    args,
+    repository,
+    async () => true,
+    async () => null,
+    async () => page,
+  );
+  assert.deepEqual(seenEpochs, [0, 1]);
+});

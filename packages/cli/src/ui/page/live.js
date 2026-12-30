@@ -52,27 +52,21 @@ async function connectPage(draw, command) {
   }
   function disconnect(reason) {
     closed = true;
+    cancelPoll();
     document.documentElement.dataset.connection = 'closed';
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
     const report = () => message(reason || 'Live updates stopped. Run ' + command + ' again.');
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
-  function actionBasisUnchanged(path, payload, data) {
+  function canRetryAction(path, payload, data) {
+    if (path === '/action/agents') return typeof payload?.expect === 'string';
     if (path === '/action/models-refresh') return true;
-    const agents = data?.agents;
-    if (!agents) return false;
-    if (path === '/action/agents') {
-      const working = agents.report?.workingFolder;
-      return (
-        typeof payload?.expect === 'string' &&
-        working?.state === 'read' &&
-        working.fingerprint === payload.expect
-      );
-    }
     if (path === '/action/keys') {
+      const agents = data?.agents;
       const vendor = payload?.vendor;
-      if (typeof vendor !== 'string' || typeof payload?.expectedName !== 'string') return false;
+      if (!agents || typeof vendor !== 'string' || typeof payload?.expectedName !== 'string')
+        return false;
       const names = agents.workingConfig?.credentialNames ?? defaultKeyNames;
       return names[vendor] === payload.expectedName;
     }
@@ -108,7 +102,15 @@ async function connectPage(draw, command) {
       schedulePoll(delay);
       return true;
     } catch {
-      schedulePoll(1_000);
+      if (!leaving && !closed) {
+        retryUntil ??= performance.now() + 15_000;
+        const left = retryUntil - performance.now();
+        if (left <= 0) disconnect();
+        else {
+          message('Reconnecting…');
+          schedulePoll(Math.min(1_000, left));
+        }
+      }
       return false;
     }
   }
@@ -125,6 +127,23 @@ async function connectPage(draw, command) {
     }
     const requestGeneration = generation;
     let flushAfter = false;
+    async function retryAfterRefresh(requireNewerGeneration) {
+      const refreshed = await refreshNow(requestGeneration);
+      if (
+        refreshed &&
+        !closed &&
+        !leaving &&
+        (requireNewerGeneration
+          ? generation > requestGeneration
+          : generation >= requestGeneration) &&
+        canRetryAction(path, payload, latestData)
+      ) {
+        const result = await sendAction(path, payload, true);
+        if (result.status === 409 && result.body?.code === 'config_changed') flushAfter = true;
+        return { retried: true, result };
+      }
+      return { retried: false, refreshed };
+    }
     if (!retried) actionInFlight += 1;
     try {
       const response = await fetch(path, {
@@ -150,16 +169,8 @@ async function connectPage(draw, command) {
         };
       }
       if (response.status === 409 && body?.code === 'stale_generation' && !retried) {
-        const refreshed = await refreshNow(requestGeneration);
-        if (
-          refreshed &&
-          !closed &&
-          !leaving &&
-          generation > requestGeneration &&
-          actionBasisUnchanged(path, payload, latestData)
-        ) {
-          return await sendAction(path, payload, true);
-        }
+        const attempt = await retryAfterRefresh(true);
+        if (attempt.retried) return attempt.result;
         flushAfter = true;
         return {
           status: 409,
@@ -174,14 +185,32 @@ async function connectPage(draw, command) {
           },
         };
       }
-      return {
-        status: response.status,
-        body: body ?? {
-          ok: false,
-          code: 'unavailable',
-          message: 'The local service gave no answer.',
-        },
-      };
+      if (!body) {
+        if (!retried) {
+          const attempt = await retryAfterRefresh(false);
+          if (attempt.retried) return attempt.result;
+          if (!attempt.refreshed) {
+            return {
+              status: 0,
+              body: {
+                ok: false,
+                code: 'unavailable',
+                message: 'The local service did not answer. Reconnecting…',
+              },
+            };
+          }
+        }
+        flushAfter = true;
+        return {
+          status: response.status,
+          body: {
+            ok: false,
+            code: 'unavailable',
+            message: 'The local service gave no answer.',
+          },
+        };
+      }
+      return { status: response.status, body };
     } catch (error) {
       if (error?.name === 'TimeoutError') {
         return {
@@ -193,13 +222,33 @@ async function connectPage(draw, command) {
           },
         };
       }
-      disconnect();
+      if (!retried) {
+        const attempt = await retryAfterRefresh(false);
+        if (attempt.retried) return attempt.result;
+        if (!attempt.refreshed) {
+          return {
+            status: 0,
+            body: {
+              ok: false,
+              code: 'unavailable',
+              message: 'The local service did not answer. Reconnecting…',
+            },
+          };
+        }
+      } else if (!leaving && !closed) {
+        retryUntil ??= performance.now() + 15_000;
+        const left = retryUntil - performance.now();
+        if (left > 0) {
+          message('Reconnecting…');
+          schedulePoll(Math.min(1_000, left));
+        }
+      }
       return {
         status: 0,
         body: {
           ok: false,
-          code: 'disconnected',
-          message: 'Live updates stopped. Run temrax ui again.',
+          code: 'unavailable',
+          message: 'The local service gave no answer.',
         },
       };
     } finally {
@@ -256,7 +305,7 @@ async function connectPage(draw, command) {
   }
   async function readGeneration() {
     const state = await post('/state', { since: generation });
-    if (leaving) return;
+    if (leaving || closed) return;
     if (state.stopped) {
       leaving = true;
       disconnect(state.stopped);
@@ -275,12 +324,13 @@ async function connectPage(draw, command) {
       }
       const next = await post('/snapshot', { generation: state.generation });
       // A newer complete snapshot or action response won the race. Leave the displayed one in place.
-      if (leaving) return;
+      if (leaving || closed) return;
       if (!next || state.generation <= generation) return waitingMs;
       generation = state.generation;
       latestData = next;
       present(next);
     }
+    if (leaving || closed) return;
     if (state.stale) {
       const last = generation ? ' Showing the last complete observation.' : '';
       message((state.problem || 'Refresh failed.') + last + (state.refreshing ? ' Retrying…' : ''));
@@ -292,15 +342,14 @@ async function connectPage(draw, command) {
     return !generation && performance.now() < fastUntil ? waitingMs : refreshMs;
   }
   async function poll() {
-    const started = performance.now();
     try {
       const delay = await runRead();
       retryUntil = undefined;
       schedulePoll(delay);
     } catch {
-      if (leaving) return;
+      if (leaving || closed) return;
       // Retry authenticated reads only. A single-use launch must never be repeated.
-      retryUntil ??= started + 15_000;
+      retryUntil ??= performance.now() + 15_000;
       const left = retryUntil - performance.now();
       if (left <= 0) return disconnect();
       message('Reconnecting…');
