@@ -35,9 +35,11 @@ const labels = {
   google: 'Google API',
 };
 
-export function sourceLabel(source: ModelSourceKey, list?: SourceAvailability) {
+export function sourceLabel(source: ModelSourceKey, list?: SourceAvailability, local = true) {
   const age = list?.stale ? ` (list from ${list.ageDays} days ago)` : '';
-  return labels[source] + age;
+  const program = list?.program;
+  const label = program?.label ?? labels[source];
+  return label + (local && program?.path ? ' (' + program.path + ')' : '') + age;
 }
 
 export function localLists(host: Host): Lists {

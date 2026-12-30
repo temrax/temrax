@@ -429,7 +429,7 @@ interface Selection {
   readonly messages: Set<string>;
 }
 
-function readUnit(
+export function readUnit(
   spec: string,
   config: EffectiveConfig,
   client: ClientName | null,

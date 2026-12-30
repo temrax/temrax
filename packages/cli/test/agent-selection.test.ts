@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { writeModelSnapshot } from '../src/agents/model-store.ts';
+import type { ModelSourceKey } from '../src/agents/model-store.ts';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { agentsModel } from '../src/ui/agents-model.ts';
+import { makeProject, verifyOnly } from './support/agents-world.ts';
+import { gitPath, KEY_VALUE } from './support/world.ts';
+
+type Project = ReturnType<typeof makeProject>;
+const config = (p: Project) => readFileSync(join(p.folder, 'temrax.config.json'), 'utf8');
+const change = (p: Project, ...args: string[]) =>
+  p.run('agents', 'set', '--repository', p.folder, ...args);
+const page = (p: Project) => agentsModel({ repository: p.folder, git: gitPath() }, p.host);
+const scripts = ['overview.js', 'agents.js']
+  .map((name) => readFileSync(new URL('../src/ui/page/' + name, import.meta.url), 'utf8'))
+  .join('\n');
+const evaluate = (data: unknown, script: string) =>
+  JSON.parse(runInNewContext(scripts + '; JSON.stringify(' + script + ')', { data }));
+const readLists = (
+  p: Project,
+  source: ModelSourceKey,
+  entries: Record<string, string[] | null>,
+) => {
+  writeModelSnapshot(p.host, {
+    schemaVersion: 1,
+    source,
+    fetchedAt: '2025-01-01T00:00:00.000Z',
+    ...(source === 'codex'
+      ? { program: { label: 'Example client 7', version: '7', path: 'private-test-location' } }
+      : {}),
+    models: Object.entries(entries).map(([name, efforts]) => ({
+      name,
+      efforts,
+      effortBasis: efforts === null ? 'unknown' : 'source',
+    })),
+  });
+};
+
+test('a list belongs to one column, even without a price, and the page keeps locations private', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  readLists(p, 'codex', { 'sample-two': ['medium', 'ultra'], 'sample-one': ['medium'] });
+  readLists(p, 'claude-code', {});
+  readLists(p, 'openai', { 'sample-api': null });
+  const before = config(p);
+  const data = await page(p);
+  assert.equal(JSON.stringify(data).includes('private-test-location'), false);
+  assert.deepEqual(evaluate(data, "agAvailableModels(data,'codex').map(x=>x.model)"), [
+    'sample-one',
+    'sample-two',
+  ]);
+  assert.deepEqual(evaluate(data, "agAvailableModels(data,'claude-code')"), []);
+  assert.deepEqual(
+    evaluate(
+      data,
+      "agAvailableModels(data,'temrax').filter(x=>x.provider==='openai').map(x=>x.model)",
+    ),
+    ['sample-api'],
+  );
+  assert.deepEqual(evaluate(data, "agFreeProviders(data,'temrax').map(x=>x[0])"), [
+    'anthropic',
+    'google',
+  ]);
+  assert.deepEqual(evaluate(data, "agFreeProviders(data,'claude-code')"), []);
+  assert.deepEqual(evaluate(data, "agEffortsFor(data,'openai','sample-two','codex')"), [
+    'medium',
+    'ultra',
+  ]);
+  assert.match(evaluate(data, 'agExamplePrompts(data)[0][1]'), /sample-.* in Codex/u);
+  const local = await p.run('agents', 'models');
+  assert.equal(local.exit, EXIT.passed);
+  assert.match(local.text, /days ago/u);
+  assert.match(local.text, /Empty list/u);
+  assert.match(local.text, /sample-api · effort not confirmed by the vendor/u);
+  assert.equal(config(p), before);
+  const args = ['--agent', 'designer', '--client', 'codex', '--models'];
+  const problem = evaluate(
+    data,
+    "agChoiceProblem(data,'codex',{provider:'openai',model:'sample-tw',effort:'medium'})",
+  );
+  assert.match(problem, /Try sample-two.*Example client 7.*--unchecked/u);
+  const miss = await change(p, ...args, 'sample-tw:medium');
+  assert.equal(miss.exit, EXIT.refused);
+  assert.match(
+    miss.text,
+    /Try sample-two.*Example client 7 .*private-test-location.*--refresh.*--unchecked/u,
+  );
+  assert.equal((await change(p, ...args, 'sample-api:medium')).exit, EXIT.refused);
+  assert.equal((await change(p, ...args, 'sample-two:high', '--unchecked')).exit, EXIT.refused);
+  assert.equal(config(p), before);
+  const valid = await change(p, ...args, 'sample-two:ultra,sample-one:medium');
+  assert.equal(valid.exit, EXIT.passed, valid.text);
+  assert.deepEqual(
+    JSON.parse(config(p)).models.map((x: { model: string; effort: string }) => [x.model, x.effort]),
+    [
+      ['sample-two', 'ultra'],
+      ['sample-one', 'medium'],
+    ],
+  );
+  const written = config(p);
+  readLists(p, 'codex', { 'sample-one': ['medium'] });
+  const refreshed = await page(p);
+  assert.match(
+    evaluate(
+      refreshed,
+      "agChangesProblem(data,[{starter:'codex',models:[{provider:'openai',model:'sample-two',effort:'ultra'}]}])",
+    ),
+    /Try sample-one/u,
+  );
+  assert.equal((await change(p, ...args, 'sample-two:medium')).exit, EXIT.refused);
+  assert.equal(config(p), written);
+  assert.equal((await change(p, '--budget', '22')).exit, EXIT.passed);
+  assert.deepEqual(JSON.parse(config(p)).agents, JSON.parse(written).agents);
+});
+
+test('explicit exceptions keep stale-file and level checks, an absent list differs from an empty list', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  readLists(p, 'claude-code', {});
+  const args = ['--agent', 'helper', '--client', 'claude-code', '--models', 'sample:high'];
+  const before = config(p);
+  const denied = await change(p, ...args);
+  assert.equal(denied.exit, EXIT.refused);
+  assert.match(denied.text, /list is empty/u);
+  assert.equal(
+    (await change(p, ...args, '--unchecked', '--expect', '000000000000')).exit,
+    EXIT.refused,
+  );
+  assert.equal(config(p), before);
+  const saved = await change(p, ...args, '--unchecked');
+  assert.equal(saved.exit, EXIT.passed, saved.text);
+  assert.match(saved.text, /Saved sample unchecked/u);
+  readLists(p, 'claude-code', { sample: [] });
+  assert.equal((await change(p, ...args)).exit, EXIT.refused);
+  const noEffort = await change(p, ...args.slice(0, -1), 'sample:none');
+  assert.equal(noEffort.exit, EXIT.passed, noEffort.text);
+  const open = await change(
+    p,
+    '--agent',
+    'inventor',
+    '--client',
+    'codex',
+    '--models',
+    'openai/brand-new:high',
+  );
+  assert.equal(open.exit, EXIT.passed, open.text);
+  assert.match(open.text, /not checked/u);
+});
+
+test('router and image choices consult the vendor even with a client snapshot', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  readLists(p, 'openai', { 'api-only': null });
+  readLists(p, 'codex', { 'client-only': ['high'] });
+  const before = config(p);
+  const args = ['--agent', 'selector', '--models'];
+  assert.equal((await change(p, ...args, 'openai/client-only:high')).exit, EXIT.refused);
+  assert.equal((await change(p, '--image', 'on')).exit, EXIT.refused);
+  assert.equal(config(p), before);
+  const saved = await change(p, ...args, 'openai/api-only:high', '--image', 'openai/api-only:high');
+  assert.equal(saved.exit, EXIT.passed, saved.text);
+  assert.match(saved.text, /not confirmed by the vendor/u);
+  assert.deepEqual(
+    JSON.parse(config(p)).models.map((x: { model: string }) => x.model),
+    ['api-only'],
+  );
+});
+
+test('only a first edit or explicit refresh asks for data and an offline attempt keeps the list', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  let requests = 0;
+  const host = {
+    ...p.host,
+    environment: { ...p.host.environment, TEMRAX_OPENAI_API_KEY: KEY_VALUE },
+    transport: async () => {
+      requests++;
+      if (requests === 2) throw Error('offline');
+      return Response.json({ data: [{ id: 'gpt-future' }], has_more: false });
+    },
+  };
+  const invoke = (...args: string[]) => run(['agents', ...args, '--repository', p.folder], host);
+  const args = ['set', '--agent', 'task', '--models', 'gpt-future:high'];
+  const before = config(p);
+  await agentsModel({ repository: p.folder, git: gitPath() }, host);
+  assert.equal(await invoke('models'), EXIT.passed);
+  assert.equal(await invoke(...args, '--expect', '000000000000'), EXIT.refused);
+  assert.equal(requests, 0);
+  assert.equal(config(p), before);
+  assert.equal(await invoke(...args), EXIT.passed, p.lines.at(-1));
+  assert.equal(requests, 1);
+  const written = config(p);
+  assert.equal(await invoke('set', '--agent', 'task', '--models', 'gpt-typo:high'), EXIT.refused);
+  assert.equal(requests, 1);
+  assert.equal(await invoke('models', '--refresh'), EXIT.passed, p.lines.at(-1));
+  assert.equal(requests, 2);
+  assert.match(p.lines.at(-1)!, /gpt-future/u);
+  assert(!p.lines.join('').includes(KEY_VALUE));
+  assert.equal(config(p), written);
+});
+
+test('unpriced reviewer names retain the selected vendor in the copied command', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  const setup = await p.run(
+    'agents',
+    'apply',
+    '--setup',
+    'review',
+    '--writers',
+    'claude,codex,antigravity',
+    '--pay',
+    'subscription',
+    '--repository',
+    p.folder,
+  );
+  assert.equal(setup.exit, EXIT.passed, setup.text);
+  readLists(p, 'anthropic', { 'model-north': ['high'] });
+  readLists(p, 'openai', { 'model-south': null });
+  const data = await page(p);
+  assert.equal(data.report.workingFolder.state, 'read');
+  const line = evaluate(
+    data,
+    `agBuildReviewCommand([{author:{provider:'openai',model:'model-south',nameToken:agReviewName(data,'openai','model-south')},by:agModelOptions(data).find(x=>x.model==='model-north'&&x.effort==='high')}],data.report.workingFolder.fingerprint)`,
+  );
+  assert.match(line, /--written-by openai\/model-south --by anthropic\/model-north:high/u);
+  const result = await p.run(...line.split(' ').slice(1), '--repository', p.folder);
+  assert.equal(result.exit, EXIT.passed, result.text);
+  assert(config(p).includes('"model-north"'));
+  assert(!config(p).includes('"anthropic/model-north"'));
+});

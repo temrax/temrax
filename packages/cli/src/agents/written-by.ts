@@ -8,6 +8,8 @@ import { parseOptions, requiredValue } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
+import { readUnit } from './set.ts';
+import { effortsOf } from './matrix.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
 import { SECOND_REVIEW } from './hints.ts';
 import type { Author, Pairing } from './matrix.ts';
@@ -45,6 +47,10 @@ function authorOf(name: string, config: EffectiveConfig): Pick<Reviewers, 'famil
   const vendor = providerOf(name);
   if (vendor) return { family: vendor.family, model: null };
   // An effort says nothing about who wrote. It only finds the vendor of the model here.
+  if (name.includes('/') && providerOf(name.split('/')[0]!)) {
+    const { family, model } = readUnit(name + ':high', config, null, WORK);
+    return { family, model };
+  }
   const known = config.models.find(({ model }) => model === name);
   if (known) return { family: known.family, model: name };
   try {
@@ -60,7 +66,15 @@ function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config
   type Work = Pick<Reviewers, 'family' | 'model'>;
   const unitsOf = (value: string, option: '--by' | '--second', author: Work): Unit[] => {
     const items = itemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
-    const unitFor = (item: string) => unitOf(option, item, config, payment);
+    const unitFor = (item: string) => {
+      if (!item.includes('/') || !providerOf(item.split('/')[0]!))
+        return unitOf(option, item, config, payment);
+      const unit = readUnit(item, config, null, option);
+      const levels = effortsOf(unit.provider, unit.model, payment);
+      if (levels && !levels.includes(unit.effort))
+        throw invalid(option, `one of the efforts ${levels.join(', ')} for that model`);
+      return unit;
+    };
     const named = items.flatMap((item) => (providerOf(item) ? [] : unitFor(item)));
     return items.map(
       (item) => reviewerOf(file, item, author, option === '--second', named) ?? unitFor(item),
