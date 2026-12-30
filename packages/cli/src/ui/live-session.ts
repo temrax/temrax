@@ -10,12 +10,14 @@ import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 import { agentsModel } from './agents-model.ts';
 import { remoteFileHint } from './browser.ts';
+import { handleKeyAction } from './key-action.ts';
 import type { PageSnapshot, PreviousPage } from './last-page.ts';
 import { liveShell, type PageData } from './page.ts';
 import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LiveActions, type LivePage } from './live-service.ts';
 import { handleModelsRefreshAction } from './models-refresh-action.ts';
 import { handleAgentSaveAction } from './save-action.ts';
+import { createVerifiedKeyStore, type VerifiedKeyStore } from './verified-keys.ts';
 
 type OpenBrowser = (address: string, consumed: AbortSignal) => Promise<boolean>;
 type Choice = { readonly open: OpenBrowser } | { readonly reason: string };
@@ -116,16 +118,32 @@ function watchProject(repository: string, changed: (store: boolean) => void) {
   };
 }
 
+function withVerifiedKeys(data: PageData, host: Host, verifiedKeys: VerifiedKeyStore): PageData {
+  if (!data.agents) return data;
+  const candidates = Object.entries(data.agents.keySources)
+    .filter(([, source]) => source === 'key_file')
+    .map(([name]) => name);
+  const matched = verifiedKeys.currentMatches(host, candidates);
+  if (matched.length === 0) {
+    if (!data.agents.verifiedKeys) return data;
+    const { verifiedKeys: _dropped, ...rest } = data.agents;
+    return { ...data, agents: rest };
+  }
+  return { ...data, agents: { ...data.agents, verifiedKeys: matched } };
+}
+
 /** Collection also does synchronous work. It cannot occupy the event loop serving the tab. */
 function watchPublications(
   argv: readonly string[],
   repository: string,
+  host: Host,
   page: LivePage,
   announce: (result: Result) => void,
   failed: (result?: Result, message?: string) => void,
   readerStopped: () => void,
   published: boolean,
   warn: (text: string) => void,
+  verifiedKeys: VerifiedKeyStore,
 ): () => Promise<void> {
   const module = import.meta.url.endsWith('.ts') ? './live-reader.ts' : './live-reader.js';
   const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -202,7 +220,7 @@ function watchPublications(
         }
         read = message.read;
       }
-      page.publish(message.snapshot.data);
+      page.publish(withVerifiedKeys(message.snapshot.data, host, verifiedKeys));
       if (message.phase === 'prior') page.refreshing();
       const { page: file, data } = message.snapshot;
       announce({
@@ -249,8 +267,22 @@ function watchPublications(
   };
 }
 
-/** Closed configuration save and model-refresh actions bound to the fixed repository of this live `temrax ui` run. */
-export function liveActionsFor(host: Host, repository: string, gitOption?: string): LiveActions {
+/** Closed save, model-refresh, and personal-key actions bound to the fixed repository of this live `temrax ui` run. */
+export function liveActionsFor(
+  host: Host,
+  repository: string,
+  gitOption?: string,
+  verifiedKeys: VerifiedKeyStore = createVerifiedKeyStore(),
+): LiveActions {
+  const refreshAgents = async () => {
+    const git = gitOption ?? observerProgram(repository, 'git');
+    if (git === undefined) return null;
+    try {
+      return await agentsModel({ repository, git }, host, verifiedKeys);
+    } catch {
+      return null;
+    }
+  };
   return {
     async saveAgents(payload) {
       const git = gitOption ?? observerProgram(repository, 'git');
@@ -269,15 +301,30 @@ export function liveActionsFor(host: Host, repository: string, gitOption?: strin
         result.status === 200 ||
         (result.status === 409 && result.body.code === 'config_changed')
       ) {
-        try {
-          const agents = await agentsModel({ repository, git }, host);
+        const agents = await refreshAgents();
+        if (agents !== null) {
           return {
             status: result.status,
             body: { ...result.body, agents },
             nextAgents: agents,
           };
-        } catch {
-          // Return the write/conflict answer even if reading back agents data fails.
+        }
+      }
+      return { status: result.status, body: result.body };
+    },
+    async applyKey(payload) {
+      const result = await handleKeyAction(payload, { repository, host, verifiedKeys });
+      if (
+        result.status === 200 ||
+        (result.status === 409 && result.body.code === 'key_name_changed')
+      ) {
+        const agents = await refreshAgents();
+        if (agents !== null) {
+          return {
+            status: result.status,
+            body: { ...result.body, agents },
+            nextAgents: agents,
+          };
         }
       }
       return { status: result.status, body: result.body };
@@ -285,18 +332,13 @@ export function liveActionsFor(host: Host, repository: string, gitOption?: strin
     async refreshModels(payload) {
       const result = await handleModelsRefreshAction(payload, { repository, host });
       if (result.status === 200) {
-        const git = gitOption ?? observerProgram(repository, 'git');
-        if (git !== undefined) {
-          try {
-            const agents = await agentsModel({ repository, git }, host);
-            return {
-              status: 200,
-              body: { ...result.body, agents },
-              nextAgents: agents,
-            };
-          } catch {
-            // Return refresh results even if reading back agents data fails.
-          }
+        const agents = await refreshAgents();
+        if (agents !== null) {
+          return {
+            status: 200,
+            body: { ...result.body, agents },
+            nextAgents: agents,
+          };
         }
       }
       return { status: result.status, body: result.body };
@@ -314,9 +356,14 @@ export async function runLivePage(
   start = startLivePage,
   gitOption?: string,
 ): Promise<'live' | 'port-refused' | 'unavailable'> {
+  const verifiedKeys = createVerifiedKeyStore();
   let page: LivePage;
   try {
-    page = await start(liveShell(), undefined, liveActionsFor(host, repository, gitOption));
+    page = await start(
+      liveShell(),
+      undefined,
+      liveActionsFor(host, repository, gitOption, verifiedKeys),
+    );
   } catch (error) {
     const failure = error as NodeJS.ErrnoException | null;
     if (
@@ -385,12 +432,14 @@ export async function runLivePage(
       finish = watchPublications(
         argv,
         repository,
+        host,
         page,
         announce,
         failed,
         readerStopped,
         !!previous,
         warn,
+        verifiedKeys,
       );
       warn('Live page open. Close the tab or press Ctrl+C to stop.');
     } catch {

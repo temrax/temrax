@@ -130,7 +130,7 @@ function optionsOf(argv: readonly string[], spec: OptionSpec): ParsedOptions {
   }
 }
 
-/** Effective key name for every vendor, refusing any collision across vendors. */
+/** Effective key name for every vendor, refusing any collision across vendors (credentials.names and models[].credentialName). */
 function namesOf(config: EffectiveConfig | null): readonly { vendor: Vendor; name: string }[] {
   const all = VENDORS.map((vendor) => ({ vendor, name: nameOf(config, vendor) }));
   for (let i = 0; i < all.length; i += 1) {
@@ -140,6 +140,14 @@ function namesOf(config: EffectiveConfig | null): readonly { vendor: Vendor; nam
       throw new CliRefusal(
         'key_name_shared',
         `${OWN_FILE} names ${first.name} for both ${labelOf(first.vendor)} and ${labelOf(second.vendor)}. Give each vendor its own name in credentials.names, so that no key goes to the wrong vendor.`,
+      );
+    const otherModel = (config?.models ?? []).find(
+      (entry) => entry.provider !== first.vendor && entry.credentialName === first.name,
+    );
+    if (otherModel !== undefined)
+      throw new CliRefusal(
+        'key_name_shared',
+        `${OWN_FILE} names ${first.name} for ${labelOf(first.vendor)} and for model ${otherModel.id} of ${labelOf(otherModel.provider)}. Give each vendor its own key name, so that no key goes to the wrong vendor.`,
       );
   }
   return all;
@@ -162,27 +170,32 @@ const environmentNote = (host: Host, name: string) =>
     ? [`The variable ${name} of your shell comes first, as long as it is set.`]
     : [];
 
-async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
-  const vendor = vendorOf(argv[0]);
-  const options = optionsOf(argv.slice(1), SET_OPTIONS);
-  // A key typed in place of --repository still needs the withdrawal warning without a terminal.
-  if (options.value('--repository') !== undefined) folderOf(options, host);
-  const label = labelOf(vendor);
-  // A CI run and an agent can have a terminal too, but no person sits at it.
-  const isUnattended = isCiEnvironment(host.environment) || startedByClient(host.environment);
-  const terminal = isUnattended ? null : host.terminal?.();
-  if (!terminal?.askHidden)
-    throw new CliRefusal(
-      'terminal_required',
-      `A person has to type this key: run temrax keys set ${vendor} in a terminal of your own.`,
-    );
-  // What cannot take the key is refused before anybody types one.
-  const name = await ownName(vendor, options, host);
+/** Result of validating, optionally checking, and storing a personal API key. */
+export type StoreKeyOutcome =
+  | {
+      readonly status: 'refused';
+      readonly vendor: Vendor;
+      readonly name: string;
+      readonly lines: readonly string[];
+    }
+  | {
+      readonly status: 'works' | 'set';
+      readonly vendor: Vendor;
+      readonly name: string;
+      readonly environmentOverrides: boolean;
+      readonly lines: readonly string[];
+    };
 
-  const typed = await terminal.askHidden(
-    `API key of ${label} (nothing appears while you type or paste): `,
-  );
-  if (typed === null) throw new CliRefusal('cancelled', 'No key was stored.');
+/** Result of removing a stored personal API key from the user's key file. */
+export interface RemoveKeyOutcome {
+  readonly vendor: Vendor;
+  readonly name: string;
+  readonly removed: boolean;
+  readonly environmentOverrides: boolean;
+  readonly lines: readonly string[];
+}
+
+function validateTypedKey(typed: string): Secret {
   if (typed === '')
     throw new CliRefusal(
       'key_missing',
@@ -198,35 +211,69 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       'key_unreadable',
       'That is not one key: it holds a space, a line break or a character that no key has. No key was stored.',
     );
-  const key = new Secret(typed);
+  return new Secret(typed);
+}
 
+async function resolveProjectConfigForFolder(
+  folder: string | null,
+): Promise<EffectiveConfig | null> {
+  if (folder === null) return null;
+  const file = await readFile(
+    { kind: 'installation', directory: folder },
+    '',
+    'Correct the file. git diff shows what changed.',
+  );
+  if (file.state === 'read') return file.config;
+  if (file.state === 'refused')
+    throw new CliRefusal('configuration_refused', `${file.cause} ${file.next} (${file.code})`);
+  if (lstatSync(join(folder, OWN_FILE), { throwIfNoEntry: false }))
+    throw new CliRefusal('configuration_refused', `${OWN_FILE} cannot be read.`);
+  return null;
+}
+
+async function commitKeyValue(
+  vendor: Vendor,
+  name: string,
+  typed: string,
+  check: boolean,
+  host: Host,
+): Promise<StoreKeyOutcome> {
+  const label = labelOf(vendor);
+  const key = validateTypedKey(typed);
   const lines: string[] = [];
+  let status: 'works' | 'set' = 'set';
   let fetchedModels: readonly VendorModel[] | null = null;
-  if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
+  if (!check) lines.push(`${label} was not asked about this key.`);
   else {
     const answer = await fetchVendorModels(vendor, key, host.transport, {
       nowMs: (host.now?.() ?? new Date()).getTime(),
     });
-    const { state, host: address, status } = answer;
+    const { state, host: address, status: httpStatus } = answer;
     if (state === 'refused') {
-      host.write(
-        [
-          `Not connected: ${label} refuses this key (${address} answered ${status}). No key was stored.`,
+      return {
+        status: 'refused',
+        vendor,
+        name,
+        lines: [
+          `Not connected: ${label} refuses this key (${address} answered ${httpStatus}). No key was stored.`,
           'Copy the whole key again. A key with limited rights may still work: allow it to list models, or store it with --no-check.',
-        ].join('\n'),
-      );
-      return EXIT.domainBlocked;
+        ],
+      };
     }
-    if (state === 'connected') fetchedModels = answer.models;
+    if (state === 'connected') {
+      status = 'works';
+      fetchedModels = answer.models;
+    }
     lines.push(
       state === 'connected'
         ? `Connected: ${label} accepts this key.`
-        : `Not confirmed: ${address} ${status === null ? 'did not answer' : `gave no clear answer (${status})`}. The key was stored all the same.`,
+        : `Not confirmed: ${address} ${httpStatus === null ? 'did not answer' : `gave no clear answer (${httpStatus})`}. The key was stored all the same.`,
     );
   }
   await changeKeyFile(host, name, key.reveal());
+  const environmentOverrides = inEnvironment(host, name);
   const cacheNotes: string[] = [];
-  if (inEnvironment(host, name)) {
+  if (environmentOverrides) {
     if (fetchedModels !== null) {
       cacheNotes.push(
         `The model list of this key was not stored because ${name} in your shell is used instead.`,
@@ -251,15 +298,128 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       );
     }
   }
-  host.write(
-    [
+  return {
+    status,
+    vendor,
+    name,
+    environmentOverrides,
+    lines: [
       ...lines,
       `${name} is in ${KEY_FILE}, which only you can read.`,
       ...environmentNote(host, name),
       ...cacheNotes,
-    ].join('\n'),
+    ],
+  };
+}
+
+function assertExpectedKeyName(vendor: Vendor, actual: string, expected?: string): void {
+  if (expected !== undefined && actual !== expected) {
+    throw new CliRefusal(
+      'key_name_changed',
+      `${OWN_FILE} now names ${actual} for ${labelOf(vendor)} instead of ${expected}. Nothing was written. Review the updated entry name and try again.`,
+    );
+  }
+}
+
+/**
+ * Shared personal key storage path used by both `temrax keys set` and the live interactive
+ * `temrax ui` service. Never accepts keys from CI or coding agents, never echoes the value or its
+ * length, enforces cross-vendor ownership and optional `expectedName` match before any network or
+ * file write, and stores into `~/.temrax/keys.env` with identical validation, checks, and rights.
+ */
+export async function storePersonalKey(input: {
+  readonly vendor: string;
+  readonly value: string;
+  readonly check?: boolean;
+  readonly expectedName?: string;
+  readonly repository: string | null;
+  readonly host: Host;
+}): Promise<StoreKeyOutcome> {
+  const vendor = vendorOf(input.vendor);
+  if (
+    isCiEnvironment(input.host.environment) ||
+    startedByClient(input.host.environment) ||
+    Boolean(input.host.environment.CODEX_SANDBOX)
+  )
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to type this key: run temrax keys set ${vendor} in a terminal of your own.`,
+    );
+  const config = await resolveProjectConfigForFolder(input.repository);
+  const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
+  assertExpectedKeyName(vendor, name, input.expectedName);
+  checkKeyFile(input.host, name);
+  return commitKeyValue(vendor, name, input.value, input.check ?? true, input.host);
+}
+
+/** Shared personal key removal path used by both `temrax keys remove` and live `temrax ui`. */
+export async function removePersonalKey(input: {
+  readonly vendor: string;
+  readonly expectedName?: string;
+  readonly repository: string | null;
+  readonly host: Host;
+}): Promise<RemoveKeyOutcome> {
+  const vendor = vendorOf(input.vendor);
+  if (
+    isCiEnvironment(input.host.environment) ||
+    startedByClient(input.host.environment) ||
+    Boolean(input.host.environment.CODEX_SANDBOX)
+  )
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to run this change: run temrax keys remove ${vendor} in a terminal of your own.`,
+    );
+  const config = await resolveProjectConfigForFolder(input.repository);
+  const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
+  assertExpectedKeyName(vendor, name, input.expectedName);
+  checkKeyFile(input.host, name);
+  const removed = await changeKeyFile(input.host, name, null);
+  const environmentOverrides = inEnvironment(input.host, name);
+  if (!environmentOverrides) {
+    try {
+      deleteModelSnapshot(input.host, vendor);
+    } catch {
+      // Snapshot cleanup failure never hides key removal.
+    }
+  }
+  return {
+    vendor,
+    name,
+    removed,
+    environmentOverrides,
+    lines: [
+      removed
+        ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
+        : `${KEY_FILE} holds no ${name}.`,
+      ...environmentNote(input.host, name),
+    ],
+  };
+}
+
+async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const vendor = vendorOf(argv[0]);
+  const options = optionsOf(argv.slice(1), SET_OPTIONS);
+  // A key typed in place of --repository still needs the withdrawal warning without a terminal.
+  if (options.value('--repository') !== undefined) folderOf(options, host);
+  const label = labelOf(vendor);
+  // A CI run and an agent can have a terminal too, but no person sits at it.
+  const isUnattended = isCiEnvironment(host.environment) || startedByClient(host.environment);
+  const terminal = isUnattended ? null : host.terminal?.();
+  if (!terminal?.askHidden)
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to type this key: run temrax keys set ${vendor} in a terminal of your own.`,
+    );
+  // What cannot take the key is refused before anybody types one.
+  const name = await ownName(vendor, options, host);
+
+  const typed = await terminal.askHidden(
+    `API key of ${label} (nothing appears while you type or paste): `,
   );
-  return EXIT.passed;
+  if (typed === null) throw new CliRefusal('cancelled', 'No key was stored.');
+  const outcome = await commitKeyValue(vendor, name, typed, !options.flag('--no-check'), host);
+  host.write(outcome.lines.join('\n'));
+  return outcome.status === 'refused' ? EXIT.domainBlocked : EXIT.passed;
 }
 
 async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {

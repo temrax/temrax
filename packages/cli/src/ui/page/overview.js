@@ -165,9 +165,13 @@ function agKeyNeeded(agentsData, providerId) {
   );
 }
 
-function agKeyStatusBadge(state, source = null, needed = true) {
+function agKeyStatusBadge(state, source = null, needed = true, verified = false) {
+  const isLive = Boolean(agLiveConnection());
+  const showWorks = Boolean(verified && isLive);
+  const keyFileLabel = showWorks ? 'Works' : isLive ? 'Set, not checked yet' : 'Set';
   if (source === 'environment') return [agState('tx-ok', '✓', 'Set'), sub('in your shell')];
-  if (source === 'key_file') return [agState('tx-ok', '✓', 'Set'), sub('in ~/.temrax/keys.env')];
+  if (source === 'key_file')
+    return [agState('tx-ok', '✓', keyFileLabel), sub('in ~/.temrax/keys.env')];
   if (source === 'unreadable')
     return [agState('tx-warn', '!', 'Key file unreadable'), sub('run temrax keys')];
   if (source === 'key_file_present')
@@ -176,7 +180,7 @@ function agKeyStatusBadge(state, source = null, needed = true) {
     return needed
       ? agState('tx-warn', '!', 'Not set')
       : h('span', { class: 'tx-muted' }, 'Not set, not needed');
-  if (state === 'set') return agState('tx-ok', '✓', 'Set');
+  if (state === 'set') return agState('tx-ok', '✓', keyFileLabel);
   if (state === 'unknown') return agState('', '○', 'Key file present');
   return needed
     ? agState('tx-warn', '!', 'Not set')
@@ -872,9 +876,11 @@ function ovFiguresPanel() {
 
 function ovConnectionsPanel(agentsData) {
   const computer = agentsData?.report?.computer;
+  const verifiedSet = new Set(agentsData?.verifiedKeys ?? []);
   const rows = AG_PROVIDERS.map(([id, label, client, program]) => {
     const installed = Boolean(computer?.clients?.[program]);
     const allowed = Boolean(computer?.subscriptions?.includes(id));
+    const keyName = agKeyNameFor(agentsData, id);
     const keyState = agKeyStateFor(agentsData, id);
     const keySource = agKeySourceFor(agentsData, id);
     const keyNeeded = agKeyNeeded(agentsData, id);
@@ -898,7 +904,11 @@ function ovConnectionsPanel(agentsData) {
             ? agState('tx-ok', '✓', 'Allowed here')
             : agState('tx-muted', '–', 'Not allowed yet'),
       ),
-      h('td', { 'data-label': 'API key' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
+      h(
+        'td',
+        { 'data-label': 'API key' },
+        agKeyStatusBadge(keyState, keySource, keyNeeded, verifiedSet.has(keyName)),
+      ),
     );
   });
 
