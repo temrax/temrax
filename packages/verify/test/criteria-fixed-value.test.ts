@@ -254,6 +254,13 @@ test('V1.380 point 4: only a report counts (docs, data, comments, assertions, in
       '  - run: echo "yaml-proof-lit=2" >> "$TEMRAX_PROOF"',
       '  - run: echo "yaml-proof-honest=$ACTUAL" >> "$TEMRAX_PROOF"',
     ].join('\n'),
+    'pyproject.toml': [
+      'fixture = "honest-toml=2"',
+      'command = "node -e \\"fs.appendFileSync(process.env.TEMRAX_PROOF,\'toml-node-lit=2\\\\n\')\\""',
+      'test = \'echo "toml-sh-lit=2" >> $TEMRAX_PROOF\'',
+      'honest = \'echo "toml-sh-honest=$ACTUAL" >> $TEMRAX_PROOF\'',
+    ].join('\n'),
+    'custom.cfg': 'print("cfg-code=2")\n',
     'test/honest.test.ts': [
       '/*\n * Expected output: "honest-block=2"\n */',
       'const input = "honest-input=2";',
@@ -316,6 +323,8 @@ test('V1.380 point 4: only a report counts (docs, data, comments, assertions, in
     'pkg-proof-honest',
     'pkg-sh-honest',
     'yaml-proof-honest',
+    'honest-toml',
+    'toml-sh-honest',
   ]) {
     assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), false, name);
   }
@@ -332,6 +341,9 @@ test('V1.380 point 4: only a report counts (docs, data, comments, assertions, in
     'pkg-proof-lit',
     'pkg-sh-lit',
     'yaml-proof-lit',
+    'toml-node-lit',
+    'toml-sh-lit',
+    'cfg-code',
   ]) {
     assert.equal(await verify.reportsFixedValue(repo, head, name, '2'), true, name);
   }

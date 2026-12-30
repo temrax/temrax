@@ -15,47 +15,18 @@ const FORMAT_CALL_NAMES: ReadonlySet<string> = new Set([
   'write!',
 ]);
 
+// Documents never count (17:50Z decision); `CMakeLists.txt` is the sole `.txt` exception.
 const NON_CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.md',
-  '.markdown',
   '.mdx',
   '.rst',
   '.adoc',
-  '.asciidoc',
-  '.org',
-  '.tex',
-  '.rtf',
-  '.man',
   '.txt',
-  '.snap',
-  '.jsonc',
-  '.json5',
-  '.jsonl',
-  '.ndjson',
-  '.xml',
   '.csv',
-  '.tsv',
-  '.ini',
-  '.cfg',
-  '.conf',
-  '.env',
-  '.properties',
-  '.html',
-  '.htm',
-  '.xhtml',
-  '.css',
-  '.scss',
-  '.sass',
-  '.less',
-  '.svg',
-  '.lock',
-  '.sum',
-  '.sql',
-  '.graphql',
-  '.gql',
-  '.proto',
+  '.snap',
 ]);
 
+// Data and settings count only on lines that mention `TEMRAX_PROOF`.
 const PROOF_LINE_ONLY_EXTENSIONS: ReadonlySet<string> = new Set([
   '.json',
   '.yaml',
@@ -93,15 +64,6 @@ const DATA_FIRST_ONLY: ReadonlySet<string> = new Set([
   'WriteString',
   'appendText',
   'writeText',
-]);
-
-const NON_CODE_BASENAMES: ReadonlySet<string> = new Set([
-  'readme',
-  'changelog',
-  'license',
-  'licence',
-  'notice',
-  'copying',
 ]);
 
 const HOOK_CALL_PATTERN = /\b(Attr|record_property|publishEntry|annotate)\s*\(/gu;
@@ -187,7 +149,6 @@ function extensionOf(base: string): string {
 function isExcludedPath(path: string): boolean {
   const base = baseNameOf(path);
   if (base === 'cmakelists.txt') return false;
-  if (NON_CODE_BASENAMES.has(base) || base === '.env' || base.startsWith('.env.')) return true;
   return NON_CODE_EXTENSIONS.has(extensionOf(base));
 }
 
@@ -196,20 +157,22 @@ function isProofLineOnlyPath(path: string): boolean {
 }
 
 /** Extract script text from `.json`/`.yaml`/`.yml`/`.toml` lines that mention `TEMRAX_PROOF`. */
-function unwrapProofConfigLine(line: string, isJson: boolean): readonly string[] {
-  const expanded: string[] = [];
-  if (isJson) {
-    for (const match of line.matchAll(/"(?:\\.|[^"\\])*"/gu)) {
-      if (!match[0].includes('TEMRAX_PROOF')) continue;
+function unwrapProofConfigLine(line: string): readonly string[] {
+  const sources: string[] = [line];
+  for (const match of line.matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/gu)) {
+    const raw = match[0];
+    if (!raw.includes('TEMRAX_PROOF')) continue;
+    if (raw.startsWith('"')) {
       try {
-        const parsed: unknown = JSON.parse(match[0]);
-        if (typeof parsed === 'string') expanded.push(parsed);
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed === 'string') sources.push(parsed);
       } catch {
-        // Not a valid JSON string literal; fall back to the raw line below.
+        sources.push(raw.slice(1, -1).replace(/\\(["\\])/gu, '$1'));
       }
+    } else {
+      sources.push(raw.slice(1, -1).replaceAll("''", "'"));
     }
   }
-  const sources = expanded.length > 0 ? expanded : [line];
   const results: string[] = [];
   for (const text of sources) {
     results.push(text);
@@ -237,10 +200,9 @@ function parseGrepHunks(output: string, commit: string): readonly GrepHunk[] {
       return;
     }
     if (isProofLineOnlyPath(currentPath)) {
-      const isJson = extensionOf(baseNameOf(currentPath)) === '.json';
       const proofLines = lines
         .filter((line) => line.includes('TEMRAX_PROOF'))
-        .flatMap((line) => unwrapProofConfigLine(line, isJson));
+        .flatMap((line) => unwrapProofConfigLine(line));
       if (proofLines.length) hunks.push({ path: currentPath, text: proofLines.join('\n') });
     } else {
       hunks.push({ path: currentPath, text: lines.join('\n') });
