@@ -794,7 +794,7 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
       started: true,
       exitCode: 1,
       stdout: '',
-      stderr: 'not logged in',
+      stderr: 'Not logged in\n',
       timedOut: false,
     }),
   });
@@ -813,6 +813,102 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
   ]);
   assert.equal(existsSync(filePath), false);
   assert.equal(readModelSnapshot(host, 'codex'), null);
+});
+
+test('interrupted, unavailable, or malformed sign-in status preserves previous snapshot across all three clients', async (t) => {
+  const home = makeTempDir(t);
+  const host = {
+    home,
+    platform: process.platform,
+    environment: process.env,
+    now: () => new Date('2026-12-30T02:30:00.000Z'),
+  };
+  const fakeExe = join(home, 'stub-client.exe');
+  writeFileSync(fakeExe, 'stub', { mode: 0o755 });
+  const fetchedAt = '2026-12-20T12:00:00.000Z';
+
+  for (const source of ['antigravity', 'codex', 'claude-code'] as const) {
+    const snap: ModelListSnapshot = {
+      schemaVersion: 1,
+      source,
+      fetchedAt,
+      models: [{ name: 'existing-model', efforts: ['high'], effortBasis: 'source' }],
+    };
+    writeModelSnapshot(host, snap);
+    const snapFile = join(placesOf(realHome(home)).models, `${source}.json`);
+    const before = readFileSync(snapFile, 'utf8');
+
+    for (const [label, statusResult, expectedStatus] of [
+      [
+        'exit null',
+        { started: true, exitCode: null, stdout: '', stderr: '', timedOut: false },
+        'unavailable',
+      ],
+      [
+        'exit 2 service unavailable',
+        {
+          started: true,
+          exitCode: 2,
+          stdout: '',
+          stderr: 'service unavailable',
+          timedOut: false,
+        },
+        'unavailable',
+      ],
+    ] as const) {
+      let calledSecond = false;
+      const r = makeRunner({
+        run: (call) => {
+          if (call.args[0] === 'login' || call.args[0] === 'auth') return statusResult;
+          calledSecond = true;
+          throw new Error('must not query list after failed status');
+        },
+        protocol: () => {
+          calledSecond = true;
+          throw new Error('must not query protocol after failed status');
+        },
+      });
+      const out = await refreshClientModels(host, {
+        clients: [source],
+        executables: { [source]: fakeExe },
+        runner: r.runner,
+        force: true,
+      });
+      assert.equal(calledSecond, false, `${source} (${label}) must not query list`);
+      assert.equal(out[0]!.status, expectedStatus, `${source} (${label})`);
+      assert.equal(out[0]!.keptPrevious, true, `${source} (${label}) must keep previous`);
+      assert.equal(readFileSync(snapFile, 'utf8'), before, `${source} (${label}) bytes intact`);
+    }
+  }
+
+  // Claude auth status exit 0 with malformed JSON also preserves previous snapshot.
+  const claudeSnapFile = join(placesOf(realHome(home)).models, 'claude-code.json');
+  const claudeBefore = readFileSync(claudeSnapFile, 'utf8');
+  const malformedClaude = makeRunner({
+    run: (call) => {
+      if (call.args[0] === 'auth')
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: '{not-valid-json',
+          stderr: '',
+          timedOut: false,
+        };
+      throw new Error('must not query list on malformed auth JSON');
+    },
+    protocol: () => {
+      throw new Error('must not query initialize on malformed auth JSON');
+    },
+  });
+  const badJsonOut = await refreshClientModels(host, {
+    clients: ['claude-code'],
+    executables: { 'claude-code': fakeExe },
+    runner: malformedClaude.runner,
+    force: true,
+  });
+  assert.equal(badJsonOut[0]!.status, 'malformed');
+  assert.equal(badJsonOut[0]!.keptPrevious, true);
+  assert.equal(readFileSync(claudeSnapFile, 'utf8'), claudeBefore);
 });
 
 test('resolveClientExecutable refuses binaries inside repository checkout and force refresh strips private metadata', async (t) => {

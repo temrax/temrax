@@ -125,6 +125,54 @@ const SAFE_EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 const STRIPPED_ENV =
   /^(?:TEMRAX_[A-Z0-9_]*_API_KEY|ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]*|CLAUDE_AGENT_SDK_[A-Z0-9_]*|CLAUDE_PID)$/iu;
 
+const EXPLICIT_SIGNED_OUT =
+  /\b(?:not\s+logged\s+in|not\s+signed\s+in|logged\s+out|signed\s+out|no\s+active\s+(?:login|session|account)|please\s+(?:log|sign)\s+in)\b/iu;
+
+function classifyTextSignInStatus(
+  result: ClientCallResult,
+  tag: 'agy' | 'codex',
+): 'signed_in' | ClientLookupResult {
+  if (result.timedOut) return { status: 'timeout', detail: `${tag}_login_status` };
+  if (!result.started) return { status: 'unavailable', detail: `${tag}_not_started` };
+  if (result.exitCode === 0) return 'signed_in';
+  if (result.exitCode === null)
+    return { status: 'unavailable', detail: `${tag}_login_interrupted` };
+  const combined = `${result.stdout}\n${result.stderr}`;
+  if (result.exitCode === 1 && EXPLICIT_SIGNED_OUT.test(combined))
+    return { status: 'not_signed_in' };
+  return { status: 'unavailable', detail: `${tag}_login_unavailable` };
+}
+
+function classifyClaudeAuthStatus(result: ClientCallResult): 'signed_in' | ClientLookupResult {
+  if (result.timedOut) return { status: 'timeout', detail: 'claude_auth_status' };
+  if (!result.started) return { status: 'unavailable', detail: 'claude_not_started' };
+  if (result.exitCode === null) return { status: 'unavailable', detail: 'claude_auth_interrupted' };
+  let parsed: unknown;
+  let validJson = false;
+  try {
+    parsed = JSON.parse(result.stdout);
+    validJson = true;
+  } catch {
+    validJson = false;
+  }
+  if (validJson && isRecord(parsed)) {
+    if (parsed.loggedIn === true && parsed.apiProvider === 'firstParty') return 'signed_in';
+    if (
+      parsed.loggedIn === false ||
+      (parsed.loggedIn === true &&
+        typeof parsed.apiProvider === 'string' &&
+        parsed.apiProvider !== 'firstParty')
+    )
+      return { status: 'not_signed_in' };
+    return { status: 'malformed', detail: 'claude_auth_shape' };
+  }
+  if (result.exitCode === 0) return { status: 'malformed', detail: 'claude_auth_json' };
+  const combined = `${result.stdout}\n${result.stderr}`;
+  if (result.exitCode === 1 && EXPLICIT_SIGNED_OUT.test(combined))
+    return { status: 'not_signed_in' };
+  return { status: 'unavailable', detail: 'claude_auth_unavailable' };
+}
+
 const CLIENT_PROGRAMS: Readonly<Record<ClientModelSource, ReviewClient>> = {
   'claude-code': 'claude',
   codex: 'codex',
@@ -622,9 +670,8 @@ export async function lookupAntigravityModels(
       timeoutMs: remainingBudgetMs(deadline),
       environment: cleanEnv,
     });
-    if (status.timedOut) return { status: 'timeout', detail: 'agy_login_status' };
-    if (!status.started) return { status: 'unavailable', detail: 'agy_not_started' };
-    if (status.exitCode !== 0) return { status: 'not_signed_in' };
+    const signIn = classifyTextSignInStatus(status, 'agy');
+    if (signIn !== 'signed_in') return signIn;
 
     const left = remainingBudgetMs(deadline);
     if (left <= 0) return { status: 'timeout', detail: 'agy_budget_exhausted' };
@@ -869,9 +916,8 @@ export async function lookupCodexModels(
       timeoutMs: remainingBudgetMs(deadline),
       environment: cleanEnv,
     });
-    if (login.timedOut) return { status: 'timeout', detail: 'codex_login_status' };
-    if (!login.started) return { status: 'unavailable', detail: 'codex_not_started' };
-    if (login.exitCode !== 0) return { status: 'not_signed_in' };
+    const signIn = classifyTextSignInStatus(login, 'codex');
+    if (signIn !== 'signed_in') return signIn;
 
     const leftPrimary = remainingBudgetMs(deadline);
     if (leftPrimary <= 0) return { status: 'timeout', detail: 'codex_budget_exhausted' };
@@ -1002,9 +1048,8 @@ export async function lookupClaudeModels(
       timeoutMs: remainingBudgetMs(deadline),
       environment: cleanEnv,
     });
-    if (auth.timedOut) return { status: 'timeout', detail: 'claude_auth_status' };
-    if (!auth.started) return { status: 'unavailable', detail: 'claude_not_started' };
-    if (auth.exitCode !== 0 || !isClaudeSignedIn(auth.stdout)) return { status: 'not_signed_in' };
+    const signIn = classifyClaudeAuthStatus(auth);
+    if (signIn !== 'signed_in') return signIn;
 
     const left = remainingBudgetMs(deadline);
     if (left <= 0) return { status: 'timeout', detail: 'claude_budget_exhausted' };
@@ -1114,8 +1159,9 @@ export interface RefreshClientOptions extends ClientLookupOptions {
 
 /**
  * Ensures a client's stored model list is fresh (`<= 7 days`) or refreshes it on demand via the
- * shared `model-store.ts`. On any lookup failure (including `not_signed_in`), leaves the previous
- * snapshot untouched on disk and reports the exact reason.
+ * shared `model-store.ts`. Confirmed `not_signed_in` or `not_installed` removes any stale
+ * account-derived snapshot; interrupted, unreadable, timed-out, or unavailable lookups leave the
+ * previous complete snapshot untouched on disk with its original age.
  */
 export async function ensureClientModels(
   host: Pick<Host, 'home' | 'platform' | 'environment' | 'programFolders' | 'now'>,
