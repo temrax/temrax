@@ -62,9 +62,15 @@ for (const state of ['red', 'merged', 'unconfirmed', 'protected'] as const) {
       assert.equal(exit, EXIT.jobBlocked, JSON.stringify(line));
       assert.equal(line.outcome, 'merge_refused');
       assert.deepEqual(line.merge, { refused: 'update_unconfirmed' });
+      assert.equal(
+        line.message,
+        'GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, fetch the default branch, merge it into this branch, push the branch, and run "temrax deliver" again.',
+      );
+      assert.doesNotMatch(line.message, /&&/u);
     } else {
       assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
       assert.equal(line.outcome, state === 'protected' ? 'verified' : pass ? 'merged' : 'blocked');
+      if (state === 'merged') assert.equal(line.message, undefined);
     }
     assert.equal(typeof line.next?.merge, state === 'protected' ? 'string' : 'undefined');
     if (pass) {
