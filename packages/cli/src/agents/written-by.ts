@@ -8,8 +8,8 @@ import { parseOptions, requiredValue } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
-import { readUnit } from './set.ts';
-import { effortsOf } from './matrix.ts';
+import { readUnit, checkChoice, type Selection } from './set.ts';
+import { localLists } from './selection.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
 import { SECOND_REVIEW } from './hints.ts';
 import type { Author, Pairing } from './matrix.ts';
@@ -61,24 +61,27 @@ function authorOf(name: string, config: EffectiveConfig): Pick<Reviewers, 'famil
   }
 }
 
-function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config: EffectiveConfig) {
+function worksOf(
+  works: readonly (readonly string[])[],
+  file: ConfigFile,
+  config: EffectiveConfig,
+  selection: Selection,
+) {
   const payment = config.router.route === 'api-first' ? 'api' : 'subscription';
   type Work = Pick<Reviewers, 'family' | 'model'>;
   const unitsOf = (value: string, option: '--by' | '--second', author: Work): Unit[] => {
     const items = itemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
-    const unitFor = (item: string) => {
-      if (!item.includes('/') || !providerOf(item.split('/')[0]!))
-        return unitOf(option, item, config, payment);
-      const unit = readUnit(item, config, null, option);
-      const levels = effortsOf(unit.provider, unit.model, payment);
-      if (levels && !levels.includes(unit.effort))
-        throw invalid(option, `one of the efforts ${levels.join(', ')} for that model`);
-      return unit;
-    };
-    const named = items.flatMap((item) => (providerOf(item) ? [] : unitFor(item)));
-    return items.map(
-      (item) => reviewerOf(file, item, author, option === '--second', named) ?? unitFor(item),
+    const parsed = items.map((item) =>
+      providerOf(item)
+        ? null
+        : checkChoice(readUnit(item, config, null, option), null, payment, selection, option),
     );
+    const named = parsed.filter((unit) => unit !== null);
+    return items.map((item, i) => {
+      const unit = parsed[i] ?? reviewerOf(file, item, author, option === '--second', named);
+      if (!unit) throw invalid(option, `a model or one of ${VENDORS}`);
+      return unit;
+    });
   };
   const rows = works.map((words): Reviewers => {
     const options = parseOptions(words, WORK_OPTIONS);
@@ -182,15 +185,24 @@ function noticesOf(
 }
 
 export async function reviewAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
-  parseOptions(argv, ALL_OPTIONS);
-  const { common, works } = groupsOf(argv);
+  const optionsOnly = argv.filter((word) => word !== '--unchecked');
+  const flagCount = argv.length - optionsOnly.length;
+  if (flagCount > 1) throw new CliRefusal('invalid_option', 'option --unchecked is given twice');
+  parseOptions(optionsOnly, ALL_OPTIONS);
+  const { common, works } = groupsOf(optionsOnly);
   if (works.length === 0) throw new CliRefusal('missing_option', `option ${WORK} is required`);
   const beforeWork = common.find((word) => Object.hasOwn(WORK_OPTIONS, word));
   if (beforeWork !== undefined)
     throw new CliRefusal('invalid_option', `option ${beforeWork} must follow ${WORK}`);
   const options = parseOptions(common, WRITE_OPTIONS);
   return changeAgents(options, host, (file, config) => {
-    const rows = worksOf(works, file, config);
+    // This edits settings. It reads saved lists only, after the file fingerprint check.
+    const selection: Selection = {
+      lists: localLists(host),
+      unchecked: flagCount === 1,
+      messages: new Set(),
+    };
+    const rows = worksOf(works, file, config, selection);
     const { length } = file.review?.required ?? [];
     if (length === 0) {
       const writers = Object.values(PROVIDERS).flatMap(({ family, writer }) =>
@@ -234,6 +246,7 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
         );
       },
       notices: ({ pairings }) => [
+        ...[...selection.messages].map((text) => ({ check: false, text })),
         ...rows.flatMap((row) => unknownModel(row, config)),
         ...noticesOf(file, rowOf, pairings),
       ],

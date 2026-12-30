@@ -532,7 +532,22 @@ function agFreeProviders(data, starter) {
   );
 }
 
+function agClientProvider(data, starter, model) {
+  return (
+    data.catalog?.models?.find((entry) => entry.model === model)?.provider ??
+    AG_PROVIDERS.find(([, , , , , family]) => model.startsWith(family + '-'))?.[0] ??
+    data.workingConfig?.existingModels?.find((entry) => entry.model === model)?.provider ??
+    AG_CLIENT_PROVIDERS[starter]
+  );
+}
+
 function agAvailableModels(data, starter = 'temrax') {
+  const clientList = starter === 'temrax' ? null : data.modelLists?.[starter];
+  if (clientList)
+    return clientList.names.map((model) => ({
+      provider: agClientProvider(data, starter, model),
+      model,
+    }));
   const byKey = new Map();
   for (const [provider] of AG_PROVIDERS) {
     if (starter !== 'temrax' && provider !== AG_CLIENT_PROVIDERS[starter]) continue;
@@ -594,11 +609,9 @@ function agNearestModel(name, names) {
   return best;
 }
 
-function agChoiceProblem(data, starter, item) {
+function agChoiceProblem(data, starter, item, command = 'set') {
   const source = agSource(starter, item.provider);
   const list = data.modelLists?.[source];
-  if (starter !== 'temrax' && AG_CLIENT_PROVIDERS[starter] !== item.provider)
-    return 'Choose a model for ' + AG_STARTER_LABEL[starter] + '.';
   if (list && !list.names.includes(item.model)) {
     const nearest = agNearestModel(item.model, list.names);
     return (
@@ -608,21 +621,29 @@ function agChoiceProblem(data, starter, item) {
       item.model +
       '. ' +
       (starter === 'temrax' ? 'Look up again' : 'Update the client and look up again') +
-      ', or use temrax agents set with --unchecked to keep this name.'
+      ' with temrax agents models --refresh, or use temrax agents ' +
+      command +
+      ' with --unchecked to keep this name.'
     );
   }
+  if (
+    starter !== 'temrax' &&
+    item.provider !==
+      (list ? agClientProvider(data, starter, item.model) : AG_CLIENT_PROVIDERS[starter])
+  )
+    return 'Choose a model for ' + AG_STARTER_LABEL[starter] + '.';
   const levels = agEffortsFor(data, item.provider, item.model, starter);
   if (!levels.includes(item.effort))
     return 'Choose an offered effort for ' + item.model + ' (' + levels.join(', ') + ').';
   return null;
 }
 
-function agChangesProblem(data, edits) {
+function agChangesProblem(data, edits, command = 'set') {
   for (const edit of edits) {
     if (edit.remove) continue;
     for (const item of edit.models) {
       if (!item.model) continue;
-      const problem = agChoiceProblem(data, edit.starter, item);
+      const problem = agChoiceProblem(data, edit.starter, item, command);
       if (problem) return problem;
     }
   }
@@ -1734,7 +1755,7 @@ function agReviewEditor(data, mode, matrix) {
     remove: false,
     models: [row.by, row.fallback, row.second].filter(Boolean),
   }));
-  const problem = agChangesProblem(data, changes);
+  const problem = agChangesProblem(data, changes, 'review');
   const cmd = problem ? null : reviewCommand;
   const notices = agSetNotices(changes, matrix, data.catalog.models).filter((n) => n.check);
   return h(
@@ -2234,9 +2255,9 @@ function agExamplePrompts(data) {
       for (const profile of set[client]?.profiles ?? []) {
         if (
           !AG_AGENT_ID.test(agent) ||
-          !AG_PROVIDERS.some(
-            ([provider, , clientLabel]) => provider === profile.provider && label === clientLabel,
-          )
+          (data.modelLists?.[client]
+            ? agClientProvider(data, client, profile.model)
+            : AG_CLIENT_PROVIDERS[client]) !== profile.provider
         )
           continue;
         if (

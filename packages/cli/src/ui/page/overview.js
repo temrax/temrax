@@ -918,18 +918,29 @@ function ovNeedsYouCard(agentsData) {
   );
 }
 
+function ovMissingNames(data) {
+  const messages = new Set();
+  const matrix = agActiveMatrix(data.report);
+  const check = (agent, starter, profile) => {
+    if (!profile) return;
+    const { provider, model } = profile;
+    const list = data.modelLists?.[starter === 'temrax' ? provider : starter];
+    if (list && !list.names.includes(model))
+      messages.add(agent + ' · ' + list.label + ' does not list ' + model + '.');
+  };
+  for (const { agent, set } of matrix?.matrix ?? [])
+    for (const [starter] of AG_STARTERS)
+      for (const profile of set[starter]?.profiles ?? []) check(agent, starter, profile);
+  for (const { agent, reviewer, fallback } of matrix?.pairings ?? []) {
+    check(agent, 'temrax', reviewer);
+    check(agent, 'temrax', fallback);
+  }
+  return messages;
+}
+
 function ovUnlistedModels(data) {
   if (!data?.modelLists) return null;
-  const messages = new Set();
-  for (const { agent, set } of agActiveMatrix(data.report)?.matrix ?? []) {
-    for (const [starter] of AG_STARTERS) {
-      for (const { provider, model } of set[starter]?.profiles ?? []) {
-        const list = data.modelLists[starter === 'temrax' ? provider : starter];
-        if (list && !list.names.includes(model))
-          messages.add(agent + ' · ' + list.label + ' does not list ' + model + '.');
-      }
-    }
-  }
+  const messages = ovMissingNames(data);
   if (!messages.size) return null;
   return note('Check the model list', [
     h(

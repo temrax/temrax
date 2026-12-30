@@ -423,10 +423,17 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
   };
 }
 
-interface Selection {
+export interface Selection {
   readonly lists: Lists;
   readonly unchecked: boolean;
   readonly messages: Set<string>;
+}
+
+function modelProvider(model: string) {
+  return (
+    priceEntry(bundledCatalog, model)?.provider ??
+    Object.entries(PROVIDERS).find(([, { family }]) => model.startsWith(family + '-'))?.[0]
+  );
 }
 
 export function readUnit(
@@ -450,14 +457,15 @@ export function readUnit(
     (profile) =>
       profile.model === model && (!explicitProvider || profile.provider === explicitProvider),
   );
-  const catalog = priceEntry(bundledCatalog, model!);
+  const inferred = modelProvider(model!);
   const provider =
     explicitProvider ??
+    (client ? inferred : undefined) ??
     known?.provider ??
-    catalog?.provider ??
-    Object.entries(PROVIDERS).find(([, { family }]) => model!.startsWith(`${family}-`))?.[0] ??
+    inferred ??
     (client ? clientProviders[client] : optionName === '--image' ? 'openai' : undefined);
-  const family = known?.family ?? (provider && providerOf(provider)?.family);
+  const family =
+    known && known.provider === provider ? known.family : provider && providerOf(provider)?.family;
   if (!provider || !family)
     throw invalid(
       optionName,
@@ -473,7 +481,7 @@ function sourceFor(unit: Unit, client: ClientName | null): ModelSourceKey {
   return vendor;
 }
 
-function checkChoice(
+export function checkChoice(
   unit: Unit,
   client: ClientName | null,
   payment: 'subscription' | 'api',
@@ -498,8 +506,11 @@ function checkChoice(
       );
     selection.messages.add(`Saved ${model} unchecked (--unchecked). ${label} does not list it.`);
   }
-  if (list && client && clientProviders[client] !== provider)
-    throw invalid(optionName, `a model of ${clientProviders[client]} for ${client}`);
+  if (client && offered) {
+    const expected = modelProvider(model);
+    if (expected && expected !== provider)
+      throw invalid(optionName, `${expected}/${model} for this client`);
+  }
   if (!list)
     selection?.messages.add(
       `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,

@@ -228,4 +228,71 @@ test('unpriced reviewer names retain the selected vendor in the copied command',
   assert.equal(result.exit, EXIT.passed, result.text);
   assert(config(p).includes('"model-north"'));
   assert(!config(p).includes('"anthropic/model-north"'));
+  const saved = config(p);
+  const review = (...args: string[]) =>
+    p.run(
+      'agents',
+      'review',
+      '--repository',
+      p.folder,
+      '--written-by',
+      'openai/model-south',
+      ...args,
+    );
+  readLists(p, 'anthropic', { 'model-north': ['low'] });
+  assert.equal(
+    (await review('--by', 'anthropic/model-north:high', '--unchecked')).exit,
+    EXIT.refused,
+  );
+  readLists(p, 'anthropic', { 'model-next': ['high'] });
+  const unavailable = await review('--by', 'anthropic/model-north:high');
+  assert.equal(unavailable.exit, EXIT.refused);
+  assert.match(unavailable.text, /Try model-next.*--refresh.*--unchecked/u);
+  assert.equal(
+    (await review('--by', 'anthropic/model-next:high', '--second', 'anthropic/model-north:high'))
+      .exit,
+    EXIT.refused,
+  );
+  assert.equal(config(p), saved);
+  const updated = await page(p);
+  assert.match(
+    evaluate(
+      updated,
+      "agChangesProblem(data,[{starter:'temrax',models:[{provider:'anthropic',model:'model-north',effort:'high'}]}],'review')",
+    ),
+    /Try model-next.*--refresh.*agents review with --unchecked/u,
+  );
+  const missing = evaluate(updated, '[...ovMissingNames(data)]');
+  assert(missing.some((s: string) => s.includes('does not list model-north.')));
+  const kept = await review('--by', 'anthropic/model-more:high', '--unchecked');
+  assert.equal(kept.exit, EXIT.passed, kept.text);
+  assert.match(kept.text, /Saved model-more unchecked/u);
+  assert(config(p).includes('"model-more"'));
+});
+
+test('a client can offer a model from another vendor and keeps its real family', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  readLists(p, 'antigravity', { 'claude-opus-5-5': ['high'], 'gemini-example': ['low'] });
+  const data = await page(p);
+  assert.deepEqual(evaluate(data, "agAvailableModels(data,'antigravity')"), [
+    { provider: 'anthropic', model: 'claude-opus-5-5' },
+    { provider: 'google', model: 'gemini-example' },
+  ]);
+  assert.equal(
+    evaluate(
+      data,
+      "agChoiceProblem(data,'antigravity',{provider:'anthropic',model:'claude-opus-5-5',effort:'high'})",
+    ),
+    null,
+  );
+  const args = ['--agent', 'helper', '--client', 'antigravity', '--models'];
+  const before = config(p);
+  assert.equal((await change(p, ...args, 'google/claude-opus-5-5:high')).exit, EXIT.refused);
+  assert.equal(config(p), before);
+  const answer = await change(p, ...args, 'claude-opus-5-5:high');
+  assert.equal(answer.exit, EXIT.passed, answer.text);
+  const current = JSON.parse(config(p));
+  assert.equal(current.models[0].provider, 'anthropic');
+  assert.equal(current.models[0].family, 'claude');
+  assert.equal(current.agents[0].client, 'antigravity');
 });
