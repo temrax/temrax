@@ -193,7 +193,10 @@ test('a first reading says so at once, and a long one says now and then that it 
     return world.output.stderr.slice(before).trimEnd().split('\n');
   };
   const [first, ...rest] = await said(11);
-  assert.match(first!, /^Reading the sessions of this project\. The first time /u);
+  assert.equal(
+    first,
+    'No saved page for this version yet. This can take a while once, later pages open at once.',
+  );
   assert.match(rest[0]!, /^Still reading the sessions of this project: 1 files? so far\.$/u);
   const stored = rest.filter((line) => line.startsWith('Still storing what was read: '));
   assert.equal(stored[0], `Still storing what was read: 0 of ${stored.length}.`);

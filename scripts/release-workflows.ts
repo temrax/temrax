@@ -24,8 +24,8 @@ import { createHash } from 'node:crypto';
  * Change a workflow, check it with these rules, then put its new digest here in the same change.
  */
 export const PINNED_WORKFLOWS: Readonly<Record<string, string>> = {
-  'release.yml': 'a092b60b424adb236dc4c103516b048e097d2a6891d2fb7be30da53c40e8f38e',
-  'release-candidate.yml': '744891b9a3c4207c7a0c36911aff520df234d3f2f7563bae6c0cf2aba5ac0864',
+  'release.yml': 'a383180e3a721f63fd9bcda0261c85bcbbc5fafaf2886103d09f4904f00c75d2',
+  'release-candidate.yml': 'ed9b561bedb6b2189d9ec7ea0b28a5780e09f76f18da3eff2bf9ebfd29aec539',
 };
 
 const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;

@@ -7,16 +7,8 @@ import type { Host } from '../host.ts';
 import { mainCheckoutFolder, readRememberedDefaultBranch } from '../observe-root.ts';
 import { CliRefusal } from '../outcome.ts';
 import { placesOf } from '../places.ts';
-import { claimPageFolder, replacePage } from './page-file.ts';
-import {
-  dataTag,
-  encodePage,
-  openingOf,
-  openingTag,
-  pageFrame,
-  renderPage,
-  type PageData,
-} from './page.ts';
+import { claimPageFolder, replacePage, writingPage } from './page-file.ts';
+import { encodePage, openingOf, openingTag, pageFrame, renderPage, type PageData } from './page.ts';
 
 export interface PageSnapshot {
   readonly page: string;
@@ -26,6 +18,7 @@ export interface PageSnapshot {
 interface PreviousPage extends PageSnapshot {
   readonly scope: string;
   readonly at: string | null;
+  readonly account: string | undefined;
 }
 
 export interface Address {
@@ -118,7 +111,8 @@ function block(html: Buffer, tag: string) {
 
 // The only mutable fields follow the observation. They also appear in the small opening block.
 const stamp = (opening: Opening) =>
-  ',' + encodePage({ saved: opening.saved, refreshing: opening.refreshing }).slice(1);
+  ',' +
+  encodePage({ saved: opening.saved, collectionStartedAt: opening.collectionStartedAt }).slice(1);
 
 function fileBytes(opening: Opening, fields: Buffer) {
   const frame = pageFrame(opening);
@@ -153,7 +147,7 @@ function readPage(page: string) {
     return null;
   const fields = html.subarray(before.length, -after.length);
   if (!fields.length || fields.includes('<')) return null;
-  const { saved, refreshing: _started, ...summary } = opening;
+  const { saved, collectionStartedAt: _started, ...summary } = opening;
   return { saved, summary, fields };
 }
 
@@ -162,60 +156,54 @@ export async function lastPage(
   host: Host,
   project: Address & { account(): Promise<string | null | undefined> },
   argv: readonly string[],
-  prepare?: boolean,
+  canOpen?: (page: string) => boolean,
 ): Promise<PreviousPage | null> {
   const folder = await pageFolder(host, 'ui');
   const page = join(folder, `${project.folder}.html`);
-  try {
+  // A host can offer an opener even where the operating system has no desktop.
+  const prepare = !!canOpen && !!lstatSync(page, { throwIfNoEntry: false }) && canOpen(page);
+  const read = async () => {
     const prior = readPage(page);
     if (!prior) return null;
-    const { saved, summary, fields } = prior;
-    const account = saved.team ? await project.account() : undefined;
-    if (account === null || saved.team !== (account !== undefined)) return null;
-    const scope = pageScope(host, project, argv, account);
-    if (saved.digest !== digest(scope, summary, fields)) return null;
-    if (prepare) {
-      const opening = { ...summary, saved, refreshing: Date.now() };
-      const html = fileBytes(opening, fields);
-      await replacePage(folder, basename(page), html, host.platform);
+    const account = prior.saved.team ? await project.account() : undefined;
+    if (account === null) return null;
+    const current = matchingPage(host, project, argv, account, page, prior);
+    if (current && prepare) {
+      const collectionStartedAt = (host.now?.() ?? new Date()).toISOString();
+      const opening = { ...prior.summary, saved: prior.saved, collectionStartedAt };
+      await replacePage(folder, basename(page), fileBytes(opening, prior.fields), host.platform);
     }
-    let full: PageData | undefined;
-    return {
-      page,
-      scope,
-      at: summary.collectedAt ?? summary.journal.lastCollection,
-      get data(): PageData {
-        return (full ??= JSON.parse(fields.toString('utf8') + '}'));
-      },
-    };
+    return current;
+  };
+  try {
+    return await (prepare ? writingPage(folder, read) : read());
   } catch {
     return null;
   }
 }
 
-/** Start without any figures only when no file already belongs to this project. */
-export async function firstPage(host: Host, project: Address): Promise<string | null> {
-  const folder = await pageFolder(host, 'ui');
-  const name = `${project.folder}.html`;
-  const file = join(folder, name);
-  if (lstatSync(file, { throwIfNoEntry: false })) {
-    try {
-      const html = readFile(file);
-      if (!html || html.includes(openingTag) || block(html, dataTag)?.journal.state !== 'loading')
-        return null;
-    } catch {
-      return null;
-    }
-  }
-  const pending: PageData = {
-    format: 'temrax-ui/1',
-    generatedAt: new Date().toISOString(),
-    project: { name: basename(mainCheckoutFolder(project.repository)), github: null },
-    journal: { state: 'loading', code: null, message: null, lastCollection: null },
-    cost: null,
-    refreshing: Date.now(),
+function matchingPage(
+  host: Host,
+  project: Address,
+  argv: readonly string[],
+  account: string | undefined,
+  page: string,
+  prior: NonNullable<ReturnType<typeof readPage>>,
+): PreviousPage | null {
+  const { saved, summary, fields } = prior;
+  if (saved.team !== (account !== undefined)) return null;
+  const scope = pageScope(host, project, argv, account);
+  if (saved.digest !== digest(scope, summary, fields)) return null;
+  let full: PageData | undefined;
+  return {
+    page,
+    account,
+    scope,
+    at: summary.collectedAt ?? summary.journal.lastCollection,
+    get data(): PageData {
+      return (full ??= JSON.parse(fields.toString('utf8') + '}'));
+    },
   };
-  return replacePage(folder, name, renderPage(pending), host.platform);
 }
 
 /** A status message must not replace the figures or reset their clock. */
@@ -228,37 +216,56 @@ export async function publishPage(
   previous: PreviousPage | null,
 ): Promise<PageSnapshot> {
   const folder = await pageFolder(host, 'ui');
-  const name = `${project.folder}.html`;
-  let data = current;
-  if (current.journal.state !== 'collected' && previous) {
-    if (previous.scope !== pageScope(host, project, argv, account))
+  return writingPage(folder, async () => {
+    let name = `${project.folder}.html`;
+    let data = current;
+    let complete = current.journal.state === 'collected';
+    const file = join(folder, name);
+    if (!complete && previous && previous.scope !== pageScope(host, project, argv, account))
       throw new CliRefusal(
         'source_refused',
         'The project or account changed while updating the page.',
       );
-    if (argv.includes('--no-open')) return previous;
-    data = {
-      ...previous.data,
-      journal: {
-        ...current.journal,
-        state: 'stored',
-        lastCollection: previous.data.collectedAt ?? null,
-      },
-    };
-  }
-  let output: string | Buffer;
-  if (data.cost && (data.journal.state === 'collected' || previous)) {
+    let latest: PreviousPage | null = null;
+    let prior;
     try {
-      const scope = pageScope(host, project, argv, account);
-      const summary = openingOf(data);
-      const fields = Buffer.from(encodePage(data).slice(0, -1));
-      const saved = { team: account !== undefined, digest: digest(scope, summary, fields) };
-      output = fileBytes(openingOf({ ...data, saved }), fields);
+      prior = readPage(file);
+      if (prior) latest = matchingPage(host, project, argv, account, file, prior);
     } catch {
-      // No stable checkout identity. The new page is useful but cannot be reused on startup.
-      output = renderPage(data);
+      // A changed checkout or damaged file is not a source of figures.
     }
-  } else output = renderPage(data);
-  const page = await replacePage(folder, name, output, host.platform);
-  return { page, data };
+    if (
+      complete &&
+      latest?.at &&
+      current.collectedAt &&
+      Date.parse(latest.at) > Date.parse(current.collectedAt)
+    )
+      return latest;
+    if (!complete && latest) {
+      data = {
+        ...latest.data,
+        agents: current.agents ?? null,
+        journal: { ...current.journal, state: 'stored', lastCollection: latest.at },
+      };
+      complete = true;
+    } else if (!complete && (prior?.saved.team || (prior && current.journal.code === 'busy'))) {
+      // Keep a complete page for another account private and intact.
+      name = `${project.folder}.status.html`;
+    }
+    let output: string | Buffer;
+    if (data.cost && complete) {
+      try {
+        const scope = pageScope(host, project, argv, account);
+        const summary = openingOf(data);
+        const fields = Buffer.from(encodePage(data).slice(0, -1));
+        const saved = { team: account !== undefined, digest: digest(scope, summary, fields) };
+        output = fileBytes(openingOf({ ...data, saved }), fields);
+      } catch {
+        // No stable checkout identity. The new page is useful but cannot be reused on startup.
+        output = renderPage(data);
+      }
+    } else output = renderPage(data);
+    const page = await replacePage(folder, name, output, host.platform);
+    return { page, data };
+  });
 }

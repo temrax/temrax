@@ -5,7 +5,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, win32 } from 'node:path';
 import { programOnPath } from '@temrax/core/project-files';
-import { claimPageFolder, replacePage } from './page-file.ts';
+import { claimPageFolder, replacePage, writingPage } from './page-file.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 type Program = readonly [file: string, argument: readonly string[]];
@@ -108,7 +108,21 @@ async function readableCopy(
   const snaps = join(homedir(), 'snap');
   const folder = join(snaps, snap, 'common', 'temrax');
   await claimPageFolder(snaps, folder, platform, environment);
-  return await replacePage(folder, basename(file), readFileSync(file, 'utf8'), platform);
+  return writingPage(folder, () =>
+    replacePage(folder, basename(file), readFileSync(file), platform),
+  );
+}
+
+/** Replace the private copy for the same browser without opening another tab. */
+export async function updateBrowserCopy(
+  file: string,
+  platform: NodeJS.Platform,
+  environment: Environment,
+  repository: string,
+): Promise<void> {
+  if (platform !== 'linux' || environment.WSL_DISTRO_NAME || isRemote(environment)) return;
+  if (environment.DISPLAY || environment.WAYLAND_DISPLAY)
+    await readableCopy(file, platform, environment, repository);
 }
 
 /** An opener that ends with an error at once found no browser. One that still runs is the browser. */

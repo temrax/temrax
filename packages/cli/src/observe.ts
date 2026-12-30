@@ -2789,6 +2789,8 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     repository: base.repository,
     /** Refuses a wrong option. */
     check: () => checkOptions(host, options, base),
+    // A saved team page still needs an account check if the configuration cannot be opened.
+    account: () => observerAccount(host, options, base.repository),
     /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
       if (!read || !(await workingGit(host, options, base.repository)))

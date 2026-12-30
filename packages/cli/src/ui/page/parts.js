@@ -84,34 +84,37 @@ function note(title, ...children) {
 
 /** When the page was made and whether its figures are fresh. */
 function standing() {
-  const { state, code: reason, lastCollection } = DATA.journal;
-  const line = muted(
-    `Generated ${utc(DATA.generatedAt)} UTC · run `,
-    code('temrax ui'),
-    ' to refresh',
-  );
-  if (state !== 'stored') return [line, setupDay(), undecidableShared()];
-  if (reason === 'busy')
-    return [
-      line,
-      note('Another collection is still running', [
-        'After a delivery, Temrax collects in the background. ',
-        lastCollection === null
-          ? 'Nothing was stored before, so costs are missing here. '
-          : `These figures are from ${utc(lastCollection)} UTC. `,
-        'Run ',
+  const { state, code: reason, message, lastCollection } = DATA.journal;
+  const at = DATA.collectedAt ?? lastCollection;
+  const time = at ? `Figures from ${utc(at)} UTC.` : 'Collection time unknown.';
+  const started = DATA.collectionStartedAt;
+  const line = started
+    ? [
+        muted(
+          `${time} A new collection started at ${utc(started)} UTC. Reload this page in a few minutes, or when the terminal says it is done.`,
+        ),
+        muted('If the command was stopped, run ', code('temrax ui'), ' again.'),
+      ]
+    : muted(
+        DATA.cost ? `${time} ` : '',
+        `Generated ${utc(DATA.generatedAt)} UTC · run `,
         code('temrax ui'),
-        ' again in some minutes.',
-      ]),
-      undecidableShared(),
-    ];
+        ' to refresh',
+      );
+  if (state === 'collected' || state === 'loading') return [line, setupDay(), undecidableShared()];
+  const title = reason === 'busy' ? 'Another collection is still running' : 'Not refreshed';
+  const help =
+    reason === 'busy'
+      ? (at
+          ? `These figures are from ${utc(at)} UTC. `
+          : 'Nothing was stored before, so costs are missing here. ') +
+        'Run temrax ui again in some minutes.'
+      : message || 'Check the repository and run temrax ui again.';
   return [
     line,
-    note('Not refreshed', [
-      'The collection stopped with ',
-      code(reason),
-      '. These figures show the journal as it was',
-      lastCollection === null ? '.' : ` after the collection of ${utc(lastCollection)} UTC.`,
+    note(title, [
+      reason === 'busy' ? '' : ['The collection stopped with ', code(reason), '. '],
+      help,
     ]),
     undecidableShared(),
   ];
