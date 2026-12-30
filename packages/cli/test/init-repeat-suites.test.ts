@@ -118,13 +118,24 @@ for (const [name, before, extra] of [
       assert.equal(result.exit, 0);
       assert.equal(read(p.folder), text);
       assert.deepEqual(result.answer.changed, []);
-      assert.match(result.answer.message, new RegExp(name, 'iu'));
-      assert.match(p.shown(), new RegExp(name + '.*evidence.stack', 'iu'));
-      assert.doesNotMatch(result.answer.message, /Already set up/u);
-      assert.doesNotMatch(
-        result.answer.message,
-        name === 'playwright' ? /\bjest\b/iu : /\bnode\b/iu,
-      );
+      if (name === 'playwright') {
+        // Browser suites beside unit tests are not auto-configured on fresh setup; repeat setup
+        // keeps existing tests intact and lists Playwright under notRun with its finished JSON entry.
+        assert.equal(result.answer.message, 'Already set up.');
+        assert.ok(
+          result.answer.notRun?.some(
+            (entry: { reason: string }) =>
+              /playwright/iu.test(entry.reason) && entry.reason.includes('evidence.stack.commands'),
+          ),
+          JSON.stringify(result.answer.notRun),
+        );
+        assert.match(p.shown(), /playwright.*evidence\.stack\.commands/iu);
+      } else {
+        assert.match(result.answer.message, new RegExp(name, 'iu'));
+        assert.match(p.shown(), new RegExp(name + '.*evidence.stack', 'iu'));
+        assert.doesNotMatch(result.answer.message, /Already set up/u);
+        assert.doesNotMatch(result.answer.message, /\bnode\b/iu);
+      }
       assert.equal((await fresh.init()).answer.message, 'Already set up.');
     },
   );
