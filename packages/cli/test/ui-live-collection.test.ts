@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { acquireLock, collect, readJournal } from '@temrax/observer';
 import { intervention, observation, world } from '../../observer/test/support/world.ts';
-import { positionOf, stopRequested, writer } from '../src/ui/live-inputs.ts';
+import { coversCurrentInput, positionOf, stopRequested, writer } from '../src/ui/live-inputs.ts';
 
 test('the final read covers our own append, but a concurrent inbox entry and later append stay visible', async (t) => {
   const root = world(t, { repository: false });
@@ -29,6 +29,24 @@ test('the final read covers our own append, but a concurrent inbox entry and lat
     (await readJournal(stream.destination)).entries.map((entry) => entry.event.eventId),
     [first.eventId, next.eventId],
   );
+});
+
+test('a second collector empties the inbox between reading the old journal and attaching the watcher', async (t) => {
+  const root = world(t, { repository: false });
+  const reader = observation(root, { destination: 'file' });
+  const other = observation(root, { destination: 'file' });
+  reader.emit(intervention());
+  assert.equal((await reader.collect()).appended, 1);
+  const store = { folder: reader.streamFolder(), repository: root, ref: null };
+  other.emit(intervention());
+  const before = { ...store, position: positionOf(store) };
+  assert.equal(before.position, null);
+  assert.equal((await readJournal(reader.destination)).entries.length, 1);
+  assert.equal((await other.collect()).appended, 1);
+  assert.equal(coversCurrentInput(before), false);
+  const again = { ...store, position: positionOf(store) };
+  assert.equal((await readJournal(reader.destination)).entries.length, 2);
+  assert.equal(coversCurrentInput(again), true);
 });
 
 test('stop during an append waits for the lock, keeps a complete journal and permits another reader immediately', async (t) => {

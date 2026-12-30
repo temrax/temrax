@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 import { liveShell, type PageData } from './page.ts';
-import { hasPendingInput, stopRequested, positionOf, type ReadPosition } from './live-inputs.ts';
+import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LivePage } from './live-service.ts';
 
 type OpenBrowser = (address: string) => Promise<boolean>;
@@ -122,7 +122,7 @@ function watchPublications(
   function refresh() {
     if (stopped || running) return;
     pending = false;
-    if (!projectChanged && read?.position != null && read.position === positionOf(read)) return;
+    if (!projectChanged && read && coversCurrentInput(read)) return;
     projectChanged = false;
     running = true;
     page.refreshing();
@@ -147,13 +147,9 @@ function watchPublications(
       if (message.read) {
         if (read?.folder !== message.read.folder) {
           watchers.stream(message.read.folder);
-          // On first attachment a new entry may already have arrived while the file was being rendered.
-          if (
-            message.read.position === null
-              ? hasPendingInput(message.read.folder)
-              : positionOf(message.read) !== message.read.position
-          )
-            changed(true);
+          // Another collector can consume a pending event before we attach. Check once even if
+          // the inbox is now empty. Only a known, matching position proves the read caught up.
+          if (!coversCurrentInput(message.read)) changed(true);
         }
         read = message.read;
       }

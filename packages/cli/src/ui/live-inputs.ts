@@ -44,7 +44,11 @@ export interface ReadPosition extends Store {
   readonly position: string | null;
 }
 
-export function hasPendingInput(folder: string): boolean {
+export function coversCurrentInput(read: ReadPosition): boolean {
+  return read.position !== null && read.position === positionOf(read);
+}
+
+function hasPendingInput(folder: string): boolean {
   try {
     const inbox = join(folder, 'inbox');
     return (
