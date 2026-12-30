@@ -127,10 +127,11 @@ const WINDOWS_NAMES = [
   'SystemRoot',
   'TEMP',
   'TMP',
+  'TZ',
   'USERPROFILE',
   'windir',
 ] as const;
-const POSIX_NAMES = ['HOME', 'LANG', 'LC_ALL', 'LOGNAME', 'PATH', 'TMPDIR', 'USER'] as const;
+const POSIX_NAMES = ['HOME', 'LANG', 'LC_ALL', 'LOGNAME', 'PATH', 'TMPDIR', 'TZ', 'USER'] as const;
 
 /**
  * The explicit environment: each name of the platform's list once, under its listed spelling, and

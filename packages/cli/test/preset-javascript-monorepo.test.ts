@@ -1811,8 +1811,16 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   });
   const pwWebServerRes = await pwWebServer.init();
   assert.equal(pwWebServerRes.exit, EXIT.passed, JSON.stringify(pwWebServerRes.answer));
-  assert.equal(pwWebServer.stack().commands!.length, 2);
-  assert.ok(pwWebServer.stack().commands!.some((cmd) => cmd.args!.includes('test:drawings')));
+  assert.equal(pwWebServer.stack().commands!.length, 1);
+  assert.ok(
+    pwWebServerRes.answer.notRun?.some(
+      (e: { reason: string }) =>
+        e.reason.includes('"test:drawings"') &&
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(pwWebServerRes.answer.notRun),
+  );
 
   const pwNoServer = project(t, {
     'package.json': JSON.stringify({
@@ -1831,7 +1839,9 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.ok(
     pwNoServerRes.answer.notRun?.some(
       (e: { reason: string }) =>
-        e.reason.includes('"test:drawings"') && e.reason.includes('webServer'),
+        e.reason.includes('"test:drawings"') &&
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(pwNoServerRes.answer.notRun),
   );
@@ -3266,13 +3276,15 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.equal(remotePw.commands.length, 1, JSON.stringify(remotePw.commands));
   assert.ok(
     remotePw.notRun?.some(
-      (e) => e.reason.includes('"test:e2e-website"') && e.reason.includes('remote URL'),
+      (e) =>
+        e.reason.includes('"test:e2e-website"') &&
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(remotePw.notRun),
   );
 
-  // Local baseURL or external-binary Playwright without webServer (0x2E/fusion shape) also goes
-  // to notRun beside unit tests, while a config WITH webServer still runs.
+  // Secondary Playwright scripts beside unit tests always go to notRun with the finished include way.
   const localPw = planPure({
     'package.json': JSON.stringify({
       scripts: {
@@ -3289,7 +3301,10 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.equal(localPw.commands.length, 1, JSON.stringify(localPw.commands));
   assert.ok(
     localPw.notRun?.some(
-      (e) => e.reason.includes('"test:e2e-local"') && e.reason.includes('webServer'),
+      (e) =>
+        e.reason.includes('"test:e2e-local"') &&
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(localPw.notRun),
   );
@@ -3309,7 +3324,12 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.ok(typeof fusionPw !== 'string', String(fusionPw));
   assert.equal(fusionPw.commands.length, 1, JSON.stringify(fusionPw.commands));
   assert.ok(
-    fusionPw.notRun?.some((e) => e.reason.includes('"test:e2e"') && e.reason.includes('webServer')),
+    fusionPw.notRun?.some(
+      (e) =>
+        e.reason.includes('"test:e2e"') &&
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
+    ),
     JSON.stringify(fusionPw.notRun),
   );
 
@@ -3325,7 +3345,10 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.equal(rootNoServerPw.commands.length, 1, JSON.stringify(rootNoServerPw.commands));
   assert.ok(
     rootNoServerPw.notRun?.some(
-      (e) => e.file === 'playwright.config.ts' && e.reason.includes('webServer'),
+      (e) =>
+        e.file === 'playwright.config.ts' &&
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(rootNoServerPw.notRun),
   );
@@ -3354,8 +3377,17 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     assert.ok(typeof withWebServerPw !== 'string', `${label}: ${String(withWebServerPw)}`);
     assert.equal(
       withWebServerPw.commands.length,
-      2,
+      1,
       `${label}: ${JSON.stringify(withWebServerPw.commands)}`,
+    );
+    assert.ok(
+      withWebServerPw.notRun?.some(
+        (e) =>
+          e.reason.includes('"test:e2e"') &&
+          e.reason.includes('browser tests (Playwright)') &&
+          e.reason.includes('evidence.stack.commands'),
+      ),
+      `${label}: ${JSON.stringify(withWebServerPw.notRun)}`,
     );
   }
 
@@ -3388,7 +3420,10 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     );
     assert.ok(
       emptyWebServerPw.notRun?.some(
-        (e) => e.reason.includes('"test:e2e"') && e.reason.includes('webServer'),
+        (e) =>
+          e.reason.includes('"test:e2e"') &&
+          e.reason.includes('browser tests (Playwright)') &&
+          e.reason.includes('evidence.stack.commands'),
       ),
       `${label}: ${JSON.stringify(emptyWebServerPw.notRun)}`,
     );
@@ -3737,7 +3772,11 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
     JSON.stringify(jestWithRealPlaywrightSpec.commands),
   );
   assert.ok(
-    jestWithRealPlaywrightSpec.notRun?.some((e) => e.reason.includes('webServer')),
+    jestWithRealPlaywrightSpec.notRun?.some(
+      (e) =>
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
+    ),
     JSON.stringify(jestWithRealPlaywrightSpec.notRun),
   );
 
@@ -3851,7 +3890,11 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
     JSON.stringify(jestWithMixedPlaywrightImport.commands),
   );
   assert.ok(
-    jestWithMixedPlaywrightImport.notRun?.some((e) => e.reason.includes('webServer')),
+    jestWithMixedPlaywrightImport.notRun?.some(
+      (e) =>
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
+    ),
     JSON.stringify(jestWithMixedPlaywrightImport.notRun),
   );
 

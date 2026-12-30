@@ -110,7 +110,7 @@ test('supported npm, pnpm and Python projects keep their exact version 7 configu
           'export default { webServer: { command: "npm run dev", port: 3000 } };\n',
       },
       'npm',
-      2,
+      1,
     ],
   ] as const) {
     const world = project(t, files);
@@ -297,25 +297,17 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
         format: 'jest-json',
         reports: [{ files: '{reports}/jest.json' }],
       },
-      {
-        name: 'playwright',
-        tool: 'yarn',
-        args: [
-          '--silent',
-          'run',
-          'test:e2e',
-          '--reporter=junit',
-          '--retries=0',
-          '--forbid-only',
-          '--update-snapshots=none',
-          '--output={reports}/playwright',
-        ],
-        format: 'junit-xml',
-        reports: 'stdout',
-      },
     ],
-    environment: ['PLAYWRIGHT_BROWSERS_PATH'],
   });
+  assert.ok(
+    answer.notRun?.some(
+      (entry: { reason: string }) =>
+        entry.reason.includes('"test:e2e"') &&
+        entry.reason.includes('"tool":"yarn"') &&
+        entry.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(answer.notRun),
+  );
 
   // Config-only member Playwright alongside root Jest is not reached by a test script:
   // named under notRun rather than run unsolicited.
@@ -335,14 +327,14 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
   assert.equal(memberPwRes.exit, EXIT.passed, JSON.stringify(memberPwRes.answer));
   assert.equal(memberPw.stack().commands!.length, 1);
   assert.equal(memberPw.stack().commands![0]!.name, 'jest');
-  assert.deepEqual(memberPwRes.answer.notRun, [
-    {
-      technology: 'JavaScript',
-      folder: 'apps/web',
-      file: 'apps/web/playwright.config.ts',
-      reason: 'is not reached by the project test script',
-    },
-  ]);
+  assert.equal(memberPwRes.answer.notRun?.length, 1, JSON.stringify(memberPwRes.answer.notRun));
+  assert.equal(memberPwRes.answer.notRun[0].technology, 'JavaScript');
+  assert.equal(memberPwRes.answer.notRun[0].folder, 'apps/web');
+  assert.equal(memberPwRes.answer.notRun[0].file, 'apps/web/playwright.config.ts');
+  assert.match(
+    memberPwRes.answer.notRun[0].reason,
+    /browser tests \(Playwright\).*evidence\.stack\.commands/u,
+  );
 
   // Config-only member Playwright as the ONLY test of the workspace stays a command,
   // started in the folder of its config.
@@ -1080,8 +1072,18 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   const extraRes = await extraSuites.init();
   assert.equal(extraRes.exit, EXIT.passed, JSON.stringify(extraRes.answer));
   assert.deepEqual(
-    extraSuites.stack().commands!.map((c, index) => c.args![index === 1 ? 2 : 1]),
-    ['test', 'test:e2e', 'test:integration'],
+    extraSuites.stack().commands!.map((c) => c.args![1]),
+    ['test', 'test:integration'],
+  );
+  assert.ok(
+    extraRes.answer.notRun?.some(
+      (entry: { reason: string }) =>
+        entry.reason.includes('"test:e2e"') &&
+        entry.reason.includes('"tool":"pnpm"') &&
+        entry.reason.includes('"--use-stderr","run","test:e2e"') &&
+        entry.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(extraRes.answer.notRun),
   );
 
   // Duplicate basenames, >32-char package names, and examples/ workspace skip.
@@ -1238,7 +1240,15 @@ test('init expands turbo, lage, pnpm -r and npm-run-all into per-member PM comma
   const turboRes = await turboRepo.init();
   assert.equal(turboRes.exit, EXIT.passed, JSON.stringify(turboRes.answer));
   const turboCmds = turboRepo.stack().commands!;
-  assert.equal(turboCmds.length, 5);
+  assert.equal(turboCmds.length, 4);
+  assert.ok(
+    turboRes.answer.notRun?.some(
+      (entry: { file: string; reason: string }) =>
+        entry.reason.includes('browser tests (Playwright)') &&
+        entry.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(turboRes.answer.notRun),
+  );
   assert.ok(turboCmds.every((entry) => entry.tool !== 'turbo' && !entry.args!.includes('turbo')));
   assert.ok(
     turboCmds.some(
@@ -1395,13 +1405,18 @@ test('init splits && chains of known runners and names non-test build/check link
   const chainRes = await chainRepo.init();
   assert.equal(chainRes.exit, EXIT.passed, JSON.stringify(chainRes.answer));
   const chainCmds = chainRepo.stack().commands!;
-  assert.equal(chainCmds.length, 2);
+  assert.equal(chainCmds.length, 1);
   assert.deepEqual(
     chainCmds.map((entry) => [entry.name, entry.tool]),
-    [
-      ['node-test-backend', 'node'],
-      ['playwright', 'npx'],
-    ],
+    [['javascript-test-backend', 'node']],
+  );
+  assert.ok(
+    chainRes.answer.notRun?.some(
+      (entry: { reason: string }) =>
+        entry.reason.includes('browser tests (Playwright)') &&
+        entry.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(chainRes.answer.notRun),
   );
   assert.ok(chainCmds[0]!.args!.includes('test/backend/*.test.mjs'));
 
@@ -1847,14 +1862,11 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
   const floatCmds = floatingShape.stack().commands!;
   assert.equal(floatCmds.length, 2);
   assert.ok(floatCmds.every((cmd) => !cmd.name.includes('playwright')));
-  assert.deepEqual(floatRes.answer.notRun, [
-    {
-      technology: 'JavaScript',
-      folder: 'packages/dom',
-      file: 'packages/dom/package.json',
-      reason: 'runs Playwright in its separate "playwright" script, not in "test"',
-    },
-  ]);
+  assert.equal(floatRes.answer.notRun?.length, 1, JSON.stringify(floatRes.answer.notRun));
+  assert.equal(floatRes.answer.notRun[0].technology, 'JavaScript');
+  assert.equal(floatRes.answer.notRun[0].folder, 'packages/dom');
+  assert.equal(floatRes.answer.notRun[0].file, 'packages/dom/package.json');
+  assert.match(floatRes.answer.notRun[0].reason, /"playwright".*evidence\.stack\.commands/u);
 
   // 2. Dedicated E2E member with test:e2e (including shell syntax) and spec files stays in notRun.
   const e2eMember = project(t, {
@@ -1890,7 +1902,8 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
     },
   ]);
 
-  // 3. When the project test script reaches member Playwright, it stays a command.
+  // 3. Even when the project test script reaches member Playwright beside unit tests,
+  //    Playwright goes to notRun with the finished include command.
   const reachedPw = project(t, {
     'package.json': JSON.stringify({
       private: true,
@@ -1913,9 +1926,17 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
   });
   const reachedRes = await reachedPw.init();
   assert.equal(reachedRes.exit, EXIT.passed, JSON.stringify(reachedRes.answer));
-  assert.equal(reachedPw.stack().commands!.length, 2);
-  assert.ok(reachedPw.stack().commands!.some((cmd) => cmd.name.includes('playwright')));
-  assert.equal(reachedRes.answer.notRun, undefined);
+  assert.equal(reachedPw.stack().commands!.length, 1);
+  assert.ok(reachedPw.stack().commands!.every((cmd) => !cmd.name.includes('playwright')));
+  assert.ok(
+    reachedRes.answer.notRun?.some(
+      (entry: { folder: string; reason: string }) =>
+        entry.folder === 'packages/e2e' &&
+        entry.reason.includes('browser tests (Playwright)') &&
+        entry.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(reachedRes.answer.notRun),
+  );
 
   // 4. Root separate test:e2e script with shell syntax does not block when member Playwright is skipped.
   const rootSeparateE2e = project(t, {

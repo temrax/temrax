@@ -69,7 +69,7 @@ export interface ScriptContext {
 }
 
 const SCRIPT_REPORT_HINT =
-  'Follow the test script in package.json to the underlying runner. If it writes JUnit XML to results.xml, use --test-reports "results.xml". For plain text, enable the runner’s JUnit reporter first.';
+  'Follow the test script in package.json to the underlying runner and keep your project’s test paths and required preparation or check steps. If it writes JUnit XML to results.xml, use --test-reports "results.xml". If the runner prints plain text or TAP (for example AVA or tap), enable its JUnit XML reporter or use an adapter or wrapper script that writes JUnit XML into {reports}, then pass that command and report path together.';
 
 const OWN_LAUNCHER_LEAD =
   '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one).';
@@ -84,7 +84,7 @@ const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   playwright:
     'Name its test command, for example --test-command "npx --no-install playwright test --reporter=junit" --test-reports stdout.',
   bun: 'Name its test command, for example --test-command "bun test --reporter=junit --reporter-outfile={reports}/bun.xml" --test-reports "{reports}/bun.xml".',
-  node: 'Name its test command, for example --test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml".',
+  node: 'Name its test command, for example --test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml". Keep your project’s test paths and required preparation or check steps, and check that the report contains your usual tests.',
   mocha:
     'Name its test command, for example --test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml".',
 };
@@ -2518,7 +2518,7 @@ export function inspectNestedProjects(
     if (IGNORED_DIR.test(dir)) continue;
     if (/(?:^|\/)deno\.jsonc?$/u.test(entry) && !/(?:^|\/)(?:tests?|__tests__)\//u.test(entry)) {
       if (dir === '.') {
-        rootDenoRefusal ??= `Found Deno configuration (${entry}). Temrax has no preset for Deno yet. Name its test command, for example ${RUNNER_FLAG_EXAMPLES.deno}.`;
+        rootDenoRefusal ??= `Found Deno configuration (${entry}). Temrax has no preset for Deno yet. Name its test command, for example ${RUNNER_FLAG_EXAMPLES.deno}. If ${entry} is only for publishing, pass your actual test command and report path instead (include Deno tests if you run them).`;
       } else if (!denoFiles.has(dir)) {
         denoFiles.set(dir, entry);
       }

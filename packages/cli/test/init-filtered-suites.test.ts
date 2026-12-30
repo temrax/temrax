@@ -9,18 +9,17 @@ for (const filtered of [true, false]) {
   test(
     'a Playwright alias covers the root only without filters, filtered=' + filtered,
     async (t) => {
+      // Solo Playwright tests whether an unfiltered alias replaces the root config run.
       const p = project(t, {
         'package.json': JSON.stringify({
           scripts: {
-            test: 'vitest run',
             e2e: 'playwright test' + (filtered ? ' --grep smoke' : ''),
           },
-          devDependencies: { vitest: '3.2.4', '@playwright/test': '1.61.1' },
+          devDependencies: { '@playwright/test': '1.61.1' },
         }),
         'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
         'playwright.config.ts':
           "export default {testDir:'./browser',webServer:{command:'npm run dev',port:3000}};\n",
-        'cart.test.js': "import {it} from 'vitest';it('cart',()=>{});\n",
         'browser/smoke.spec.ts':
           "import {test} from '@playwright/test';test('smoke',async()=>{});\n",
         'browser/pay.spec.ts': "import {test} from '@playwright/test';test('pay',async()=>{});\n",
