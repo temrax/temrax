@@ -988,6 +988,40 @@ function ovNeedsYouCard(agentsData) {
   );
 }
 
+function ovMissingNames(data) {
+  const messages = new Set();
+  const matrix = agActiveMatrix(data.report);
+  const check = (agent, starter, profile) => {
+    if (!profile) return;
+    const { provider, model } = profile;
+    const list = data.modelLists?.[starter === 'temrax' ? provider : starter];
+    if (list && !list.names.includes(model))
+      messages.add(agent + ' · ' + list.label + ' does not list ' + model + '.');
+  };
+  for (const { agent, set } of matrix?.matrix ?? [])
+    for (const [starter] of AG_STARTERS)
+      for (const profile of set[starter]?.profiles ?? []) check(agent, starter, profile);
+  for (const { agent, reviewer, fallback } of matrix?.pairings ?? []) {
+    check(agent, 'temrax', reviewer);
+    check(agent, 'temrax', fallback);
+  }
+  return messages;
+}
+
+function ovUnlistedModels(data) {
+  if (!data?.modelLists) return null;
+  const messages = ovMissingNames(data);
+  if (!messages.size) return null;
+  return note('Check the model list', [
+    h(
+      'ul',
+      null,
+      [...messages].map((message) => h('li', null, message)),
+    ),
+    'The saved choices stay in place. This does not block delivery. Open Agents to look up the names again.',
+  ]);
+}
+
 function drawOverview() {
   const head = h(
     'div',
@@ -1001,6 +1035,7 @@ function drawOverview() {
     head,
     ovFiguresPanel(),
     ovConnectionsPanel(agentsData),
+    ovUnlistedModels(agentsData),
     h('div', { class: 'ui-ag-two' }, ovInEffectCard(agentsData), ovNeedsYouCard(agentsData)),
   ];
 }

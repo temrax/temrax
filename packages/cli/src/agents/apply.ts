@@ -113,15 +113,38 @@ export function itemsOf(value: string, name: string, takes: string): string[] {
   return items;
 }
 
+/**
+ * Tokens separated by commas and/or whitespace for list options whose members never contain spaces.
+ * Accepts both comma-separated lists and whitespace-separated lists (as forwarded by PowerShell's
+ * npm shim), while refusing empty comma segments or whitespace-only values.
+ */
+export function splitTokens(value: string, name: string, takes: string): string[] {
+  const segments = value.split(',').map((item) => item.trim());
+  if (segments.includes('')) throw invalid(name, takes);
+  return segments.flatMap((segment) => segment.split(/\s+/u));
+}
+
+/** Unique tokens separated by commas and/or whitespace, each named once. */
+export function tokenItemsOf(value: string, name: string, takes: string): string[] {
+  const items = splitTokens(value, name, takes);
+  if (new Set(items).size < items.length) throw invalid(name, takes);
+  return items;
+}
+
 function listOf(options: ParsedOptions, name: string, takes: string): string[] | undefined {
   const value = options.value(name);
   return value === undefined ? undefined : itemsOf(value, name, takes);
 }
 
+function tokenListOf(options: ParsedOptions, name: string, takes: string): string[] | undefined {
+  const value = options.value(name);
+  return value === undefined ? undefined : tokenItemsOf(value, name, takes);
+}
+
 function writersOf(options: ParsedOptions, file: ConfigFile): string[] {
   const providers = Object.values(PROVIDERS);
   const takes = `one or more of ${providers.map(({ writer }) => writer).join(', ')}, separated by commas`;
-  const given = listOf(options, '--writers', takes)?.map((name) => {
+  const given = tokenListOf(options, '--writers', takes)?.map((name) => {
     const found = providers.find(({ writer }) => writer === name);
     if (!found) throw invalid('--writers', takes);
     return found.family;
@@ -139,7 +162,8 @@ export function unitOf(
   config: EffectiveConfig,
   payment: 'subscription' | 'api',
 ): Unit {
-  const [, model, effort] = /^(.+):([a-z][a-z0-9_-]*)$/u.exec(text) ?? [];
+  if (/\s/u.test(text)) throw invalid(name, '<model>:<effort>, for example gpt-6.1-sol:xhigh');
+  const [, model, effort] = /^([^\s]+):([a-z][a-z0-9_-]*)$/u.exec(text) ?? [];
   if (!model || !effort) throw invalid(name, '<model>:<effort>, for example gpt-6.1-sol:xhigh');
   const known = config.models.find((profile) => profile.model === model);
   const provider =
@@ -249,7 +273,7 @@ function choiceOf(
   return {
     setup,
     writers: writersOf(options, file),
-    reviewers: listOf(options, '--reviewers', 'each <model>:<effort> once')?.map((item) =>
+    reviewers: tokenListOf(options, '--reviewers', 'each <model>:<effort> once')?.map((item) =>
       unitOf('--reviewers', item, config, payment),
     ),
     qa: plan,

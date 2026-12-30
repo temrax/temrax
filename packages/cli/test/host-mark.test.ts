@@ -79,9 +79,36 @@ for (const marker of CI_MARKERS)
     assert.equal(await run(['host', 'mark-personal', '--subscription', 'openai'], off), 0);
   });
 
+test('mark-personal accepts whitespace-separated provider ids identically to comma-separated ids', async (t) => {
+  const comma = makeWorld(t, { personal: null });
+  const space = makeWorld(t, { personal: null });
+  assert.equal(
+    await run(['host', 'mark-personal', '--subscription', 'openai,anthropic'], comma.host),
+    0,
+  );
+  assert.equal(
+    await run(['host', 'mark-personal', '--subscription', 'openai anthropic'], space.host),
+    0,
+  );
+  const readComma = inspectPersonalHost(personalHostPlace(comma.host));
+  const readSpace = inspectPersonalHost(personalHostPlace(space.host));
+  assert.equal(readComma.state, 'marked');
+  assert.equal(readSpace.state, 'marked');
+  assert.deepEqual(readSpace.record.subscription, readComma.record.subscription);
+});
+
 test('mark-personal refuses provider ids outside the form, repeated ids and a missing list', async (t) => {
   const world = makeWorld(t, { personal: null });
-  for (const value of ['OpenAI', 'openai,openai', '', 'openai,', 'open ai'])
+  for (const value of [
+    'OpenAI',
+    'openai,openai',
+    'openai openai',
+    '',
+    '   ',
+    'openai,',
+    'openai,,anthropic',
+    'open_ai',
+  ])
     assert.equal(
       await run(['host', 'mark-personal', '--subscription', value], world.host),
       EXIT.refused,
