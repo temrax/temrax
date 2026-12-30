@@ -5,6 +5,7 @@
 // key exists anywhere here.
 const RT_STATE = {
   keyFor: null,
+  keyFeedback: null,
   draft: null,
   draftFingerprint: null,
 };
@@ -241,6 +242,8 @@ function rtUsedBy(agentsData, matrix, providerId) {
 
 function rtKeysPanel(agentsData) {
   const matrix = agActiveMatrix(agentsData?.report);
+  const live = agLiveConnection();
+  const verifiedSet = new Set(agentsData?.verifiedKeys ?? []);
   const rows = AG_PROVIDERS.map(([id, label]) => {
     const keyName = agKeyNameFor(agentsData, id);
     const keyState = agKeyStateFor(agentsData, id);
@@ -253,7 +256,11 @@ function rtKeysPanel(agentsData) {
       null,
       h('th', { scope: 'row' }, label),
       h('td', { 'data-label': 'Name' }, code(keyName)),
-      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource)),
+      h(
+        'td',
+        { 'data-label': 'Status' },
+        agKeyStatusBadge(keyState, keySource, verifiedSet.has(keyName)),
+      ),
       h('td', { 'data-label': 'Used by' }, rtUsedBy(agentsData, matrix, id)),
       h(
         'td',
@@ -266,6 +273,7 @@ function rtKeysPanel(agentsData) {
             'aria-expanded': String(open),
             onclick: () => {
               RT_STATE.keyFor = open ? null : id;
+              RT_STATE.keyFeedback = null;
               show();
             },
           },
@@ -279,17 +287,38 @@ function rtKeysPanel(agentsData) {
   const openSource = openVendor ? agKeySourceFor(agentsData, openVendor) : null;
   const openCanRemove =
     openSource === 'key_file' || openSource === 'key_file_present' || openSource === 'environment';
+  const liveKeyControls =
+    openVendor && live?.renderKeyEntry
+      ? live.renderKeyEntry({
+          vendor: openVendor,
+          label: agProviderLabel(openVendor),
+          canRemove: openSource === 'key_file' || openSource === 'key_file_present',
+          feedback: RT_STATE.keyFeedback,
+          onFeedback: (fb) => {
+            RT_STATE.keyFeedback = fb;
+          },
+          h,
+          code,
+          show,
+        })
+      : null;
+
   const drawer = openVendor
     ? h(
         'div',
         { class: 'tx-pad ui-end ui-ag-drawer' },
+        liveKeyControls,
         h(
           'p',
           null,
-          h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
-          'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
-          code('~/.temrax/keys.env'),
-          ':',
+          live
+            ? 'Or run this in your terminal:'
+            : [
+                h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
+                'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
+                code('~/.temrax/keys.env'),
+                ':',
+              ],
         ),
         command(`temrax keys set ${openVendor}`),
         openCanRemove

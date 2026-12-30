@@ -159,6 +159,179 @@ const environmentNote = (host: Host, name: string) =>
     ? [`The variable ${name} of your shell comes first, as long as it is set.`]
     : [];
 
+/** Result of validating, optionally checking, and storing a personal API key. */
+export type StoreKeyOutcome =
+  | {
+      readonly status: 'refused';
+      readonly vendor: Vendor;
+      readonly name: string;
+      readonly lines: readonly string[];
+    }
+  | {
+      readonly status: 'works' | 'set';
+      readonly vendor: Vendor;
+      readonly name: string;
+      readonly environmentOverrides: boolean;
+      readonly lines: readonly string[];
+    };
+
+/** Result of removing a stored personal API key from the user's key file. */
+export interface RemoveKeyOutcome {
+  readonly vendor: Vendor;
+  readonly name: string;
+  readonly removed: boolean;
+  readonly environmentOverrides: boolean;
+  readonly lines: readonly string[];
+}
+
+function validateTypedKey(typed: string): Secret {
+  if (typed === '')
+    throw new CliRefusal(
+      'key_missing',
+      'Nothing was typed, so no key was stored. If Ctrl+V pastes nothing here, use a right click or Ctrl+Shift+V.',
+    );
+  if (/^[a-z_][\w-]*(?:=.*[^=]|:)/iu.test(typed))
+    throw new CliRefusal(
+      'key_unreadable',
+      'That begins with a name. Paste only the key behind "=" or ":". No key was stored.',
+    );
+  if (!KEY_FORM.test(typed))
+    throw new CliRefusal(
+      'key_unreadable',
+      'That is not one key: it holds a space, a line break or a character that no key has. No key was stored.',
+    );
+  return new Secret(typed);
+}
+
+async function resolveProjectConfigForFolder(
+  folder: string | null,
+): Promise<EffectiveConfig | null> {
+  if (folder === null) return null;
+  const file = await readFile(
+    { kind: 'installation', directory: folder },
+    '',
+    'Correct the file. git diff shows what changed.',
+  );
+  if (file.state === 'read') return file.config;
+  if (file.state === 'refused')
+    throw new CliRefusal('configuration_refused', `${file.cause} ${file.next} (${file.code})`);
+  if (lstatSync(join(folder, OWN_FILE), { throwIfNoEntry: false }))
+    throw new CliRefusal('configuration_refused', `${OWN_FILE} cannot be read.`);
+  return null;
+}
+
+async function commitKeyValue(
+  vendor: Vendor,
+  name: string,
+  typed: string,
+  check: boolean,
+  host: Host,
+): Promise<StoreKeyOutcome> {
+  const label = labelOf(vendor);
+  const key = validateTypedKey(typed);
+  const lines: string[] = [];
+  let status: 'works' | 'set' = 'set';
+  if (!check) lines.push(`${label} was not asked about this key.`);
+  else {
+    const {
+      state,
+      host: address,
+      status: httpStatus,
+    } = await checkConnection(vendor, key, host.transport);
+    if (state === 'refused') {
+      return {
+        status: 'refused',
+        vendor,
+        name,
+        lines: [
+          `Not connected: ${label} refuses this key (${address} answered ${httpStatus}). No key was stored.`,
+          'Copy the whole key again. A key with limited rights may still work: allow it to list models, or store it with --no-check.',
+        ],
+      };
+    }
+    if (state === 'connected') status = 'works';
+    lines.push(
+      state === 'connected'
+        ? `Connected: ${label} accepts this key.`
+        : `Not confirmed: ${address} ${httpStatus === null ? 'did not answer' : `gave no clear answer (${httpStatus})`}. The key was stored all the same.`,
+    );
+  }
+  await changeKeyFile(host, name, key.reveal());
+  return {
+    status,
+    vendor,
+    name,
+    environmentOverrides: inEnvironment(host, name),
+    lines: [
+      ...lines,
+      `${name} is in ${KEY_FILE}, which only you can read.`,
+      ...environmentNote(host, name),
+    ],
+  };
+}
+
+/**
+ * Shared personal key storage path used by both `temrax keys set` and the live interactive
+ * `temrax ui` service. Never accepts keys from CI or coding agents, never echoes the value or its
+ * length, and stores into `~/.temrax/keys.env` with identical validation, checks, and permissions.
+ */
+export async function storePersonalKey(input: {
+  readonly vendor: string;
+  readonly value: string;
+  readonly check?: boolean;
+  readonly repository: string | null;
+  readonly host: Host;
+}): Promise<StoreKeyOutcome> {
+  const vendor = vendorOf(input.vendor);
+  if (
+    isCiEnvironment(input.host.environment) ||
+    startedByClient(input.host.environment) ||
+    Boolean(input.host.environment.CODEX_SANDBOX)
+  )
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to type this key: run temrax keys set ${vendor} in a terminal of your own.`,
+    );
+  const config = await resolveProjectConfigForFolder(input.repository);
+  const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
+  checkKeyFile(input.host, name);
+  return commitKeyValue(vendor, name, input.value, input.check ?? true, input.host);
+}
+
+/** Shared personal key removal path used by both `temrax keys remove` and live `temrax ui`. */
+export async function removePersonalKey(input: {
+  readonly vendor: string;
+  readonly repository: string | null;
+  readonly host: Host;
+}): Promise<RemoveKeyOutcome> {
+  const vendor = vendorOf(input.vendor);
+  if (
+    isCiEnvironment(input.host.environment) ||
+    startedByClient(input.host.environment) ||
+    Boolean(input.host.environment.CODEX_SANDBOX)
+  )
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to run this change: run temrax keys remove ${vendor} in a terminal of your own.`,
+    );
+  const config = await resolveProjectConfigForFolder(input.repository);
+  const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
+  checkKeyFile(input.host, name);
+  const removed = await changeKeyFile(input.host, name, null);
+  return {
+    vendor,
+    name,
+    removed,
+    environmentOverrides: inEnvironment(input.host, name),
+    lines: [
+      removed
+        ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
+        : `${KEY_FILE} holds no ${name}.`,
+      ...environmentNote(input.host, name),
+    ],
+  };
+}
+
 async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const vendor = vendorOf(argv[0]);
   const options = optionsOf(argv.slice(1), SET_OPTIONS);
@@ -180,51 +353,9 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
     `API key of ${label} (nothing appears while you type or paste): `,
   );
   if (typed === null) throw new CliRefusal('cancelled', 'No key was stored.');
-  if (typed === '')
-    throw new CliRefusal(
-      'key_missing',
-      'Nothing was typed, so no key was stored. If Ctrl+V pastes nothing here, use a right click or Ctrl+Shift+V.',
-    );
-  if (/^[a-z_][\w-]*(?:=.*[^=]|:)/iu.test(typed))
-    throw new CliRefusal(
-      'key_unreadable',
-      'That begins with a name. Paste only the key behind "=" or ":". No key was stored.',
-    );
-  if (!KEY_FORM.test(typed))
-    throw new CliRefusal(
-      'key_unreadable',
-      'That is not one key: it holds a space, a line break or a character that no key has. No key was stored.',
-    );
-  const key = new Secret(typed);
-
-  const lines: string[] = [];
-  if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
-  else {
-    const { state, host: address, status } = await checkConnection(vendor, key, host.transport);
-    if (state === 'refused') {
-      host.write(
-        [
-          `Not connected: ${label} refuses this key (${address} answered ${status}). No key was stored.`,
-          'Copy the whole key again. A key with limited rights may still work: allow it to list models, or store it with --no-check.',
-        ].join('\n'),
-      );
-      return EXIT.domainBlocked;
-    }
-    lines.push(
-      state === 'connected'
-        ? `Connected: ${label} accepts this key.`
-        : `Not confirmed: ${address} ${status === null ? 'did not answer' : `gave no clear answer (${status})`}. The key was stored all the same.`,
-    );
-  }
-  await changeKeyFile(host, name, key.reveal());
-  host.write(
-    [
-      ...lines,
-      `${name} is in ${KEY_FILE}, which only you can read.`,
-      ...environmentNote(host, name),
-    ].join('\n'),
-  );
-  return EXIT.passed;
+  const outcome = await commitKeyValue(vendor, name, typed, !options.flag('--no-check'), host);
+  host.write(outcome.lines.join('\n'));
+  return outcome.status === 'refused' ? EXIT.domainBlocked : EXIT.passed;
 }
 
 async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {

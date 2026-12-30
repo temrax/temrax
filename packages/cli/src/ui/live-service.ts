@@ -10,6 +10,7 @@ const RELOAD_MS = 15_000;
 const ABSENT_MS = 90_000;
 const MAX_REQUEST = 512;
 const MAX_ACTION_REQUEST = 32_768;
+const MAX_KEY_REQUEST = 8_192;
 const randomRight = () => randomBytes(32).toString('base64url');
 
 export interface Shell {
@@ -26,6 +27,7 @@ export interface LiveActionOutcome {
 
 export interface LiveActions {
   readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
+  readonly applyKey?: (payload: unknown) => Promise<LiveActionOutcome>;
 }
 
 export interface LivePage {
@@ -200,7 +202,13 @@ export async function startLivePage(
     if (!opening && (!exchanged || !matches(header(request, 'authorization'), 'Bearer ' + right)))
       return refuse(response);
     const isAgentsAction = route === '/action/agents' && Boolean(actions?.saveAgents);
-    const body = await bodyOf(request, isAgentsAction ? MAX_ACTION_REQUEST : MAX_REQUEST);
+    const isKeyAction = route === '/action/keys' && Boolean(actions?.applyKey);
+    const maxBody = isAgentsAction
+      ? MAX_ACTION_REQUEST
+      : isKeyAction
+        ? MAX_KEY_REQUEST
+        : MAX_REQUEST;
+    const body = await bodyOf(request, maxBody);
     const now = contactTime();
     if (!body || stopping || now >= deadline) return refuse(response);
     const fields = Object.keys(body);
@@ -241,7 +249,7 @@ export async function startLivePage(
       }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(current.full);
     } else if (
-      isAgentsAction &&
+      (isAgentsAction || isKeyAction) &&
       connected &&
       fields.length === 2 &&
       Number.isSafeInteger(body.generation) &&
@@ -249,6 +257,7 @@ export async function startLivePage(
     ) {
       const requestedGeneration = body.generation as number;
       const payload = body.payload;
+      const handler = isAgentsAction ? actions!.saveAgents! : actions!.applyKey!;
       deadline = now + ABSENT_MS;
       await serializeAction(async () => {
         if (stopping || !current) return refuse(response);
@@ -263,7 +272,7 @@ export async function startLivePage(
           );
           return;
         }
-        const outcome = await actions!.saveAgents!(payload);
+        const outcome = await handler(payload);
         if (stopping || !current) return refuse(response);
         const nextGeneration =
           outcome.nextAgents !== undefined

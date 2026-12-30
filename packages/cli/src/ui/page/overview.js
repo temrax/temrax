@@ -135,15 +135,17 @@ function agKeySourceFor(agentsData, providerId) {
   return 'not_set';
 }
 
-function agKeyStatusBadge(state, source = null) {
+function agKeyStatusBadge(state, source = null, verified = false) {
+  const showWorks = Boolean(verified && agLiveConnection());
   if (source === 'environment') return [agState('tx-ok', '✓', 'Set'), sub('in your shell')];
-  if (source === 'key_file') return [agState('tx-ok', '✓', 'Set'), sub('in ~/.temrax/keys.env')];
+  if (source === 'key_file')
+    return [agState('tx-ok', '✓', showWorks ? 'Works' : 'Set'), sub('in ~/.temrax/keys.env')];
   if (source === 'unreadable')
     return [agState('tx-warn', '!', 'Key file unreadable'), sub('run temrax keys')];
   if (source === 'key_file_present')
     return [agState('', '○', 'Key file present'), sub('check with temrax keys')];
   if (source === 'not_set') return agState('tx-warn', '!', 'Not set');
-  if (state === 'set') return agState('tx-ok', '✓', 'Set');
+  if (state === 'set') return agState('tx-ok', '✓', showWorks ? 'Works' : 'Set');
   if (state === 'unknown') return agState('', '○', 'Key file present');
   return agState('tx-warn', '!', 'Not set');
 }

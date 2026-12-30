@@ -151,9 +151,9 @@ command), an installer, or anything with raised rights.
 | The configured Git server for direct delivery | `git` | `init` when checking the HTTPS origin, `deliver` when reading the remote, pushing and confirming the default branch |
 | `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
 | `127.0.0.1` on a port chosen by the system | The browser tab opened by `temrax ui` | Only while a person runs the live page from a local interactive terminal |
-| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, or `temrax keys set openai` (unless `--no-check`) to check the model list |
-| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, or `temrax keys set google` (unless `--no-check`) to check the model list |
-| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself in `temrax keys set anthropic` | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), or `temrax keys set anthropic` (unless `--no-check`) |
+| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, or `temrax keys set openai` (unless `--no-check`) or the OpenAI key check on the live page of `temrax ui` to check the model list |
+| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, or `temrax keys set google` (unless `--no-check`) or the Google key check on the live page of `temrax ui` to check the model list |
+| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself in `temrax keys set anthropic` or when you check the Anthropic key on the live page | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), or `temrax keys set anthropic` (unless `--no-check`) or the Anthropic key check on the live page of `temrax ui` |
 | The addresses of Claude Code, Codex and Antigravity | The client | Only with a review or QA through this client on its subscription, and Temrax uses a personal subscription only on a computer that somebody marked with `temrax host mark-personal`. Their makers name the addresses |
 | The npm registry or your mirror | `npm` | When you install, and with `npx` |
 
@@ -244,7 +244,7 @@ virus scanner is not needed and not recommended. For Python `uv` or Poetry proje
 
 Outside the repository Temrax reads the session files of the clients (next section); the key file
 `~/.temrax/keys.env`, only when a review is billed over an API key or when managing keys with
-`temrax keys` / `temrax keys set` / `temrax keys remove` (it is plain text, so give it to yourself
+`temrax keys` / `temrax keys set` / `temrax keys remove` or saving a key on the live page of `temrax ui` (it is plain text, so give it to yourself
 alone, or hand the key over as a variable `TEMRAX_<NAME>` from your secret store); on
 Windows one value of the registry (`…\CI\Policy`) and the log of code integrity, on Linux
 `/proc`; and for the probe of the strict read profile every file of the Codex installation, to

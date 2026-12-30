@@ -72,6 +72,8 @@ export interface AgentsPageData {
   readonly report: AgentsReport;
   readonly keySources: Readonly<Record<string, KeyState['source'] | 'unreadable'>>;
   readonly keyUsers: Readonly<Record<string, readonly string[]>>;
+  /** Live-session-only key names confirmed by their vendor in RAM; never present in static files. */
+  readonly verifiedKeys?: readonly string[];
   readonly inEffectConfig: ConfigSummary | null;
   readonly workingConfig: WorkingConfigSummary | null;
   readonly catalog: {
@@ -193,17 +195,27 @@ async function keySummary(
   }
 }
 
-export async function agentsModel(repository: GitRepository, host: Host): Promise<AgentsPageData> {
+export async function agentsModel(
+  repository: GitRepository,
+  host: Host,
+  verifiedNames?: ReadonlySet<string>,
+): Promise<AgentsPageData> {
   const { report, main, folder } = await agentsState(
     repository.repository,
     repository.git,
     host,
     Object.values(DEFAULT_CREDENTIAL_NAMES),
   );
+  const summary = await keySummary(folder.state === 'read' ? folder.config : null, host);
+  const verifiedKeys =
+    verifiedNames && verifiedNames.size > 0
+      ? [...verifiedNames].filter((name) => summary.keySources[name] === 'key_file')
+      : undefined;
   // Keep the configuration files and credential values out of the page.
   return {
     report,
-    ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
+    ...summary,
+    ...(verifiedKeys && verifiedKeys.length > 0 ? { verifiedKeys } : {}),
     inEffectConfig:
       main.state === 'read'
         ? {
