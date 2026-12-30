@@ -2539,6 +2539,7 @@ test('the live shell displays three complete observations and recovers from a mi
   assert.match(status(), /Live updates stopped.*2030-01-03 01:02 UTC/u);
   assert.equal(project(), 'toy-3');
 });
+
 test('Cost waits for details and a live redraw keeps all rows, an open row and the search selection', () => {
   const main = makeNode('main');
   const data = makeNode('script');
