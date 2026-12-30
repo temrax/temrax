@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { acquireLock } from '@temrax/observer';
 import { createOwnFolder, takeBack } from '../places.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -30,11 +31,30 @@ export async function claimPageFolder(
   await insisting(platform, () => takeBack(folder, platform, environment));
 }
 
+/** Serialize only publication, never observation or waiting for a browser. A stopped writer
+ * leaves a recoverable lease. A second writer reads the current page under that same lease. */
+export async function writingPage<T>(folder: string, write: () => Promise<T>): Promise<T> {
+  for (let retries = 0; ; retries++) {
+    const result = acquireLock(folder, { retired: folder, staleAfterMs: Infinity });
+    if (result.status !== 'acquired') {
+      if (result.status === 'unreadable' || retries >= 300)
+        throw new Error('Cannot take the page writer lock');
+      await setTimeout(30);
+      continue;
+    }
+    try {
+      return await write();
+    } finally {
+      result.lease.release();
+    }
+  }
+}
+
 /** Replaces the page `name` in one step and gives its path. */
 export async function replacePage(
   folder: string,
   name: string,
-  html: string,
+  html: string | Buffer,
   platform: NodeJS.Platform,
 ): Promise<string> {
   const file = join(folder, name);

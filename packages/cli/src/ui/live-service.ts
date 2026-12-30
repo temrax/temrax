@@ -21,7 +21,7 @@ export interface LivePage {
   readonly consumed: AbortSignal;
   readonly claimed: Promise<boolean>;
   readonly closed: Promise<void>;
-  publish(data: PageData): void;
+  publish(data: PageData, encoded?: Buffer): void;
   refreshing(): void;
   stale(problem?: string): void;
   stop(): Promise<void>;
@@ -67,11 +67,11 @@ interface Publication {
 }
 
 /** Only a complete publication advances the generation. A failed read leaves the old one intact. */
-function publication(data: PageData, generation: number): Publication {
+function publication(data: PageData, generation: number, encoded?: Buffer): Publication {
   return {
     generation,
     overview: { ...data, cost: null },
-    full: Buffer.from(JSON.stringify(data)),
+    full: encoded ?? Buffer.from(JSON.stringify(data)),
   };
 }
 
@@ -217,9 +217,9 @@ export async function startLivePage(
     consumed: openingFile.signal,
     claimed: claimed.promise,
     closed: closed.promise,
-    publish(data) {
+    publish(data, encoded) {
       if (stopping) return;
-      current = publication(data, (current?.generation ?? 0) + 1);
+      current = publication(data, (current?.generation ?? 0) + 1, encoded);
       stale = false;
       problem = undefined;
       refreshing = false;

@@ -1,0 +1,966 @@
+// The area "Smart API Router" (`#/router`): API key names and status (`temrax keys`), payment
+// route, job limits, what each vendor may receive, and delivery/collection settings
+// (`operation.merge`, `observation.collectAfterDelivery`, and the 1.6.0 criteria rule),
+// generating one copyable `temrax agents set` command for any change. No input field for an API
+// key exists anywhere here.
+const RT_STATE = {
+  keyFor: null,
+  draft: null,
+  draftFingerprint: null,
+};
+
+function rtBaseline(agentsData) {
+  const report = agentsData?.report;
+  const active = agActiveMatrix(report);
+  const cfg = agentsData?.workingConfig ?? agentsData?.inEffectConfig ?? null;
+  const route = cfg?.route ?? 'subscription-only';
+  const mode = cfg?.operationMode ?? cfg?.mode ?? 'single-user';
+  const merge = cfg?.merge ?? 'default';
+  const collectAfterDelivery = cfg?.collectAfterDelivery ?? true;
+  const limits = active?.limits ?? {
+    maxBudgetUsd: 10,
+    budgetPolicy: 'stop',
+    timeoutMs: 1_800_000,
+  };
+  const shares = {};
+  for (const [id] of AG_PROVIDERS) {
+    shares[id] = { operations: [], sides: [], attachments: false };
+  }
+  for (const share of active?.shares ?? []) {
+    shares[share.provider] = {
+      operations: [...share.operations],
+      sides: [...share.sides],
+      attachments: Boolean(share.attachments),
+    };
+  }
+  return {
+    pay: route === 'api-first' ? 'api' : 'subscription',
+    budget: limits.maxBudgetUsd,
+    atBudget: limits.budgetPolicy ?? 'stop',
+    timeoutMinutes: Math.max(1, Math.round(limits.timeoutMs / 60_000)),
+    shares,
+    mode,
+    merge,
+    collectAfterDelivery,
+  };
+}
+
+function rtCurrent(agentsData) {
+  const base = rtBaseline(agentsData);
+  if (!RT_STATE.draft) return base;
+  return {
+    pay: RT_STATE.draft.pay ?? base.pay,
+    budget: RT_STATE.draft.budget ?? base.budget,
+    atBudget: RT_STATE.draft.atBudget ?? base.atBudget,
+    timeoutMinutes: RT_STATE.draft.timeoutMinutes ?? base.timeoutMinutes,
+    shares: { ...base.shares, ...RT_STATE.draft.shares },
+    mode: base.mode,
+    merge: RT_STATE.draft.merge ?? base.merge,
+    collectAfterDelivery: RT_STATE.draft.collectAfterDelivery ?? base.collectAfterDelivery,
+  };
+}
+
+function rtShareEquals(a, b) {
+  const norm = (x) =>
+    JSON.stringify({
+      operations: [...(x?.operations ?? [])].sort(),
+      sides: [...(x?.sides ?? [])].sort(),
+      attachments: Boolean(x?.attachments),
+    });
+  return norm(a) === norm(b);
+}
+
+/** Pure diff between current router/delivery config and staged draft edits. */
+function rtChanges(base, draft) {
+  const changes = [];
+  if (draft.pay !== base.pay) {
+    changes.push({
+      key: 'pay',
+      summary: `Payment: ${draft.pay === 'api' ? 'API key first' : 'Subscription only'}`,
+      flag: ['--pay', draft.pay],
+    });
+  }
+  if (draft.budget !== base.budget) {
+    changes.push({
+      key: 'budget',
+      summary:
+        draft.budget > 0
+          ? `Budget per job: ${draft.budget.toFixed(2)} USD over an API key`
+          : 'Budget per job: no budget set',
+      flag: ['--budget', String(draft.budget)],
+    });
+  }
+  if (draft.atBudget !== base.atBudget) {
+    changes.push({
+      key: 'atBudget',
+      summary: `At the budget: ${draft.atBudget}`,
+      flag: ['--at-budget', draft.atBudget],
+    });
+  }
+  if (draft.timeoutMinutes !== base.timeoutMinutes) {
+    changes.push({
+      key: 'timeoutMinutes',
+      summary: `Time limit: ${plural(draft.timeoutMinutes, 'minute')}`,
+      flag: ['--timeout', String(draft.timeoutMinutes)],
+    });
+  }
+  for (const provider of Object.keys(draft.shares)) {
+    const before = base.shares[provider] ?? { operations: [], sides: [], attachments: false };
+    const after = draft.shares[provider];
+    if (rtShareEquals(before, after)) continue;
+    if (after.operations.length === 0) {
+      changes.push({
+        key: `share:${provider}`,
+        provider,
+        summary: `${agProviderLabel(provider)} receives nothing`,
+        flag: ['--share', `${provider}:none`],
+      });
+    } else {
+      const ops = after.operations.join(',');
+      const sides = after.sides.join(',');
+      const att = after.attachments ? 'attachments' : 'no-attachments';
+      changes.push({
+        key: `share:${provider}`,
+        provider,
+        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ''})`,
+        flag: ['--share', `${provider}:${ops}:${sides}:${att}`],
+      });
+    }
+  }
+  if (base.mode !== 'team' && draft.merge !== base.merge) {
+    changes.push({
+      key: 'merge',
+      summary: `Who presses merge: ${draft.merge === 'owner' ? 'You press merge (operation.merge = owner)' : 'Temrax merges (default)'}`,
+      flag: ['--merge', draft.merge],
+    });
+  }
+  if (draft.collectAfterDelivery !== base.collectAfterDelivery) {
+    changes.push({
+      key: 'collectAfterDelivery',
+      summary: `Collect after delivery: ${draft.collectAfterDelivery ? 'on' : 'off'}`,
+      flag: ['--collect-after-delivery', draft.collectAfterDelivery ? 'on' : 'off'],
+    });
+  }
+  return changes;
+}
+
+/** Pure command builder for Smart API Router and delivery changes. */
+function rtBuildCommand(changes, fingerprint) {
+  if (changes.length === 0) return null;
+  const parts = ['temrax', 'agents', 'set'];
+  for (const change of changes) {
+    for (const token of change.flag) parts.push(agShellQuote(token));
+  }
+  if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
+  return parts.join(' ');
+}
+
+function rtSetField(agentsData, key, value) {
+  const base = rtBaseline(agentsData);
+  const current = rtCurrent(agentsData);
+  const next = {
+    ...current,
+    shares: { ...current.shares },
+  };
+  if (key.startsWith('share:')) {
+    const provider = key.slice('share:'.length);
+    next.shares[provider] = value;
+  } else {
+    next[key] = value;
+  }
+  const hasChanges = rtChanges(base, next).length > 0;
+  if (!hasChanges) {
+    RT_STATE.draft = null;
+    RT_STATE.draftFingerprint = null;
+  } else {
+    if (RT_STATE.draft === null) {
+      const working = agentsData?.report?.workingFolder;
+      RT_STATE.draftFingerprint = working?.state === 'read' ? working.fingerprint : null;
+    }
+    RT_STATE.draft = next;
+  }
+  show();
+}
+
+function rtUndoField(agentsData, key) {
+  const base = rtBaseline(agentsData);
+  if (key.startsWith('share:')) {
+    const provider = key.slice('share:'.length);
+    rtSetField(
+      agentsData,
+      key,
+      base.shares[provider] ?? { operations: [], sides: [], attachments: false },
+    );
+    return;
+  }
+  rtSetField(agentsData, key, base[key]);
+}
+
+function rtUsedBy(agentsData, matrix, providerId) {
+  const keyName = agKeyNameFor(agentsData, providerId);
+  const fromKeys = agentsData?.keyUsers?.[keyName];
+  if (Array.isArray(fromKeys)) return fromKeys.length === 0 ? '–' : fromKeys.join(', ');
+  const names = [
+    ...new Set(
+      (matrix?.agents ?? [])
+        .filter((entry) => entry.access?.keyName === keyName)
+        .map((entry) => entry.agent),
+    ),
+  ];
+  return names.length === 0 ? '–' : names.join(', ');
+}
+
+function rtKeysPanel(agentsData) {
+  const matrix = agActiveMatrix(agentsData?.report);
+  const rows = AG_PROVIDERS.map(([id, label]) => {
+    const keyName = agKeyNameFor(agentsData, id);
+    const keyState = agKeyStateFor(agentsData, id);
+    const keySource = agKeySourceFor(agentsData, id);
+    const keyNeeded = agKeyNeeded(agentsData, id);
+    const isSet =
+      keySource === 'environment' || keySource === 'key_file' || keySource === 'key_file_present';
+    const open = RT_STATE.keyFor === id;
+    return h(
+      'tr',
+      null,
+      h('th', { scope: 'row' }, label),
+      h('td', { 'data-label': 'Name' }, code(keyName)),
+      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
+      h('td', { 'data-label': 'Used by' }, rtUsedBy(agentsData, matrix, id)),
+      h(
+        'td',
+        { 'data-label': 'Action' },
+        h(
+          'button',
+          {
+            class: `tx-btn${!isSet && keyNeeded ? ' tx-primary' : ''}`,
+            type: 'button',
+            'aria-expanded': String(open),
+            onclick: () => {
+              RT_STATE.keyFor = open ? null : id;
+              show();
+            },
+          },
+          isSet ? 'Replace' : 'Connect',
+        ),
+      ),
+    );
+  });
+
+  const openVendor = RT_STATE.keyFor;
+  const openSource = openVendor ? agKeySourceFor(agentsData, openVendor) : null;
+  const openCanRemove =
+    openSource === 'key_file' || openSource === 'key_file_present' || openSource === 'environment';
+  const drawer = openVendor
+    ? h(
+        'div',
+        { class: 'tx-pad ui-end ui-ag-drawer' },
+        h(
+          'p',
+          null,
+          h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
+          'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
+          code('~/.temrax/keys.env'),
+          ':',
+        ),
+        command(`temrax keys set ${openVendor}`),
+        openCanRemove
+          ? [
+              h(
+                'p',
+                { class: 'tx-muted' },
+                'To remove a stored key from ',
+                code('~/.temrax/keys.env'),
+                ':',
+              ),
+              command(`temrax keys remove ${openVendor}`),
+            ]
+          : null,
+      )
+    : null;
+
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-keys-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-head' },
+      h('h2', { id: 'rt-keys-title' }, 'API keys'),
+      muted(
+        'One key for each vendor. You type it in your terminal, hidden; it is stored in your home folder, readable only by you, and never enters this page, the clipboard, the project or an agent.',
+      ),
+    ),
+    h(
+      'div',
+      { class: 'tx-scroll ui-whole' },
+      h(
+        'table',
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'rt-keys-title' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', { scope: 'col' }, 'Vendor'),
+            h('th', { scope: 'col' }, 'Name'),
+            h('th', { scope: 'col' }, 'Status'),
+            h('th', { scope: 'col' }, 'Used by'),
+            h('th', { scope: 'col' }, h('span', { class: 'tx-sr' }, 'Action')),
+          ),
+        ),
+        h('tbody', null, rows),
+      ),
+    ),
+    drawer,
+    h(
+      'div',
+      { class: 'tx-pad ui-end' },
+      muted(
+        'Run ',
+        code('temrax keys'),
+        ' in your terminal to inspect key status across your shell and ',
+        code('~/.temrax/keys.env'),
+        '.',
+      ),
+    ),
+  );
+}
+
+function rtPaymentAndLimits(agentsData, current, editable) {
+  const payChoices = [
+    [
+      'subscription',
+      'Subscription only',
+      'Jobs run in the clients you are signed in to. No API cost.',
+    ],
+    [
+      'api',
+      'API key first',
+      'The subscription takes over when the credit of the key is used up, and for OpenAI and Anthropic also when the provider is unavailable (not for Google).',
+    ],
+  ];
+
+  const payCard = h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-pay-title' },
+    h('div', { class: 'tx-pad ui-head' }, h('h2', { id: 'rt-pay-title' }, 'How a job is paid')),
+    h(
+      'div',
+      { class: 'tx-pad ui-ag-choices' },
+      payChoices.map(([value, title, desc]) =>
+        h(
+          'label',
+          { class: 'ui-ag-choice' },
+          h('input', {
+            type: 'radio',
+            name: 'rt-pay',
+            value,
+            checked: current.pay === value,
+            disabled: !editable,
+            onchange: () => rtSetField(agentsData, 'pay', value),
+          }),
+          h('span', null, h('strong', null, title), sub(desc)),
+        ),
+      ),
+    ),
+  );
+
+  const budgetInput = h('input', {
+    class: 'tx-input ui-ag-num',
+    type: 'number',
+    min: '0',
+    step: '0.5',
+    placeholder: '–',
+    'aria-label': 'Budget per job in USD',
+    value: current.budget > 0 ? String(current.budget) : '',
+    disabled: !editable,
+    onchange: (event) => {
+      const raw = event.target.value.trim();
+      if (raw === '') {
+        rtSetField(agentsData, 'budget', 0);
+        return;
+      }
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) rtSetField(agentsData, 'budget', parsed);
+    },
+  });
+
+  const policySelect = h(
+    'select',
+    {
+      class: 'tx-input ui-ag-select',
+      'aria-label': 'Action when budget is reached',
+      disabled: !editable,
+      onchange: (event) => rtSetField(agentsData, 'atBudget', event.target.value),
+    },
+    ['stop', 'warn'].map((opt) =>
+      h('option', { value: opt, selected: current.atBudget === opt }, opt),
+    ),
+  );
+
+  const timeoutInput = h('input', {
+    class: 'tx-input ui-ag-num',
+    type: 'number',
+    min: '1',
+    max: '35791',
+    step: '1',
+    'aria-label': 'Time limit in minutes',
+    value: String(current.timeoutMinutes),
+    disabled: !editable,
+    onchange: (event) => {
+      const parsed = Math.round(Number(event.target.value));
+      if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 35791)
+        rtSetField(agentsData, 'timeoutMinutes', parsed);
+    },
+  });
+
+  const limitsCard = h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-limits-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-head' },
+      h('h2', { id: 'rt-limits-title' }, 'Limits for each job'),
+    ),
+    h(
+      'div',
+      { class: 'tx-pad' },
+      h(
+        'dl',
+        { class: 'ui-ag-kv ui-ag-kv-form' },
+        h('dt', null, 'Budget'),
+        h(
+          'dd',
+          { class: 'tx-row' },
+          editable
+            ? [
+                budgetInput,
+                h(
+                  'span',
+                  { class: 'tx-muted' },
+                  current.budget > 0 ? 'USD over an API key' : 'no budget set',
+                ),
+              ]
+            : current.budget > 0
+              ? `${current.budget.toFixed(2)} USD over an API key`
+              : 'no budget set',
+        ),
+        h('dt', null, 'At the budget'),
+        h('dd', null, editable ? policySelect : current.atBudget),
+        h('dt', null, 'Time'),
+        h(
+          'dd',
+          { class: 'tx-row' },
+          editable
+            ? [timeoutInput, h('span', { class: 'tx-muted' }, 'minutes')]
+            : plural(current.timeoutMinutes, 'minute'),
+        ),
+      ),
+    ),
+  );
+
+  return h('div', { class: 'ui-ag-two' }, payCard, limitsCard);
+}
+
+const RT_OP_PRESETS = [
+  ['none', 'nothing yet', []],
+  ['review', 'reviews', ['review']],
+  ['qa', 'QA plans', ['qa']],
+  ['review,qa', 'reviews, QA plans', ['review', 'qa']],
+];
+
+function rtOpKey(ops) {
+  const hasReview = ops.includes('review');
+  const hasQa = ops.includes('qa');
+  if (!hasReview && !hasQa && ops.length === 0) return 'none';
+  if (hasReview && hasQa && ops.length === 2) return 'review,qa';
+  if (hasReview && ops.length === 1) return 'review';
+  if (hasQa && ops.length === 1) return 'qa';
+  return ops.join(',');
+}
+
+function rtFormatOps(ops) {
+  if (ops.length === 0) return 'nothing yet';
+  return ops
+    .map((op) => ({ review: 'reviews', qa: 'QA plans', role: 'roles', work: 'work' })[op] ?? op)
+    .join(', ');
+}
+
+function rtSharesPanel(agentsData, current, editable) {
+  const providers = [
+    ...AG_PROVIDERS.map(([id]) => id),
+    ...Object.keys(current.shares).filter((id) => !AG_PROVIDERS.some(([known]) => known === id)),
+  ];
+
+  const rows = providers.map((provider) => {
+    const share = current.shares[provider] ?? { operations: [], sides: [], attachments: false };
+    const enabled = share.operations.length > 0;
+    const opKey = rtOpKey(share.operations);
+    const hasCustomOps = !RT_OP_PRESETS.some(([k]) => k === opKey);
+    const sidesKey = share.sides.includes('candidate') ? 'base,candidate' : 'base';
+
+    const forCell = editable
+      ? h(
+          'select',
+          {
+            class: 'tx-input ui-ag-select',
+            'aria-label': `Operations released to ${agProviderLabel(provider)}`,
+            onchange: (event) => {
+              const selected = event.target.value;
+              if (selected === 'none') {
+                rtSetField(agentsData, `share:${provider}`, {
+                  operations: [],
+                  sides: [],
+                  attachments: false,
+                });
+                return;
+              }
+              const nextOps = selected.split(',').filter(Boolean);
+              const defaultSides = nextOps.every((op) => op === 'qa')
+                ? ['base']
+                : share.sides.length > 0
+                  ? share.sides
+                  : ['base', 'candidate'];
+              rtSetField(agentsData, `share:${provider}`, {
+                operations: nextOps,
+                sides: defaultSides,
+                attachments: share.attachments,
+              });
+            },
+          },
+          [
+            ...RT_OP_PRESETS.map(([value, label]) =>
+              h('option', { value, selected: opKey === value }, label),
+            ),
+            ...(hasCustomOps
+              ? [h('option', { value: opKey, selected: true }, rtFormatOps(share.operations))]
+              : []),
+          ],
+        )
+      : enabled
+        ? rtFormatOps(share.operations)
+        : h('span', { class: 'tx-muted' }, 'nothing yet');
+
+    const filesCell = !enabled
+      ? [
+          h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
+          h('span', { class: 'tx-sr' }, 'not released'),
+        ]
+      : editable
+        ? h(
+            'select',
+            {
+              class: 'tx-input ui-ag-select',
+              'aria-label': `Files released to ${agProviderLabel(provider)}`,
+              onchange: (event) => {
+                rtSetField(agentsData, `share:${provider}`, {
+                  ...share,
+                  sides: event.target.value.split(','),
+                });
+              },
+            },
+            [
+              h('option', { value: 'base', selected: sidesKey === 'base' }, 'base'),
+              h(
+                'option',
+                { value: 'base,candidate', selected: sidesKey === 'base,candidate' },
+                'base and candidate',
+              ),
+            ],
+          )
+        : share.sides.join(' and ');
+
+    const attachCell = !enabled
+      ? [
+          h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
+          h('span', { class: 'tx-sr' }, 'not released'),
+        ]
+      : editable
+        ? h(
+            'select',
+            {
+              class: 'tx-input ui-ag-select',
+              'aria-label': `Attachments released to ${agProviderLabel(provider)}`,
+              onchange: (event) => {
+                rtSetField(agentsData, `share:${provider}`, {
+                  ...share,
+                  attachments: event.target.value === 'yes',
+                });
+              },
+            },
+            [
+              h('option', { value: 'no', selected: !share.attachments }, 'no'),
+              h('option', { value: 'yes', selected: share.attachments }, 'yes'),
+            ],
+          )
+        : share.attachments
+          ? 'yes'
+          : 'no';
+
+    return h(
+      'tr',
+      null,
+      h('th', { scope: 'row' }, agProviderLabel(provider)),
+      h('td', { 'data-label': 'For' }, forCell),
+      h('td', { 'data-label': 'Files' }, filesCell),
+      h('td', { 'data-label': 'Attachments' }, attachCell),
+    );
+  });
+
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-shares-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-head' },
+      h('h2', { id: 'rt-shares-title' }, 'What each vendor may receive'),
+      muted('A job sends nothing that is not released here. Image checks require attachments.'),
+    ),
+    h(
+      'div',
+      { class: 'tx-scroll ui-whole' },
+      h(
+        'table',
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'rt-shares-title' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', { scope: 'col' }, 'Vendor'),
+            h('th', { scope: 'col' }, 'For'),
+            h('th', { scope: 'col' }, 'Files'),
+            h('th', { scope: 'col' }, 'Attachments'),
+          ),
+        ),
+        h('tbody', null, rows),
+      ),
+    ),
+  );
+}
+
+function rtDeliveryPanel(agentsData, current, editable) {
+  const isTeam = current.mode === 'team';
+  const mergeChoices = [
+    [
+      'default',
+      'Temrax merges',
+      'Temrax merges the pull request once tests, required reviews and the gate pass.',
+    ],
+    [
+      'owner',
+      'You press merge',
+      'Temrax verifies and stops before merging (operation.merge = owner, schemaVersion 11). You press Merge on GitHub and run the collect command afterwards.',
+    ],
+  ];
+  const collectChoices = [
+    [
+      true,
+      'On',
+      'After a delivery lands, Temrax collects cost and timing records in the background.',
+    ],
+    [
+      false,
+      'Off',
+      'Skip automatic collection after delivery. Run temrax observe or temrax ui when you want fresh figures.',
+    ],
+  ];
+
+  const deliveryCard = h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-delivery-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-head' },
+      h('h2', { id: 'rt-delivery-title' }, 'Delivery and collection'),
+      muted('Who presses merge and whether cost records are collected after each delivery.'),
+    ),
+    h(
+      'div',
+      { class: 'tx-pad ui-ag-delivery-stack' },
+      h(
+        'fieldset',
+        { class: 'ui-rm-group' },
+        h('legend', null, 'Who presses merge'),
+        isTeam
+          ? muted(
+              'Team mode (operation.mode = team) follows the project merge queue and approval rules.',
+            )
+          : h(
+              'div',
+              { class: 'ui-ag-choices' },
+              mergeChoices.map(([value, title, desc]) =>
+                h(
+                  'label',
+                  { class: 'ui-ag-choice' },
+                  h('input', {
+                    type: 'radio',
+                    name: 'rt-merge',
+                    value,
+                    checked: current.merge === value,
+                    disabled: !editable,
+                    onchange: () => rtSetField(agentsData, 'merge', value),
+                  }),
+                  h('span', null, h('strong', null, title), sub(desc)),
+                ),
+              ),
+            ),
+      ),
+      h(
+        'fieldset',
+        { class: 'ui-rm-group' },
+        h('legend', null, 'Collect after delivery'),
+        h(
+          'div',
+          { class: 'ui-ag-choices' },
+          collectChoices.map(([value, title, desc]) =>
+            h(
+              'label',
+              { class: 'ui-ag-choice' },
+              h('input', {
+                type: 'radio',
+                name: 'rt-collect',
+                value: value ? 'on' : 'off',
+                checked: current.collectAfterDelivery === value,
+                disabled: !editable,
+                onchange: () => rtSetField(agentsData, 'collectAfterDelivery', value),
+              }),
+              h('span', null, h('strong', null, title), sub(desc)),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  const criteriaCard = h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-criteria-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-head' },
+      h('h2', { id: 'rt-criteria-title' }, 'Criteria and Verified (1.6.0)'),
+      muted('How temrax deliver decides between Verified and Checks passed, proof open.'),
+    ),
+    h(
+      'div',
+      { class: 'tx-pad' },
+      h(
+        'dl',
+        { class: 'ui-ag-criteria-list' },
+        h('dt', null, 'Verified'),
+        h(
+          'dd',
+          null,
+          'At least one active criterion is named on the branch (',
+          code('Criterion <name>: <request> => <expected value>'),
+          '), every active criterion is proven by tests or an exact new file line on the delivered commit, all required checks and reviews passed, and local proof records were written.',
+        ),
+        h('dt', null, 'Checks passed, proof open'),
+        h(
+          'dd',
+          null,
+          'When any criterion is marked ',
+          code('open'),
+          ', ',
+          code('none'),
+          ', or left unproven, the change can still land once checks pass and stays counted separately from Verified.',
+        ),
+        h('dt', null, 'Differing value'),
+        h(
+          'dd',
+          null,
+          'A reported test value that differs from the expected value (',
+          code('result_differs'),
+          ') fails delivery like a red test and merges nothing.',
+        ),
+        agentsData?.inEffectConfig?.knowsCriteria === true
+          ? [
+              h('dt', null, 'This repository'),
+              h(
+                'dd',
+                null,
+                'The default branch ',
+                code('AGENTS.md'),
+                ' names criteria, so ',
+                code('temrax deliver'),
+                ' checks for named criteria before merging.',
+              ),
+            ]
+          : null,
+      ),
+    ),
+  );
+
+  return h('div', { class: 'ui-ag-two' }, deliveryCard, criteriaCard);
+}
+
+function rtPendingPanel(agentsData, base, current, changes) {
+  if (changes.length === 0) return null;
+  const working = agentsData?.report?.workingFolder;
+  const liveFingerprint = working?.state === 'read' ? working.fingerprint : null;
+  const expectFingerprint = RT_STATE.draftFingerprint ?? liveFingerprint;
+  const staleDraft =
+    RT_STATE.draftFingerprint !== null &&
+    liveFingerprint !== null &&
+    RT_STATE.draftFingerprint !== liveFingerprint;
+  const isFirstSetup = agentsData?.report?.inEffect?.state === 'missing';
+  const cmd = rtBuildCommand(changes, expectFingerprint);
+  const activeMatrix = agActiveMatrix(agentsData?.report);
+  const imageChecker = agImageCheckerOf(activeMatrix);
+
+  const notices = [];
+  if (staleDraft) {
+    notices.push(
+      'temrax.config.json changed on disk since you started editing. Discard these changes and apply them again so you do not overwrite newer settings.',
+    );
+  }
+  if (current.pay === 'api' && current.budget === 0 && current.atBudget === 'stop') {
+    notices.push(
+      'No budget is set with "stop": jobs over an API key will not start until the budget is above zero.',
+    );
+  }
+  for (const change of changes) {
+    if (change.key === 'merge' && current.merge === 'owner') {
+      notices.push(
+        'Switching to "You press merge" upgrades temrax.config.json to schemaVersion 11. After merging on GitHub, run the collect command printed by temrax deliver so this page counts the change as Verified.',
+      );
+      continue;
+    }
+    if (!change.provider) continue;
+    const before = base.shares[change.provider] ?? {
+      operations: [],
+      sides: [],
+      attachments: false,
+    };
+    const after = current.shares[change.provider];
+    const widened =
+      after.operations.some((op) => !before.operations.includes(op)) ||
+      after.sides.some((side) => !before.sides.includes(side)) ||
+      (after.attachments && !before.attachments);
+    if (widened) {
+      notices.push(
+        `${agProviderLabel(change.provider)} will newly receive ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ''}).`,
+      );
+    }
+    if (
+      imageChecker &&
+      change.provider === imageChecker.provider &&
+      (!after.attachments || !after.operations.includes('review'))
+    ) {
+      notices.push(
+        `${agProviderLabel(change.provider)} will no longer receive reviews with attachments, so image-checker will not start.`,
+      );
+    }
+  }
+
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'rt-pending-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-rm-pending' },
+      h(
+        'div',
+        { class: 'ui-rm-editor-head' },
+        h(
+          'h3',
+          { id: 'rt-pending-title' },
+          `Changes to copy (${plural(changes.length, 'setting change')})`,
+        ),
+        h(
+          'button',
+          {
+            class: 'tx-btn ui-rm-icon-btn',
+            type: 'button',
+            onclick: () => {
+              RT_STATE.draft = null;
+              RT_STATE.draftFingerprint = null;
+              show();
+            },
+          },
+          'Discard all',
+        ),
+      ),
+      h(
+        'ul',
+        { class: 'ui-rm-pending-list' },
+        changes.map((change) =>
+          h(
+            'li',
+            { class: 'ui-rm-pending-item' },
+            h('span', null, change.summary),
+            h(
+              'button',
+              {
+                class: 'tx-btn ui-rm-icon-btn',
+                type: 'button',
+                onclick: () => rtUndoField(agentsData, change.key),
+              },
+              'Undo',
+            ),
+          ),
+        ),
+      ),
+      notices.length > 0
+        ? h(
+            'div',
+            { class: 'ui-rm-notices' },
+            notices.map((text) =>
+              h(
+                'div',
+                { class: 'tx-note tx-warn' },
+                h('strong', null, 'Check before copying'),
+                h('p', null, text),
+              ),
+            ),
+          )
+        : null,
+      agActionBar({
+        commandText: cmd,
+        lead: [
+          'Run this command in your project folder to write ',
+          code('temrax.config.json'),
+          ':',
+        ],
+      }),
+      agDeliveryBox(isFirstSetup),
+    ),
+  );
+}
+
+function drawRouter() {
+  const head = h(
+    'div',
+    { class: 'tx-intro' },
+    h('h1', { id: 'title', tabindex: -1 }, 'Smart API Router'),
+    standing(),
+    muted(
+      'It sends every job that Temrax starts to a vendor: over your subscription or an API key, within your limits, and to another model of the same vendor when a model is unavailable.',
+    ),
+  );
+  const agentsData = DATA.agents ?? null;
+  const editable = agentsData?.report?.workingFolder?.state === 'read';
+  const base = rtBaseline(agentsData);
+  const current = rtCurrent(agentsData);
+  const changes = rtChanges(base, current);
+
+  return [
+    head,
+    rtKeysPanel(agentsData),
+    rtPaymentAndLimits(agentsData, current, editable),
+    rtSharesPanel(agentsData, current, editable),
+    rtDeliveryPanel(agentsData, current, editable),
+    rtPendingPanel(agentsData, base, current, changes),
+  ];
+}
+
+if (typeof addArea === 'function') {
+  addArea({
+    id: 'router',
+    title: 'Smart API Router',
+    draw: drawRouter,
+  });
+}

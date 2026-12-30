@@ -495,21 +495,28 @@ test('a list of its own is checked like every other, and its dead end names the 
 test('unknown options and option=value on either side of agents review list every accepted option', async (t) => {
   const project = await reviewed(t);
   const all = 'This command accepts --by, --expect, --git, --repository, --second, --written-by.';
+  const help = 'Run temrax agents review --help to see valid options.';
   const cases: readonly (readonly [readonly string[], string])[] = [
-    [['--bogus'], `unknown option --bogus. ${all}`],
-    [['--written-by', 'anthropic', '--by', 'openai', '--bogus'], `unknown option --bogus. ${all}`],
-    [['--by=openai'], `option --by takes its value after a space, not behind "=". ${all}`],
+    [['--bogus'], `unknown option --bogus. ${all} ${help} Nothing was written.`],
+    [
+      ['--written-by', 'anthropic', '--by', 'openai', '--bogus'],
+      `unknown option --bogus. ${all} ${help} Nothing was written.`,
+    ],
+    [
+      ['--by=openai'],
+      `option --by takes its value after a space, not behind "=". ${all} Nothing was written.`,
+    ],
     [
       ['--written-by=anthropic', '--by', 'openai'],
-      `option --written-by takes its value after a space, not behind "=". ${all}`,
+      `option --written-by takes its value after a space, not behind "=". ${all} Nothing was written.`,
     ],
     [
       ['--written-by', 'anthropic', '--by', 'openai', `--repository=${project.folder}`],
-      `option --repository takes its value after a space, not behind "=". ${all}`,
+      `option --repository takes its value after a space, not behind "=". ${all} Nothing was written.`,
     ],
     [
       ['--written-by', 'anthropic', '--by', 'openai', '--expect=0123456789ab'],
-      `option --expect takes its value after a space, not behind "=". ${all}`,
+      `option --expect takes its value after a space, not behind "=". ${all} Nothing was written.`,
     ],
   ];
   for (const [args, expected] of cases) {

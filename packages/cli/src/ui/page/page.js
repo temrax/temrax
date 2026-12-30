@@ -33,12 +33,55 @@ function showAreas(current) {
     );
 }
 
+// A file is a snapshot. Only the age changes while the reader works on this page.
+const compact = () => Number.isInteger(DATA.outcomeCount) && DATA.cost === null;
+const progress = h('p', { class: 'tx-muted', role: 'status' });
+const fromFile = location.protocol === 'file:';
+function collectionAge(at, now) {
+  if (!at || !Number.isFinite(Date.parse(at))) return 'Collection time unknown.';
+  const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
+  return `Collected ${utc(at)} UTC · ${plural(minutes, 'minute')} ago`;
+}
+
+function updateTime() {
+  const now = Date.now();
+  const at = DATA.collectedAt ?? DATA.journal.lastCollection;
+  const status = DATA.journal.state === 'stored' ? 'Not refreshed.' : 'Saved observation.';
+  progress.textContent = `${status} ${collectionAge(at, now)}`;
+  const time = Date.parse(at);
+  if (Number.isFinite(time) && typeof setTimeout === 'function')
+    setTimeout(updateTime, 60_000 - (Math.max(0, now - time) % 60_000));
+}
+
 function show() {
   const { area, rest, query } = placeOf(location.hash);
   document.title = `${area.title} · Temrax`;
+  // Only the overview has its figures in the small opening block.
+  if (compact() && (area.id !== 'overview' || !DATA.overview)) {
+    main.replaceChildren(
+      ...(fromFile ? [progress] : []),
+      h('strong', { class: 'ui-value' }, plural(DATA.outcomeCount, 'recorded outcome')),
+    );
+    return;
+  }
   showAreas(area);
-  const drawn = drawArea(area, rest, query).flat(Infinity);
-  main.replaceChildren(...drawn.filter((node) => node !== null));
+  const drawn = (area.draw ? area.draw(rest, query) : drawArea(area, rest, query)).flat(Infinity);
+  main.replaceChildren(
+    ...(fromFile && (DATA.cost || compact()) ? [progress] : []),
+    ...drawn.filter((node) => node !== null),
+  );
+}
+
+/** Replaces the active generation in place and redraws the current area. */
+function applyGeneration(nextData) {
+  if (typeof nextData === 'object' && nextData !== null) {
+    Object.assign(DATA, nextData);
+    COST = DATA.cost;
+    MATRIX = COST?.matrix ?? [];
+    RESULTS.earlier[2] = COST?.proofsStarted ? 'Checks passed (before 1.6.0)' : 'Checks passed';
+  }
+  document.getElementById('project').textContent = DATA.project.name;
+  show();
 }
 
 const theme = document.getElementById('theme');
@@ -65,5 +108,19 @@ addEventListener('hashchange', () => {
   document.getElementById('title')?.focus({ preventScroll: true });
   scrollTo(0, 0);
 });
+if (fromFile && (DATA.cost || compact())) updateTime();
 show();
 toRow();
+
+// Read the full observation once the rest of this file is available.
+if (compact()) {
+  addEventListener(
+    'DOMContentLoaded',
+    () => {
+      const full = JSON.parse(document.getElementById('data').textContent);
+      applyGeneration(full);
+      toRow();
+    },
+    { once: true },
+  );
+}
