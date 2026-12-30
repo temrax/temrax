@@ -2,7 +2,9 @@
 // its content policy forbids every request. Data goes in as JSON and is drawn as text.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import type { AgentsPageData } from './agents-model.ts';
 import type { CostModel } from './cost-model.ts';
+import type { OverviewSummary } from './overview-model.ts';
 
 export interface PageData {
   readonly format: 'temrax-ui/1';
@@ -18,12 +20,14 @@ export interface PageData {
    * was; `not_set_up`: the main line holds no configuration yet; `unreadable`: nothing was read.
    */
   readonly journal: {
-    readonly state: 'collected' | 'stored' | 'not_set_up' | 'unreadable';
+    readonly state: 'collected' | 'stored' | 'not_set_up' | 'unreadable' | 'loading';
     readonly code: string | null;
     readonly message: string | null;
     readonly lastCollection: string | null;
   };
+  readonly overview?: OverviewSummary | null;
   readonly cost: CostModel | null;
+  readonly agents?: AgentsPageData | null;
 }
 
 const asset = (name: string) => readFileSync(new URL(`./page/${name}`, import.meta.url));
@@ -38,7 +42,7 @@ const hash = (content: string) =>
 const STYLES = ['brand/brand.css', 'brand/temrax-ui.css', 'page.css'];
 const SCRIPTS = [
   ...['parts.js', 'figures.js', 'outcomes.js', 'detail.js'],
-  ...['cost.js', 'performance.js', 'page.js'],
+  ...['overview.js', 'cost.js', 'performance.js', 'agents.js', 'router.js', 'page.js'],
 ];
 
 export function renderPage(data: PageData): string {

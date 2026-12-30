@@ -37,8 +37,20 @@ function show() {
   const { area, rest, query } = placeOf(location.hash);
   document.title = `${area.title} · Temrax`;
   showAreas(area);
-  const drawn = drawArea(area, rest, query).flat(Infinity);
+  const drawn = (area.draw ? area.draw(rest, query) : drawArea(area, rest, query)).flat(Infinity);
   main.replaceChildren(...drawn.filter((node) => node !== null));
+}
+
+/** Replaces the active generation in place and redraws the current area. */
+function applyGeneration(nextData) {
+  if (typeof nextData === 'object' && nextData !== null) {
+    Object.assign(DATA, nextData);
+    COST = DATA.cost;
+    MATRIX = COST?.matrix ?? [];
+    RESULTS.earlier[2] = COST?.proofsStarted ? 'Checks passed (before 1.6.0)' : 'Checks passed';
+  }
+  document.getElementById('project').textContent = DATA.project.name;
+  show();
 }
 
 const theme = document.getElementById('theme');
