@@ -31,7 +31,13 @@ import type {
 } from './model-store.ts';
 
 export type ClientLookupFailureReason =
-  'not_installed' | 'not_signed_in' | 'timeout' | 'unavailable' | 'malformed' | 'partial_page';
+  | 'not_installed'
+  | 'not_signed_in'
+  | 'timeout'
+  | 'unavailable'
+  | 'malformed'
+  | 'partial_page'
+  | 'store_failed';
 
 export interface ClientDiscoveredModel extends StoredModel {
   readonly displayName?: string;
@@ -195,6 +201,16 @@ const ALLOWED_LOOKUP_ENV = new Set([
 const EXPLICIT_SIGNED_OUT =
   /\b(?:not\s+logged\s+in|not\s+signed\s+in|logged\s+out|signed\s+out|no\s+active\s+(?:login|session|account)|please\s+(?:log|sign)\s+in)\b/iu;
 
+// Complete positive sign-in lines actually observed from the CLIs (`codex login status` prints
+// "Logged in using ChatGPT"; `agy login --status` prints "Signed in as <account> ...") plus the
+// bare positive sentences ("Logged in" / "Signed in"). Incomplete prefixes ("Logged in using",
+// "Signed in as") and any other exit-0 output are ambiguous and must never trigger a model lookup.
+const EXPLICIT_SIGNED_IN: Readonly<Record<'agy' | 'codex', RegExp>> = {
+  codex:
+    /^[ \t]*logged[ \t]+in(?:[ \t]+using[ \t]+(?!(?:false|no|none|nothing|nobody|null|unknown|n\/a)\b)[\p{L}\p{N}][^\r\n?]*|[ \t]*[.!]?)[ \t]*\r?$/imu,
+  agy: /^[ \t]*signed[ \t]+in(?:[ \t]+as[ \t]+(?!(?:false|no|none|nothing|nobody|null|unknown|n\/a)\b)[\p{L}\p{N}][^\r\n?]*|[ \t]*[.!]?)[ \t]*\r?$/imu,
+};
+
 function classifyTextSignInStatus(
   result: ClientCallResult,
   tag: 'agy' | 'codex',
@@ -208,7 +224,8 @@ function classifyTextSignInStatus(
   if (EXPLICIT_SIGNED_OUT.test(combined)) return { status: 'not_signed_in' };
   if (result.exitCode === 0) {
     if (combined.trim() === '') return { status: 'unavailable', detail: `${tag}_login_empty` };
-    return 'signed_in';
+    if (EXPLICIT_SIGNED_IN[tag].test(combined)) return 'signed_in';
+    return { status: 'unavailable', detail: `${tag}_login_ambiguous` };
   }
   return { status: 'unavailable', detail: `${tag}_login_unavailable` };
 }
@@ -349,7 +366,9 @@ const activeCleanups = new Set<() => void>();
 let signalHandlersAttached = false;
 
 function runAllActiveCleanups(): void {
-  const fns = [...activeCleanups];
+  // Run cleanups in reverse registration order (LIFO) so active child process trees are terminated
+  // before their isolated temporary working folder is removed (avoids Windows CWD lock leaks).
+  const fns = [...activeCleanups].reverse();
   activeCleanups.clear();
   for (const fn of fns) {
     try {
@@ -370,7 +389,7 @@ function handleInterruptSignal(signal: NodeJS.Signals): void {
   try {
     process.kill(process.pid, signal);
   } catch {
-    process.exit(signal === 'SIGINT' ? 130 : 143);
+    process.exit(signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143);
   }
 }
 
@@ -382,12 +401,17 @@ function onSigTerm(): void {
   handleInterruptSignal('SIGTERM');
 }
 
+function onSigHup(): void {
+  handleInterruptSignal('SIGHUP');
+}
+
 function attachInterruptHandlers(): void {
   if (signalHandlersAttached) return;
   signalHandlersAttached = true;
   process.on('exit', handleProcessExit);
   process.on('SIGINT', onSigInt);
   process.on('SIGTERM', onSigTerm);
+  process.on('SIGHUP', onSigHup);
 }
 
 function detachInterruptHandlers(): void {
@@ -396,6 +420,7 @@ function detachInterruptHandlers(): void {
   process.off('exit', handleProcessExit);
   process.off('SIGINT', onSigInt);
   process.off('SIGTERM', onSigTerm);
+  process.off('SIGHUP', onSigHup);
 }
 
 function registerActiveCleanup(fn: () => void): () => void {
@@ -769,6 +794,13 @@ function runManagedProcess(
       if (exitCode === null) exitCode = code;
       if (stopping) {
         tryCompleteStop();
+        return;
+      }
+      const effectiveCode = exitCode ?? code;
+      // On any abnormal exit (non-zero status or signal) or truncated stream, stop the whole
+      // process group / tree even when pipes already closed so helpers with ignored stdio cannot survive.
+      if (effectiveCode !== 0 || outSize.truncated) {
+        initiateTreeStop();
         return;
       }
       finalize(true, code);
@@ -1378,9 +1410,11 @@ export interface ClientLookupOptions {
 
 function formatFailureStep(status: ClientLookupFailureReason, detail: string | undefined): string {
   if (status === 'not_signed_in') return 'is not signed in';
+  if (status === 'store_failed') return 'could not save its model list in the local store';
   if (detail !== undefined) {
     if (detail.includes('not_started')) return 'could not be started';
     if (detail.includes('login_empty')) return 'returned an empty sign-in status';
+    if (detail.includes('login_ambiguous')) return 'could not confirm whether you are signed in';
     if (detail.includes('login_status') || detail.includes('auth_status'))
       return 'timed out while checking sign-in status';
     if (detail.includes('login_truncated') || detail.includes('auth_truncated'))
@@ -1507,8 +1541,22 @@ export async function ensureClientModels(
       models: toStoredModels(live.models),
       ...(live.program === undefined ? {} : { program: live.program }),
     };
-    writeModelSnapshot(host, snapshot);
-    return { state: 'refreshed', snapshot };
+    try {
+      writeModelSnapshot(host, snapshot);
+      return { state: 'refreshed', snapshot };
+    } catch {
+      const detail = `Could not save the model list for ${CLIENT_LABELS[source]} in the local store (~/.temrax/state/models).`;
+      if (validStored !== null) {
+        return {
+          state: 'preserved',
+          reason: 'store_failed',
+          detail,
+          snapshot: validStored,
+          ageDays: storedAgeDays!,
+        };
+      }
+      return { state: 'unavailable', reason: 'store_failed', detail };
+    }
   }
 
   let detail = live.detail;
@@ -1526,7 +1574,11 @@ export async function ensureClientModels(
   // reopening the page falls back cleanly without leftover account data. Transient failures
   // (timeout, unavailable, malformed, partial_page) preserve the last complete snapshot.
   if (live.status === 'not_signed_in' || live.status === 'not_installed') {
-    deleteModelSnapshot(host, source);
+    try {
+      deleteModelSnapshot(host, source);
+    } catch {
+      // Best-effort cleanup of local store when entry is unwritable or replaced by a folder.
+    }
     return {
       state: 'unavailable',
       reason: live.status,

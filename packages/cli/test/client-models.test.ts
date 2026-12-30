@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -543,7 +544,13 @@ test('all three clients launch inside an empty isolated folder and never run hoo
     run: (call) => {
       assertIsolated(call.cwd);
       if (call.args[0] === 'login')
-        return { started: true, exitCode: 0, stdout: 'ok', stderr: '', timedOut: false };
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: 'Signed in as example@example.invalid (Google OAuth).\n',
+          stderr: '',
+          timedOut: false,
+        };
       if (call.args[0] === '--version')
         return { started: true, exitCode: 0, stdout: '1.6.5\n', stderr: '', timedOut: false };
       return { started: true, exitCode: 0, stdout: AGY_LIVE_STDOUT, stderr: '', timedOut: false };
@@ -1171,7 +1178,13 @@ test('architect cures 1-3: strict env allow-list, exit-0 sign-in refusal, and >2
   const truncAgy = makeRunner({
     run: (call) => {
       if (call.args[0] === 'login') {
-        return { started: true, exitCode: 0, stdout: 'Logged in\n', stderr: '', timedOut: false };
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: 'Signed in as example@example.invalid (Google OAuth).\n',
+          stderr: '',
+          timedOut: false,
+        };
       }
       return {
         started: true,
@@ -1323,4 +1336,321 @@ test('architect cures 4-6: async EPIPE does not crash, AbortSignal/interrupt sto
     'Claude Code 2.1.348 (~/.local/bin/claude.exe) did not answer the question for its models.',
   );
   assert.equal(failedSummary[0]!.detail!.includes(home), false);
+});
+
+test('binding round-1 major cures 4-6: positive sign-in confirmation, early-failure helper cleanup without shared pipes, and SIGHUP cleanup', async (t) => {
+  // Cure (4): exit-0 sign-in succeeds ONLY on a complete positive confirmation sentence; ambiguous
+  // or incomplete text (`ok`, usage text, bare prefixes like `Logged in using` / `Signed in as`,
+  // and unrecognized negative phrases) returns `unavailable` and preserves any saved list.
+  const home = makeTempDir(t);
+  const host = {
+    home,
+    platform: process.platform,
+    environment: isolatedEnv(),
+    now: () => new Date('2026-12-30T14:00:00.000Z'),
+  };
+  const fakeCodex = join(home, 'codex.exe');
+  const fakeAgy = join(home, 'agy.exe');
+  writeFileSync(fakeCodex, 'stub', { mode: 0o755 });
+  writeFileSync(fakeAgy, 'stub', { mode: 0o755 });
+  const keptCodex: ModelListSnapshot = {
+    schemaVersion: 1,
+    source: 'codex',
+    fetchedAt: '2026-12-20T00:00:00.000Z',
+    models: [{ name: 'gpt-6.3-astra', efforts: ['high'], effortBasis: 'source' }],
+  };
+  const keptAgy: ModelListSnapshot = {
+    schemaVersion: 1,
+    source: 'antigravity',
+    fetchedAt: '2026-12-20T00:00:00.000Z',
+    models: [{ name: 'gemini-4-neon', efforts: ['high'], effortBasis: 'source' }],
+  };
+  writeModelSnapshot(host, keptCodex);
+  writeModelSnapshot(host, keptAgy);
+
+  const ambiguousCases: readonly string[] = [
+    'ok\n',
+    'Usage: client login [OPTIONS]\n  Show whether you are signed in or logged in.\n',
+    'Logged in using\n',
+    'Logged in using   \n',
+    'Logged in using\nChatGPT\n',
+    'Logged in using none\n',
+    'Signed in as\n',
+    'Signed in as   \n',
+    'Signed in as\nexample@example.invalid\n',
+    'Signed in as none\n',
+    'Logged in: false\n',
+    'Signed in: no\n',
+    'Not authenticated\n',
+    'Login required\n',
+    'Session expired\n',
+    'You are not currently logged in\n',
+  ];
+  for (const [source, exe, kept] of [
+    ['codex', fakeCodex, keptCodex],
+    ['antigravity', fakeAgy, keptAgy],
+  ] as const) {
+    for (const statusOutput of ambiguousCases) {
+      let queriedModels = false;
+      const runner = makeRunner({
+        run: (call) => {
+          if (call.args[0] === 'login') {
+            return {
+              started: true,
+              exitCode: 0,
+              stdout: statusOutput,
+              stderr: '',
+              timedOut: false,
+            };
+          }
+          queriedModels = true;
+          throw new Error(`${source}: must not query models for ${JSON.stringify(statusOutput)}`);
+        },
+        protocol: () => {
+          queriedModels = true;
+          throw new Error(`${source}: must not open protocol for ${JSON.stringify(statusOutput)}`);
+        },
+      });
+      const out = await ensureClientModels(host, source, {
+        executables: { [source]: exe },
+        runner: runner.runner,
+        force: true,
+      });
+      assert.equal(queriedModels, false, `${source} ${JSON.stringify(statusOutput)}`);
+      assert.equal(out.state, 'preserved', `${source} ${JSON.stringify(statusOutput)}`);
+      if (out.state === 'preserved') {
+        assert.equal(out.reason, 'unavailable', `${source} ${JSON.stringify(statusOutput)}`);
+      }
+      assert.deepEqual(readModelSnapshot(host, source)?.models, kept.models);
+    }
+  }
+
+  // Valid counterparts: exact recorded positive confirmations succeed.
+  const validCodex = makeRunner({
+    run: (call) =>
+      call.args[0] === 'login'
+        ? {
+            started: true,
+            exitCode: 0,
+            stdout: '',
+            stderr: 'Logged in using ChatGPT\n',
+            timedOut: false,
+          }
+        : {
+            started: true,
+            exitCode: 0,
+            stdout: 'codex-cli 0.177.1\n',
+            stderr: '',
+            timedOut: false,
+          },
+    protocol: (_call, _initial, onLine) => {
+      onLine(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
+      onLine(JSON.stringify({ jsonrpc: '2.0', id: 2, result: CODEX_PAGE_2 }));
+      return { started: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+    },
+  });
+  assert.equal((await lookupCodexModels(fakeCodex, isolatedEnv(), validCodex.runner)).status, 'ok');
+  const validAgy = makeRunner({
+    run: (call) =>
+      call.args[0] === 'login'
+        ? {
+            started: true,
+            exitCode: 0,
+            stdout: 'Signed in as example@example.invalid (Google OAuth).\n',
+            stderr: '',
+            timedOut: false,
+          }
+        : call.args[0] === '--version'
+          ? { started: true, exitCode: 0, stdout: '1.6.5\n', stderr: '', timedOut: false }
+          : { started: true, exitCode: 0, stdout: AGY_LIVE_STDOUT, stderr: '', timedOut: false },
+  });
+  assert.equal(
+    (await lookupAntigravityModels(fakeAgy, isolatedEnv(), validAgy.runner)).status,
+    'ok',
+  );
+
+  // Cure (5): child spawns a helper with `stdio: 'ignore'` (pipes close immediately) and exits 2;
+  // early-failure cleanup must terminate the surviving helper too.
+  const dir = makeTempDir(t);
+  const helperPidFile = join(dir, 'helper.pid');
+  const helperScript = join(dir, 'helper.mjs');
+  const failingParent = join(dir, 'fail-parent.mjs');
+  writeFileSync(
+    helperScript,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(helperPidFile)}, String(process.pid));`,
+      'setInterval(() => {}, 60000);',
+    ].join('\n') + '\n',
+  );
+  writeFileSync(
+    failingParent,
+    [
+      "import { spawn } from 'node:child_process';",
+      "import { existsSync } from 'node:fs';",
+      `const h = spawn(process.execPath, [${JSON.stringify(helperScript)}], { stdio: 'ignore', windowsHide: true });`,
+      'h.unref();',
+      `const deadline = Date.now() + 3000; while (!existsSync(${JSON.stringify(helperPidFile)}) && Date.now() < deadline) {}`,
+      'process.exit(2);',
+    ].join('\n') + '\n',
+  );
+  const failRes = await defaultClientLookupRunner.run({
+    executable: process.execPath,
+    args: [failingParent],
+    cwd: dir,
+    timeoutMs: 8_000,
+    environment: isolatedEnv(),
+  });
+  assert.equal(failRes.started, true);
+  assert.equal(failRes.exitCode, 2);
+  assert.equal(existsSync(helperPidFile), true);
+  const helperPid = Number(readFileSync(helperPidFile, 'utf8').trim());
+  let helperAlive = true;
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      process.kill(helperPid, 0);
+      await new Promise((r) => setTimeout(r, 50));
+    } catch {
+      helperAlive = false;
+      break;
+    }
+  }
+  assert.equal(helperAlive, false, `helper pid ${helperPid} survived early failure exit 2`);
+
+  // Cure (6): SIGHUP handler is attached while a lookup runs and cleans up the detached child
+  // process group on POSIX (plus detached cleanly afterwards).
+  const beforeSighup = process.listenerCount('SIGHUP');
+  const sighupController = new AbortController();
+  let duringSighup = -1;
+  const sighupProbeScript = join(dir, 'sighup-probe.mjs');
+  const sighupPidFile = join(dir, 'sighup-child.pid');
+  writeFileSync(
+    sighupProbeScript,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(sighupPidFile)}, String(process.pid));`,
+      'setInterval(() => {}, 60000);',
+    ].join('\n') + '\n',
+  );
+  const running = defaultClientLookupRunner.run({
+    executable: process.execPath,
+    args: [sighupProbeScript],
+    cwd: dir,
+    timeoutMs: 8_000,
+    environment: isolatedEnv(),
+    signal: sighupController.signal,
+  });
+  for (let i = 0; i < 60 && !existsSync(sighupPidFile); i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  duringSighup = process.listenerCount('SIGHUP');
+  sighupController.abort();
+  await running;
+  assert.equal(duringSighup, beforeSighup + 1, 'SIGHUP handler must be registered during lookup');
+  assert.equal(process.listenerCount('SIGHUP'), beforeSighup, 'SIGHUP handler must detach after');
+
+  if (process.platform !== 'win32') {
+    const hupParent = join(dir, 'hup-parent.mjs');
+    const hupChildPidFile = join(dir, 'hup-grandchild.pid');
+    const hupChildScript = join(dir, 'hup-grandchild.mjs');
+    const moduleUrl = new URL('../src/agents/client-models.ts', import.meta.url).href;
+    writeFileSync(
+      hupChildScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        `writeFileSync(${JSON.stringify(hupChildPidFile)}, String(process.pid));`,
+        'setInterval(() => {}, 60000);',
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      hupParent,
+      [
+        `import { defaultClientLookupRunner } from ${JSON.stringify(moduleUrl)};`,
+        `await defaultClientLookupRunner.run({ executable: process.execPath, args: [${JSON.stringify(hupChildScript)}], cwd: ${JSON.stringify(dir)}, timeoutMs: 20000, environment: process.env });`,
+      ].join('\n') + '\n',
+    );
+    const parentProc = spawn(process.execPath, [hupParent], { stdio: 'ignore' });
+    for (let i = 0; i < 80 && !existsSync(hupChildPidFile); i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(existsSync(hupChildPidFile), true);
+    const hupGrandchildPid = Number(readFileSync(hupChildPidFile, 'utf8').trim());
+    parentProc.kill('SIGHUP');
+    await new Promise<void>((r) => parentProc.once('exit', () => r()));
+    let hupAlive = true;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        process.kill(hupGrandchildPid, 0);
+        await new Promise((r) => setTimeout(r, 50));
+      } catch {
+        hupAlive = false;
+        break;
+      }
+    }
+    assert.equal(hupAlive, false, `grandchild pid ${hupGrandchildPid} survived parent SIGHUP`);
+  }
+
+  // Cure (7): store write failure for one client (`codex.json` replaced by a folder) isolates the
+  // failure as `store_failed` naming the local store, without aborting other clients in Promise.all.
+  const storeHome = makeTempDir(t);
+  const storeHost = {
+    home: storeHome,
+    platform: process.platform,
+    environment: isolatedEnv(),
+    now: () => new Date('2026-12-30T14:05:00.000Z'),
+  };
+  const blockedCodexFile = join(storeHome, '.temrax', 'state', 'models', 'codex.json');
+  mkdirSync(blockedCodexFile, { recursive: true });
+  const bothRunner = makeRunner({
+    run: (call) => {
+      if (call.executable === fakeCodex && call.args[0] === 'login')
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: '',
+          stderr: 'Logged in using ChatGPT\n',
+          timedOut: false,
+        };
+      if (call.executable === fakeCodex && call.args[0] === '--version')
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: 'codex-cli 0.177.1\n',
+          stderr: '',
+          timedOut: false,
+        };
+      if (call.executable === fakeAgy && call.args[0] === 'login')
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: 'Signed in as example@example.invalid (Google OAuth).\n',
+          stderr: '',
+          timedOut: false,
+        };
+      if (call.executable === fakeAgy && call.args[0] === '--version')
+        return { started: true, exitCode: 0, stdout: '1.6.5\n', stderr: '', timedOut: false };
+      return { started: true, exitCode: 0, stdout: AGY_LIVE_STDOUT, stderr: '', timedOut: false };
+    },
+    protocol: (_call, _initial, onLine) => {
+      onLine(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
+      onLine(JSON.stringify({ jsonrpc: '2.0', id: 2, result: CODEX_PAGE_2 }));
+      return { started: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+    },
+  });
+  const mixedStore = await refreshClientModels(storeHost, {
+    clients: ['codex', 'antigravity'],
+    executables: { codex: fakeCodex, antigravity: fakeAgy },
+    runner: bothRunner.runner,
+    force: true,
+  });
+  const codexEntry = mixedStore.find((e) => e.source === 'codex')!;
+  const agyEntry = mixedStore.find((e) => e.source === 'antigravity')!;
+  assert.equal(codexEntry.status, 'store_failed');
+  assert.equal(codexEntry.keptPrevious, false);
+  assert.equal(codexEntry.count, null);
+  assert.match(codexEntry.detail ?? '', /local store/u);
+  assert.equal((codexEntry.detail ?? '').includes(storeHome), false);
+  assert.equal(agyEntry.status, 'updated');
+  assert.ok((agyEntry.count ?? 0) > 0);
+  assert.notEqual(readModelSnapshot(storeHost, 'antigravity'), null);
 });
