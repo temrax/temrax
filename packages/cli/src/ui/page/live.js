@@ -10,12 +10,14 @@ async function connectPage(draw, command) {
   let right;
   let update;
   let pendingSnapshot = null;
+  let keyActionInFlight = 0;
   let leaving = false;
   let closed = false;
   let timer;
   let retryUntil;
 
   function hasActiveInteraction() {
+    if (keyActionInFlight > 0) return true;
     if (document.querySelector?.('[data-confirmation="required"]')) return true;
     for (const el of document.querySelectorAll?.('input[type="password"]') ?? []) {
       if (el.value || document.activeElement === el) return true;
@@ -23,11 +25,12 @@ async function connectPage(draw, command) {
     return false;
   }
   function flushPending() {
-    if (!pendingSnapshot || hasActiveInteraction()) return;
+    if (!pendingSnapshot || hasActiveInteraction()) return false;
     const next = pendingSnapshot;
     pendingSnapshot = null;
     if (!update) update = draw(next, liveApi);
     else update(next);
+    return true;
   }
 
   function message(text) {
@@ -41,9 +44,13 @@ async function connectPage(draw, command) {
       text + ' Collected ' + collectedAt.slice(0, 16).replace('T', ' ') + ' UTC · ' + age;
     if (status.textContent !== next) status.textContent = next;
   }
+  function clearPasswordInputs() {
+    for (const el of document.querySelectorAll?.('input[type="password"]') ?? []) el.value = '';
+  }
   function disconnect(reason) {
     closed = true;
     document.documentElement.dataset.connection = 'closed';
+    clearPasswordInputs();
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
     const report = () => message(reason || 'Live updates stopped. Run ' + command + ' again.');
     report();
@@ -113,10 +120,219 @@ async function connectPage(draw, command) {
       };
     }
   }
+  function renderKeyEntry({
+    vendor,
+    keyName,
+    label,
+    canRemove,
+    feedback,
+    onFeedback,
+    h,
+    code,
+    show,
+  }) {
+    // Hidden field outside any `<form>` so browsers do not offer to save the API key.
+    const input = h('input', {
+      class: 'tx-input',
+      type: 'password',
+      name: 'temrax-vendor-key',
+      'data-live-action': 'key-input',
+      disabled: !liveApi.isConnected(),
+      autocomplete: 'off',
+      autocorrect: 'off',
+      autocapitalize: 'off',
+      spellcheck: 'false',
+      'data-1p-ignore': 'true',
+      'data-lpignore': 'true',
+      'data-bwignore': 'true',
+      'data-form-type': 'other',
+      'aria-label': `API key of ${label}`,
+      placeholder: `Paste ${label} API key (hidden)`,
+    });
+    input.addEventListener?.('blur', () => flushPending());
+    const feedbackSlot = h('div', { class: 'ui-ag-live-feedback' });
+    const renderFeedback = (fb) => {
+      if (!fb) return;
+      feedbackSlot.replaceChildren(
+        h(
+          'div',
+          {
+            class: `tx-note ${fb.kind === 'error' ? 'tx-error' : fb.kind === 'warn' ? 'tx-warn' : ''}`,
+            role: 'status',
+          },
+          ...String(fb.message)
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => h('p', null, line)),
+        ),
+      );
+    };
+    if (feedback && feedback.vendor === vendor) renderFeedback(feedback);
+
+    const saveCheckBtn = h(
+      'button',
+      {
+        class: 'tx-btn tx-primary',
+        type: 'button',
+        'data-live-action': 'key-set',
+        disabled: !liveApi.isConnected(),
+      },
+      'Save and check',
+    );
+    const saveOnlyBtn = h(
+      'button',
+      {
+        class: 'tx-btn',
+        type: 'button',
+        'data-live-action': 'key-set-nocheck',
+        disabled: !liveApi.isConnected(),
+      },
+      'Save without checking',
+    );
+    const removeBtn = canRemove
+      ? h(
+          'button',
+          {
+            class: 'tx-btn',
+            type: 'button',
+            'data-live-action': 'key-remove',
+            disabled: !liveApi.isConnected(),
+          },
+          'Remove from key file',
+        )
+      : null;
+
+    async function submitKey(check) {
+      if (!liveApi.isConnected()) return;
+      const value = input.value;
+      // Clear the hidden field immediately before sending so the key never lingers in DOM state.
+      input.value = '';
+      onFeedback?.(null);
+      saveCheckBtn.disabled = true;
+      saveOnlyBtn.disabled = true;
+      if (removeBtn) removeBtn.disabled = true;
+      feedbackSlot.replaceChildren(
+        h(
+          'p',
+          { class: 'tx-muted', role: 'status' },
+          check ? 'Checking and storing key…' : 'Storing key…',
+        ),
+      );
+      let response;
+      keyActionInFlight += 1;
+      try {
+        response = await liveApi.applyKey({
+          kind: 'set',
+          vendor,
+          expectedName: keyName,
+          key: value,
+          check,
+        });
+      } finally {
+        keyActionInFlight -= 1;
+      }
+      if (response.status === 200 && response.body?.ok) {
+        onFeedback?.({
+          vendor,
+          kind: response.body.state === 'works' ? 'ok' : 'warn',
+          message: response.body.message || 'Key stored.',
+        });
+        if (response.body.agents) {
+          liveApi.publishAgents(response.body.agents, response.body.generation);
+          flushPending();
+        } else if (!flushPending()) show?.();
+        return;
+      }
+      saveCheckBtn.disabled = !liveApi.isConnected();
+      saveOnlyBtn.disabled = !liveApi.isConnected();
+      if (removeBtn) removeBtn.disabled = !liveApi.isConnected();
+      const refusal = {
+        vendor,
+        kind: 'error',
+        message: response.body?.message || 'The key was not stored.',
+      };
+      onFeedback?.(refusal);
+      if (response.body?.agents) {
+        liveApi.publishAgents(response.body.agents, response.body.generation);
+        flushPending();
+      } else if (!flushPending()) {
+        renderFeedback(refusal);
+      }
+    }
+
+    saveCheckBtn.addEventListener('click', () => void submitKey(true));
+    saveOnlyBtn.addEventListener('click', () => void submitKey(false));
+    if (removeBtn) {
+      removeBtn.addEventListener('click', async () => {
+        if (!liveApi.isConnected()) return;
+        input.value = '';
+        onFeedback?.(null);
+        saveCheckBtn.disabled = true;
+        saveOnlyBtn.disabled = true;
+        removeBtn.disabled = true;
+        let response;
+        keyActionInFlight += 1;
+        try {
+          response = await liveApi.applyKey({
+            kind: 'remove',
+            vendor,
+            expectedName: keyName,
+          });
+        } finally {
+          keyActionInFlight -= 1;
+        }
+        if (response.status === 200 && response.body?.ok) {
+          onFeedback?.({
+            vendor,
+            kind: 'ok',
+            message: response.body.message || 'Key removed.',
+          });
+          if (response.body.agents) {
+            liveApi.publishAgents(response.body.agents, response.body.generation);
+            flushPending();
+          } else if (!flushPending()) show?.();
+          return;
+        }
+        saveCheckBtn.disabled = !liveApi.isConnected();
+        saveOnlyBtn.disabled = !liveApi.isConnected();
+        removeBtn.disabled = !liveApi.isConnected();
+        const refusal = {
+          vendor,
+          kind: 'error',
+          message: response.body?.message || 'Could not remove the key.',
+        };
+        onFeedback?.(refusal);
+        if (response.body?.agents) {
+          liveApi.publishAgents(response.body.agents, response.body.generation);
+          flushPending();
+        } else if (!flushPending()) {
+          renderFeedback(refusal);
+        }
+      });
+    }
+
+    return h(
+      'div',
+      { class: 'ui-rm-setup-cmd', 'data-live-key-entry': vendor },
+      h(
+        'p',
+        null,
+        h('strong', null, `Connect ${label}. `),
+        'Entry is hidden, cleared immediately on submit, checked once at the vendor address without redirects, and stored only in ',
+        code('~/.temrax/keys.env'),
+        '.',
+      ),
+      h('div', { class: 'tx-row' }, input, saveCheckBtn, saveOnlyBtn, removeBtn),
+      feedbackSlot,
+    );
+  }
+
   const liveApi = {
     isConnected: () => !closed && !leaving && Boolean(right) && generation > 0,
     saveAgents: (payload) => sendAction('/action/agents', payload),
     refreshModels: (payload) => sendAction('/action/models-refresh', payload ?? {}),
+    applyKey: (payload) => sendAction('/action/keys', payload),
+    renderKeyEntry,
     flushPending,
     publishAgents(agents, nextGeneration) {
       if (!Number.isSafeInteger(nextGeneration) || nextGeneration < generation) return;
@@ -227,6 +443,7 @@ async function connectPage(draw, command) {
       () => {
         leaving = true;
         clearTimeout(timer);
+        clearPasswordInputs();
         void post('/close', {}, true).catch(() => {});
       },
       { once: true },

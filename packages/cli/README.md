@@ -786,17 +786,21 @@ review; `--no-check` stores it without asking the vendor.
 file or not at all, and the agents of the project that use it. `temrax keys remove openai` takes the
 key out of the file. The key itself stays valid until you withdraw it at the vendor.
 
-- **Only a person gives a key.** It is taken from the question at a terminal and from nowhere else: no
-  option, no pipe and no variable. A call without a terminal, in a CI run or by a coding agent
-  (Claude Code, Codex or Antigravity) is refused with `terminal_required`. Temrax knows an agent by
-  the variables of its client, so type a key only in a terminal that you opened yourself.
-- **What you correct unseen.** Backspace, Delete, the arrows to the left and right, Home and End work as
+- **Only a person gives a key.** Use `temrax keys set` in a terminal you opened yourself or enter the
+  key on the live page you started there with `temrax ui`. The file, an agent, CI and SSH cannot take
+  a key through the page. `temrax keys set` accepts no key from an option, pipe or variable. It refuses
+  a call without a terminal, in CI or from a coding agent with `terminal_required`. Temrax recognises
+  an agent by the variables of its client.
+- **Editing at the terminal.** Backspace, Delete, the arrows to the left and right, Home and End work as
   in your shell, and Esc takes back everything. Other keys, such as Ctrl+Backspace or Ctrl+Z, can
   correct more in one shell than in another. After one of them Temrax stores nothing and says so
   (`key_unreadable`), unless nothing was left on the line.
-- **The key stays where it belongs.** It goes to the fixed address of its vendor, without following a
-  redirect, and into the key file. No output, message, log, session mark, report or page has it or
-  anything about it, such as its length.
+- **Where the key goes.** The live page hides the entry, asks the browser not to save it, clears the
+  field and sends the value only to the local service. Temrax uses the same storage and provider check
+  as `temrax keys set`. It contacts only the vendor's fixed address for that check and follows no
+  redirect. Temrax never returns the key to the page or includes it in output, logs, errors, reports,
+  session marks or saved page data. "Set" means the key was stored. "Works" requires confirmation from
+  the vendor. Neither proves available credit or access to a particular model.
 - **The key file** belongs to you alone, on Windows by an access list of its own. It is replaced in
   one step, and the lines of all other names stay as they are, byte for byte. A link, a folder that
   others may write, a file with other names and one that Temrax cannot change safely are refused before

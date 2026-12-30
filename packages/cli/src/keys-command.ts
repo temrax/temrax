@@ -24,6 +24,7 @@ import { placesOf, realHome } from './places.ts';
 import { labelOf, PROVIDERS, readComputer } from './agents/computer.ts';
 import { describeAgents } from './agents/matrix.ts';
 import { deleteModelSnapshot } from './agents/model-store.ts';
+import { OWN_FILE } from './agents/template.ts';
 import { saveVendorModels } from './agents/vendor-models.ts';
 
 type Vendor = keyof typeof PROVIDERS;
@@ -118,6 +119,204 @@ function clearPreviousList(host: Host, vendor: Vendor): string[] {
   }
 }
 
+/** Result of validating, optionally checking, and storing a personal API key. */
+export type StoreKeyOutcome =
+  | {
+      readonly status: 'refused';
+      readonly vendor: Vendor;
+      readonly name: string;
+      readonly lines: readonly string[];
+    }
+  | {
+      readonly status: 'works' | 'set';
+      readonly vendor: Vendor;
+      readonly name: string;
+      readonly environmentOverrides: boolean;
+      readonly lines: readonly string[];
+    };
+
+/** Result of removing a stored personal API key from the user's key file. */
+export interface RemoveKeyOutcome {
+  readonly vendor: Vendor;
+  readonly name: string;
+  readonly removed: boolean;
+  readonly environmentOverrides: boolean;
+  readonly lines: readonly string[];
+}
+
+function validateTypedKey(typed: string): Secret {
+  if (typed === '')
+    throw new CliRefusal(
+      'key_missing',
+      'Nothing was typed, so no key was stored. If Ctrl+V pastes nothing here, use a right click or Ctrl+Shift+V.',
+    );
+  if (/^[a-z_][\w-]*(?:=.*[^=]|:)/iu.test(typed))
+    throw new CliRefusal(
+      'key_unreadable',
+      'That begins with a name. Paste only the key behind "=" or ":". No key was stored.',
+    );
+  if (!KEY_FORM.test(typed))
+    throw new CliRefusal(
+      'key_unreadable',
+      'That is not one key: it holds a space, a line break or a character that no key has. No key was stored.',
+    );
+  return new Secret(typed);
+}
+
+async function commitKeyValue(
+  vendor: Vendor,
+  name: string,
+  typed: string,
+  check: boolean,
+  host: Host,
+): Promise<StoreKeyOutcome> {
+  const label = labelOf(vendor);
+  const key = validateTypedKey(typed);
+  const lines: string[] = [];
+  let status: 'works' | 'set' = 'set';
+  let fetchedModels: readonly VendorModel[] | null = null;
+  if (!check) lines.push(`${label} was not asked about this key.`);
+  else {
+    const answer = await fetchVendorModels(vendor, key, host.transport, {
+      nowMs: (host.now?.() ?? new Date()).getTime(),
+    });
+    const { state, host: address, status: httpStatus } = answer;
+    if (state === 'refused') {
+      return {
+        status: 'refused',
+        vendor,
+        name,
+        lines: [
+          `Not connected: ${label} refuses this key (${address} answered ${httpStatus}). No key was stored.`,
+          'Copy the whole key again. A key with limited rights may still work: allow it to list models, or store it with --no-check.',
+        ],
+      };
+    }
+    if (state === 'connected') {
+      status = 'works';
+      fetchedModels = answer.models;
+    }
+    lines.push(
+      state === 'connected'
+        ? `Connected: ${label} accepts this key.`
+        : `Not confirmed: ${address} ${httpStatus === null ? 'did not answer' : `gave no clear answer (${httpStatus})`}. The key was stored all the same.`,
+    );
+  }
+  await changeKeyFile(host, name, key.reveal());
+  const environmentOverrides = inEnvironment(host, name);
+  const cacheNotes: string[] = [];
+  if (environmentOverrides) {
+    if (fetchedModels !== null) {
+      cacheNotes.push(
+        `The model list of this key was not stored because ${name} in your shell is used instead.`,
+      );
+    }
+  } else if (fetchedModels !== null) {
+    try {
+      saveVendorModels(host, vendor, fetchedModels, host.now?.() ?? new Date());
+    } catch {
+      // Model cache failure never discards a stored key or prints its value.
+      cacheNotes.push(
+        `The model list of ${label} could not be saved; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
+      );
+      cacheNotes.push(...clearPreviousList(host, vendor));
+    }
+  } else {
+    cacheNotes.push(...clearPreviousList(host, vendor));
+  }
+  return {
+    status,
+    vendor,
+    name,
+    environmentOverrides,
+    lines: [
+      ...lines,
+      `${name} is in ${KEY_FILE}, which only you can read.`,
+      ...environmentNote(host, name),
+      ...cacheNotes,
+    ],
+  };
+}
+
+function assertExpectedKeyName(vendor: Vendor, actual: string, expected?: string): void {
+  if (expected !== undefined && actual !== expected) {
+    throw new CliRefusal(
+      'key_name_changed',
+      `${OWN_FILE} now names ${actual} for ${labelOf(vendor)} instead of ${expected}. Nothing was written. Review the updated entry name and try again.`,
+    );
+  }
+}
+
+/**
+ * Shared personal key storage path used by both `temrax keys set` and the live interactive
+ * `temrax ui` service. Never accepts keys from CI or coding agents, never echoes the value or its
+ * length, enforces cross-vendor ownership and optional `expectedName` match before any network or
+ * file write, and stores into `~/.temrax/keys.env` with identical validation, checks, and rights.
+ */
+export async function storePersonalKey(input: {
+  readonly vendor: string;
+  readonly value: string;
+  readonly check?: boolean;
+  readonly expectedName?: string;
+  readonly repository: string | null;
+  readonly host: Host;
+}): Promise<StoreKeyOutcome> {
+  const vendor = vendorOf(input.vendor);
+  if (
+    isCiEnvironment(input.host.environment) ||
+    startedByClient(input.host.environment) ||
+    Boolean(input.host.environment.CODEX_SANDBOX)
+  )
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to type this key: run temrax keys set ${vendor} in a terminal of your own.`,
+    );
+  const config = await keyConfig(input.repository);
+  const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
+  assertExpectedKeyName(vendor, name, input.expectedName);
+  checkKeyFile(input.host, name);
+  return commitKeyValue(vendor, name, input.value, input.check ?? true, input.host);
+}
+
+/** Shared personal key removal path used by both `temrax keys remove` and live `temrax ui`. */
+export async function removePersonalKey(input: {
+  readonly vendor: string;
+  readonly expectedName?: string;
+  readonly repository: string | null;
+  readonly host: Host;
+}): Promise<RemoveKeyOutcome> {
+  const vendor = vendorOf(input.vendor);
+  if (
+    isCiEnvironment(input.host.environment) ||
+    startedByClient(input.host.environment) ||
+    Boolean(input.host.environment.CODEX_SANDBOX)
+  )
+    throw new CliRefusal(
+      'terminal_required',
+      `A person has to run this change: run temrax keys remove ${vendor} in a terminal of your own.`,
+    );
+  const config = await keyConfig(input.repository);
+  const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
+  assertExpectedKeyName(vendor, name, input.expectedName);
+  checkKeyFile(input.host, name);
+  const removed = await changeKeyFile(input.host, name, null);
+  const environmentOverrides = inEnvironment(input.host, name);
+  const cacheNotes = environmentOverrides ? [] : clearPreviousList(input.host, vendor);
+  return {
+    vendor,
+    name,
+    removed,
+    environmentOverrides,
+    lines: [
+      removed
+        ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
+        : `${KEY_FILE} holds no ${name}.`,
+      ...environmentNote(input.host, name),
+      ...cacheNotes,
+    ],
+  };
+}
+
 async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const vendor = vendorOf(argv[0]);
   const options = optionsOf(argv.slice(1), SET_OPTIONS);
@@ -139,77 +338,9 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
     `API key of ${label} (nothing appears while you type or paste): `,
   );
   if (typed === null) throw new CliRefusal('cancelled', 'No key was stored.');
-  if (typed === '')
-    throw new CliRefusal(
-      'key_missing',
-      'Nothing was typed, so no key was stored. If Ctrl+V pastes nothing here, use a right click or Ctrl+Shift+V.',
-    );
-  if (/^[a-z_][\w-]*(?:=.*[^=]|:)/iu.test(typed))
-    throw new CliRefusal(
-      'key_unreadable',
-      'That begins with a name. Paste only the key behind "=" or ":". No key was stored.',
-    );
-  if (!KEY_FORM.test(typed))
-    throw new CliRefusal(
-      'key_unreadable',
-      'That is not one key: it holds a space, a line break or a character that no key has. No key was stored.',
-    );
-  const key = new Secret(typed);
-
-  const lines: string[] = [];
-  let fetchedModels: readonly VendorModel[] | null = null;
-  if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
-  else {
-    const answer = await fetchVendorModels(vendor, key, host.transport, {
-      nowMs: (host.now?.() ?? new Date()).getTime(),
-    });
-    const { state, host: address, status } = answer;
-    if (state === 'refused') {
-      host.write(
-        [
-          `Not connected: ${label} refuses this key (${address} answered ${status}). No key was stored.`,
-          'Copy the whole key again. A key with limited rights may still work: allow it to list models, or store it with --no-check.',
-        ].join('\n'),
-      );
-      return EXIT.domainBlocked;
-    }
-    if (state === 'connected') fetchedModels = answer.models;
-    lines.push(
-      state === 'connected'
-        ? `Connected: ${label} accepts this key.`
-        : `Not confirmed: ${address} ${status === null ? 'did not answer' : `gave no clear answer (${status})`}. The key was stored all the same.`,
-    );
-  }
-  await changeKeyFile(host, name, key.reveal());
-  const cacheNotes: string[] = [];
-  if (inEnvironment(host, name)) {
-    if (fetchedModels !== null) {
-      cacheNotes.push(
-        `The model list of this key was not stored because ${name} in your shell is used instead.`,
-      );
-    }
-  } else if (fetchedModels !== null) {
-    try {
-      saveVendorModels(host, vendor, fetchedModels, host.now?.() ?? new Date());
-    } catch {
-      // Model cache failure never discards a stored key or prints its value.
-      cacheNotes.push(
-        `The model list of ${label} could not be saved; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
-      );
-      cacheNotes.push(...clearPreviousList(host, vendor));
-    }
-  } else {
-    cacheNotes.push(...clearPreviousList(host, vendor));
-  }
-  host.write(
-    [
-      ...lines,
-      `${name} is in ${KEY_FILE}, which only you can read.`,
-      ...environmentNote(host, name),
-      ...cacheNotes,
-    ].join('\n'),
-  );
-  return EXIT.passed;
+  const outcome = await commitKeyValue(vendor, name, typed, !options.flag('--no-check'), host);
+  host.write(outcome.lines.join('\n'));
+  return outcome.status === 'refused' ? EXIT.domainBlocked : EXIT.passed;
 }
 
 async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {

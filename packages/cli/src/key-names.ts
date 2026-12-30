@@ -46,7 +46,7 @@ function nameOf(config: EffectiveConfig | null, vendor: Vendor): string {
   return name;
 }
 
-/** Effective key name for every vendor, refusing any collision across vendors. */
+/** Effective key name for every vendor, refusing any collision across vendors (credentials.names and models[].credentialName). */
 export function namesOf(
   config: EffectiveConfig | null,
 ): readonly { vendor: Vendor; name: string }[] {
@@ -58,6 +58,14 @@ export function namesOf(
       throw new CliRefusal(
         'key_name_shared',
         `${OWN_FILE} names ${first.name} for both ${labelOf(first.vendor)} and ${labelOf(second.vendor)}. Give each vendor its own name in credentials.names, so that no key goes to the wrong vendor.`,
+      );
+    const otherModel = (config?.models ?? []).find(
+      (entry) => entry.provider !== first.vendor && entry.credentialName === first.name,
+    );
+    if (otherModel !== undefined)
+      throw new CliRefusal(
+        'key_name_shared',
+        `${OWN_FILE} names ${first.name} for ${labelOf(first.vendor)} and for model ${otherModel.id} of ${labelOf(otherModel.provider)}. Give each vendor its own key name, so that no key goes to the wrong vendor.`,
       );
   }
   return all;

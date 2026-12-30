@@ -29,6 +29,7 @@ import { keyStates, type KeyState } from '../keys-command.ts';
 import { CliRefusal } from '../outcome.ts';
 import { usualKeyName } from '../keys.ts';
 import type { AgentsReport } from '../agents/text.ts';
+import type { VerifiedKeyStore } from './verified-keys.ts';
 
 export interface CatalogModel {
   readonly model: string;
@@ -83,6 +84,8 @@ export interface AgentsPageData {
   readonly modelLists?: ReturnType<typeof pageLists>;
   readonly keySources: Readonly<Record<string, KeyState['source'] | 'unreadable'>>;
   readonly keyUsers: Readonly<Record<string, readonly string[]>>;
+  /** Live-session-only key names confirmed by their vendor in RAM; never present in static files. */
+  readonly verifiedKeys?: readonly string[];
   readonly inEffectConfig: ConfigSummary | null;
   readonly workingConfig: WorkingConfigSummary | null;
   readonly catalog: {
@@ -250,7 +253,11 @@ function standardOffer(config: EffectiveConfig, report: AgentsReport, lists: Lis
   };
 }
 
-export async function agentsModel(repository: GitRepository, host: Host): Promise<AgentsPageData> {
+export async function agentsModel(
+  repository: GitRepository,
+  host: Host,
+  verifiedStore?: VerifiedKeyStore,
+): Promise<AgentsPageData> {
   const { report, main, folder } = await agentsState(
     repository.repository,
     repository.git,
@@ -258,6 +265,11 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
     Object.values(DEFAULT_CREDENTIAL_NAMES),
   );
   const lists = localLists(host);
+  const summary = await keySummary(folder.state === 'read' ? folder.config : null, host);
+  const keyFileNames = Object.entries(summary.keySources)
+    .filter(([, source]) => source === 'key_file')
+    .map(([name]) => name);
+  const verifiedKeys = verifiedStore?.currentMatches(host, keyFileNames);
   // Keep the configuration files and credential values out of the page.
   return {
     report,
@@ -265,7 +277,8 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
     ...(folder.state === 'read' && folder.config.schemaVersion >= 7
       ? { standard: standardOffer(folder.config, report, lists) }
       : {}),
-    ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
+    ...summary,
+    ...(verifiedKeys && verifiedKeys.length > 0 ? { verifiedKeys } : {}),
     inEffectConfig:
       main.state === 'read'
         ? {
