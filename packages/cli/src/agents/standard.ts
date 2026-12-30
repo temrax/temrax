@@ -107,3 +107,26 @@ export function standardClientEdits(input: StandardInput): CellEdit[] {
   }
   return edits;
 }
+
+// These assignments always need a separate decision. An assignment alone
+// neither releases project data nor adds a delivery requirement.
+export const optionalRouterAgents = [
+  {
+    agent: 'qa-engineer',
+    model: 'claude-opus-5-6:max',
+    description:
+      'A QA plan sends the permitted project files and task to Anthropic and uses subscription or API credit. Delivery waits for the plan only where QA is required.',
+  },
+  {
+    agent: 'image-checker',
+    model: 'gpt-6.1-terra:max',
+    description:
+      'An image check sends the selected pictures and questions to OpenAI and uses subscription or API credit. The check waits for the answer.',
+  },
+  {
+    agent: 'harness-architect',
+    model: 'claude-fable-5-2:xhigh',
+    description:
+      'A harness request sends the prompt and permitted project files to Anthropic and uses subscription or API credit. Only the requested job waits for the answer.',
+  },
+] as const;

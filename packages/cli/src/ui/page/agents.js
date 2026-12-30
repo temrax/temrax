@@ -37,6 +37,8 @@ const AG_STATE = {
   editor: null,
   setup: null,
   openStats: new Set(),
+  examplesOpen: false,
+  standardOpen: false,
 };
 
 const AG_PLAIN_CLIENT_ROLES = new Set(['architect', 'implementer', 'advisor', 'helper']);
@@ -2074,6 +2076,239 @@ function agReconsiderDraft() {
   Object.assign(AG_STATE, AG_STATE.stale, { edit: true, stale: null });
 }
 
+// Use the project’s own client profiles. A router entry cannot establish which
+// model a user can choose in a coding client.
+function agExamplePrompts(data) {
+  const rows = agActiveMatrix(data.report)?.matrix ?? [];
+  const choices = [];
+  for (const [client, label] of AG_STARTERS) {
+    if (client === 'temrax') continue;
+    for (const { agent, set } of rows) {
+      for (const profile of set[client]?.profiles ?? []) {
+        if (
+          !AG_AGENT_ID.test(agent) ||
+          !AG_PROVIDERS.some(
+            ([provider, , clientLabel]) => provider === profile.provider && label === clientLabel,
+          )
+        )
+          continue;
+        if (
+          !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/u.test(profile.model) ||
+          !/^[a-z0-9_-]+$/u.test(profile.effort)
+        )
+          continue;
+        choices.push({ agent, client, label, model: profile.model, effort: profile.effort });
+      }
+    }
+  }
+  const first = choices.find((choice) => choice.agent === 'implementer') ?? choices[0];
+  // Prefer an actual change for the implementer and keep that client's own names.
+  const next =
+    choices.find((choice) => choice.client !== first.client && choice.agent !== 'implementer') ??
+    choices.find((choice) => choice.agent !== 'implementer') ??
+    first;
+  const model = (choice) => choice?.model ?? '<model>';
+  const effort = (choice) => choice?.effort ?? '<effort>';
+  return [
+    [
+      'For one task',
+      `Fix the stock check. For this task only, use ${model(first)} at ${effort(first)} effort for the ${first?.agent ?? 'implementer'} in ${first?.label ?? '<client>'}.`,
+      'Ask the client agent to make this choice for one task. Temrax leaves the matrix unchanged.',
+    ],
+    [
+      'From now on',
+      `From now on, use ${model(next)} at ${effort(next)} effort for the implementer in ${next?.label ?? '<client>'}.`,
+      'Ask your agent to change this cell with temrax agents set. The new default takes effect when the change reaches your default branch.',
+    ],
+    [
+      'What a prompt cannot do',
+      'Skip the review.',
+      'The default branch decides whether a review is required and who reviews. Delivery still requires that review.',
+    ],
+  ];
+}
+
+function agExamples(data) {
+  return h(
+    'details',
+    {
+      class: 'tx-panel ui-ag-examples',
+      open: AG_STATE.examplesOpen,
+      ontoggle: ({ currentTarget }) => {
+        if (currentTarget.isConnected) AG_STATE.examplesOpen = currentTarget.open;
+      },
+    },
+    h('summary', { class: 'tx-pad' }, 'Example: choose agents in your prompt'),
+    agExamplePrompts(data).map(([title, prompt, result]) =>
+      h(
+        'div',
+        { class: 'tx-pad ui-rm-setup-cmd' },
+        h('h3', null, title),
+        command(prompt, { label: 'Copy prompt' }),
+        muted(result),
+      ),
+    ),
+  );
+}
+
+function agStandardAction(edits, fingerprint, whole) {
+  const parts = ['temrax', 'agents', 'set'];
+  const cells = [];
+  for (const { agent, client, callerModel, models } of edits) {
+    const tokens = callerModel ? ['caller', ...models] : models;
+    if (!whole)
+      parts.push('--agent', agent, '--client', client, '--models', agShellQuote(tokens.join(',')));
+    cells.push({ agent, client, callerModel, models });
+  }
+  if (whole) parts.push('--standard');
+  parts.push('--expect', agShellQuote(fingerprint));
+  return {
+    commandText: parts.join(' '),
+    savePayload: { kind: 'set', expect: fingerprint, edits: cells },
+  };
+}
+
+function agStandardChoices(offer, fingerprint) {
+  if (!offer.hasClients)
+    return muted('No supported coding client was found on this computer. Nothing will be added.');
+  if (!offer.edits.length) return muted('No standard client agents are available to add.');
+  const rows = new Map();
+  for (const edit of offer.edits) {
+    if (!rows.has(edit.agent)) rows.set(edit.agent, []);
+    rows.get(edit.agent).push(edit);
+  }
+  const row = ([agent, edits]) => {
+    const content = edits.map(({ client, callerModel, models }) =>
+      h(
+        'li',
+        null,
+        h('strong', null, AG_STARTER_LABEL[client]),
+        ' · ',
+        [...(callerModel ? ['Model of the caller'] : []), ...models].join(' → '),
+      ),
+    );
+    return h(
+      'details',
+      { class: 'ui-ag-offer' },
+      h(
+        'summary',
+        null,
+        code(agent),
+        ' · ',
+        edits.map((edit) => AG_STARTER_LABEL[edit.client]).join(', '),
+      ),
+      h('ul', null, content),
+      offer.hasMatrix
+        ? agActionBar({
+            ...agStandardAction(edits, fingerprint, false),
+            lead: 'Add only this agent in the listed clients.',
+          })
+        : null,
+    );
+  };
+  return [
+    muted(
+      offer.hasMatrix
+        ? 'Choose one missing agent. Your existing assignments stay as they are.'
+        : 'Check each assignment before adding the list. This changes only client agents in the working file. It starts no job or review.',
+    ),
+    [...rows].map(row),
+    !offer.hasMatrix
+      ? agActionBar({
+          ...agStandardAction(offer.edits, fingerprint, true),
+          lead: 'Run in the project folder to add the listed agents.',
+        })
+      : null,
+  ];
+}
+
+function agOptionalAgents(offer, fingerprint) {
+  if (!offer.optional.length) return null;
+  return [
+    h('h3', null, 'Optional router agents'),
+    muted(
+      'Each needs a separate choice. Adding a route does not share data or require a review. Check data sharing in Smart API Router before use.',
+    ),
+    h(
+      'div',
+      { class: 'tx-scroll ui-whole' },
+      h(
+        'table',
+        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', { scope: 'col' }, 'Agent'),
+            h('th', { scope: 'col' }, 'When you run it'),
+          ),
+        ),
+        h(
+          'tbody',
+          null,
+          offer.optional.map(({ agent, model, description }) => {
+            const image = agent === 'image-checker';
+            const what = image ? '--image ' + model : '--agent ' + agent + ' --models ' + model;
+            const payload = image ? { image: model } : { edits: [{ agent, models: [model] }] };
+            return h(
+              'tr',
+              null,
+              h('th', { scope: 'row' }, code(agent)),
+              h(
+                'td',
+                { 'data-label': 'When you run it' },
+                description,
+                h(
+                  'details',
+                  { class: 'ui-ag-offer' },
+                  h('summary', { 'aria-label': 'Turn on ' + agent }, 'Turn on'),
+                  agActionBar({
+                    commandText:
+                      'temrax agents set ' + what + ' --expect ' + agShellQuote(fingerprint),
+                    savePayload: { kind: 'set', expect: fingerprint, ...payload },
+                    lead: 'Set this route only. Run the command in your project folder.',
+                  }),
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
+    ),
+  ];
+}
+
+function agStandardPanel(data) {
+  const working = data.report.workingFolder;
+  const offer = data.standard;
+  if (!offer || AG_STATE.stale || working.state !== 'read' || !working.fingerprint) return null;
+  if (offer.hasMatrix && !offer.edits.length && !offer.optional.length) return null;
+  const title = offer.hasMatrix
+    ? offer.edits.length
+      ? 'Add a missing standard agent'
+      : 'Optional router agents'
+    : 'Start with the standard agents';
+  return h(
+    'details',
+    {
+      class: 'tx-panel ui-ag-examples',
+      open: AG_STATE.standardOpen,
+      ontoggle: ({ currentTarget }) => {
+        if (currentTarget.isConnected) AG_STATE.standardOpen = currentTarget.open;
+      },
+    },
+    h('summary', { class: 'tx-pad' }, title),
+    h(
+      'div',
+      { class: 'tx-pad ui-rm-setup-cmd' },
+      agStandardChoices(offer, working.fingerprint),
+      agOptionalAgents(offer, working.fingerprint),
+    ),
+  );
+}
+
 function drawAgents() {
   const head = h(
     'div',
@@ -2154,8 +2389,15 @@ function drawAgents() {
   if (report.workingFolder.state === 'missing' && !hasAny)
     return [head, note(report.workingFolder.cause, report.workingFolder.next)];
   if (!hasAny && AG_STATE.stale) return [head, muted('No agents configured yet.')];
-  if (!hasAny) return [head, agEmptyPanel(agentsData)];
-  return [head, agMatrixPanel(agentsData), agCrossModelPanel(agentsData)];
+  if (!hasAny)
+    return [head, agStandardPanel(agentsData), agExamples(agentsData), agEmptyPanel(agentsData)];
+  return [
+    head,
+    agMatrixPanel(agentsData),
+    agExamples(agentsData),
+    agStandardPanel(agentsData),
+    agCrossModelPanel(agentsData),
+  ];
 }
 
 if (typeof addArea === 'function') {
