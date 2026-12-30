@@ -97,13 +97,14 @@ export async function ui(
   const project = await observedProject(host, options);
   // A wrong option is refused. Whatever goes wrong after this gives a page with the reason.
   await project.check();
+  let fileReason: string | undefined;
   if (!options.flag('--no-open') && !options.flag('--file')) {
     const choice = displayFor(host, project.repository);
     if ('reason' in choice) {
-      host.output('stderr', Buffer.from(choice.reason + '\n'));
+      fileReason = choice.reason;
     } else {
       if (await runLivePage(host, argv, project.repository, choice.open)) return EXIT.passed;
-      host.output('stderr', Buffer.from('The live page could not start. Open the file instead.\n'));
+      fileReason = 'The live page could not start. Open the file instead.';
       host = { ...host, showPage: async () => false, terminal: () => null };
     }
   }
@@ -143,5 +144,6 @@ export async function ui(
     ? `Opened in your browser. If you do not see the page, open this file: ${page}`
     : whereToOpen(page, host.environment);
   say(words);
+  if (fileReason) say(fileReason);
   return EXIT.passed;
 }

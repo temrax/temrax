@@ -1,6 +1,8 @@
 // The service is started only by the local command. All figures belong to disposable projects.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Server } from 'node:net';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -12,6 +14,33 @@ import { dataOf } from './support/page.ts';
 import { makeWorld } from './support/world.ts';
 
 const terminal = () => ({ show: () => {}, ask: async () => null });
+
+test('only the live page may add a network listener in shipped sources', () => {
+  const packages = fileURLToPath(new URL('../../', import.meta.url));
+  const unexpected: string[] = [];
+  function check(folder: string) {
+    for (const item of readdirSync(join(packages, folder), { withFileTypes: true })) {
+      if (item.name.startsWith('.') || item.name === 'node_modules') continue;
+      const name = folder + '/' + item.name;
+      if (item.isDirectory()) check(name);
+      if (!item.isFile() || !/[.][cm]?[jt]s$/u.test(name)) continue;
+      const source = readFileSync(join(packages, name), 'utf8');
+      if (name === 'cli/src/ui/live-service.ts') continue;
+      // The macOS keeper accepts a local Unix socket path.
+      const checked =
+        name === 'supervisor/src/darwin/channel.ts'
+          ? source.replace('server.listen(path)', '')
+          : source;
+      if (/\.\s*listen\s*\(/u.test(checked)) unexpected.push(name);
+    }
+  }
+  for (const pkg of readdirSync(packages, { withFileTypes: true })) {
+    if (!pkg.isDirectory() || pkg.name.startsWith('.') || pkg.name === 'node_modules') continue;
+    const src = pkg.name + '/src';
+    if (existsSync(join(packages, src))) check(src);
+  }
+  assert.deepEqual(unexpected, []);
+});
 
 test('only a local interactive start with a browser offers a live page', (t) => {
   const { host, root } = makeWorld(t);
@@ -61,6 +90,33 @@ test('file and no-open avoid a listener even with a local terminal and browser',
     const html = readFileSync(page, 'utf8');
     assert.equal(dataOf(html).journal.state, 'collected');
     assert.doesNotMatch(html, /connectPage\(|connect-src 'self'|#open=/u);
+  }
+  for (const setting of [
+    { TEMRAX_UI: 'file' },
+    { CLAUDECODE: '1' },
+    { CI: 'true' },
+    { SSH_CLIENT: 'remote' },
+  ]) {
+    const environment = { ...host.environment, ...setting };
+    const before = shown.length;
+    assert.equal(await run(args, { ...host, environment }), 0);
+    const { page, opened } = JSON.parse(world.lines.at(-1)!);
+    assert.equal(opened, true);
+    assert.equal(shown[before], page);
+    assert.doesNotMatch(readFileSync(page, 'utf8'), /connectPage\(|connect-src 'self'|#open=/u);
+  }
+  assert.equal(await run(['observe', ...args.slice(1)], host), 0);
+  for (const command of [
+    'init',
+    'verify',
+    'review',
+    'deliver',
+    'gate',
+    'doctor',
+    'agents',
+    'keys',
+  ]) {
+    assert.equal(await run([command, '--unknown-option'], host), 3, command);
   }
   assert.equal(listen.mock.callCount(), 0);
 });
