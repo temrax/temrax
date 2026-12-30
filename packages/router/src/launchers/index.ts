@@ -101,6 +101,7 @@ export const launcherBinding = (launch: ProcessLauncher): Launcher | undefined =
 export function nativeLauncher(options: {
   readonly slot: string;
   readonly codexHome: string;
+  readonly onWait?: ((message: string) => void) | undefined;
 }): Launcher {
   if (
     ![options.slot, options.codexHome].every(
@@ -115,7 +116,11 @@ export function nativeLauncher(options: {
       checkPathControls(controls);
       return path;
     },
-    launch: nativeExecution(options.slot, { CODEX_HOME: options.codexHome }),
+    launch: nativeExecution(
+      options.slot,
+      { CODEX_HOME: options.codexHome },
+      options.onWait ? { onWait: options.onWait } : undefined,
+    ),
     modelEvidence: async (thread, controls = {}) => {
       const evidence = await withinPathControls(controls, (signal) =>
         nativeModelEvidence(options.codexHome, thread, signal),

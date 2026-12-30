@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { ValidityFailureError, type FailureReport, type ValidityFailure } from '@temrax/gate';
 import { ViewRefusal } from '@temrax/router';
-import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { HelperFailure, SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult, HelperFailureRecord } from '@temrax/supervisor/execution';
 import { GitReadFailure, readGitObjects } from '../src/git-objects.ts';
 import { gitLineFailure, refusalClass, viewFailureOf } from '../src/view-failure.ts';
@@ -148,6 +148,25 @@ test("the supervisor's helper failure by its call, program, code, status and sig
     operation: null,
     helper: null,
   });
+  const occupied = closed(
+    viewFailureOf(
+      new SlotOccupied({
+        slot: `${windowsHomeLike}\\${secretLike}`,
+        generation: 4,
+        since: '2026-12-29T17:44:00.000Z',
+        state: 'unconfirmed',
+        reason: 'artifact-unavailable',
+      }),
+      'slot_occupied',
+    ),
+  );
+  assert.deepEqual(occupied, {
+    cause: 'slot_occupied',
+    class: 'slot_occupied',
+    operation: null,
+    helper: null,
+  });
+  holdsNothingOf(occupied, secretLike, 'someone', 'Some One');
 });
 
 test('a helper failure off every list, with a token and a home path in its detail, yields only list values', () => {
