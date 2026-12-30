@@ -90,6 +90,18 @@ function rtShareEquals(a, b) {
   return norm(a) === norm(b);
 }
 
+// --budget accepts decimal notation. Keep sub-cent amounts in both the
+// command and the preview, even when String would use an exponent.
+function rtBudgetValue(amount, minimumFractionDigits = 0) {
+  const decimal = amount.toLocaleString('en-US', {
+    useGrouping: false,
+    maximumSignificantDigits: 17,
+  });
+  if (!minimumFractionDigits) return decimal;
+  const [whole, fraction = ''] = decimal.split('.');
+  return whole + '.' + fraction.padEnd(minimumFractionDigits, '0');
+}
+
 /** Pure diff between current router/delivery config and staged draft edits. */
 function rtChanges(base, draft) {
   const changes = [];
@@ -105,9 +117,9 @@ function rtChanges(base, draft) {
       key: 'budget',
       summary:
         draft.budget > 0 || draft.explicitZeroBudget
-          ? `Budget per job: ${draft.budget.toFixed(2)} USD over an API key`
+          ? `Budget per job: ${rtBudgetValue(draft.budget, 2)} USD over an API key`
           : 'Budget per job: no budget set',
-      flag: ['--budget', String(draft.budget)],
+      flag: ['--budget', rtBudgetValue(draft.budget)],
     });
   }
   if (draft.atBudget !== base.atBudget) {
@@ -146,7 +158,7 @@ function rtChanges(base, draft) {
       changes.push({
         key: `share:${provider}`,
         provider,
-        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${sidesLabel}${after.attachments ? ', with attachments' : ''})`,
+        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${sidesLabel}${after.attachments ? ', with attachments' : ', without attachments'})`,
         flag: ['--share', `${provider}:${ops}:${sides}:${att}`],
       });
     }
@@ -408,11 +420,11 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     class: 'tx-input ui-ag-num',
     type: 'number',
     min: '0',
-    step: '0.5',
+    step: 'any',
     placeholder: '–',
     'aria-label': 'Budget per job in USD',
     'data-keep': 'rt-budget',
-    value: current.budget > 0 || current.explicitZeroBudget ? String(current.budget) : '',
+    value: current.budget > 0 || current.explicitZeroBudget ? rtBudgetValue(current.budget) : '',
     disabled: !editable,
     onchange: (event) => {
       const raw = event.target.value.trim();
@@ -502,7 +514,7 @@ function rtPaymentAndLimits(agentsData, current, editable) {
                 ),
               ]
             : current.budget > 0
-              ? `${current.budget.toFixed(2)} USD per job over an API key`
+              ? `${rtBudgetValue(current.budget, 2)} USD per job over an API key`
               : current.explicitZeroBudget
                 ? current.atBudget === 'warn'
                   ? '0.00 USD per job ("warn" allows charges with a warning)'
@@ -935,6 +947,11 @@ function rtPendingPanel(agentsData, base, current, changes) {
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
+  const upgrade = changes.some((c) => c.key === 'collectAfterDelivery')
+    ? 10
+    : changes.some((c) => c.key === 'atBudget')
+      ? 9
+      : null;
   const notices = [];
   if (staleDraft) {
     notices.push(
@@ -970,7 +987,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
       (after.attachments && !before.attachments);
     if (widened) {
       notices.push(
-        `${agProviderLabel(change.provider)} will newly receive ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ''}).`,
+        `${agProviderLabel(change.provider)} will newly receive ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ', without attachments'}).`,
       );
     }
     if (
@@ -1063,6 +1080,10 @@ function rtPendingPanel(agentsData, base, current, changes) {
           )
         : agActionBar({
             commandText: cmd,
+            upgrade:
+              !changes.some((c) => c.key === 'merge') && upgrade
+                ? agUpgrade(agentsData, upgrade)
+                : null,
             lead: [
               'Run this command in your project folder to write ',
               code('temrax.config.json'),

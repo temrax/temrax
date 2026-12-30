@@ -430,11 +430,15 @@ function agBuildSetCommand(
   return parts.join(' ');
 }
 
-const AG_IMAGE_PERMISSION =
-  'This command permits OpenAI to receive base files and attachments for review through security.providerData.';
+function agImagePermission(shares = []) {
+  const current = shares.find((entry) => entry.provider === 'openai');
+  const sides = current?.sides.includes('candidate') ? ['base', 'candidate'] : ['base'];
+  const operations = [...new Set([...(current?.operations ?? []), 'review'])];
+  return agPermission('openai', operations, sides, true) + ' This updates security.providerData.';
+}
 
 /** Pure notices for staged agent edits: review/QA turning off, data release, unknown cost. */
-function agSetNotices(edits, workingMatrix, catalogModels = []) {
+function agSetNotices(edits, workingMatrix, catalogModels = [], agentsData) {
   const notices = [];
   const seen = new Set();
   const add = (entry) => {
@@ -447,13 +451,18 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
   const catalogNames = new Set(catalogModels.map((entry) => entry.model));
   const routed = workingMatrix?.agents ?? [];
   const shares = workingMatrix?.shares ?? [];
+  const grants =
+    agentsData?.workingConfig?.usesProviderData !== false ||
+    edits.some(
+      (edit) => edit.starter === 'temrax' && edit.agent === 'image-checker' && !edit.remove,
+    );
 
   for (const edit of edits) {
     const existing = routed.filter((entry) => entry.agent === edit.agent);
     if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
       add({
         check: true,
-        text: edit.remove ? 'Image checks will turn off.' : AG_IMAGE_PERMISSION,
+        text: edit.remove ? 'Image checks will turn off.' : agImagePermission(shares),
       });
       continue;
     }
@@ -472,10 +481,13 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
       }
     }
     if (edit.starter === 'temrax' && !edit.remove) {
-      const isQa = existing.some((entry) => entry.duty === 'qa');
-      const isWork = existing.some((entry) => entry.duty === 'work');
-      const op = isQa ? 'qa' : isWork ? null : 'review';
-      if (op) {
+      // Author lists always select reviewers. For a new assignment the role
+      // can already be required even though the matrix has no entry yet.
+      const duty = edit.author
+        ? 'review'
+        : agSingleModelOnly(agentsData, workingMatrix, edit.agent, edit.starter);
+      const op = duty === 'work' ? null : (duty ?? 'review');
+      if (op && (edit.author || grants)) {
         const sides = op === 'qa' ? ['base'] : ['base', 'candidate'];
         for (const item of edit.models) {
           const share = shares.find((entry) => entry.provider === item.provider);
@@ -486,7 +498,12 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
           if (needsMore) {
             add({
               check: true,
-              text: `${agProviderLabel(item.provider)} will newly receive project data for ${op} (${sides.join(' and ')}).`,
+              text: agPermission(
+                item.provider,
+                [op],
+                [...new Set([...sides, ...(share?.sides ?? [])])],
+                share?.attachments,
+              ),
             });
           }
         }
@@ -1378,7 +1395,7 @@ function agPendingPanel(agentsData, workingMatrix) {
     agentsData.modelLists ?? null,
   );
   const problem = agChangesProblem(agentsData, edits, 'set', workingMatrix);
-  const notices = agSetNotices(edits, workingMatrix, agentsData.catalog?.models ?? []);
+  const notices = agSetNotices(edits, workingMatrix, agentsData.catalog?.models ?? [], agentsData);
 
   const describeEdit = (edit) => {
     const place = AG_STARTER_LABEL[edit.starter] ?? edit.starter;
@@ -1457,6 +1474,9 @@ function agPendingPanel(agentsData, workingMatrix) {
       ? h('p', { class: 'tx-note tx-warn' }, problem)
       : agActionBar({
           commandText: cmd,
+          upgrade: edits.some((edit) => edit.starter !== 'temrax' && !edit.remove)
+            ? agUpgrade(agentsData, 10)
+            : null,
           lead: 'Run in your project folder to update temrax.config.json.',
         }),
     agDeliveryBox(),
@@ -2064,9 +2084,10 @@ function agReviewEditor(data, mode, matrix) {
       ...(row.second ? [{ ...cell, agent: config.secondReviewRole, models: [row.second] }] : []),
     ];
   });
-  const problem = agChangesProblem(data, changes, 'review');
+  const payment = reviewCommand ? agReviewPayment(data, false) : {};
+  const problem = payment.problem ?? agChangesProblem(data, changes, 'review');
   const cmd = problem ? null : reviewCommand;
-  const notices = agSetNotices(changes, matrix, data.catalog.models).filter((n) => n.check);
+  const notices = agSetNotices(changes, matrix, data.catalog.models, data).filter((n) => n.check);
   return h(
     'div',
     { class: 'tx-pad ui-rm-editor', role: 'region', 'aria-label': 'Edit review lists' },
@@ -2170,12 +2191,17 @@ function agReviewEditor(data, mode, matrix) {
       : null,
     problem ? h('p', { class: 'tx-note tx-warn' }, problem) : null,
     notices.map((n) => h('p', { class: 'tx-note tx-warn' }, n.text)),
+    cmd ? muted(payment.text) : null,
+    cmd && rows.some((row) => row.second)
+      ? muted('A new second review rule requires a different model.')
+      : null,
     rows.some((row) => row.second) && !config.secondReviewTags.length
       ? h('p', { class: 'tx-note tx-warn' }, 'No risk tags require a second review yet.')
       : null,
     cmd
       ? agActionBar({
           commandText: cmd,
+          upgrade: agUpgrade(data, 10),
           lead: 'Run in your project folder. Each row replaces its first review list.',
         })
       : null,
@@ -2225,7 +2251,7 @@ function agImageEditor(data, matrix) {
             (agChoiceProblem(data, 'temrax', current) ?? ''),
         )
       : null,
-    muted(AG_IMAGE_PERMISSION),
+    muted(agImagePermission(matrix.shares)),
   );
 }
 
@@ -2457,10 +2483,8 @@ function agInitSetup(agentsData) {
   const working = agentsData.workingConfig;
   const setup = active?.setup === 'qa' ? 'review-and-qa' : (active?.setup ?? 'review-and-qa');
   const writers = working?.writers?.length ? [...working.writers] : ['claude', 'codex'];
-  const pay = working?.route === 'api-first' ? 'api' : 'subscription';
-  const scope =
-    working?.scope === 'repository' || !working?.scope ? 'repository' : working.scope.join(', ');
-  AG_STATE.setup = { setup, writers, pay, scope, reviewers: [], qa: '' };
+  // No scope chooser here. Let apply preserve each rule's own paths.
+  AG_STATE.setup = { setup, writers, reviewers: [], qa: '' };
   return AG_STATE.setup;
 }
 
@@ -2476,12 +2500,88 @@ function agSchemaUpgradeNote() {
   );
 }
 
+function agUpgrade(data, version) {
+  return data.workingConfig?.schemaVersion < version ? version : null;
+}
+
+function agPermission(provider, operations, sides, attachments) {
+  return `${agProviderLabel(provider)} may receive project data for ${operations.join(' and ')} (${sides.join(' and ')}, ${attachments ? 'with' : 'without'} attachments).`;
+}
+
+// Only apply and review supply a default budget. Editing an agent with set
+// preserves the stored amount, including zero.
+function agReviewPayment(data, firstSetup) {
+  const config = data.workingConfig;
+  if (
+    config?.route !== 'api-first' ||
+    (firstSetup && !config.routeInFile && !config.reviewRoleCount)
+  )
+    return { text: 'This setup uses subscriptions only.' };
+  const { maxBudgetUsd, budgetPolicy } = data.report.workingFolder.matrix.limits;
+  if (config.budgetInFile && maxBudgetUsd === 0 && (firstSetup || budgetPolicy !== 'warn'))
+    return {
+      problem:
+        'The API budget is 0 USD. In Smart API Router, choose Subscription only or set a positive budget per job before setting up review.',
+    };
+  const amount = config.budgetInFile ? maxBudgetUsd : RT_DEFAULT_BUDGET;
+  const policy =
+    budgetPolicy === 'warn' ? 'Jobs can cost more with a warning.' : 'Jobs stop at the budget.';
+  return {
+    text: `API key first. This ${config.budgetInFile ? 'keeps' : 'sets'} the budget at ${amount} USD per job. ${policy}`,
+  };
+}
+
+function agSetupEffects(data, choice) {
+  const config = data.workingConfig;
+  const qa = choice.setup === 'review-and-qa';
+  const paths = (scope) => (Array.isArray(scope) ? scope.join(', ') : 'the whole repository');
+  const rules = [
+    `Required review for ${paths(config.scope)} by another model family, up to ${config.reviewRounds} rounds.`,
+    config.secondReviewTags.length
+      ? 'Second review required for changes tagged ' + config.secondReviewTags.join(', ') + '.'
+      : 'No second review required.',
+    qa ? `QA plan required for ${paths(config.qaScope)}.` : 'No QA plan required.',
+  ];
+  // The empty setup starts with no reviewers. As in reviewersFor, add the
+  // suggested other family only for writers not covered by an earlier choice.
+  const reviews = new Set();
+  for (const writer of choice.writers) {
+    const author = AG_WRITER_LIST.find((item) => item.writer === writer)?.provider;
+    if (![...reviews].some((provider) => provider !== author))
+      reviews.add(author === 'openai' ? 'anthropic' : 'openai');
+  }
+  const providers = new Set(reviews);
+  if (qa) providers.add('anthropic');
+  const shares = data.report.workingFolder.matrix.shares;
+  const permissions = [...providers].map((provider) => {
+    const current = shares.find((s) => s.provider === provider);
+    const operations = reviews.has(provider) ? ['review'] : [];
+    if (qa && provider === 'anthropic') operations.push('QA');
+    const sides =
+      reviews.has(provider) || current?.sides.includes('candidate')
+        ? ['base', 'candidate']
+        : ['base'];
+    return agPermission(provider, operations, sides, current?.attachments);
+  });
+  return h(
+    'ul',
+    null,
+    [...rules, ...permissions].map((text) => h('li', null, text)),
+  );
+}
+
 function agEmptyPanel(agentsData) {
   if (agNeedsSchemaUpgrade(agentsData)) return agSchemaUpgradeNote();
+  if (agentsData.workingConfig?.exceedsSetups)
+    return note(
+      'This setup cannot represent the required reviews or QA plans.',
+      'Edit the rules in temrax.config.json by hand.',
+    );
   const s = agInitSetup(agentsData);
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
-  const cmd = agBuildApplyCommand(s, fingerprint);
+  const review = s.setup !== 'verify';
+  const payment = review ? agReviewPayment(agentsData, true) : {};
 
   return h(
     'section',
@@ -2554,8 +2654,16 @@ function agEmptyPanel(agentsData) {
             ),
           )
         : null,
-      agActionBar({ commandText: cmd, lead: 'Run this command in your project folder.' }),
-      agDeliveryBox(),
+      payment.text ? [muted(payment.text), agSetupEffects(agentsData, s)] : null,
+      payment.problem
+        ? h('p', { class: 'tx-note tx-warn' }, payment.problem)
+        : agActionBar({
+            commandText: agBuildApplyCommand(s, fingerprint),
+            technical: review,
+            upgrade: s.setup === 'review-and-qa' ? agUpgrade(agentsData, 8) : null,
+            lead: 'Run this command in your project folder.',
+          }),
+      payment.problem ? null : agDeliveryBox(),
     ),
   );
 }
@@ -2734,7 +2842,7 @@ function agStandardAction(edits, fingerprint, whole) {
   };
 }
 
-function agStandardChoices(offer, fingerprint) {
+function agStandardChoices(offer, fingerprint, upgrade) {
   if (!offer.edits.length) {
     const clients = offer.missingClients.map((client) => AG_STARTER_LABEL[client]);
     return clients.length
@@ -2774,6 +2882,7 @@ function agStandardChoices(offer, fingerprint) {
       offer.hasMatrix
         ? agActionBar({
             ...agStandardAction(edits, fingerprint, false),
+            upgrade,
             lead: 'Add only this agent in the listed clients.',
           })
         : null,
@@ -2789,6 +2898,7 @@ function agStandardChoices(offer, fingerprint) {
     !offer.hasMatrix
       ? agActionBar({
           ...agStandardAction(offer.edits, fingerprint, true),
+          upgrade,
           lead: 'Run in the project folder to add the listed agents.',
         })
       : null,
@@ -2887,7 +2997,12 @@ function agOptionalAgents(offer, fingerprint, data) {
               h(
                 'td',
                 { 'data-label': 'When you run it' },
-                image ? AG_IMAGE_PERMISSION + ' ' + description : description,
+                image
+                  ? agImagePermission(shares) + ' ' + description
+                  : description +
+                      (shares.find((s) => s.provider === provider)?.attachments
+                        ? ' Attachments remain permitted.'
+                        : ' No attachments.'),
                 problem
                   ? muted(problem)
                   : h(
@@ -2997,7 +3112,7 @@ function agStandardPanel(data) {
     h(
       'div',
       { class: 'tx-pad ui-rm-setup-cmd' },
-      agStandardChoices(offer, working.fingerprint),
+      agStandardChoices(offer, working.fingerprint, agUpgrade(data, 10)),
       agSkippedCells(offer),
       agOptionalAgents(offer, working.fingerprint, data),
     ),
