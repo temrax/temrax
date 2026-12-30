@@ -229,12 +229,7 @@ export async function deliveryPlanFor(
       },
     };
   } else if (main.file.state !== 'read') {
-    const missing =
-      main.file.state === 'unknown' ? diagnoseMissingOrigin(root, git).kind : undefined;
-    next =
-      main.file.state === 'unknown' && (missing === 'no_commits' || missing === 'no_origin')
-        ? { kind: 'wait', reason: main.file.state, cause: main.file.cause, next: main.file.next }
-        : { kind: 'wait', reason: main.file.state };
+    next = waitNextFor(root, git, main.file);
   } else {
     next = {
       kind: 'pr',
@@ -286,6 +281,18 @@ export async function deliveryPlanFor(
       : []),
   ];
   return { main, next, notices };
+}
+
+/** Builds the wait step for an unreadable main branch, using X's no-origin/no-commits hint when applicable. */
+function waitNextFor(
+  root: string,
+  git: string,
+  file: Exclude<FileRead, { readonly state: 'read' }>,
+): Extract<Applied['next'], { readonly kind: 'wait' }> {
+  const missing = file.state === 'unknown' ? diagnoseMissingOrigin(root, git).kind : undefined;
+  return file.state === 'unknown' && (missing === 'no_commits' || missing === 'no_origin')
+    ? { kind: 'wait', reason: file.state, cause: file.cause, next: file.next }
+    : { kind: 'wait', reason: file.state };
 }
 
 /**
@@ -374,7 +381,7 @@ export async function workingDeliverySteps(
       },
     };
   } else if (main.file.state !== 'read') {
-    next = { kind: 'wait', reason: main.file.state };
+    next = waitNextFor(root, git, main.file);
   } else {
     const headHasConfig = head !== null && (await isCommitted(root, head, git));
     const assignments = deriveRequired({

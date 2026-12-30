@@ -2959,6 +2959,18 @@ test('c pre2-1: workingDeliverySteps uses the single isFirstSetup rule across th
       }
     }
   }
+
+  // Committed first setup in a repository with NO origin remote must use X's no-origin guidance, never `git fetch origin`.
+  {
+    const project = makeProject(t, verifyOnly);
+    const model = await agentsModel({ repository: project.folder, git }, project.host);
+    const steps = model.workingDelivery ?? [];
+    const allText = steps.map((s) => s.text).join('\n');
+    const cmds = steps.filter((s) => s.kind === 'command').map((s) => s.text);
+    assert.doesNotMatch(allText, /git fetch origin/u, allText);
+    assert.doesNotMatch(allText, /git remote set-head/u, allText);
+    assert.equal(cmds.length, 0, allText);
+  }
 });
 
 test('c pre2-2: invalid or broken temrax.config.json on disk returns 409 config_changed with fresh refused state and keeps draft, while deletion stays 400', async (t) => {
