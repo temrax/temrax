@@ -9,8 +9,6 @@ const RT_STATE = {
   keyFor: null,
   draft: null,
   draftFingerprint: null,
-  autoBudget: false,
-  payToggledToApi: false,
 };
 
 function rtFormatDuration(ms) {
@@ -61,23 +59,24 @@ function rtBaseline(agentsData) {
   };
 }
 
-function rtCurrent(agentsData) {
+// An empty input follows the file. Only a switch to API with no saved
+// budget suggests 10. A typed zero is an amount, just like a saved zero.
+function rtBudget(base, typed, pay) {
+  const saved = base.budget > 0 || base.explicitZeroBudget ? base.budget : null;
+  const amount = typed ?? saved ?? (pay === 'api' && base.pay !== 'api' ? RT_DEFAULT_BUDGET : null);
+  return { budget: amount ?? 0, explicitZeroBudget: amount === 0 };
+}
+
+function rtCurrent(agentsData, draft = RT_STATE.draft) {
   const base = rtBaseline(agentsData);
-  if (!RT_STATE.draft) return base;
+  if (!draft) return base;
+  const pay = draft.pay ?? base.pay;
   return {
-    pay: RT_STATE.draft.pay ?? base.pay,
-    budget: RT_STATE.draft.budget ?? base.budget,
-    explicitZeroBudget: RT_STATE.draft.explicitZeroBudget ?? base.explicitZeroBudget,
-    atBudget: RT_STATE.draft.atBudget ?? base.atBudget,
-    timeoutMs: RT_STATE.draft.timeoutMs ?? base.timeoutMs,
-    timeoutMinutes:
-      RT_STATE.draft.timeoutMinutes !== undefined
-        ? RT_STATE.draft.timeoutMinutes
-        : base.timeoutMinutes,
-    shares: { ...base.shares, ...RT_STATE.draft.shares },
-    mode: base.mode,
-    merge: RT_STATE.draft.merge ?? base.merge,
-    collectAfterDelivery: RT_STATE.draft.collectAfterDelivery ?? base.collectAfterDelivery,
+    ...base,
+    ...draft,
+    pay,
+    ...rtBudget(base, draft.typedBudget, pay),
+    shares: { ...base.shares, ...draft.shares },
   };
 }
 
@@ -182,47 +181,25 @@ function rtBuildCommand(changes, fingerprint) {
 
 function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep = null) {
   const base = rtBaseline(agentsData);
-  const current = rtCurrent(agentsData);
-  const next = {
-    ...current,
-    shares: { ...current.shares },
-  };
+  const next = { ...RT_STATE.draft, shares: { ...RT_STATE.draft?.shares } };
   if (key.startsWith('share:')) {
     const provider = key.slice('share:'.length);
     next.shares[provider] = value;
   } else if (key === 'pay') {
     next.pay = value;
-    if (value === 'api') {
-      if (base.pay === 'subscription') RT_STATE.payToggledToApi = true;
-      if (current.budget === 0 && !current.explicitZeroBudget) {
-        next.budget = RT_DEFAULT_BUDGET;
-        RT_STATE.autoBudget = true;
-      }
-    } else if (value === 'subscription' && (RT_STATE.autoBudget || RT_STATE.payToggledToApi)) {
-      if (!current.explicitZeroBudget) {
-        next.budget = base.budget;
-        next.explicitZeroBudget = base.explicitZeroBudget;
-      }
-      RT_STATE.autoBudget = false;
-      RT_STATE.payToggledToApi = false;
-    }
+    if (value === 'subscription') next.typedBudget = null;
   } else if (key === 'budget') {
-    next.budget = value ?? 0;
-    next.explicitZeroBudget =
-      value === 0 || (value === null && (base.budget > 0 || base.explicitZeroBudget));
-    RT_STATE.autoBudget = false;
+    next.typedBudget = value;
   } else if (key === 'timeoutMinutes') {
     next.timeoutMinutes = value;
     next.timeoutMs = value === null ? base.timeoutMs : value * 60_000;
   } else {
     next[key] = value;
   }
-  const hasChanges = rtChanges(base, next).length > 0;
+  const hasChanges = rtChanges(base, rtCurrent(agentsData, next)).length > 0;
   if (!hasChanges) {
     RT_STATE.draft = null;
     RT_STATE.draftFingerprint = null;
-    RT_STATE.autoBudget = false;
-    RT_STATE.payToggledToApi = false;
   } else {
     if (RT_STATE.draft === null) {
       const working = agentsData?.report?.workingFolder;
@@ -246,8 +223,7 @@ function rtUndoField(agentsData, key, nextKeep = null) {
     );
     return;
   }
-  const value =
-    key === 'budget' && base.budget === 0 && !base.explicitZeroBudget ? null : base[key];
+  const value = key === 'budget' ? null : base[key];
   rtSetField(agentsData, key, value, nextKeep, `rt-pay:${base.pay}`);
 }
 
@@ -1030,8 +1006,6 @@ function rtPendingPanel(agentsData, base, current, changes) {
             onclick: () => {
               RT_STATE.draft = null;
               RT_STATE.draftFingerprint = null;
-              RT_STATE.autoBudget = false;
-              RT_STATE.payToggledToApi = false;
               agRedraw(`rt-pay:${base.pay}`);
             },
           },

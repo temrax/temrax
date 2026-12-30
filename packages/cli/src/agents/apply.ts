@@ -741,6 +741,20 @@ const changedMeanwhile = () =>
     `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
   );
 
+/** A copied command may be repeated to get the next Git steps. An old
+ * fingerprint permits only an exact no-op and must never start a lookup. */
+export function expectedEdit(text: string, expected: string | undefined) {
+  const stale = expected !== undefined && expected !== fingerprintOf(text);
+  return {
+    stale,
+    changes(file: ConfigFile, next: ConfigFile) {
+      const changes = changesOf(file, next);
+      if (stale && changes.length > 0) throw changedMeanwhile();
+      return changes;
+    },
+  };
+}
+
 /**
  * Changes the file in the working folder as planned. It is written once and only when the reader of
  * Temrax accepts it, every author has a reviewer and nobody else changed it.
@@ -757,7 +771,7 @@ export async function changeAgents(
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
   const text = readOwnFile(join(root, OWN_FILE));
-  if (expected !== undefined && expected !== fingerprintOf(text)) throw changedMeanwhile();
+  const request = expectedEdit(text, expected);
 
   const config = accepted(
     text,
@@ -774,7 +788,7 @@ export async function changeAgents(
       'agent_routed',
       `Temrax would start the agent ${twice.agent} itself, and the section agents names it for ${twice.client} already. Give it another name there or take it out. Nothing was written.`,
     );
-  const changes = changesOf(file, plan.next);
+  const changes = request.changes(file, plan.next);
   const edited = changes.length === 0 ? text : editJson(text, { ...plan.next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = await readComputer(host, configuredKeyNames(nextConfig));

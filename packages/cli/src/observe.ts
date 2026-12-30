@@ -156,7 +156,13 @@ import { cures, NEWER_RECORD } from './cures.ts';
 import { diagnoseMissingOrigin, missingOriginNextStep } from './origin-default.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchGitHostMain, fetchMain, readSingleOriginUrl } from './collection.ts';
+import {
+  FETCH_TIMEOUT_MS,
+  fetchGitHostMain,
+  fetchMain,
+  readSingleOriginUrl,
+} from './collection.ts';
+import { waitForNetwork } from './network-wait.ts';
 import { temraxCommand } from './cli-name.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
@@ -2252,12 +2258,11 @@ async function readProject(
         ? await nonGithubFetchOrigin(host, base.repository, programs.git)
         : null;
     if (nonGithub !== null) {
-      const fetched = await fetchGitHostMain(
+      const fetched = await waitForNetwork(
         host,
-        base.repository,
-        base.main,
-        programs.git,
-        nonGithub,
+        nonGithub.displayHost,
+        FETCH_TIMEOUT_MS / 1_000,
+        () => fetchGitHostMain(host, base.repository, base.main, programs.git, nonGithub),
       );
       if (!fetched) {
         const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');
@@ -2265,7 +2270,16 @@ async function readProject(
       }
     } else {
       const site = await githubSite(repo, explicitGithub ? 'api' : 'checkout');
-      await fetchMain(base.repository, base.main, programs, site.name, site.host);
+      const fetched =
+        site.name !== null
+          ? await waitForNetwork(host, site.host, FETCH_TIMEOUT_MS / 1_000, () =>
+              fetchMain(base.repository, base.main, programs, site.name, site.host),
+            )
+          : await fetchMain(base.repository, base.main, programs, site.name, site.host);
+      if (!fetched && site.name !== null && /^refs\/remotes\/origin\//u.test(base.main)) {
+        const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');
+        fetchNote = `Could not fetch ${branch} from ${site.host}. Run "git fetch origin" and then "${temraxCommand('observe')}" instead.`;
+      }
     }
   }
   let settingsBundle;

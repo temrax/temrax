@@ -1220,7 +1220,6 @@ function agEditorPanel(agentsData, workingMatrix) {
                   }
                 }
               },
-              onchange: () => agRedraw('ag-ed-agent'),
             }),
           ),
           h(

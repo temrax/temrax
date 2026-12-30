@@ -61,6 +61,7 @@ import {
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
+import { GITHUB_WAIT_SECONDS, waitForNetwork } from './network-wait.ts';
 import { parseOptions } from './options.ts';
 import {
   baseCure,
@@ -397,18 +398,20 @@ async function readGithub(
   let retryAfter: string | undefined;
   try {
     const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
-    const answer = await runner.run(
-      [
-        'api',
-        '--hostname',
-        target.githubHost,
-        'repos/' + target.name + '/' + resource,
-        '--include',
-        '--jq',
-        select,
-      ],
-      null,
-      16384,
+    const answer = await waitForNetwork(host, target.githubHost, GITHUB_WAIT_SECONDS, () =>
+      runner.run(
+        [
+          'api',
+          '--hostname',
+          target.githubHost,
+          'repos/' + target.name + '/' + resource,
+          '--include',
+          '--jq',
+          select,
+        ],
+        null,
+        16384,
+      ),
     );
     const classified = classifyGhResult(answer.exit, answer.stdout);
     failure = answer.failure ?? classified.failure;
@@ -446,11 +449,13 @@ async function defaultBranch(host: Host, target: Project) {
   const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
   let branch;
   try {
-    branch = await githubDefaultBranch({
-      repository: target.name,
-      runner,
-      host: target.githubHost,
-    });
+    branch = await waitForNetwork(host, target.githubHost, GITHUB_WAIT_SECONDS, () =>
+      githubDefaultBranch({
+        repository: target.name,
+        runner,
+        host: target.githubHost,
+      }),
+    );
   } catch (error) {
     if (error instanceof AdapterRefusal && error.reason === 'missing_repository')
       throw new CliRefusal(
