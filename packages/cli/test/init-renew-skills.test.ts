@@ -50,7 +50,7 @@ const agents = '.agents/skills/temrax-ship/SKILL.md';
 test('init renews the earlier client guidance but preserves a local edit', async (t) => {
   const current = skillFiles.find((file) => file.name === agents)!.text;
   const old = current.replace(
-    'Follow its SHIP section.\nFor lasting client changes, use `temrax agents set` with `--client`. Never edit the JSON by hand.',
+    'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
     'Follow its SHIP section for the\norder given with this command.',
   );
   assert.notEqual(old, current);

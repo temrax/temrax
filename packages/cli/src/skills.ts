@@ -268,7 +268,7 @@ release).`,
 
 const ship = criteriaShip.replace(
   'Follow its SHIP section for the\norder given with this command.',
-  'Follow its SHIP section.\nFor lasting client changes, use `temrax agents set` with `--client`. Never edit the JSON by hand.',
+  'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
 );
 
 const previousShipCurrentBeforeImage = ship140.replace(

@@ -95,7 +95,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.ok(
     skill.includes(
-      'For lasting client changes, use `temrax agents set` with `--client`. Never edit the JSON by hand.',
+      'Save client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
     ),
   );
   assert.ok(ship.includes('Teams follow the configured approval and queue rules.'));

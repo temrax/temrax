@@ -579,7 +579,8 @@ can write these down too:
 - Temrax does not start client agents or enforce their model choices. The installed instructions
   give your prompt precedence over the model and effort listed here.
   A choice for one task leaves the matrix unchanged. To save a default, ask the agent to use
-  `temrax agents set` with `--client`.
+  `temrax agents set` with `--client` in a separate change. If the client cannot write the file,
+  run the command yourself. The new default applies once the change reaches the default branch.
 - The default branch determines whether a delivery needs review and who may review it.
   A prompt cannot change either decision.
 - An agent in `router.assignments` is not repeated here (`agent_routed`): Temrax starts it itself.
