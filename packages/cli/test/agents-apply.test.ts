@@ -321,6 +321,64 @@ test('a short time limit is raised openly, and a model without a price reviews o
   assert.equal(file.credentials, undefined);
 });
 
+test('an image setup checks the route the written file will use', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const args = [
+    'agents',
+    'apply',
+    '--repository',
+    project.folder,
+    '--setup',
+    'verify',
+    '--image',
+    'on',
+  ];
+  const { models, review, router } = example();
+  for (const route of [undefined, 'api-first', 'subscription-first', 'subscription-only']) {
+    for (const assigned of [true, false]) {
+      for (const required of [false, true]) {
+        for (const maxBudgetUsd of [0, 10]) {
+          for (const budgetPolicy of ['stop', 'warn']) {
+            const row = JSON.stringify({ route, assigned, required, maxBudgetUsd, budgetPolicy });
+            project.write({
+              ...verifyOnly,
+              schemaVersion: 10,
+              models,
+              review: required ? review : undefined,
+              router: {
+                route,
+                assignments: assigned ? router.assignments : undefined,
+                maxBudgetUsd,
+                budgetPolicy,
+              },
+            });
+            const before = textOf(project);
+            const answer = await project.run(...args);
+            const expected = route ?? (assigned ? 'api-first' : 'subscription-only');
+            // The schema has no subscription-first route. A warning cannot authorize setup at zero.
+            const refusal =
+              route === 'subscription-first'
+                ? 'config_refused'
+                : expected === 'api-first' && maxBudgetUsd === 0
+                  ? 'budget_exceeded'
+                  : null;
+            if (refusal) {
+              assert.equal(answer.exit, EXIT.refused, row);
+              assert.equal(JSON.parse(answer.text).refusal, refusal, row + answer.text);
+              assert.equal(textOf(project), before, row);
+            } else {
+              assert.equal(answer.exit, EXIT.passed, row + answer.text);
+              const written = resolveConfig({ project: textOf(project) });
+              assert.equal(written.router.route, expected, row);
+              assert.equal(written.router.maxBudgetUsd, maxBudgetUsd, row);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
 for (const budgetPolicy of ['stop', 'warn']) {
   test(`agents apply refuses an inherited API route at zero with ${budgetPolicy}`, async (t) => {
     const project = makeProject(t, {

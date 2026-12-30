@@ -1811,6 +1811,29 @@ test('Router shows editable 10 USD default budget and emits --budget 10 when swi
   assert.equal(fiveState.budget, 5);
   assert.equal(fiveState.cmd, 'temrax agents set --pay api --expect 111111111111');
 
+  for (const data of [noBudget, fiveBudget]) {
+    const typed = renderInVm(
+      { ...BASE_FACTS, agents: data as unknown as PageData['agents'] },
+      `(() => {
+        rtSetField(DATA.agents, 'budget', 0);
+        rtSetField(DATA.agents, 'pay', 'api');
+        const changes = rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents));
+        const budget = rtCurrent(DATA.agents).budget;
+        const text = drawRouter().flat(Infinity).filter(Boolean).map((n) => n.textContent).join(' ');
+        rtSetField(DATA.agents, 'pay', 'subscription');
+        const back = rtCurrent(DATA.agents).budget;
+        rtUndoField(DATA.agents, 'budget');
+        return {budget, back, undone: RT_STATE.draft, text, summary: changes.find((change) => change.key === 'budget')?.summary};
+      })()`,
+    ).result as { budget: number; back: number; undone: unknown; summary: string; text: string };
+    assert.equal(typed.budget, 0);
+    assert.equal(typed.back, 0);
+    assert.equal(typed.undone, null);
+    assert.match(typed.summary, /0(?:\.00)? USD/u);
+    assert.match(typed.text, /no paid job starts over an API key/u);
+    assert.doesNotMatch(typed.text, /temrax agents set --pay api/u);
+  }
+
   // Explicit 0 USD in the file never turns into 10 silently; page warns and blocks copying until raised.
   const explicitZero = {
     ...noBudget,
@@ -2005,6 +2028,20 @@ test('Router preserves candidate-only release, shows sub-minute timeout as secon
   assert.match(v6Text.agents, /schemaVersion 7 or newer first.*temrax init.*update schemaVersion/u);
   assert.doesNotMatch(v6Text.agents, /Edit agents/u);
   assert.match(v6Text.router, /schemaVersion 7 or newer first.*temrax init.*update schemaVersion/u);
+});
+
+test('Agents keeps the vendor for a model known only to the live list', () => {
+  const command = renderInVm(
+    BASE_FACTS,
+    `agBuildSetCommand(
+      [{ agent: 'implementer', starter: 'codex', models: [{ provider: 'openai', model: 'list-only', effort: 'high' }] }],
+      '111111111111', [], [], { openai: { names: ['list-only'] } },
+    )`,
+  ).result;
+  assert.equal(
+    command,
+    'temrax agents set --agent implementer --client codex --models openai/list-only:high --expect 111111111111',
+  );
 });
 
 test('Agents prefixes duplicate-vendor model names, limits QA/work router replacements without dropping existing ones, shows client code-review, and refuses non-Anthropic first QA model', () => {
