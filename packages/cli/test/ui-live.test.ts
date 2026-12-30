@@ -1,7 +1,8 @@
 // The service is started only by the local command. All figures belong to disposable projects.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import fs, { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'node:net';
 import test from 'node:test';
@@ -192,6 +193,51 @@ test('a refused local port still gives the file and explains how to open it', as
   assert.equal(dataOf(readFileSync(page, 'utf8')).journal.state, 'collected');
   assert.match(world.output.stderr, /refused the local port.*temrax ui --file/u);
   assert.doesNotMatch(world.output.stderr, /not for display/u);
+});
+
+test('a held page stays intact and ui names it until the next successful write', async (t) => {
+  const world = makeWorld(t);
+  const { repository, store } = observed(world, { schemaVersion: 2 });
+  const args = [
+    'ui',
+    '--no-open',
+    '--repository',
+    repository,
+    '--root',
+    store,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+  ];
+  assert.equal(await run(args, world.host), 0);
+  const { page } = JSON.parse(world.lines.pop()!);
+  const saved = readFileSync(page);
+  const rename = fs.renameSync;
+  let held = true;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (held && to === page) throw Object.assign(new Error('private detail'), { code: 'EPERM' });
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.equal(await run(args, world.host), 3);
+  const result = JSON.parse(world.lines.pop()!);
+  assert.equal(result.refusal, 'page_unwritable');
+  assert.ok(result.message.includes(basename(page)));
+  assert.match(result.message, /another program.*[Cc]lose.*temrax ui again/iu);
+  assert.ok(!result.message.includes(dirname(page)));
+  assert.doesNotMatch(result.message, /private detail/u);
+  assert.deepEqual(readFileSync(page), saved);
+  assert.ok(!readdirSync(dirname(page)).some((entry) => entry.endsWith('.tmp')));
+
+  held = false;
+  assert.equal(await run(args, world.host), 0);
+  assert.equal(JSON.parse(world.lines.pop()!).page, page);
+  assert.equal(dataOf(readFileSync(page, 'utf8')).journal.state, 'collected');
 });
 
 const first: PageData = {
