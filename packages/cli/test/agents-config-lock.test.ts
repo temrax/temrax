@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -324,4 +325,72 @@ test('live lock contention refuses with busy ("Try again") without writing, and 
   const check = acquireLock(lockFolder, { retired: lockFolder, staleAfterMs: 30_000 });
   assert.equal(check.status, 'acquired');
   if (check.status === 'acquired') check.lease.release();
+});
+
+test('when ~/.temrax cannot be created or protected, terminal agents set/apply/review succeed silently while live Save refuses', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  // Blocking `~/.temrax` with a regular file makes `~/.temrax/state` impossible to create/protect
+  // on both POSIX and Windows (same failure path as unwritable home or missing icacls).
+  rmSync(join(project.host.home, '.temrax'), { recursive: true, force: true });
+  writeFileSync(join(project.host.home, '.temrax'), 'blocked-home\n', 'utf8');
+
+  // 1. `temrax agents apply` succeeds silently with compare-and-replace and no lock note.
+  const applyRes = await project.run(
+    'agents',
+    'apply',
+    '--setup',
+    'review',
+    '--writers',
+    'claude',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(applyRes.exit, EXIT.passed, applyRes.text);
+  assert.doesNotMatch(applyRes.text, /lock/iu);
+
+  // 2. `temrax agents set` succeeds silently with compare-and-replace and no lock note.
+  const fpAfterApply = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const setRes = await project.run(
+    'agents',
+    'set',
+    '--timeout',
+    '25',
+    '--expect',
+    fpAfterApply,
+    '--repository',
+    project.folder,
+  );
+  assert.equal(setRes.exit, EXIT.passed, setRes.text);
+  assert.doesNotMatch(setRes.text, /lock/iu);
+  assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).router.timeoutMs, 25 * 60_000);
+
+  // 3. `temrax agents review` succeeds silently with compare-and-replace and no lock note.
+  const fpAfterSet = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const reviewRes = await project.run(
+    'agents',
+    'review',
+    '--written-by',
+    'anthropic',
+    '--by',
+    'google',
+    '--expect',
+    fpAfterSet,
+    '--repository',
+    project.folder,
+  );
+  assert.equal(reviewRes.exit, EXIT.passed, reviewRes.text);
+  assert.doesNotMatch(reviewRes.text, /lock/iu);
+
+  // 4. Live Save on the page refuses with `config_unwritable` without touching `temrax.config.json`.
+  const beforeLive = readFileSync(cfgPath, 'utf8');
+  const fpLive = fingerprintOf(beforeLive);
+  const liveRes = await handleAgentSaveAction(
+    { kind: 'set', expect: fpLive, timeoutMinutes: 35 },
+    { repository: project.folder, git, host: project.host },
+  );
+  assert.equal(liveRes.status, 400);
+  assert.equal(liveRes.body.ok, false);
+  if (!liveRes.body.ok) assert.equal(liveRes.body.code, 'config_unwritable');
+  assert.equal(readFileSync(cfgPath, 'utf8'), beforeLive);
 });

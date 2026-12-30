@@ -1446,13 +1446,18 @@ function agPendingPanel(agentsData, workingMatrix) {
     return `Set ${edit.agent} in ${place} to ${list.join(' → ')}`;
   };
 
+  const live = Boolean(agLiveConnection());
   return h(
     'div',
     { class: 'tx-pad ui-rm-pending', role: 'region', 'aria-label': 'Staged agent changes' },
     h(
       'div',
       { class: 'ui-rm-editor-head' },
-      h('h3', null, `Changes to copy (${plural(edits.length, 'cell')})`),
+      h(
+        'h3',
+        null,
+        `${live ? 'Pending changes' : 'Changes to copy'} (${plural(edits.length, 'cell')})`,
+      ),
       h(
         'button',
         {
@@ -1503,7 +1508,11 @@ function agPendingPanel(agentsData, workingMatrix) {
             h(
               'div',
               { class: entry.check ? 'tx-note tx-warn' : 'tx-note ui-rm-info' },
-              h('strong', null, entry.check ? 'Check before copying' : 'Note'),
+              h(
+                'strong',
+                null,
+                entry.check ? (live ? 'Check before saving' : 'Check before copying') : 'Note',
+              ),
               h('p', null, entry.text),
             ),
           ),
@@ -3097,7 +3106,7 @@ function agModelLists(data) {
       muted(
         'Where a list gives no effort levels, the adapter suggests levels not confirmed by the vendor.',
       ),
-      h('h3', null, 'Look up again'),
+      agLiveConnection()?.refreshModels ? null : h('h3', null, 'Look up again'),
       ...agRefreshModelsControl('Run in the project folder, then reopen the page with temrax ui.'),
     ),
   );

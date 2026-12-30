@@ -317,10 +317,17 @@ export async function handleAgentSaveAction(
         ? await executeSetAgents(buildSetArgv(body, target), silentHost, {
             confirmed,
             localModelsOnly: true,
+            requireLock: true,
           })
         : kind === 'apply'
-          ? await executeApplyAgents(buildApplyArgv(body, target), silentHost, { confirmed })
-          : await executeReviewAgents(buildReviewArgv(body, target), silentHost, { confirmed });
+          ? await executeApplyAgents(buildApplyArgv(body, target), silentHost, {
+              confirmed,
+              requireLock: true,
+            })
+          : await executeReviewAgents(buildReviewArgv(body, target), silentHost, {
+              confirmed,
+              requireLock: true,
+            });
 
     return toResponse(outcome);
   } catch (error) {

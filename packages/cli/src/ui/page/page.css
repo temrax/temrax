@@ -1553,3 +1553,7 @@
     word-break: normal;
   }
 }
+
+.tx .ui-live-action-row {
+  margin-block-start: 0.25rem;
+}

@@ -90,44 +90,64 @@ async function renameWithWindowsRetry(
 }
 
 /**
- * Compares `temrax.config.json` on disk against `previous` and atomically replaces it with `text`
- * under a per-checkout lock in `~/.temrax/state/config-locks` (never in the checkout). Waits at
- * most 2 seconds for another writer, then refuses with `busy` without writing.
+ * Compares `temrax.config.json` on disk against `previous` and atomically replaces it with `text`,
+ * coordinating concurrent writers via a per-checkout lock in `~/.temrax/state/config-locks`
+ * (never in the checkout). Retires dead holder locks immediately, waits at most 2 seconds for
+ * another live writer, and then refuses with `busy` without writing. When `~/.temrax/state`
+ * cannot be created or protected, terminal commands (`requireLock !== true`) fall back silently
+ * to unlocked compare-and-replace, while live page saves (`requireLock: true`) refuse with
+ * `config_unwritable` without writing.
  */
 export async function replaceOwnConfig(
   host: LockHost,
   root: string,
   previous: string,
   text: string,
-  options: { readonly waitMs?: number; readonly beforeRename?: () => Promise<void> } = {},
+  options: {
+    readonly waitMs?: number;
+    readonly requireLock?: boolean;
+    readonly beforeRename?: () => Promise<void>;
+  } = {},
 ): Promise<void> {
   const file = join(root, OWN_FILE);
   const waitMs = options.waitMs ?? LOCK_WAIT_MS;
-  let folder: string;
-  try {
-    folder = lockFolderFor(host, root);
-  } catch {
-    throw new CliRefusal(
+  const requireLock = options.requireLock === true;
+  const lockUnavailable = () =>
+    new CliRefusal(
       'config_unwritable',
       `${OWN_FILE} could not be locked in ~/.temrax/state. It is unchanged.`,
     );
+
+  let folder: string | null = null;
+  try {
+    folder = lockFolderFor(host, root);
+  } catch {
+    if (requireLock) throw lockUnavailable();
   }
 
-  const deadline = performance.now() + waitMs;
   let lease: { release(): void } | null = null;
-  for (;;) {
-    const acquired = acquireLock(folder, { retired: folder, staleAfterMs: LOCK_STALE_MS });
-    if (acquired.status === 'acquired') {
-      lease = acquired.lease;
-      break;
+  if (folder !== null) {
+    const deadline = performance.now() + waitMs;
+    for (;;) {
+      let acquired: ReturnType<typeof acquireLock>;
+      try {
+        acquired = acquireLock(folder, { retired: folder, staleAfterMs: LOCK_STALE_MS });
+      } catch {
+        if (requireLock) throw lockUnavailable();
+        break;
+      }
+      if (acquired.status === 'acquired') {
+        lease = acquired.lease;
+        break;
+      }
+      if (acquired.status === 'unreadable' || performance.now() >= deadline) {
+        throw new CliRefusal(
+          'busy',
+          `${OWN_FILE} is being changed by another command right now. Try again. Nothing was written.`,
+        );
+      }
+      await sleep(LOCK_POLL_MS);
     }
-    if (acquired.status === 'unreadable' || performance.now() >= deadline) {
-      throw new CliRefusal(
-        'busy',
-        `${OWN_FILE} is being changed by another command right now. Try again. Nothing was written.`,
-      );
-    }
-    await sleep(LOCK_POLL_MS);
   }
 
   const temporary = join(root, `.${OWN_FILE}.${randomBytes(6).toString('hex')}.tmp`);
@@ -145,6 +165,6 @@ export async function replaceOwnConfig(
     );
   } finally {
     rmSync(temporary, { force: true });
-    lease.release();
+    lease?.release();
   }
 }
