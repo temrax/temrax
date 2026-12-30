@@ -698,7 +698,31 @@ function agQaFirstProblem(agentsData, workingMatrix, agent, starter, firstModel)
   return `The first model of a required QA agent must be from ${names}, because only ${names} models write QA plans.`;
 }
 
-function agChangesProblem(data, edits, command = 'set', workingMatrix = null) {
+function agSavedProfiles(data, edit, command) {
+  const matrix = data.report?.workingFolder?.matrix;
+  if (!matrix || !edit.agent) return [];
+  if (command === 'review')
+    return matrix.agents.filter(
+      ({ agent, writtenBy }) =>
+        agent === edit.agent &&
+        writtenBy &&
+        edit.author &&
+        writtenBy.provider === edit.author.provider &&
+        writtenBy.model === edit.author.model,
+    );
+  return matrix.matrix.find((row) => row.agent === edit.agent)?.set[edit.starter]?.profiles ?? [];
+}
+
+function agSameModel(a, b) {
+  return a.provider === b.provider && a.model === b.model && a.effort === b.effort;
+}
+
+function agChangesProblem(
+  data,
+  edits,
+  command = 'set',
+  workingMatrix = data.report?.workingFolder?.matrix ?? null,
+) {
   for (const edit of edits) {
     if (edit.remove) continue;
     const qaProblem = agQaFirstProblem(
@@ -709,8 +733,9 @@ function agChangesProblem(data, edits, command = 'set', workingMatrix = null) {
       edit.models[0],
     );
     if (qaProblem) return qaProblem;
+    const saved = agSavedProfiles(data, edit, command);
     for (const item of edit.models) {
-      if (!item.model) continue;
+      if (!item.model || saved.some((profile) => agSameModel(profile, item))) continue;
       const problem = agChoiceProblem(data, edit.starter, item, command);
       if (problem) return problem;
     }
@@ -895,9 +920,12 @@ function agEditorPanel(agentsData, workingMatrix) {
       agRedraw('ag-ed-keep');
       return;
     }
+    const savedInCell = agSavedProfiles(agentsData, { agent, starter: ed.starter }, 'set');
     const seen = new Set();
     for (const item of cleaned) {
-      const problem = agChoiceProblem(agentsData, ed.starter, item);
+      const problem = savedInCell.some((profile) => agSameModel(profile, item))
+        ? null
+        : agChoiceProblem(agentsData, ed.starter, item, 'set');
       if (problem) {
         ed.error = problem;
         agRedraw('ag-ed-keep');
@@ -938,10 +966,11 @@ function agEditorPanel(agentsData, workingMatrix) {
     const isCustom = unchecked && (item.custom || !availableSet.has(key));
     const missing = !isCustom && !availableSet.has(key);
     const levels = agKnownLevels(agentsData, item.provider, item.model, ed.starter);
+    const saved = agSavedProfiles(agentsData, ed).some((profile) => agSameModel(profile, item));
     const problem =
       (idx === 0
         ? agQaFirstProblem(agentsData, workingMatrix, ed.agent.trim(), ed.starter, item)
-        : null) ?? (item.model ? agChoiceProblem(agentsData, ed.starter, item) : null);
+        : null) ?? (item.model && !saved ? agChoiceProblem(agentsData, ed.starter, item) : null);
     const efforts = agEffortsFor(agentsData, item.provider, item.model, ed.starter);
 
     const modelSelect = h(
@@ -973,7 +1002,11 @@ function agEditorPanel(agentsData, workingMatrix) {
       },
       [
         missing
-          ? h('option', { value: '', disabled: true, selected: true }, 'Choose another model')
+          ? h(
+              'option',
+              { value: '', disabled: true, selected: true },
+              saved ? item.model + ' · ' + item.effort + ' (saved)' : 'Choose another model',
+            )
           : null,
         ...AG_PROVIDERS.map(([prov, label]) => {
           const group = available.filter((m) => m.provider === prov);
@@ -1004,7 +1037,7 @@ function agEditorPanel(agentsData, workingMatrix) {
 
     const effortSelect = missing
       ? null
-      : levels?.length === 0
+      : levels?.length === 0 && (!saved || item.effort === 'none')
         ? muted('No effort setting')
         : h(
             'select',
@@ -1016,7 +1049,11 @@ function agEditorPanel(agentsData, workingMatrix) {
               },
             },
             !efforts.includes(item.effort)
-              ? h('option', { value: '', disabled: true, selected: true }, 'Choose effort')
+              ? h(
+                  'option',
+                  { value: '', disabled: true, selected: true },
+                  saved ? item.effort + ' (saved)' : 'Choose effort',
+                )
               : null,
             efforts.map((eff) => h('option', { value: eff, selected: item.effort === eff }, eff)),
           );
@@ -1942,6 +1979,22 @@ function agSelect(label, choices, selected, update, placeholder) {
   );
 }
 
+function agReviewOptions(data, author, agent) {
+  const choices = agModelOptions(data);
+  for (const saved of agSavedProfiles(data, { agent, author }, 'review')) {
+    if (choices.some((item) => agSameModel(item, saved))) continue;
+    const { provider, model, effort } = saved;
+    choices.push({
+      provider,
+      model,
+      effort,
+      token: agReviewName(data, provider, model) + ':' + effort,
+      label: model + ' · ' + effort + ' (saved)',
+    });
+  }
+  return choices;
+}
+
 function agReviewEditor(data, mode, matrix) {
   if (!AG_STATE.edit || !matrix) return null;
   const config = data.workingConfig;
@@ -1962,7 +2015,10 @@ function agReviewEditor(data, mode, matrix) {
     token: provider,
     model: null,
   }));
-  const models = agModelOptions(data);
+  const savedAuthors = matrix.agents.flatMap(({ writtenBy }) =>
+    writtenBy?.model && writtenBy.provider ? [writtenBy] : [],
+  );
+  const models = [...agModelOptions(data), ...savedAuthors];
   const exact = mode === 'agent';
   const exceptions = [
     ...new Map(
@@ -1979,15 +2035,17 @@ function agReviewEditor(data, mode, matrix) {
     ).values(),
   ];
   const authors = exact ? [...vendors, ...exceptions] : vendors;
-  const reviewers = exact ? models : vendors;
-  const choices = reviewers.filter((item) => item.provider !== state.author?.provider);
+  const reviewers = (role) => (exact ? agReviewOptions(data, state.author, role) : vendors);
+  const choices = reviewers(config.firstReviews[0]).filter(
+    (item) => item.provider !== state.author?.provider,
+  );
   const alternatives =
     exact && state.by
       ? choices.filter(
           (item) => item.provider === state.by.provider && item.token !== state.by.token,
         )
       : [];
-  const seconds = reviewers.filter((item) =>
+  const seconds = reviewers(config.secondReviewRole).filter((item) =>
     item.model ? item.model !== state.by?.model : item.provider !== state.by?.provider,
   );
 
@@ -1999,12 +2057,13 @@ function agReviewEditor(data, mode, matrix) {
   };
   const rows = [...staged.values()];
   const reviewCommand = agBuildReviewCommand(rows, data.report.workingFolder.fingerprint);
-  const changes = rows.map((row) => ({
-    agent: config.firstReviews[0],
-    starter: 'temrax',
-    remove: false,
-    models: [row.by, row.fallback, row.second].filter(Boolean),
-  }));
+  const changes = rows.flatMap((row) => {
+    const cell = { author: row.author, starter: 'temrax', remove: false };
+    return [
+      { ...cell, agent: config.firstReviews[0], models: [row.by, row.fallback].filter(Boolean) },
+      ...(row.second ? [{ ...cell, agent: config.secondReviewRole, models: [row.second] }] : []),
+    ];
+  });
   const problem = agChangesProblem(data, changes, 'review');
   const cmd = problem ? null : reviewCommand;
   const notices = agSetNotices(changes, matrix, data.catalog.models).filter((n) => n.check);

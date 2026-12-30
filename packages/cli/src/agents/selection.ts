@@ -1,5 +1,6 @@
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { Host } from '../host.ts';
+import { keyConfig, namesOf } from '../key-names.ts';
 import { parseOptions } from '../options.ts';
 import { EXIT } from '../outcome.ts';
 import { refreshClientModels } from './client-models.ts';
@@ -16,7 +17,7 @@ import type {
   SourceAvailability,
   VendorModelSource,
 } from './model-store.ts';
-import { checkout, readFile } from './read.ts';
+import { checkout } from './read.ts';
 import { refreshVendorModels } from './vendor-models.ts';
 
 export type Lists = AvailableModelsResult['sources'];
@@ -58,6 +59,8 @@ export async function lookUpModels(
   const ask = (source: ModelSourceKey) => needed.has(source) && (force || !previous[source]);
   const clients = CLIENT_MODEL_SOURCES.filter(ask);
   const vendors = VENDOR_MODEL_SOURCES.filter(ask);
+  // Refuse a misconfigured refresh before even the client lookups can start.
+  if (vendors.length) namesOf(config);
   const answers = await Promise.all([
     clients.length ? refreshClientModels(host, { clients, repository, force }) : [],
     vendors.length ? refreshVendorModels(host, config, { vendors, force }) : [],
@@ -69,6 +72,15 @@ export async function lookUpModels(
     if (entry.status === 'not_signed_in' || entry.status === 'no_key') delete lists[entry.source];
   }
   const details = new Map<ModelSourceKey, string>();
+  for (const entry of answers[1]) {
+    if (entry.status === 'store_failed') {
+      details.set(
+        entry.source,
+        `The ${labels[entry.source]} list could not be updated in the local store.`,
+      );
+      if (!entry.keptPrevious) delete lists[entry.source];
+    }
+  }
   for (const entry of answers[0]) {
     if (entry.detail) details.set(entry.source, entry.detail);
   }
@@ -88,11 +100,10 @@ export async function listModels(argv: readonly string[], host: Host) {
   let details = new Map<ModelSourceKey, string>();
   if (options.flag('--refresh')) {
     const repository = checkout(host, options);
-    const file = await readFile({ kind: 'installation', directory: repository }, '', '');
     ({ lists, status, details } = await lookUpModels(
       host,
       repository,
-      file.state === 'read' ? file.config : null,
+      await keyConfig(repository),
       new Set(MODEL_SOURCES),
       true,
     ));

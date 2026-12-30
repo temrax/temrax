@@ -462,11 +462,13 @@ function sourceFor(unit: Unit, client: ClientName | null): ModelSourceKey {
 
 export function checkChoice(
   unit: Unit,
+  saved: readonly ModelProfile[],
   client: ClientName | null,
   payment: 'subscription' | 'api',
   selection?: Selection,
   optionName = '--models',
 ): Unit {
+  if (saved.some((profile) => sameUnit(unit, profile))) return unit;
   const { model, effort, provider } = unit;
   const source = sourceFor(unit, client);
   const list = selection?.lists[source];
@@ -508,6 +510,11 @@ export function checkChoice(
   return unit;
 }
 
+/** Only the profiles in this cell before the edit count, regardless of their order. */
+export function savedProfiles(config: EffectiveConfig, ids: readonly string[] = []) {
+  return config.models.filter(({ id }) => ids.includes(id));
+}
+
 function parseImageOption(
   spec: string,
   config: EffectiveConfig,
@@ -518,7 +525,15 @@ function parseImageOption(
   const unit = spec === 'on' ? IMAGE_CHECKER : readUnit(spec, config, null, '--image');
   if (unit.provider !== IMAGE_CHECKER.provider)
     throw invalid('--image', 'on, off or a model of OpenAI, because only those check pictures');
-  return checkChoice(unit, null, payment, selection, '--image');
+  const original = config.router.assignments.find(({ role }) => role === IMAGE_ROLE);
+  return checkChoice(
+    unit,
+    savedProfiles(config, original?.profiles),
+    null,
+    payment,
+    selection,
+    '--image',
+  );
 }
 
 const sameUnit = (a: Unit, b: Pick<ModelProfile, 'provider' | 'family' | 'model' | 'effort'>) =>
@@ -843,8 +858,13 @@ export function applyAgentEdits(
 
   for (const edit of edits) {
     if (edit.remove) continue;
+    const original =
+      edit.client === null
+        ? file.router?.assignments?.find(({ role }) => role === edit.agent)
+        : file.agents?.find(({ agent, client }) => agent === edit.agent && client === edit.client);
+    const saved = savedProfiles(config, original?.profiles);
     const units = edit.models.map((spec) =>
-      checkChoice(readUnit(spec, config, edit.client), edit.client, payment, selection),
+      checkChoice(readUnit(spec, config, edit.client), saved, edit.client, payment, selection),
     );
     const profileIds = [...new Set(units.map(idFor))];
 

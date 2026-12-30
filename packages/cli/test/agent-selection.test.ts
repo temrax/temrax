@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { writeModelSnapshot } from '../src/agents/model-store.ts';
 import type { ModelSourceKey } from '../src/agents/model-store.ts';
 import { run } from '../src/cli.ts';
+import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import { makeProject, verifyOnly } from './support/agents-world.ts';
@@ -134,7 +135,12 @@ test('explicit exceptions keep stale-file and level checks, an absent list diffe
   assert.equal(saved.exit, EXIT.passed, saved.text);
   assert.match(saved.text, /Saved sample unchecked/u);
   readLists(p, 'claude-code', { sample: [] });
-  assert.equal((await change(p, ...args)).exit, EXIT.refused);
+  const prior = config(p);
+  assert.equal((await change(p, ...args)).exit, EXIT.passed);
+  const changed = [...args.slice(0, -1), 'sample:medium'];
+  assert.equal((await change(p, ...changed)).exit, EXIT.refused);
+  assert.equal((await change(p, ...changed, '--unchecked')).exit, EXIT.refused);
+  assert.equal(config(p), prior);
   const noEffort = await change(p, ...args.slice(0, -1), 'sample:none');
   assert.equal(noEffort.exit, EXIT.passed, noEffort.text);
   const open = await change(
@@ -272,10 +278,26 @@ test('unpriced reviewer names retain the selected vendor in the copied command',
   readLists(p, 'anthropic', { 'model-north': ['low'] });
   assert.equal(
     (await review('--by', 'anthropic/model-north:high', '--unchecked')).exit,
+    EXIT.passed,
+  );
+  assert.equal(config(p), saved);
+  assert.equal(
+    (await review('--by', 'anthropic/model-north:medium', '--unchecked')).exit,
     EXIT.refused,
   );
   readLists(p, 'anthropic', { 'model-next': ['high'] });
-  const unavailable = await review('--by', 'anthropic/model-north:high');
+  assert.equal((await review('--by', 'anthropic/model-north:high')).exit, EXIT.passed);
+  assert.equal(config(p), saved);
+  const unavailable = await p.run(
+    'agents',
+    'review',
+    '--repository',
+    p.folder,
+    '--written-by',
+    'openai',
+    '--by',
+    'anthropic/model-north:high',
+  );
   assert.equal(unavailable.exit, EXIT.refused);
   assert.match(unavailable.text, /Try model-next.*--refresh.*--unchecked/u);
   assert.equal(
@@ -292,8 +314,50 @@ test('unpriced reviewer names retain the selected vendor in the copied command',
     ),
     /Try model-next.*--refresh.*agents review with --unchecked/u,
   );
+  const author = "{provider:'openai',model:'model-south'}";
+  const item = "{provider:'anthropic',model:'model-north',effort:'high'}";
+  const validation = (role: string) =>
+    evaluate(
+      updated,
+      `agChangesProblem(data,[{agent:data.workingConfig.${role},author:${author},starter:'temrax',models:[${item}]}],'review')`,
+    );
+  assert.equal(validation('firstReviews[0]'), null);
+  assert.match(validation('secondReviewRole'), /Try model-next/u);
+  assert.ok(
+    evaluate(
+      updated,
+      `agReviewOptions(data, ${author},data.workingConfig.firstReviews[0]).some(x=>x.model==='model-north'&&x.effort==='high')`,
+    ),
+  );
   const missing = evaluate(updated, '[...ovMissingNames(data)]');
   assert(missing.some((s: string) => s.includes('does not list model-north.')));
+  const withSecond = await review(
+    '--by',
+    'anthropic/model-north:high',
+    '--second',
+    'anthropic/model-next:high',
+  );
+  assert.equal(withSecond.exit, EXIT.passed, withSecond.text);
+  const both = config(p);
+  readLists(p, 'anthropic', { 'model-next': ['low'] });
+  assert.equal(
+    (await review('--by', 'anthropic/model-north:high', '--second', 'anthropic/model-next:high'))
+      .exit,
+    EXIT.passed,
+  );
+  assert.equal(
+    (
+      await review(
+        '--by',
+        'anthropic/model-north:high',
+        '--second',
+        'anthropic/model-next:medium',
+        '--unchecked',
+      )
+    ).exit,
+    EXIT.refused,
+  );
+  assert.equal(config(p), both);
   const kept = await review('--by', 'anthropic/model-more:high', '--unchecked');
   assert.equal(kept.exit, EXIT.passed, kept.text);
   assert.match(kept.text, /Saved model-more unchecked/u);
@@ -325,4 +389,110 @@ test('a client can offer a model from another vendor and keeps its real family',
   assert.equal(current.models[0].provider, 'anthropic');
   assert.equal(current.models[0].family, 'claude');
   assert.equal(current.agents[0].client, 'antigravity');
+});
+
+test('refresh and first edit refuse another vendor’s key before lookup, just like keys', async (t) => {
+  const p = makeProject(t, {
+    ...verifyOnly,
+    credentials: { names: [{ provider: 'openai', name: 'TEMRAX_ANTHROPIC_API_KEY' }] },
+  });
+  const before = config(p);
+  let requests = 0;
+  const host = {
+    ...p.host,
+    programFolders: [p.host.home],
+    environment: { ...p.host.environment, TEMRAX_ANTHROPIC_API_KEY: KEY_VALUE },
+    transport: async () => {
+      requests++;
+      return Response.json({ data: [], has_more: false });
+    },
+  };
+  const invoke = (...args: string[]) => run([...args, '--repository', p.folder], host);
+  assert.equal(await invoke('keys'), EXIT.refused);
+  const reason = p.lines.at(-1)!;
+  assert.match(reason, /name for Anthropic.*wrong vendor/u);
+  for (const args of [
+    ['agents', 'models', '--refresh'],
+    ['agents', 'set', '--agent', 'task', '--models', 'gpt-future:high'],
+  ]) {
+    const exit = await invoke(...args);
+    assert.equal(requests, 0);
+    assert.equal(exit, EXIT.refused);
+    const refusal = JSON.parse(p.lines.at(-1)!);
+    assert.equal(refusal.refusal, 'key_name_shared');
+    const suffix = args[1] === 'set' ? ' Nothing was written.' : '';
+    assert.equal(refusal.message, JSON.parse(reason).message + suffix);
+    assert.equal(config(p), before);
+  }
+});
+
+test('distinct project names work and a local write failure affects only its own list', async (t) => {
+  const p = makeProject(t, {
+    ...verifyOnly,
+    credentials: {
+      names: [
+        { provider: 'anthropic', name: 'TEMRAX_FIRST_TEST_KEY' },
+        { provider: 'openai', name: 'TEMRAX_SECOND_TEST_KEY' },
+      ],
+    },
+  });
+  const host = {
+    ...p.host,
+    programFolders: [p.host.home],
+    environment: {
+      ...p.host.environment,
+      TEMRAX_FIRST_TEST_KEY: KEY_VALUE,
+      TEMRAX_SECOND_TEST_KEY: KEY_VALUE + '2',
+    },
+    transport: async (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      if (url.includes('anthropic')) {
+        assert.equal(headers.get('x-api-key'), KEY_VALUE);
+        return Response.json({ data: [{ id: 'claude-future' }], has_more: false });
+      }
+      assert.equal(headers.get('authorization'), 'Bearer ' + KEY_VALUE + '2');
+      return Response.json({ data: [{ id: 'gpt-future' }], has_more: false });
+    },
+  };
+  const invoke = (...args: string[]) => run(['agents', ...args, '--repository', p.folder], host);
+  mkdirSync(join(placesOf(p.host.home).models, 'anthropic.json'), { recursive: true });
+  assert.equal(await invoke('models', '--refresh'), EXIT.passed);
+  assert.match(p.lines.at(-1)!, /Anthropic API.*local store/u);
+  assert.match(p.lines.at(-1)!, /gpt-future/u);
+  assert.equal(
+    await invoke('set', '--agent', 'task', '--models', 'anthropic/claude-future:high'),
+    EXIT.passed,
+  );
+  assert.match(p.lines.at(-1)!, /Anthropic API.*local store/u);
+});
+
+test('an existing model and effort may move within their cell beside a new choice', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  const args = ['--agent', 'helper', '--client', 'codex', '--models'];
+  readLists(p, 'codex', { old: ['high'], older: ['low'] });
+  assert.equal((await change(p, ...args, 'old:high,older:low')).exit, EXIT.passed);
+  readLists(p, 'codex', { old: ['low'], fresh: ['medium'] });
+  const before = config(p);
+  assert.equal((await change(p, ...args, 'old:medium', '--unchecked')).exit, EXIT.refused);
+  assert.equal(
+    (await change(p, '--agent', 'other', '--client', 'codex', '--models', 'older:low')).exit,
+    EXIT.refused,
+  );
+  assert.equal(config(p), before);
+  const data = await page(p);
+  const models =
+    "[{provider:'openai',model:'older',effort:'low'},{provider:'openai',model:'old',effort:'high'},{provider:'openai',model:'fresh',effort:'medium'}]";
+  const problem = (agent: string) =>
+    evaluate(data, `agChangesProblem(data,[{agent:'${agent}',starter:'codex',models:${models}}])`);
+  assert.equal(problem('helper'), null);
+  assert.match(problem('other'), /does not list older/u);
+  const result = await change(p, ...args, 'older:low,old:high,fresh:medium');
+  assert.equal(result.exit, EXIT.passed, result.text);
+  const file = JSON.parse(config(p));
+  assert.deepEqual(
+    file.agents[0].profiles.map(
+      (id: string) => file.models.find((entry: { id: string }) => entry.id === id).model,
+    ),
+    ['older', 'old', 'fresh'],
+  );
 });
