@@ -1339,9 +1339,9 @@ test('architect cures 4-6: async EPIPE does not crash, AbortSignal/interrupt sto
 });
 
 test('binding round-1 major cures 4-6: positive sign-in confirmation, early-failure helper cleanup without shared pipes, and SIGHUP cleanup', async (t) => {
-  // Cure (4): exit-0 sign-in succeeds ONLY on a positive confirmation sentence; ambiguous text
-  // (`ok`, usage text) is unavailable and negative phrases ("Not authenticated", "Login required",
-  // "Session expired", "You are not currently logged in") are not_signed_in, preserving any saved list.
+  // Cure (4): exit-0 sign-in succeeds ONLY on a complete positive confirmation sentence; ambiguous
+  // or incomplete text (`ok`, usage text, bare prefixes like `Logged in using` / `Signed in as`,
+  // and unrecognized negative phrases) returns `unavailable` and preserves any saved list.
   const home = makeTempDir(t);
   const host = {
     home,
@@ -1371,6 +1371,14 @@ test('binding round-1 major cures 4-6: positive sign-in confirmation, early-fail
   const ambiguousCases: readonly string[] = [
     'ok\n',
     'Usage: client login [OPTIONS]\n  Show whether you are signed in or logged in.\n',
+    'Logged in using\n',
+    'Logged in using   \n',
+    'Logged in using\nChatGPT\n',
+    'Logged in using none\n',
+    'Signed in as\n',
+    'Signed in as   \n',
+    'Signed in as\nexample@example.invalid\n',
+    'Signed in as none\n',
     'Logged in: false\n',
     'Signed in: no\n',
     'Not authenticated\n',

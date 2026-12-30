@@ -201,13 +201,14 @@ const ALLOWED_LOOKUP_ENV = new Set([
 const EXPLICIT_SIGNED_OUT =
   /\b(?:not\s+logged\s+in|not\s+signed\s+in|logged\s+out|signed\s+out|no\s+active\s+(?:login|session|account)|please\s+(?:log|sign)\s+in)\b/iu;
 
-// Exact positive sign-in confirmations printed by the real CLIs (`codex login status` prints
-// "Logged in using ChatGPT"; `agy login --status` prints "Signed in as ..."). Anything else on
-// exit 0 (such as "ok" or usage text) is ambiguous and must never trigger a model lookup.
+// Complete positive sign-in lines actually observed from the CLIs (`codex login status` prints
+// "Logged in using ChatGPT"; `agy login --status` prints "Signed in as <account> ...") plus the
+// bare positive sentences ("Logged in" / "Signed in"). Incomplete prefixes ("Logged in using",
+// "Signed in as") and any other exit-0 output are ambiguous and must never trigger a model lookup.
 const EXPLICIT_SIGNED_IN: Readonly<Record<'agy' | 'codex', RegExp>> = {
   codex:
-    /^\s*logged\s+in(?![\s:=]+(?:false|no|none)\b)(?:\s+(?:using|as|with|to)\b|\s*[.!]?\s*$)/imu,
-  agy: /^\s*signed\s+in(?![\s:=]+(?:false|no|none)\b)(?:\s+(?:as|with|to|using)\b|\s*[.!]?\s*$)/imu,
+    /^[ \t]*logged[ \t]+in(?:[ \t]+using[ \t]+(?!(?:false|no|none|nothing|nobody|null|unknown|n\/a)\b)[\p{L}\p{N}][^\r\n?]*|[ \t]*[.!]?)[ \t]*\r?$/imu,
+  agy: /^[ \t]*signed[ \t]+in(?:[ \t]+as[ \t]+(?!(?:false|no|none|nothing|nobody|null|unknown|n\/a)\b)[\p{L}\p{N}][^\r\n?]*|[ \t]*[.!]?)[ \t]*\r?$/imu,
 };
 
 function classifyTextSignInStatus(
