@@ -134,6 +134,9 @@ same repository path across different hosts, ports, and nested groups (while mat
 addresses on the same host and port), omit any username from displayed URLs, and do not generate
 GitHub pull-request links for non-GitHub hosts.
 
+On GitLab, Bitbucket and other non-GitHub hosts, if you set `operation.merge` to `"owner"`
+and merge by hand later, `observe` and `ui` do not count that merge as a delivery.
+
 ## GitHub Enterprise
 
 On GitHub Enterprise, Temrax uses `gh` and pull requests on your Enterprise host rather than the
@@ -188,6 +191,8 @@ If you reserved the merge, follow the pull request link to finish there. Local i
 - **Single-user mode with required verification and gate only:** `temrax init --team`, `teamCheck`,
   team mode, `review.required`, `qa.required`, `approvers`, and merge queues are refused
   (`delivery_mode` or `team_check_host`).
+- **Manual merges:** With `operation.merge` set to `"owner"`, a later manual merge does not
+  appear as a delivery in `observe` or `ui`.
 - **Fast-forward only:** If the remote default branch moved, `deliver` refuses with `base_changed`
   or `stale_base` instead of rebasing or retrying. Merge the default branch into your branch, push,
   and run `npx temrax deliver` again.
