@@ -133,8 +133,13 @@ export async function ui(
     if ('reason' in choice) {
       fileReason = choice.reason;
     } else {
-      const start = await runLivePage(host, argv, repository, choice.open, () =>
-        quick ? lastPage(host, quick, argv) : Promise.resolve(null),
+      const start = await runLivePage(
+        host,
+        argv,
+        repository,
+        choice.open,
+        () => (quick ? lastPage(host, quick, argv) : Promise.resolve(null)),
+        options.value('--git'),
       );
       if (start === 'live') return EXIT.passed;
       fileReason =

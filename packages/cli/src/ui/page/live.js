@@ -10,6 +10,7 @@ async function connectPage(draw, command) {
   let right;
   let update;
   let leaving = false;
+  let closed = false;
   let timer;
   let retryUntil;
 
@@ -25,12 +26,76 @@ async function connectPage(draw, command) {
     if (status.textContent !== next) status.textContent = next;
   }
   function disconnect() {
+    closed = true;
     document.documentElement.dataset.connection = 'closed';
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
     const report = () => message('Live updates stopped. Run ' + command + ' again.');
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
+  async function sendAction(path, payload) {
+    if (closed || leaving || !right || !generation) {
+      return {
+        status: 0,
+        body: {
+          ok: false,
+          code: 'disconnected',
+          message: 'Live updates stopped. Run temrax ui again.',
+        },
+      };
+    }
+    try {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + right },
+        body: JSON.stringify({ generation, payload }),
+        cache: 'no-store',
+        mode: 'same-origin',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (response.status === 403) {
+        disconnect();
+        return {
+          status: 403,
+          body: {
+            ok: false,
+            code: 'disconnected',
+            message: 'Live updates stopped. Run temrax ui again.',
+          },
+        };
+      }
+      const body = await response.json().catch(() => null);
+      return {
+        status: response.status,
+        body: body ?? {
+          ok: false,
+          code: 'unavailable',
+          message: 'The local service gave no answer.',
+        },
+      };
+    } catch {
+      disconnect();
+      return {
+        status: 0,
+        body: {
+          ok: false,
+          code: 'disconnected',
+          message: 'Live updates stopped. Run temrax ui again.',
+        },
+      };
+    }
+  }
+  const liveApi = {
+    isConnected: () => !closed && !leaving && Boolean(right) && generation > 0,
+    saveAgents: (payload) => sendAction('/action/agents', payload),
+    publishAgents(agents, nextGeneration) {
+      if (Number.isSafeInteger(nextGeneration) && nextGeneration > generation)
+        generation = nextGeneration;
+      if (agents && update) update({ agents });
+    },
+  };
   async function post(path, body, keepalive = false) {
     const headers = { 'Content-Type': 'application/json' };
     if (right) headers.Authorization = 'Bearer ' + right;
@@ -52,7 +117,7 @@ async function connectPage(draw, command) {
     return response.json();
   }
   function present(data) {
-    if (!update) update = draw(data);
+    if (!update) update = draw(data, liveApi);
     else update(data);
     // Rendering may have happened much later. Never substitute it for a missing collection time.
     const at = data.collectedAt;

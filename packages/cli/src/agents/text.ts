@@ -346,7 +346,7 @@ const setup = (files: readonly string[], knowsCriteria: boolean) => {
   ];
 };
 
-function deliveryLines({ main, inEffect, next }: Applied): string[] {
+export function deliveryLines({ main, inEffect, next }: Applied): string[] {
   const place = main ?? 'the main branch';
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
   if (next.kind === 'wait') {
@@ -378,6 +378,26 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
 }
 
 const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`;
+
+export interface AgentWritePolicy {
+  readonly confirmed?: boolean;
+}
+
+export type AgentWriteOutcome =
+  | {
+      readonly status: 'confirmation_required';
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly status: 'saved';
+      readonly changed: boolean;
+      readonly fingerprint: string;
+      readonly changes: readonly string[];
+      readonly notices: readonly Notice[];
+      readonly inEffect: boolean;
+      readonly delivery: readonly string[];
+      readonly output: string;
+    };
 
 export function appliedText(raw: Applied): string {
   const applied = plain(raw);

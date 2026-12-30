@@ -9,11 +9,23 @@ const START_MS = 30_000;
 const RELOAD_MS = 15_000;
 const ABSENT_MS = 90_000;
 const MAX_REQUEST = 512;
+const MAX_ACTION_REQUEST = 32_768;
 const randomRight = () => randomBytes(32).toString('base64url');
 
 export interface Shell {
   readonly html: string;
   readonly policy: string;
+}
+
+export interface LiveActionOutcome {
+  readonly status: 200 | 400 | 403 | 409 | 422;
+  readonly body: Record<string, unknown>;
+  /** Fresh full publication to advance the live generation atomically with this response. */
+  readonly nextData?: PageData;
+}
+
+export interface LiveActions {
+  readonly saveAgents?: (payload: unknown, currentData: PageData) => Promise<LiveActionOutcome>;
 }
 
 export interface LivePage {
@@ -42,9 +54,12 @@ function refuse(response: ServerResponse): void {
 }
 
 /** The live page sends one small JSON object, never a form, stream, path or command. */
-async function bodyOf(request: IncomingMessage): Promise<Record<string, unknown> | null> {
+async function bodyOf(
+  request: IncomingMessage,
+  maxBytes = MAX_REQUEST,
+): Promise<Record<string, unknown> | null> {
   const length = Number(header(request, 'content-length'));
-  if (!Number.isInteger(length) || length < 2 || length > MAX_REQUEST) return null;
+  if (!Number.isInteger(length) || length < 2 || length > maxBytes) return null;
   const pieces: Buffer[] = [];
   let size = 0;
   for await (const piece of request) {
@@ -62,6 +77,7 @@ async function bodyOf(request: IncomingMessage): Promise<Record<string, unknown>
 
 interface Publication {
   readonly generation: number;
+  readonly data: PageData;
   readonly overview: Omit<PageData, 'cost'> & { readonly cost: null };
   readonly full: Buffer;
 }
@@ -70,6 +86,7 @@ interface Publication {
 function publication(data: PageData, generation: number, encoded?: Buffer): Publication {
   return {
     generation,
+    data,
     overview: { ...data, cost: null },
     full: encoded ?? Buffer.from(JSON.stringify(data)),
   };
@@ -78,6 +95,7 @@ function publication(data: PageData, generation: number, encoded?: Buffer): Publ
 export async function startLivePage(
   shell: Shell,
   clock = () => performance.now(),
+  actions?: LiveActions,
 ): Promise<LivePage> {
   const server = createServer({
     maxHeaderSize: 8192,
@@ -108,8 +126,27 @@ export async function startLivePage(
   let exchanged = false;
   let connected = false;
   let stopping = false;
+  let actionQueue: Promise<void> = Promise.resolve();
   let lastTick = clock();
   let deadline = lastTick + START_MS;
+
+  function publish(data: PageData, encoded?: Buffer): number {
+    if (stopping) return current?.generation ?? 0;
+    current = publication(data, (current?.generation ?? 0) + 1, encoded);
+    stale = false;
+    problem = undefined;
+    refreshing = false;
+    return current.generation;
+  }
+
+  function serializeAction<T>(work: () => Promise<T>): Promise<T> {
+    const run = actionQueue.then(work, work);
+    actionQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   function stop(): Promise<void> {
     if (!stopping) {
@@ -162,12 +199,13 @@ export async function startLivePage(
     const opening = route === '/open';
     if (!opening && (!exchanged || !matches(header(request, 'authorization'), 'Bearer ' + right)))
       return refuse(response);
-    const body = await bodyOf(request);
+    const isAgentsAction = route === '/action/agents' && Boolean(actions?.saveAgents);
+    const body = await bodyOf(request, isAgentsAction ? MAX_ACTION_REQUEST : MAX_REQUEST);
     const now = contactTime();
     if (!body || stopping || now >= deadline) return refuse(response);
     const fields = Object.keys(body);
-    const json = (value: object) => {
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    const json = (value: object, status = 200) => {
+      response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
     };
     if (opening) {
       if (exchanged || fields.length !== 1 || !matches(body.code, code)) return refuse(response);
@@ -202,6 +240,34 @@ export async function startLivePage(
         return;
       }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(current.full);
+    } else if (
+      isAgentsAction &&
+      connected &&
+      fields.length === 2 &&
+      Number.isSafeInteger(body.generation) &&
+      Object.hasOwn(body, 'payload')
+    ) {
+      const requestedGeneration = body.generation as number;
+      const payload = body.payload;
+      deadline = now + ABSENT_MS;
+      await serializeAction(async () => {
+        if (stopping || !current) return refuse(response);
+        if (requestedGeneration !== current.generation) {
+          json(
+            {
+              ok: false,
+              code: 'stale_generation',
+              message: 'The page updated. Review the current settings and try again.',
+            },
+            409,
+          );
+          return;
+        }
+        const outcome = await actions!.saveAgents!(payload, current.data);
+        if (stopping) return refuse(response);
+        const nextGeneration = outcome.nextData ? publish(outcome.nextData) : current.generation;
+        json({ ...outcome.body, generation: nextGeneration }, outcome.status);
+      });
     } else {
       refuse(response);
     }
@@ -218,11 +284,7 @@ export async function startLivePage(
     claimed: claimed.promise,
     closed: closed.promise,
     publish(data, encoded) {
-      if (stopping) return;
-      current = publication(data, (current?.generation ?? 0) + 1, encoded);
-      stale = false;
-      problem = undefined;
-      refreshing = false;
+      publish(data, encoded);
     },
     refreshing() {
       refreshing = true;

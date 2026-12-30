@@ -196,25 +196,203 @@ function agHintLink(code) {
   return { href: '#/agents', label: 'Open Agents' };
 }
 
-/**
- * One action slot for configuration changes. Today it shows the command to copy; built as one
- * container so a direct Save action can sit here later without changing the surrounding pages.
- */
-function agActionBar({ commandText, lead, saveAction = null }) {
+let AG_LIVE_SAVED = null;
+let AG_LIVE_NOTICE = null;
+
+function agLiveConnection() {
+  return typeof LIVE !== 'undefined' && LIVE !== null ? LIVE : null;
+}
+
+/** Shows the exact delivery lines returned by the live service after saving `temrax.config.json`. */
+function agSavedBanner() {
+  if (!AG_LIVE_SAVED) return null;
+  const saved = AG_LIVE_SAVED;
+  const deliveryText = (saved.delivery ?? []).join('\n');
+  return h(
+    'section',
+    { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
+    h(
+      'div',
+      { class: 'tx-pad ui-rm-pending' },
+      h(
+        'div',
+        { class: 'ui-rm-editor-head' },
+        h(
+          'strong',
+          null,
+          saved.inEffect ? 'Saved to temrax.config.json.' : 'Saved. Not in effect yet.',
+        ),
+        h(
+          'button',
+          {
+            class: 'tx-btn ui-rm-icon-btn',
+            type: 'button',
+            onclick: () => {
+              AG_LIVE_SAVED = null;
+              show();
+            },
+          },
+          'Dismiss',
+        ),
+      ),
+      saved.changes?.length
+        ? h(
+            'ul',
+            { class: 'ui-rm-pending-list' },
+            saved.changes.map((line) => h('li', null, line)),
+          )
+        : null,
+      !saved.inEffect
+        ? h(
+            'p',
+            null,
+            'Temrax enforces ',
+            code('temrax.config.json'),
+            ' from the main branch. In effect on main is unchanged until you deliver this file:',
+          )
+        : null,
+      deliveryText ? command(deliveryText) : null,
+    ),
+  );
+}
+
+function agLiveNoticeBanner() {
+  if (!AG_LIVE_NOTICE) return null;
+  const current = AG_LIVE_NOTICE;
   return h(
     'div',
+    { class: `tx-note ${current.kind === 'error' ? 'tx-error' : 'tx-warn'}`, role: 'alert' },
+    h('p', null, current.message),
+    h(
+      'button',
+      {
+        class: 'tx-btn ui-rm-icon-btn',
+        type: 'button',
+        onclick: () => {
+          AG_LIVE_NOTICE = null;
+          show();
+        },
+      },
+      'Dismiss',
+    ),
+  );
+}
+
+/**
+ * One action slot for configuration changes. On a static file it renders only the command to copy;
+ * in live mode with a structured `savePayload` it adds a direct Save button backed by the local
+ * service (handling `200`, `409 confirmation_required`, `409 config_changed` and refusals).
+ */
+function agActionBar({ commandText, lead, savePayload = null, onSaved = null }) {
+  const live = agLiveConnection();
+  const canSave = Boolean(live && savePayload);
+  if (!canSave) {
+    return h(
+      'div',
+      { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'copy' },
+      lead ? h('p', null, lead) : null,
+      command(commandText),
+    );
+  }
+
+  const statusSlot = h('div', { class: 'ui-ag-live-feedback' });
+  const saveButton = h(
+    'button',
     {
-      class: 'ui-rm-setup-cmd ui-ag-action-slot',
-      'data-action-mode': saveAction ? 'save' : 'copy',
+      class: 'tx-btn tx-primary',
+      type: 'button',
+      'data-live-action': 'save',
+      disabled: !live.isConnected(),
     },
-    lead ? h('p', null, lead) : null,
-    saveAction
-      ? h(
+    'Save',
+  );
+
+  async function submit(confirmed) {
+    if (!live.isConnected()) return;
+    saveButton.disabled = true;
+    statusSlot.replaceChildren(h('p', { class: 'tx-muted', role: 'status' }, 'Saving…'));
+    const body = confirmed ? { ...savePayload, confirmed: true } : savePayload;
+    const response = await live.saveAgents(body);
+    if (response.status === 200 && response.body?.ok) {
+      AG_LIVE_NOTICE = null;
+      AG_LIVE_SAVED = {
+        delivery: response.body.delivery ?? [],
+        changes: response.body.changes ?? [],
+        inEffect: Boolean(response.body.inEffect),
+      };
+      if (typeof onSaved === 'function') onSaved();
+      if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
+      else show();
+      return;
+    }
+    if (response.status === 409 && response.body?.code === 'confirmation_required') {
+      saveButton.disabled = !live.isConnected();
+      const confirmButton = h(
+        'button',
+        {
+          class: 'tx-btn tx-primary',
+          type: 'button',
+          'data-live-action': 'confirm',
+          disabled: !live.isConnected(),
+          onclick: () => void submit(true),
+        },
+        'Confirm and save',
+      );
+      const cancelButton = h(
+        'button',
+        {
+          class: 'tx-btn',
+          type: 'button',
+          onclick: () => statusSlot.replaceChildren(),
+        },
+        'Cancel',
+      );
+      statusSlot.replaceChildren(
+        h(
           'div',
-          { class: 'tx-row' },
-          h('button', { class: 'tx-btn tx-primary', type: 'button', onclick: saveAction }, 'Save'),
-        )
-      : command(commandText),
+          { class: 'tx-note tx-warn', role: 'alert', 'data-confirmation': 'required' },
+          h('strong', null, response.body.message || 'Confirm this change before saving.'),
+          ...(response.body.warnings ?? []).map((text) => h('p', null, text)),
+          h('div', { class: 'tx-row' }, confirmButton, cancelButton),
+        ),
+      );
+      return;
+    }
+    if (response.status === 409 && response.body?.code === 'config_changed') {
+      AG_LIVE_NOTICE = {
+        kind: 'warn',
+        message:
+          response.body.message ||
+          'temrax.config.json changed since you opened this page. Review the new state and save again.',
+      };
+      if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
+      else show();
+      return;
+    }
+    saveButton.disabled = !live.isConnected();
+    statusSlot.replaceChildren(
+      h(
+        'div',
+        { class: 'tx-note tx-error', role: 'alert' },
+        h('p', null, response.body?.message || 'Save was refused.'),
+      ),
+    );
+  }
+
+  saveButton.addEventListener('click', () => void submit(false));
+
+  return h(
+    'div',
+    { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'save' },
+    h(
+      'div',
+      { class: 'tx-row' },
+      saveButton,
+      h('span', { class: 'tx-muted' }, 'Writes ', code('temrax.config.json'), ' in this checkout.'),
+    ),
+    statusSlot,
+    lead ? h('p', null, lead) : null,
+    command(commandText),
   );
 }
 

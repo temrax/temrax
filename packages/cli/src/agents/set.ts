@@ -37,8 +37,8 @@ import {
 } from './read.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { appliedText } from './text.ts';
-import type { Applied, Notice } from './text.ts';
+import { appliedText, deliveryLines } from './text.ts';
+import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
 
 type ClientName = ClientAgent['client'];
 type Release = NonNullable<NonNullable<ConfigFile['security']>['providerData']>[number];
@@ -1074,11 +1074,11 @@ function noticesFor(
   return notices;
 }
 
-export async function setAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
-  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
-    host.write(SET_HELP);
-    return EXIT.passed;
-  }
+export async function executeSetAgents(
+  argv: readonly string[],
+  host: Host,
+  policy: AgentWritePolicy = {},
+): Promise<AgentWriteOutcome> {
   const parsed = parseSetArgs(argv);
   const fakeOptions = {
     value: (name: string) =>
@@ -1139,17 +1139,41 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     };
   }
 
+  const notices = noticesFor(before, after);
+  const warnings = notices.filter(({ check }) => check).map(({ text: line }) => line);
+  if (policy.confirmed === false && changes.length > 0 && warnings.length > 0)
+    return { status: 'confirmation_required', warnings };
+
   if (changes.length > 0) replaceFile(root, text, edited);
-  host.write(
-    appliedText({
-      changes,
-      notices: noticesFor(before, after),
-      matrix: after.matrix,
-      fingerprint: fingerprintOf(edited),
-      main: main.branch,
-      inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
-      next: nextStep,
-    }),
-  );
+  const fingerprint = fingerprintOf(edited);
+  const inEffect = main.file.state === 'read' && main.file.fingerprint === fingerprint;
+  const applied: Applied = {
+    changes,
+    notices,
+    matrix: after.matrix,
+    fingerprint,
+    main: main.branch,
+    inEffect,
+    next: nextStep,
+  };
+  return {
+    status: 'saved',
+    changed: changes.length > 0,
+    fingerprint,
+    changes,
+    notices,
+    inEffect,
+    delivery: deliveryLines(applied),
+    output: appliedText(applied),
+  };
+}
+
+export async function setAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    host.write(SET_HELP);
+    return EXIT.passed;
+  }
+  const outcome = await executeSetAgents(argv, host, { confirmed: true });
+  if (outcome.status === 'saved') host.write(outcome.output);
   return EXIT.passed;
 }

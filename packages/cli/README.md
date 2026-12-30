@@ -2017,9 +2017,13 @@ experimental.
   earlier figures and their time. A missing cost stays unknown.
 - **Live page.** Only `temrax ui` started by a person in a local interactive terminal can start
   a temporary service on `127.0.0.1` at a port chosen by the system. The page can talk only to
-  that service. It shows commands to copy. It changes nothing in the project. The browser opens
-  a private start file. Its one-time code stays out of program arguments and command output.
-  Temrax removes the file when the browser connects, after 30 seconds or when the command ends.
+  that service. The file shows commands to copy. On the live page you can also save agents, review
+  lists, payment choices, limits and data release settings to `temrax.config.json` in this
+  checkout. The same checks apply as for the corresponding command in the terminal. If the file
+  has changed, read it again before saving. The page says "Not in effect yet" until the change
+  reaches the default branch. If the connection ends, saving is disabled. The browser opens a
+  private start file. Its one-time code stays out of program arguments and command output. Temrax
+  removes the file when the browser connects, after 30 seconds or when the command ends.
 - **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds
   for a reload. After 90 seconds without contact the service stops. When the computer wakes,
   the tab has 15 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish

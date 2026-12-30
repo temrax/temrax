@@ -371,31 +371,47 @@ function agModelToken(item, catalogNames, existingNames) {
   return `${head}:${item.effort}`;
 }
 
-/** Pure command builder for `temrax agents set`, combining every staged cell into one call. */
-function agBuildSetCommand(edits, fingerprint, catalogModels = [], existingModels = []) {
+// Derive the clipboard text and the service request from the same choices.
+// Never send a command string to the service or offer Save without a fingerprint.
+function agSetAction(edits, fingerprint, catalogModels = [], existingModels = []) {
   const catalogNames = new Set(catalogModels.map((entry) => entry.model));
   const existingNames = new Set(existingModels.map((entry) => entry.model));
   const parts = ['temrax', 'agents', 'set'];
+  const payload = { kind: 'set', expect: fingerprint, edits: [] };
   for (const edit of edits) {
     if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
       const image = edit.models[0];
-      parts.push('--image', edit.remove ? 'off' : agShellQuote(image.model + ':' + image.effort));
+      payload.image = edit.remove ? 'off' : image.model + ':' + image.effort;
+      parts.push('--image', agShellQuote(payload.image));
       continue;
     }
-    parts.push('--agent', agShellQuote(edit.agent));
-    if (edit.starter !== 'temrax') parts.push('--client', agShellQuote(edit.starter));
+    const cell = { agent: edit.agent };
+    parts.push('--agent', agShellQuote(cell.agent));
+    if (edit.starter !== 'temrax') {
+      cell.client = edit.starter;
+      parts.push('--client', agShellQuote(cell.client));
+    }
     if (edit.remove) {
+      cell.remove = true;
       parts.push('--remove');
     } else {
-      const tokens = [
-        ...(edit.callerModel ? ['caller'] : []),
-        ...edit.models.map((item) => agModelToken(item, catalogNames, existingNames)),
-      ];
+      cell.models = edit.models.map((item) => agModelToken(item, catalogNames, existingNames));
+      if (edit.callerModel) cell.callerModel = true;
+      const tokens = cell.callerModel ? ['caller', ...cell.models] : cell.models;
       parts.push('--models', agShellQuote(tokens.join(',')));
     }
+    payload.edits.push(cell);
   }
   if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
-  return parts.join(' ');
+  return { commandText: parts.join(' '), savePayload: fingerprint ? payload : null };
+}
+
+// A response can arrive after another edit. Clear only the entries actually sent.
+function agSavedEntries(staged) {
+  const submitted = new Map(staged);
+  return () => {
+    for (const [key, value] of submitted) if (staged.get(key) === value) staged.delete(key);
+  };
 }
 
 /** Pure notices for staged agent edits: review/QA turning off, data release, unknown cost. */
@@ -473,19 +489,33 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
   return notices;
 }
 
-/** Pure command builder for `temrax agents apply` (whole setup chooser). */
-function agBuildApplyCommand(choice, fingerprint) {
-  const parts = ['temrax', 'agents', 'apply', '--setup', choice.setup];
+function agApplyAction(choice, fingerprint) {
+  const payload = { kind: 'apply', expect: fingerprint, setup: choice.setup };
+  const parts = ['temrax', 'agents', 'apply', '--setup', payload.setup];
   if (choice.setup !== 'verify') {
-    if (choice.writers.length > 0) parts.push('--writers', choice.writers.join(','));
-    if (choice.reviewers.length > 0) parts.push('--reviewers', choice.reviewers.join(','));
-    if (choice.setup === 'review-and-qa' && choice.qa) parts.push('--qa', choice.qa);
-    if (choice.scope && choice.scope !== 'repository')
-      parts.push('--scope', agShellQuote(choice.scope));
-    if (choice.pay) parts.push('--pay', choice.pay);
+    if (choice.writers.length) {
+      payload.writers = [...choice.writers];
+      parts.push('--writers', payload.writers.join(','));
+    }
+    if (choice.reviewers.length) {
+      payload.reviewers = [...choice.reviewers];
+      parts.push('--reviewers', payload.reviewers.join(','));
+    }
+    if (choice.setup === 'review-and-qa' && choice.qa) {
+      payload.qa = choice.qa;
+      parts.push('--qa', payload.qa);
+    }
+    if (choice.scope && choice.scope !== 'repository') {
+      payload.scope = choice.scope;
+      parts.push('--scope', agShellQuote(payload.scope));
+    }
+    if (choice.pay) {
+      payload.pay = choice.pay;
+      parts.push('--pay', payload.pay);
+    }
   }
   if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
-  return parts.join(' ');
+  return { commandText: parts.join(' '), savePayload: fingerprint ? payload : null };
 }
 
 function agCellKey(agent, starter) {
@@ -1018,7 +1048,7 @@ function agPendingPanel(agentsData, workingMatrix) {
   const edits = [...AG_STATE.staged.values()];
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
-  const cmd = agBuildSetCommand(
+  const action = agSetAction(
     edits,
     fingerprint,
     agentsData.catalog?.models ?? [],
@@ -1094,7 +1124,8 @@ function agPendingPanel(agentsData, workingMatrix) {
         )
       : null,
     agActionBar({
-      commandText: cmd,
+      ...action,
+      onSaved: agSavedEntries(AG_STATE.staged),
       lead: 'Run in your project folder to update temrax.config.json.',
     }),
     agDeliveryBox(),
@@ -1483,22 +1514,26 @@ function agReviewDetails(matrix, pairings) {
 
 // Review changes share a single fingerprint. Omitting --second preserves a project's
 // existing rule. A replacement belongs to the same vendor as the first model.
-function agBuildReviewCommand(rows, fingerprint) {
+function agReviewAction(rows, fingerprint) {
   if (!rows.length || !fingerprint) return null;
   const args = ['temrax', 'agents', 'review'];
+  const payload = { kind: 'review', expect: fingerprint, rows: [] };
   for (const { author, by, fallback, second } of rows) {
     if (!by || by.provider === author.provider || (fallback && fallback.provider !== by.provider))
       return null;
-    args.push(
-      '--written-by',
-      agShellQuote(author.model ?? author.provider),
-      '--by',
-      agShellQuote([by.token, fallback?.token].filter(Boolean).join(',')),
-    );
-    if (second) args.push('--second', agShellQuote(second.token));
+    const row = {
+      writtenBy: author.model ?? author.provider,
+      by: [by.token, fallback?.token].filter(Boolean),
+    };
+    args.push('--written-by', agShellQuote(row.writtenBy), '--by', agShellQuote(row.by.join(',')));
+    if (second) {
+      row.second = [second.token];
+      args.push('--second', agShellQuote(second.token));
+    }
+    payload.rows.push(row);
   }
   args.push('--expect', agShellQuote(fingerprint));
-  return args.join(' ');
+  return { commandText: args.join(' '), savePayload: payload };
 }
 
 function agModelOptions(data) {
@@ -1591,7 +1626,7 @@ function agReviewEditor(data, mode, matrix) {
     show();
   };
   const rows = [...staged.values()];
-  const cmd = agBuildReviewCommand(rows, data.report.workingFolder.fingerprint);
+  const action = agReviewAction(rows, data.report.workingFolder.fingerprint);
   const changes = rows.map((row) => ({
     agent: config.firstReviews[0],
     starter: 'temrax',
@@ -1695,13 +1730,14 @@ function agReviewEditor(data, mode, matrix) {
     rows.some((row) => row.second) && !config.secondReviewTags.length
       ? h('p', { class: 'tx-note tx-warn' }, 'No risk tags require a second review yet.')
       : null,
-    cmd
+    action
       ? agActionBar({
-          commandText: cmd,
+          ...action,
+          onSaved: agSavedEntries(staged),
           lead: 'Run in your project folder. Each row replaces its first review list.',
         })
       : null,
-    cmd ? agDeliveryBox() : null,
+    action ? agDeliveryBox() : null,
   );
 }
 
@@ -1969,7 +2005,7 @@ function agEmptyPanel(agentsData) {
   const s = agInitSetup(agentsData);
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
-  const cmd = agBuildApplyCommand(s, fingerprint);
+  const action = agApplyAction(s, fingerprint);
 
   return h(
     'section',
@@ -1978,9 +2014,7 @@ function agEmptyPanel(agentsData) {
       'div',
       { class: 'tx-pad ui-head' },
       h('h2', { id: 'ag-empty-title' }, 'No agents configured yet'),
-      muted(
-        'Choose how Temrax should check changes in this project, then run the command in your project folder.',
-      ),
+      muted('Choose how Temrax should check changes in this project.'),
     ),
     h(
       'div',
@@ -2040,7 +2074,17 @@ function agEmptyPanel(agentsData) {
             ),
           )
         : null,
-      agActionBar({ commandText: cmd, lead: 'Run this command in your project folder.' }),
+      agActionBar({
+        ...action,
+        lead: 'Run this command in your project folder.',
+        onSaved: () => {
+          if (
+            AG_STATE.setup === s &&
+            agApplyAction(s, fingerprint).commandText === action.commandText
+          )
+            AG_STATE.setup = null;
+        },
+      }),
       agDeliveryBox(),
     ),
   );
@@ -2153,9 +2197,16 @@ function drawAgents() {
     ];
   if (report.workingFolder.state === 'missing' && !hasAny)
     return [head, note(report.workingFolder.cause, report.workingFolder.next)];
-  if (!hasAny && AG_STATE.stale) return [head, muted('No agents configured yet.')];
-  if (!hasAny) return [head, agEmptyPanel(agentsData)];
-  return [head, agMatrixPanel(agentsData), agCrossModelPanel(agentsData)];
+  if (!hasAny && AG_STATE.stale)
+    return [head, agSavedBanner(), agLiveNoticeBanner(), muted('No agents configured yet.')];
+  if (!hasAny) return [head, agSavedBanner(), agLiveNoticeBanner(), agEmptyPanel(agentsData)];
+  return [
+    head,
+    agSavedBanner(),
+    agLiveNoticeBanner(),
+    agMatrixPanel(agentsData),
+    agCrossModelPanel(agentsData),
+  ];
 }
 
 if (typeof addArea === 'function') {

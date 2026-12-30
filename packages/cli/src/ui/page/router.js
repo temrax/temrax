@@ -146,13 +146,42 @@ function rtChanges(base, draft) {
 
 /** Pure command builder for Smart API Router and delivery changes. */
 function rtBuildCommand(changes, fingerprint) {
-  if (changes.length === 0) return null;
+  return rtSetAction(changes, null, fingerprint).commandText;
+}
+
+/** Paired CLI command and structured live-service payload built from the exact same router changes. */
+function rtSetAction(changes, current, fingerprint) {
+  if (changes.length === 0) return { commandText: null, savePayload: null };
   const parts = ['temrax', 'agents', 'set'];
+  const payload = { kind: 'set', expect: fingerprint };
+  const shares = [];
   for (const change of changes) {
     for (const token of change.flag) parts.push(agShellQuote(token));
+    if (!current) continue;
+    if (change.key === 'pay') payload.pay = current.pay;
+    else if (change.key === 'budget') payload.budget = current.budget;
+    else if (change.key === 'atBudget') payload.atBudget = current.atBudget;
+    else if (change.key === 'timeoutMinutes') payload.timeoutMinutes = current.timeoutMinutes;
+    else if (change.key === 'merge') payload.merge = current.merge;
+    else if (change.key === 'collectAfterDelivery')
+      payload.collectAfterDelivery = current.collectAfterDelivery;
+    else if (change.provider) {
+      const after = current.shares[change.provider];
+      shares.push(
+        after.operations.length === 0
+          ? { provider: change.provider, remove: true }
+          : {
+              provider: change.provider,
+              operations: [...after.operations],
+              sides: [...after.sides],
+              attachments: Boolean(after.attachments),
+            },
+      );
+    }
   }
+  if (shares.length > 0) payload.shares = shares;
   if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
-  return parts.join(' ');
+  return { commandText: parts.join(' '), savePayload: fingerprint && current ? payload : null };
 }
 
 function rtSetField(agentsData, key, value) {
@@ -800,7 +829,8 @@ function rtPendingPanel(agentsData, base, current, changes) {
     liveFingerprint !== null &&
     RT_STATE.draftFingerprint !== liveFingerprint;
   const isFirstSetup = agentsData?.report?.inEffect?.state === 'missing';
-  const cmd = rtBuildCommand(changes, expectFingerprint);
+  const action = rtSetAction(changes, current, expectFingerprint);
+  const submittedDraft = RT_STATE.draft;
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
@@ -912,7 +942,13 @@ function rtPendingPanel(agentsData, base, current, changes) {
           )
         : null,
       agActionBar({
-        commandText: cmd,
+        ...action,
+        onSaved: () => {
+          if (RT_STATE.draft === submittedDraft) {
+            RT_STATE.draft = null;
+            RT_STATE.draftFingerprint = null;
+          }
+        },
         lead: [
           'Run this command in your project folder to write ',
           code('temrax.config.json'),
@@ -942,6 +978,8 @@ function drawRouter() {
 
   return [
     head,
+    agSavedBanner(),
+    agLiveNoticeBanner(),
     rtKeysPanel(agentsData),
     rtPaymentAndLimits(agentsData, current, editable),
     rtSharesPanel(agentsData, current, editable),

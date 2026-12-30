@@ -1,17 +1,20 @@
 // The command owns the lifetime. A browser request can read a publication but cannot start work.
 import { startedByClient } from '@temrax/telemetry';
 import { isCiEnvironment } from '@temrax/router';
+import { observerProgram } from '@temrax/observer';
 import { type FSWatcher, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
+import { agentsModel } from './agents-model.ts';
 import { remoteFileHint } from './browser.ts';
 import type { PageSnapshot, PreviousPage } from './last-page.ts';
 import { liveShell, type PageData } from './page.ts';
 import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
-import { startLivePage, type LivePage } from './live-service.ts';
+import { startLivePage, type LiveActions, type LivePage } from './live-service.ts';
+import { handleAgentSaveAction } from './save-action.ts';
 
 type OpenBrowser = (address: string, consumed: AbortSignal) => Promise<boolean>;
 type Choice = { readonly open: OpenBrowser } | { readonly reason: string };
@@ -233,6 +236,42 @@ function watchPublications(
   };
 }
 
+/** Closed configuration save action bound to the fixed repository of this live `temrax ui` run. */
+export function liveActionsFor(host: Host, repository: string, gitOption?: string): LiveActions {
+  return {
+    async saveAgents(payload, currentData) {
+      const git = gitOption ?? observerProgram(repository, 'git');
+      if (git === undefined) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            code: 'git_missing',
+            message: 'Git is needed to update temrax.config.json.',
+          },
+        };
+      }
+      const result = await handleAgentSaveAction(payload, { repository, git, host });
+      if (
+        result.status === 200 ||
+        (result.status === 409 && result.body.code === 'config_changed')
+      ) {
+        try {
+          const agents = await agentsModel({ repository, git }, host);
+          return {
+            status: result.status,
+            body: { ...result.body, agents },
+            nextData: { ...currentData, agents },
+          };
+        } catch {
+          // Return the write/conflict answer even if reading back agents data fails.
+        }
+      }
+      return { status: result.status, body: result.body };
+    },
+  };
+}
+
 /** If startup fails before a result is available, the command can still provide the usual file. */
 export async function runLivePage(
   host: Host,
@@ -240,10 +279,11 @@ export async function runLivePage(
   repository: string,
   open: OpenBrowser,
   prior: () => Promise<PreviousPage | null>,
+  gitOption?: string,
 ): Promise<'live' | 'port-refused' | 'unavailable'> {
   let page: LivePage;
   try {
-    page = await startLivePage(liveShell());
+    page = await startLivePage(liveShell(), undefined, liveActionsFor(host, repository, gitOption));
   } catch (error) {
     const failure = error as NodeJS.ErrnoException | null;
     if (
