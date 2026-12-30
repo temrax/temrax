@@ -2031,7 +2031,8 @@ experimental.
 - **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds
   for a reload. After 90 seconds without contact the service stops. When the computer wakes,
   the tab has 15 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish
-  writing. A second Ctrl+C ends the command immediately.
+  writing. A second Ctrl+C ends the command immediately. If you close the tab before there is
+  a saved page, Temrax finishes the first collection and prints the file path.
 - **Reports.** The first collection writes its usual report. Automatic updates change the page
   without creating a report for each update. On normal shutdown Temrax saves the last successful
   update, if there was one.

@@ -139,6 +139,7 @@ export async function ui(
         repository,
         choice.open,
         () => (quick ? lastPage(host, quick, argv) : Promise.resolve(null)),
+        undefined,
         options.value('--git'),
       );
       if (start === 'live') return EXIT.passed;
@@ -261,6 +262,7 @@ export async function ui(
           : `Not refreshed (${code}). ${journal.message ?? 'Check the repository and run temrax ui again.'}`,
       );
     }
+    if (fileReason) say(fileReason);
     if (copyFailed) return EXIT.passed;
     if (early) {
       say(
@@ -275,7 +277,6 @@ export async function ui(
           : whereToOpen(page, host.environment, undefined, remote),
       );
     }
-    if (fileReason) say(fileReason);
     return EXIT.passed;
   } finally {
     clearInterval(progress);

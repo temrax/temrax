@@ -164,6 +164,8 @@ a network port. The page can contact only its own service on `127.0.0.1`. Other 
 the report. Closing the tab gives you 15 seconds to reload it. After 90 seconds without contact
 the service stops. When the computer wakes, the tab has 15 seconds to reconnect. Ctrl+C closes
 the listener and lets a pending write finish. A second Ctrl+C ends the command immediately.
+If you close the tab before the first page is ready, the command finishes that collection
+and prints the file path. Press Ctrl+C to cancel it.
 
 The browser opens a private start file with a one-time code. Only the file name goes to the
 browser as a program argument. Temrax removes the start file when the code is exchanged, after
