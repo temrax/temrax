@@ -481,7 +481,7 @@ const effortName = ({ effort }) => effort ?? 'effort not recorded';
 /** The efforts stand under their model: the same word means something else for another model. */
 function setupChoices(role) {
   const setups = COST.outcomes.flatMap((item) => setupsIn(item, role));
-  const models = Map.groupBy(setups, ({ model }) => model);
+  const models = groupBy(setups, ({ model }) => model);
   return [...models]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([model, group]) => {
@@ -814,7 +814,7 @@ const reviewHeading = (level, columns) => ({
 
 /** Both the order and the bar scale belong to one review level. */
 function setupGroups(rows, drawGroup) {
-  return [...Map.groupBy(rows, (row) => row.level)].map(([level, group]) => {
+  return [...groupBy(rows, (row) => row.level)].map(([level, group]) => {
     const body = drawGroup(group);
     return [reviewHeading(level, body[0].cells.length + 1), ...body];
   });

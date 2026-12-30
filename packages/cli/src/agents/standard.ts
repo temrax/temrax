@@ -3,6 +3,7 @@ import { bundledCatalog } from '@temrax/pricing';
 import { shellWord } from '../shell-word.ts';
 import type { Computer } from './computer.ts';
 import { effortsOf } from './matrix.ts';
+import type { Lists } from './selection.ts';
 import type { CellEdit } from './set.ts';
 
 type Client = ClientAgent['client'];
@@ -75,11 +76,12 @@ interface StandardInput {
   readonly existingAgents: readonly Pick<ClientAgent, 'agent' | 'client'>[];
   readonly routedRoles: readonly string[];
   /** An empty list means this client offered none. Only absent lists use catalog names. */
-  readonly availableModels?: Partial<Record<Client, readonly string[]>>;
+  readonly lists?: Lists;
 }
 
 /** The command and the page use the same additions. Never expand a user's own role. */
-export function standardClientEdits(input: StandardInput): CellEdit[] {
+export function standardPlan(input: StandardInput) {
+  const skipped: { agent: string; client: Client; unavailable: string }[] = [];
   const occupied = new Set([
     ...input.routedRoles,
     ...input.existingAgents.map(({ agent }) => agent),
@@ -90,23 +92,34 @@ export function standardClientEdits(input: StandardInput): CellEdit[] {
     for (const [client, program, provider] of clients) {
       const tokens = choices[client];
       if (!tokens || !input.foundClients[program]) continue;
-      const names = input.availableModels?.[client];
-      const models = tokens.filter((token) => {
-        if (token === 'caller') return false;
+      const list = input.lists?.[client];
+      const models = tokens.filter((token) => token !== 'caller');
+      const unavailable = models.find((token) => {
         const colon = token.lastIndexOf(':');
         const name = token.slice(0, colon);
-        const present = names
-          ? names.includes(name)
-          : bundledCatalog.models[name]?.provider === provider;
-        if (!present) return false;
-        const efforts = effortsOf(provider, name, 'subscription');
-        return efforts === null || efforts.includes(token.slice(colon + 1));
+        if (list ? !list.names.includes(name) : bundledCatalog.models[name]?.provider !== provider)
+          return true;
+        const efforts = list?.efforts[name] ?? effortsOf(provider, name, 'subscription');
+        return efforts !== null && !efforts.includes(token.slice(colon + 1));
       });
-      const callerModel = tokens.includes('caller');
-      if (models.length) edits.push({ agent, client, models, callerModel, remove: false });
+      if (unavailable) {
+        skipped.push({ agent, client, unavailable });
+      } else {
+        edits.push({
+          agent,
+          client,
+          models,
+          callerModel: tokens.includes('caller'),
+          remove: false,
+        });
+      }
     }
   }
-  return edits;
+  return { edits, skipped };
+}
+
+export function standardClientEdits(input: StandardInput) {
+  return standardPlan(input).edits;
 }
 
 /** Keep a configured name intact. Offer just one missing client cell as an explicit edit. */
@@ -132,20 +145,20 @@ export const optionalRouterAgents = [
   {
     agent: 'qa-engineer',
     description:
-      'A QA plan uses subscription or API credit. Setup allows Anthropic to receive the task and permitted base files through security.providerData. Delivery waits for a plan on the required paths.',
+      'With review-and-qa, Anthropic receives the task and permitted base files for the plan. Each reviewer’s provider receives permitted base and candidate files through security.providerData. The default reviewers depend on who writes the change (OpenAI for Claude Code, Anthropic for Codex). Delivery waits for review and a plan on the required paths. Both use subscription or API credit.',
     guide:
-      'See “temrax agents apply” in the CLI guide for review-and-qa. It also sets up review. QA uses the rules on the default branch.',
+      'See “temrax agents apply” in the CLI README for review-and-qa, or “temrax qa” for a plan alone. QA uses the rules on the default branch.',
   },
   {
     agent: 'image-checker',
     model: 'gpt-6.1-terra:max',
     description:
-      'This command permits OpenAI to receive base files and attachments for review through security.providerData. An image check sends the selected pictures and questions, uses subscription or API credit and waits for the answer.',
+      'An image check sends the selected pictures and questions, uses subscription or API credit and waits for the answer.',
   },
   {
     agent: 'harness-architect',
     model: 'claude-fable-5-2:xhigh',
     description:
-      'This route can grant Anthropic access to base and candidate files for review through security.providerData when data sharing or checks are configured. A harness request uses subscription or API credit. Only the requested job waits for the answer.',
+      'This command permits Anthropic to receive base and candidate files for review through security.providerData. A harness request uses subscription or API credit. Only the requested job waits for the answer.',
   },
 ] as const;

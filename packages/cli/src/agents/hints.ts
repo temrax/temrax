@@ -184,14 +184,18 @@ function reviewHints(matrix: Omit<AgentMatrix, 'hints'>, hasSetup: boolean): Hin
 const plannerOf = (matrix: Omit<AgentMatrix, 'hints'>, agent: string) =>
   matrix.agents.find((entry) => entry.agent === agent);
 
+/** The only provider whose models `temrax qa` currently runs. Shared across `qa`, `apply`, `set`, `hints`, and UI. */
+export const QA_PROVIDER = 'anthropic';
+export const canRunQaProvider = (provider: string | undefined): boolean => provider === QA_PROVIDER;
+
 /** Why an agent writes no QA plan, or `null`. `modelHints` says what is wrong with its model. */
 function planFault(matrix: Omit<AgentMatrix, 'hints'>, agent: string): Omit<Hint, 'level'> | null {
   const planner = plannerOf(matrix, agent);
-  if (planner?.provider !== 'anthropic')
+  if (!planner || !canRunQaProvider(planner.provider))
     return {
       code: 'role_unassigned',
       cause: `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`,
-      next: `Put a profile of the provider anthropic first in the agent ${agent}.`,
+      next: `Put a profile of the provider ${QA_PROVIDER} first in the agent ${agent}.`,
     };
   const share = matrix.shares.find(({ provider }) => provider === planner.provider);
   if (share?.operations.includes('qa'))

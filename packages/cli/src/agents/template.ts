@@ -3,7 +3,7 @@
 import { reviewDefaults } from '@temrax/core/config';
 import type { ConfigLayer, FamilyPolicyEntry, WrittenBy } from '@temrax/core/config';
 import { authorId, isNumberedAuthor, providerOf, PROVIDERS } from './computer.ts';
-import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
+import { canRunQaProvider, IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 import { usualKeyName } from '../keys.ts';
 
@@ -92,7 +92,7 @@ const plannerIn = (file: ConfigFile, role: string) =>
   profilesOf(file, role)
     .slice(0, 1)
     // `temrax qa` starts no other one.
-    .filter(({ provider }) => provider === 'anthropic');
+    .filter(({ provider }) => canRunQaProvider(provider));
 
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 

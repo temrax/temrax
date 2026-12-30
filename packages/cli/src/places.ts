@@ -20,6 +20,8 @@ export interface Places {
   readonly sessionMarks: string;
   // The remembered qualifications of the `strict` read confinement, one file per key.
   readonly qualifications: string;
+  // Cached bare model lists per vendor and client, one owner-only file per source.
+  readonly models: string;
   // The supervisor's job directory of the Git reader (`slots` in its path names no slot).
   readonly gitJobDirectory: string;
   // The one job directory of the supervisor every native CLI reviewer shares, whatever its billing.
@@ -43,6 +45,7 @@ export function placesOf(home: string): Places {
     routerResults: join(state, 'router', 'results'),
     sessionMarks: join(state, 'session-marks'),
     qualifications: join(state, 'qualifications'),
+    models: join(state, 'models'),
   };
 }
 

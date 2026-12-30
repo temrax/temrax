@@ -3,11 +3,22 @@
 // (`operation.merge`, `observation.collectAfterDelivery`, and the 1.6.0 criteria rule),
 // generating one copyable `temrax agents set` command for any change. No input field for an API
 // key exists anywhere here.
+const RT_DEFAULT_BUDGET = 10;
+
 const RT_STATE = {
   keyFor: null,
   draft: null,
   draftFingerprint: null,
+  autoBudget: false,
+  payToggledToApi: false,
 };
+
+function rtFormatDuration(ms) {
+  if (ms > 0 && ms % 60_000 === 0) return plural(ms / 60_000, 'minute');
+  if (ms >= 1000 && ms % 1000 === 0) return `${ms / 1000} s`;
+  if (ms < 1000) return `${ms} ms`;
+  return `${(ms / 1000).toFixed(3).replace(/0+$/u, '')} s`;
+}
 
 function rtBaseline(agentsData) {
   const report = agentsData?.report;
@@ -18,7 +29,7 @@ function rtBaseline(agentsData) {
   const merge = cfg?.merge ?? 'default';
   const collectAfterDelivery = cfg?.collectAfterDelivery ?? true;
   const limits = active?.limits ?? {
-    maxBudgetUsd: 10,
+    maxBudgetUsd: 0,
     budgetPolicy: 'stop',
     timeoutMs: 1_800_000,
   };
@@ -33,11 +44,16 @@ function rtBaseline(agentsData) {
       attachments: Boolean(share.attachments),
     };
   }
+  const timeoutMs = limits.timeoutMs;
+  const timeoutMinutes = timeoutMs % 60_000 === 0 ? Math.max(1, timeoutMs / 60_000) : null;
+  const explicitZeroBudget = limits.maxBudgetUsd === 0 && Boolean(cfg?.budgetInFile);
   return {
     pay: route === 'api-first' ? 'api' : 'subscription',
     budget: limits.maxBudgetUsd,
+    explicitZeroBudget,
     atBudget: limits.budgetPolicy ?? 'stop',
-    timeoutMinutes: Math.max(1, Math.round(limits.timeoutMs / 60_000)),
+    timeoutMs,
+    timeoutMinutes,
     shares,
     mode,
     merge,
@@ -51,8 +67,13 @@ function rtCurrent(agentsData) {
   return {
     pay: RT_STATE.draft.pay ?? base.pay,
     budget: RT_STATE.draft.budget ?? base.budget,
+    explicitZeroBudget: base.explicitZeroBudget,
     atBudget: RT_STATE.draft.atBudget ?? base.atBudget,
-    timeoutMinutes: RT_STATE.draft.timeoutMinutes ?? base.timeoutMinutes,
+    timeoutMs: RT_STATE.draft.timeoutMs ?? base.timeoutMs,
+    timeoutMinutes:
+      RT_STATE.draft.timeoutMinutes !== undefined
+        ? RT_STATE.draft.timeoutMinutes
+        : base.timeoutMinutes,
     shares: { ...base.shares, ...RT_STATE.draft.shares },
     mode: base.mode,
     merge: RT_STATE.draft.merge ?? base.merge,
@@ -97,7 +118,7 @@ function rtChanges(base, draft) {
       flag: ['--at-budget', draft.atBudget],
     });
   }
-  if (draft.timeoutMinutes !== base.timeoutMinutes) {
+  if (draft.timeoutMinutes !== null && draft.timeoutMinutes !== base.timeoutMinutes) {
     changes.push({
       key: 'timeoutMinutes',
       summary: `Time limit: ${plural(draft.timeoutMinutes, 'minute')}`,
@@ -118,11 +139,15 @@ function rtChanges(base, draft) {
     } else {
       const ops = after.operations.join(',');
       const sides = after.sides.join(',');
+      const sidesLabel =
+        after.sides.length === 1 && after.sides[0] === 'candidate'
+          ? 'candidate only'
+          : after.sides.join(' and ');
       const att = after.attachments ? 'attachments' : 'no-attachments';
       changes.push({
         key: `share:${provider}`,
         provider,
-        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ''})`,
+        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${sidesLabel}${after.attachments ? ', with attachments' : ''})`,
         flag: ['--share', `${provider}:${ops}:${sides}:${att}`],
       });
     }
@@ -155,7 +180,7 @@ function rtBuildCommand(changes, fingerprint) {
   return parts.join(' ');
 }
 
-function rtSetField(agentsData, key, value) {
+function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep = null) {
   const base = rtBaseline(agentsData);
   const current = rtCurrent(agentsData);
   const next = {
@@ -165,6 +190,25 @@ function rtSetField(agentsData, key, value) {
   if (key.startsWith('share:')) {
     const provider = key.slice('share:'.length);
     next.shares[provider] = value;
+  } else if (key === 'pay') {
+    next.pay = value;
+    if (value === 'api') {
+      if (base.pay === 'subscription') RT_STATE.payToggledToApi = true;
+      if (current.budget === 0 && !base.explicitZeroBudget) {
+        next.budget = RT_DEFAULT_BUDGET;
+        RT_STATE.autoBudget = true;
+      }
+    } else if (value === 'subscription' && (RT_STATE.autoBudget || RT_STATE.payToggledToApi)) {
+      next.budget = base.budget;
+      RT_STATE.autoBudget = false;
+      RT_STATE.payToggledToApi = false;
+    }
+  } else if (key === 'budget') {
+    next.budget = value;
+    RT_STATE.autoBudget = false;
+  } else if (key === 'timeoutMinutes') {
+    next.timeoutMinutes = value;
+    next.timeoutMs = value === null ? base.timeoutMs : value * 60_000;
   } else {
     next[key] = value;
   }
@@ -172,6 +216,8 @@ function rtSetField(agentsData, key, value) {
   if (!hasChanges) {
     RT_STATE.draft = null;
     RT_STATE.draftFingerprint = null;
+    RT_STATE.autoBudget = false;
+    RT_STATE.payToggledToApi = false;
   } else {
     if (RT_STATE.draft === null) {
       const working = agentsData?.report?.workingFolder;
@@ -179,10 +225,10 @@ function rtSetField(agentsData, key, value) {
     }
     RT_STATE.draft = next;
   }
-  show();
+  agRedraw(preferredKeep, fallbackKeep);
 }
 
-function rtUndoField(agentsData, key) {
+function rtUndoField(agentsData, key, nextKeep = null) {
   const base = rtBaseline(agentsData);
   if (key.startsWith('share:')) {
     const provider = key.slice('share:'.length);
@@ -190,10 +236,12 @@ function rtUndoField(agentsData, key) {
       agentsData,
       key,
       base.shares[provider] ?? { operations: [], sides: [], attachments: false },
+      nextKeep,
+      `rt-pay:${base.pay}`,
     );
     return;
   }
-  rtSetField(agentsData, key, base[key]);
+  rtSetField(agentsData, key, base[key], nextKeep, `rt-pay:${base.pay}`);
 }
 
 function rtUsedBy(agentsData, matrix, providerId) {
@@ -236,9 +284,10 @@ function rtKeysPanel(agentsData) {
             class: `tx-btn${!isSet && keyNeeded ? ' tx-primary' : ''}`,
             type: 'button',
             'aria-expanded': String(open),
+            'data-keep': `rt-key:${id}`,
             onclick: () => {
               RT_STATE.keyFor = open ? null : id;
-              show();
+              agRedraw(`rt-key:${id}`);
             },
           },
           isSet ? 'Replace' : 'Connect',
@@ -251,6 +300,7 @@ function rtKeysPanel(agentsData) {
   const openSource = openVendor ? agKeySourceFor(agentsData, openVendor) : null;
   const openCanRemove =
     openSource === 'key_file' || openSource === 'key_file_present' || openSource === 'environment';
+  const startedWithRepository = Boolean(DATA.project?.startedWithRepository);
   const drawer = openVendor
     ? h(
         'div',
@@ -259,7 +309,9 @@ function rtKeysPanel(agentsData) {
           'p',
           null,
           h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
-          'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
+          startedWithRepository
+            ? "Run it in this project's folder. It asks for the key hidden, checks it once with the vendor, and stores it in "
+            : 'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
           code('~/.temrax/keys.env'),
           ':',
         ),
@@ -269,7 +321,9 @@ function rtKeysPanel(agentsData) {
               h(
                 'p',
                 { class: 'tx-muted' },
-                'To remove a stored key from ',
+                startedWithRepository
+                  ? "Run it in this project's folder to remove a stored key from "
+                  : 'To remove a stored key from ',
                 code('~/.temrax/keys.env'),
                 ':',
               ),
@@ -356,9 +410,10 @@ function rtPaymentAndLimits(agentsData, current, editable) {
             type: 'radio',
             name: 'rt-pay',
             value,
+            'data-keep': `rt-pay:${value}`,
             checked: current.pay === value,
             disabled: !editable,
-            onchange: () => rtSetField(agentsData, 'pay', value),
+            onchange: () => rtSetField(agentsData, 'pay', value, `rt-pay:${value}`),
           }),
           h('span', null, h('strong', null, title), sub(desc)),
         ),
@@ -373,16 +428,18 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     step: '0.5',
     placeholder: '–',
     'aria-label': 'Budget per job in USD',
-    value: current.budget > 0 ? String(current.budget) : '',
+    'data-keep': 'rt-budget',
+    value: current.budget > 0 || current.explicitZeroBudget ? String(current.budget) : '',
     disabled: !editable,
     onchange: (event) => {
       const raw = event.target.value.trim();
       if (raw === '') {
-        rtSetField(agentsData, 'budget', 0);
+        rtSetField(agentsData, 'budget', 0, 'rt-budget');
         return;
       }
       const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 0) rtSetField(agentsData, 'budget', parsed);
+      if (Number.isFinite(parsed) && parsed >= 0)
+        rtSetField(agentsData, 'budget', parsed, 'rt-budget');
     },
   });
 
@@ -391,8 +448,9 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     {
       class: 'tx-input ui-ag-select',
       'aria-label': 'Action when budget is reached',
+      'data-keep': 'rt-at-budget',
       disabled: !editable,
-      onchange: (event) => rtSetField(agentsData, 'atBudget', event.target.value),
+      onchange: (event) => rtSetField(agentsData, 'atBudget', event.target.value, 'rt-at-budget'),
     },
     ['stop', 'warn'].map((opt) =>
       h('option', { value: opt, selected: current.atBudget === opt }, opt),
@@ -405,13 +463,25 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     min: '1',
     max: '35791',
     step: '1',
+    placeholder: current.timeoutMinutes === null ? rtFormatDuration(current.timeoutMs) : '',
     'aria-label': 'Time limit in minutes',
-    value: String(current.timeoutMinutes),
+    'data-keep': 'rt-timeout',
+    value: current.timeoutMinutes === null ? '' : String(current.timeoutMinutes),
     disabled: !editable,
     onchange: (event) => {
-      const parsed = Math.round(Number(event.target.value));
+      const raw = event.target.value.trim();
+      if (raw === '') {
+        rtSetField(
+          agentsData,
+          'timeoutMinutes',
+          rtBaseline(agentsData).timeoutMinutes,
+          'rt-timeout',
+        );
+        return;
+      }
+      const parsed = Math.round(Number(raw));
       if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 35791)
-        rtSetField(agentsData, 'timeoutMinutes', parsed);
+        rtSetField(agentsData, 'timeoutMinutes', parsed, 'rt-timeout');
     },
   });
 
@@ -439,12 +509,22 @@ function rtPaymentAndLimits(agentsData, current, editable) {
                 h(
                   'span',
                   { class: 'tx-muted' },
-                  current.budget > 0 ? 'USD over an API key' : 'no budget set',
+                  current.budget > 0
+                    ? 'USD per job over an API key'
+                    : current.explicitZeroBudget
+                      ? current.atBudget === 'warn'
+                        ? 'USD per job (0 with "warn" allows charges with a warning)'
+                        : 'USD per job (0 with "stop" stops paid jobs)'
+                      : 'no budget set',
                 ),
               ]
             : current.budget > 0
-              ? `${current.budget.toFixed(2)} USD over an API key`
-              : 'no budget set',
+              ? `${current.budget.toFixed(2)} USD per job over an API key`
+              : current.explicitZeroBudget
+                ? current.atBudget === 'warn'
+                  ? '0.00 USD per job ("warn" allows charges with a warning)'
+                  : '0.00 USD per job (no paid job starts with "stop")'
+                : 'no budget set',
         ),
         h('dt', null, 'At the budget'),
         h('dd', null, editable ? policySelect : current.atBudget),
@@ -453,10 +533,32 @@ function rtPaymentAndLimits(agentsData, current, editable) {
           'dd',
           { class: 'tx-row' },
           editable
-            ? [timeoutInput, h('span', { class: 'tx-muted' }, 'minutes')]
-            : plural(current.timeoutMinutes, 'minute'),
+            ? [
+                timeoutInput,
+                h(
+                  'span',
+                  { class: 'tx-muted' },
+                  current.timeoutMinutes === null
+                    ? `${rtFormatDuration(current.timeoutMs)} (enter whole minutes to change)`
+                    : 'minutes',
+                ),
+              ]
+            : rtFormatDuration(current.timeoutMs),
         ),
       ),
+      current.pay === 'api' && current.budget === 0
+        ? h(
+            'div',
+            { class: 'tx-note tx-warn', role: 'alert' },
+            h(
+              'p',
+              null,
+              current.atBudget === 'warn'
+                ? 'The budget per job is 0 USD with "warn", so paid jobs over an API key can still run and charge with a warning. Set a budget above 0 USD per job (for example 10) or pass --budget.'
+                : 'The budget per job is 0 USD with "stop", so no paid job starts over an API key. Set a budget above 0 USD per job (for example 10) or pass --budget.',
+            ),
+          )
+        : null,
     ),
   );
 
@@ -498,7 +600,10 @@ function rtSharesPanel(agentsData, current, editable) {
     const enabled = share.operations.length > 0;
     const opKey = rtOpKey(share.operations);
     const hasCustomOps = !RT_OP_PRESETS.some(([k]) => k === opKey);
-    const sidesKey = share.sides.includes('candidate') ? 'base,candidate' : 'base';
+    const hasBase = share.sides.includes('base');
+    const hasCandidate = share.sides.includes('candidate');
+    const sidesKey =
+      hasBase && hasCandidate ? 'base,candidate' : hasCandidate ? 'candidate' : 'base';
 
     const forCell = editable
       ? h(
@@ -506,14 +611,20 @@ function rtSharesPanel(agentsData, current, editable) {
           {
             class: 'tx-input ui-ag-select',
             'aria-label': `Operations released to ${agProviderLabel(provider)}`,
+            'data-keep': `rt-share-ops:${provider}`,
             onchange: (event) => {
               const selected = event.target.value;
               if (selected === 'none') {
-                rtSetField(agentsData, `share:${provider}`, {
-                  operations: [],
-                  sides: [],
-                  attachments: false,
-                });
+                rtSetField(
+                  agentsData,
+                  `share:${provider}`,
+                  {
+                    operations: [],
+                    sides: [],
+                    attachments: false,
+                  },
+                  `rt-share-ops:${provider}`,
+                );
                 return;
               }
               const nextOps = selected.split(',').filter(Boolean);
@@ -522,11 +633,16 @@ function rtSharesPanel(agentsData, current, editable) {
                 : share.sides.length > 0
                   ? share.sides
                   : ['base', 'candidate'];
-              rtSetField(agentsData, `share:${provider}`, {
-                operations: nextOps,
-                sides: defaultSides,
-                attachments: share.attachments,
-              });
+              rtSetField(
+                agentsData,
+                `share:${provider}`,
+                {
+                  operations: nextOps,
+                  sides: defaultSides,
+                  attachments: share.attachments,
+                },
+                `rt-share-ops:${provider}`,
+              );
             },
           },
           [
@@ -553,15 +669,24 @@ function rtSharesPanel(agentsData, current, editable) {
             {
               class: 'tx-input ui-ag-select',
               'aria-label': `Files released to ${agProviderLabel(provider)}`,
+              'data-keep': `rt-share-sides:${provider}`,
               onchange: (event) => {
-                rtSetField(agentsData, `share:${provider}`, {
-                  ...share,
-                  sides: event.target.value.split(','),
-                });
+                rtSetField(
+                  agentsData,
+                  `share:${provider}`,
+                  {
+                    ...share,
+                    sides: event.target.value.split(','),
+                  },
+                  `rt-share-sides:${provider}`,
+                );
               },
             },
             [
               h('option', { value: 'base', selected: sidesKey === 'base' }, 'base'),
+              ...(sidesKey === 'candidate'
+                ? [h('option', { value: 'candidate', selected: true }, 'candidate only')]
+                : []),
               h(
                 'option',
                 { value: 'base,candidate', selected: sidesKey === 'base,candidate' },
@@ -569,7 +694,9 @@ function rtSharesPanel(agentsData, current, editable) {
               ),
             ],
           )
-        : share.sides.join(' and ');
+        : sidesKey === 'candidate'
+          ? 'candidate only'
+          : share.sides.join(' and ');
 
     const attachCell = !enabled
       ? [
@@ -582,11 +709,17 @@ function rtSharesPanel(agentsData, current, editable) {
             {
               class: 'tx-input ui-ag-select',
               'aria-label': `Attachments released to ${agProviderLabel(provider)}`,
+              'data-keep': `rt-share-att:${provider}`,
               onchange: (event) => {
-                rtSetField(agentsData, `share:${provider}`, {
-                  ...share,
-                  attachments: event.target.value === 'yes',
-                });
+                rtSetField(
+                  agentsData,
+                  `share:${provider}`,
+                  {
+                    ...share,
+                    attachments: event.target.value === 'yes',
+                  },
+                  `rt-share-att:${provider}`,
+                );
               },
             },
             [
@@ -699,9 +832,10 @@ function rtDeliveryPanel(agentsData, current, editable) {
                     type: 'radio',
                     name: 'rt-merge',
                     value,
+                    'data-keep': `rt-merge:${value}`,
                     checked: current.merge === value,
                     disabled: !editable,
-                    onchange: () => rtSetField(agentsData, 'merge', value),
+                    onchange: () => rtSetField(agentsData, 'merge', value, `rt-merge:${value}`),
                   }),
                   h('span', null, h('strong', null, title), sub(desc)),
                 ),
@@ -723,9 +857,16 @@ function rtDeliveryPanel(agentsData, current, editable) {
                 type: 'radio',
                 name: 'rt-collect',
                 value: value ? 'on' : 'off',
+                'data-keep': `rt-collect:${value ? 'on' : 'off'}`,
                 checked: current.collectAfterDelivery === value,
                 disabled: !editable,
-                onchange: () => rtSetField(agentsData, 'collectAfterDelivery', value),
+                onchange: () =>
+                  rtSetField(
+                    agentsData,
+                    'collectAfterDelivery',
+                    value,
+                    `rt-collect:${value ? 'on' : 'off'}`,
+                  ),
               }),
               h('span', null, h('strong', null, title), sub(desc)),
             ),
@@ -817,9 +958,13 @@ function rtPendingPanel(agentsData, base, current, changes) {
       'temrax.config.json changed on disk since you started editing. Discard these changes and apply them again so you do not overwrite newer settings.',
     );
   }
-  if (current.pay === 'api' && current.budget === 0 && current.atBudget === 'stop') {
+  const zeroApiBlocked =
+    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
+  if (current.pay === 'api' && current.budget === 0 && !zeroApiBlocked) {
     notices.push(
-      'No budget is set with "stop": jobs over an API key will not start until the budget is above zero.',
+      current.atBudget === 'warn'
+        ? 'The budget per job is 0 USD with "warn", so paid jobs over an API key can still run and charge with a warning. Set a budget above 0 USD per job (for example 10) with --budget.'
+        : 'The budget per job is 0 USD with "stop", so no paid job starts over an API key. Set a budget above 0 USD per job (for example 10) with --budget.',
     );
   }
   for (const change of changes) {
@@ -878,7 +1023,9 @@ function rtPendingPanel(agentsData, base, current, changes) {
             onclick: () => {
               RT_STATE.draft = null;
               RT_STATE.draftFingerprint = null;
-              show();
+              RT_STATE.autoBudget = false;
+              RT_STATE.payToggledToApi = false;
+              agRedraw(`rt-pay:${base.pay}`);
             },
           },
           'Discard all',
@@ -887,8 +1034,10 @@ function rtPendingPanel(agentsData, base, current, changes) {
       h(
         'ul',
         { class: 'ui-rm-pending-list' },
-        changes.map((change) =>
-          h(
+        changes.map((change, idx) => {
+          const next = changes[idx + 1] ?? changes[idx - 1] ?? null;
+          const nextKeep = next ? `rt-undo:${next.key}` : null;
+          return h(
             'li',
             { class: 'ui-rm-pending-item' },
             h('span', null, change.summary),
@@ -897,12 +1046,13 @@ function rtPendingPanel(agentsData, base, current, changes) {
               {
                 class: 'tx-btn ui-rm-icon-btn',
                 type: 'button',
-                onclick: () => rtUndoField(agentsData, change.key),
+                'data-keep': `rt-undo:${change.key}`,
+                onclick: () => rtUndoField(agentsData, change.key, nextKeep),
               },
               'Undo',
             ),
-          ),
-        ),
+          );
+        }),
       ),
       notices.length > 0
         ? h(
@@ -918,14 +1068,26 @@ function rtPendingPanel(agentsData, base, current, changes) {
             ),
           )
         : null,
-      agActionBar({
-        commandText: cmd,
-        lead: [
-          'Run this command in your project folder to write ',
-          code('temrax.config.json'),
-          ':',
-        ],
-      }),
+      zeroApiBlocked
+        ? h(
+            'div',
+            { class: 'tx-note tx-warn', role: 'alert' },
+            h(
+              'p',
+              null,
+              current.atBudget === 'warn'
+                ? 'The budget per job is 0 USD with "warn" (which allows charges with a warning), and temrax agents set refuses to switch to --pay api at 0 USD without --budget. Raise the budget above 0 USD per job (for example 10) before copying.'
+                : 'The budget per job is 0 USD with "stop", so no paid job starts over an API key. Raise the budget above 0 USD per job (for example 10) before copying, because temrax agents set refuses --pay api at 0 USD without --budget.',
+            ),
+          )
+        : agActionBar({
+            commandText: cmd,
+            lead: [
+              'Run this command in your project folder to write ',
+              code('temrax.config.json'),
+              ':',
+            ],
+          }),
       agDeliveryBox(isFirstSetup),
     ),
   );
@@ -942,18 +1104,60 @@ function drawRouter() {
     ),
   );
   const agentsData = DATA.agents ?? null;
-  const editable = agentsData?.report?.workingFolder?.state === 'read';
+  if (!agentsData || !agentsData.report) {
+    return [
+      head,
+      note('Smart API Router not available', [
+        'Router settings are not available because this page was generated without configuration data. Run ',
+        code('temrax ui'),
+        ' to refresh.',
+      ]),
+    ];
+  }
+  const { report } = agentsData;
+  const hasConfig = report.workingFolder.state === 'read' || report.inEffect.state === 'read';
+  if (!hasConfig) {
+    const refused = [report.inEffect, report.workingFolder].filter(
+      (reading) => reading.state === 'refused',
+    );
+    return [
+      head,
+      rtKeysPanel(agentsData),
+      ...(refused.length > 0
+        ? refused.map((reading) =>
+            note(`Router settings not available: ${reading.cause}`, [
+              code(reading.code),
+              ' ',
+              reading.next,
+            ]),
+          )
+        : [
+            note('Router settings not available', [
+              'No readable ',
+              code('temrax.config.json'),
+              ' was found. Run ',
+              code('temrax init'),
+              ' first, then refresh with ',
+              code('temrax ui'),
+              '.',
+            ]),
+          ]),
+    ];
+  }
+  const needsUpgrade = agNeedsSchemaUpgrade(agentsData);
+  const editable = report.workingFolder.state === 'read' && !needsUpgrade;
   const base = rtBaseline(agentsData);
   const current = rtCurrent(agentsData);
   const changes = rtChanges(base, current);
 
   return [
     head,
+    needsUpgrade ? agSchemaUpgradeNote() : null,
     rtKeysPanel(agentsData),
     rtPaymentAndLimits(agentsData, current, editable),
     rtSharesPanel(agentsData, current, editable),
     rtDeliveryPanel(agentsData, current, editable),
-    rtPendingPanel(agentsData, base, current, changes),
+    editable ? rtPendingPanel(agentsData, base, current, changes) : null,
   ];
 }
 

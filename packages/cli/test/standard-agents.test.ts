@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
-import { standardClientEdits } from '../src/agents/standard.ts';
+import type { SourceAvailability } from '../src/agents/model-store.ts';
+import { standardClientEdits, standardPlan } from '../src/agents/standard.ts';
 
 const all = { claude: true, codex: true, agy: true };
 const empty = { existingAgents: [], routedRoles: [], foundClients: all };
@@ -51,18 +52,43 @@ test('a configured name stays entirely with its owner and a known list takes pre
   const remaining = standardClientEdits(input);
   assert.equal(remaining.length, 21);
   assert.ok(remaining.every((e) => e.agent !== 'implementer' && e.agent !== 'architect'));
-  const availableModels = { 'claude-code': ['claude-haiku-5-5'], codex: [], antigravity: [] };
-  assert.deepEqual(standardClientEdits({ ...input, availableModels }), [
+  const source = (source: SourceAvailability['source'], names: string[]): SourceAvailability => ({
+    source,
+    names,
+    fetchedAt: '2026-12-01T00:00:00Z',
+    stale: false,
+    ageDays: 0,
+    efforts: {},
+    effortBasis: {},
+  });
+  const lists = {
+    'claude-code': source('claude-code', ['claude-haiku-5-5']),
+    codex: source('codex', []),
+    antigravity: source('antigravity', []),
+  };
+  const { edits, skipped } = standardPlan({ ...input, lists });
+  assert.deepEqual(edits, []);
+  assert.equal(skipped.length, 21);
+  assert.deepEqual(
+    skipped.find((e) => e.agent === 'helper' && e.client === 'claude-code'),
     {
       agent: 'helper',
       client: 'claude-code',
-      callerModel: true,
-      models: ['claude-haiku-5-5:low'],
-      remove: false,
+      unavailable: 'claude-sonnet-5-6:high',
     },
-  ]);
+  );
+  const complete = source('claude-code', ['claude-haiku-5-5', 'claude-sonnet-5-6']);
   assert.deepEqual(
-    standardClientEdits({ ...input, availableModels: { ...availableModels, 'claude-code': [] } }),
+    standardClientEdits({ ...input, lists: { ...lists, 'claude-code': complete } }).find(
+      (e) => e.agent === 'helper',
+    )?.models,
+    ['claude-sonnet-5-6:high', 'claude-haiku-5-5:low'],
+  );
+  assert.deepEqual(
+    standardClientEdits({
+      ...input,
+      lists: { ...lists, 'claude-code': source('claude-code', []) },
+    }),
     [],
   );
 });

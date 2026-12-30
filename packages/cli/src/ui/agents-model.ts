@@ -7,6 +7,7 @@ import {
   operationSettings,
   ownerMerges,
   reviewSettings,
+  workSettings,
   writtenByEntries,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
@@ -16,9 +17,12 @@ import { CLAUDE_EFFORTS, CODEX_EFFORTS, OPENAI_EFFORTS } from '@temrax/router';
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
-import { IMAGE_ROLE } from '../agents/hints.ts';
+import { IMAGE_ROLE, QA_PROVIDER } from '../agents/hints.ts';
 import { agentsState } from '../agents.ts';
-import { optionalRouterAgents, standardClientEdits } from '../agents/standard.ts';
+import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agents/standard.ts';
+import { localLists, sourceLabel } from '../agents/selection.ts';
+import type { Lists } from '../agents/selection.ts';
+import { MODEL_SOURCES } from '../agents/model-store.ts';
 import { PROVIDERS, providerOf } from '../agents/computer.ts';
 import { effortsOf } from '../agents/matrix.ts';
 import { keyStates, type KeyState } from '../keys-command.ts';
@@ -43,6 +47,9 @@ export interface ConfigSummary {
   readonly merge: 'owner' | 'default';
   readonly collectAfterDelivery: boolean;
   readonly firstReviews: readonly string[];
+  readonly qaRequired: readonly string[];
+  readonly workRoles?: readonly string[];
+  readonly budgetInFile?: boolean;
   readonly knowsCriteria?: boolean;
   readonly hasWrittenBy: boolean;
   readonly imageChecker: {
@@ -73,6 +80,7 @@ export interface WorkingConfigSummary extends ConfigSummary {
 export interface AgentsPageData {
   readonly report: AgentsReport;
   readonly standard?: ReturnType<typeof standardOffer>;
+  readonly modelLists?: ReturnType<typeof pageLists>;
   readonly keySources: Readonly<Record<string, KeyState['source'] | 'unreadable'>>;
   readonly keyUsers: Readonly<Record<string, readonly string[]>>;
   readonly inEffectConfig: ConfigSummary | null;
@@ -81,6 +89,7 @@ export interface AgentsPageData {
     readonly retrievedAt: string | null;
     readonly models: readonly CatalogModel[];
   };
+  readonly qaProviders: readonly string[];
   readonly providerEfforts: Readonly<
     Record<
       string,
@@ -111,6 +120,8 @@ function baseSummary(config: EffectiveConfig): ConfigSummary {
     merge: ownerMerges(config) ? 'owner' : 'default',
     collectAfterDelivery: collectsAfterDelivery(config),
     firstReviews: required.map(({ role }) => role),
+    qaRequired: qaRequired.map(({ role }) => role),
+    workRoles: workSettings(config).roles,
     hasWrittenBy: writtenByEntries(config).length > 0,
     reviewRoleCount: required.length,
     imageChecker: image
@@ -196,24 +207,40 @@ async function keySummary(
   }
 }
 
-function standardOffer(config: EffectiveConfig, report: AgentsReport) {
+// Never serialize an executable location, credentials or raw provider responses into the page.
+function pageLists(lists: Lists) {
+  return Object.fromEntries(
+    MODEL_SOURCES.flatMap((source) => {
+      const list = lists[source];
+      if (!list) return [];
+      const { names, efforts, fetchedAt } = list;
+      return [
+        [source, { names, efforts, fetchedAt, label: sourceLabel(source, list, false) }] as const,
+      ];
+    }),
+  );
+}
+
+function standardOffer(config: EffectiveConfig, report: AgentsReport, lists: Lists) {
   const existingAgents = clientAgents(config);
   const routedRoles = config.router.assignments.map(({ role }) => role);
   const foundClients = report.computer.clients;
-  const edits = standardClientEdits({ foundClients, existingAgents, routedRoles });
-  const missingClients = edits.length
-    ? []
-    : [
-        ...new Set(
-          standardClientEdits({
-            foundClients: { claude: true, codex: true, agy: true },
-            existingAgents,
-            routedRoles,
-          }).map((entry) => entry.client),
-        ),
-      ];
+  const { edits, skipped } = standardPlan({ foundClients, existingAgents, routedRoles, lists });
+  const missingClients =
+    edits.length || skipped.length
+      ? []
+      : [
+          ...new Set(
+            standardClientEdits({
+              foundClients: { claude: true, codex: true, agy: true },
+              existingAgents,
+              routedRoles,
+            }).map((entry) => entry.client),
+          ),
+        ];
   return {
     missingClients,
+    skipped,
     hasMatrix: existingAgents.length > 0 || routedRoles.length > 0,
     edits,
     optional: optionalRouterAgents.filter(
@@ -230,17 +257,20 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
     host,
     Object.values(DEFAULT_CREDENTIAL_NAMES),
   );
+  const lists = localLists(host);
   // Keep the configuration files and credential values out of the page.
   return {
     report,
+    modelLists: pageLists(lists),
     ...(folder.state === 'read' && folder.config.schemaVersion >= 7
-      ? { standard: standardOffer(folder.config, report) }
+      ? { standard: standardOffer(folder.config, report, lists) }
       : {}),
     ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
     inEffectConfig:
       main.state === 'read'
         ? {
             ...baseSummary(main.config),
+            budgetInFile: main.budgetInFile,
             knowsCriteria: await baseKnowsCriteria(
               repository.repository,
               report.inEffect.commit,
@@ -248,8 +278,12 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
             ),
           }
         : null,
-    workingConfig: folder.state === 'read' ? workingSummary(folder.config, report) : null,
+    workingConfig:
+      folder.state === 'read'
+        ? { ...workingSummary(folder.config, report), budgetInFile: folder.budgetInFile }
+        : null,
     catalog: catalogModels(),
+    qaProviders: [QA_PROVIDER],
     providerEfforts: {
       anthropic: { subscription: CLAUDE_EFFORTS, api: CLAUDE_EFFORTS },
       openai: { subscription: CODEX_EFFORTS, api: OPENAI_EFFORTS },

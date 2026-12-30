@@ -130,7 +130,7 @@ function setupDay() {
   const setup = DATA.cost?.setup ?? null;
   if (setup === null) return null;
   return muted(
-    `Temrax was set up on ${day(setup.setUpAt)} UTC. Sessions last used before ${day(setup.since)} UTC are not read.`,
+    `Temrax was set up on ${day(setup.setUpAt)} UTC. Sessions last used before ${utc(setup.since)} UTC are not read.`,
   );
 }
 

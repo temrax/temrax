@@ -3,7 +3,7 @@
 // atomically through the product's schema reader, preserves unrelated sections byte for byte
 // via `json-edit.ts`, and writes nothing on mismatch or refusal.
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ConfigRefusal,
@@ -13,33 +13,28 @@ import {
   reviewSettings,
 } from '@temrax/core/config';
 import type { ClientAgent, EffectiveConfig, FamilyPolicyEntry } from '@temrax/core/config';
-import { deriveRequired } from '@temrax/gate';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
-import { resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { configuredKeyNames, usualKeyName } from '../keys.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
+import { deliveryPlanFor, splitTokens, tokenItemsOf } from './apply.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
-import { IMAGE_ROLE } from './hints.ts';
+import { canRunQaProvider, IMAGE_ROLE } from './hints.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
-import {
-  baseKnowsCriteria,
-  checkout,
-  fingerprintOf,
-  freeBranch,
-  headInBase,
-  isCommitted,
-  readMain,
-} from './read.ts';
+import { checkout, fingerprintOf } from './read.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { skippedClientHint, standardClientEdits } from './standard.ts';
+import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
+import { VENDOR_MODEL_SOURCES } from './model-store.ts';
+import type { ModelSourceKey } from './model-store.ts';
+import { clientProviders, lookUpModels, nearestModel, sourceLabel } from './selection.ts';
+import type { Lists } from './selection.ts';
 import { appliedText } from './text.ts';
-import type { Applied, Notice } from './text.ts';
+import type { Notice } from './text.ts';
 
 type ClientName = ClientAgent['client'];
 type Release = NonNullable<NonNullable<ConfigFile['security']>['providerData']>[number];
@@ -53,14 +48,6 @@ const SIDES: readonly ReleaseSide[] = ['base', 'candidate'];
 const IDENTIFIER = /^[a-z][a-z0-9_-]{0,63}$/u;
 const FINGERPRINT = /^[0-9a-f]{12}$/u;
 const MAX_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000);
-const SETUP_FILES = [
-  OWN_FILE,
-  'AGENTS.md',
-  'CLAUDE.md',
-  '.claude/settings.json',
-  '.claude/skills',
-  '.agents/skills',
-];
 
 export interface CellEdit {
   readonly agent: string;
@@ -91,6 +78,7 @@ export interface RouterEdits {
 
 interface ParsedSet {
   readonly standard: boolean;
+  readonly unchecked: boolean;
   readonly edits: readonly CellEdit[];
   readonly router: RouterEdits;
   readonly expect: string | undefined;
@@ -105,11 +93,13 @@ const SET_HELP = [
   '  [--budget <usd>] [--at-budget stop|warn] [--timeout <minutes>]',
   '  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...',
   '  [--image on|off|<model>:<effort>] [--merge default|owner]',
-  '  [--collect-after-delivery on|off]',
+  '  [--collect-after-delivery on|off] [--unchecked]',
   '  [--expect <fingerprint>] [--repository <path>] [--git <path>]',
   '',
   'Use --standard alone to add the standard client agents for clients found on this computer',
   'without overwriting existing entries or turning on router agents or reviews.',
+  'Use --unchecked to save a name missing from a known list. Effort checks still apply.',
+  'Use :none where a client offers no effort setting. Look up again with temrax agents models --refresh.',
   'Repeat --agent ... to change several cells in one write. For a client cell,',
   'include "caller" in --models to try the caller model first. For a model',
   'outside the price catalog, prefix the provider: <provider>/<model>:<effort>.',
@@ -126,7 +116,7 @@ const changedMeanwhile = () =>
 
 function parseShareSpec(spec: string): ShareEdit {
   const parts = spec.split(':');
-  const provider = parts[0]?.trim() ?? '';
+  const provider = parts[0] ?? '';
   if (!IDENTIFIER.test(provider))
     throw invalid(
       '--share',
@@ -139,27 +129,17 @@ function parseShareSpec(spec: string): ShareEdit {
       '--share',
       '<provider>:<ops>:<sides>[:attachments|no-attachments] or <provider>:none',
     );
-  const ops = parts[1]!
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (ops.length === 0 || new Set(ops).size < ops.length)
-    throw invalid('--share', `operations from ${OPERATIONS.join(', ')}`);
+  const ops = tokenItemsOf(parts[1]!, '--share', `operations from ${OPERATIONS.join(', ')}`);
   for (const op of ops) {
     if (!(OPERATIONS as readonly string[]).includes(op))
       throw invalid('--share', `operations from ${OPERATIONS.join(', ')}`);
   }
-  const sides = parts[2]!
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (sides.length === 0 || new Set(sides).size < sides.length)
-    throw invalid('--share', `sides from ${SIDES.join(', ')}`);
+  const sides = tokenItemsOf(parts[2]!, '--share', `sides from ${SIDES.join(', ')}`);
   for (const side of sides) {
     if (!(SIDES as readonly string[]).includes(side))
       throw invalid('--share', `sides from ${SIDES.join(', ')}`);
   }
-  const flag = parts[3]?.trim() ?? 'no-attachments';
+  const flag = parts[3] ?? 'no-attachments';
   if (flag !== 'attachments' && flag !== 'no-attachments')
     throw invalid('--share', 'attachments or no-attachments as the fourth part');
   return {
@@ -173,6 +153,7 @@ function parseShareSpec(spec: string): ShareEdit {
 
 function parseSetArgs(argv: readonly string[]): ParsedSet {
   let standard = false;
+  let unchecked = false;
   const edits: CellEdit[] = [];
   const shares: ShareEdit[] = [];
   let pay: 'subscription' | 'api' | undefined;
@@ -205,8 +186,9 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
         `option --models or --remove is required for --agent ${current.agent}`,
       );
     const tokens =
-      current.models === undefined ? [] : current.models.split(',').map((item) => item.trim());
-    if (tokens.includes('')) throw invalid('--models', 'comma-separated <model>:<effort> entries');
+      current.models === undefined
+        ? []
+        : splitTokens(current.models, '--models', 'comma-separated <model>:<effort> entries');
     const callerCount = tokens.filter((item) => item === 'caller').length;
     if (callerCount > 1) throw invalid('--models', 'caller at most once');
     if (callerCount > 0 && current.client === undefined)
@@ -235,7 +217,10 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
-    if (arg === '--standard') {
+    if (arg === '--unchecked') {
+      if (unchecked) throw new CliRefusal('invalid_option', 'option --unchecked is given twice');
+      unchecked = true;
+    } else if (arg === '--standard') {
       flush();
       if (standard) throw new CliRefusal('invalid_option', 'option --standard is given twice');
       standard = true;
@@ -374,7 +359,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     image !== undefined ||
     merge !== undefined ||
     collectAfterDelivery !== undefined;
-  if (standard && (edits.length > 0 || hasRouterEdit))
+  if (standard && (unchecked || edits.length > 0 || hasRouterEdit))
     throw new CliRefusal(
       'invalid_option',
       'use --standard alone without --agent or other setting options',
@@ -394,6 +379,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     throw new CliRefusal('invalid_option', `use either --image or --agent ${IMAGE_ROLE}, not both`);
   return {
     standard,
+    unchecked,
     edits,
     router: {
       pay,
@@ -411,17 +397,35 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
   };
 }
 
-function parseUnit(
+export interface Selection {
+  readonly lists: Lists;
+  readonly unchecked: boolean;
+  readonly messages: Set<string>;
+}
+
+function modelProvider(model: string) {
+  return (
+    priceEntry(bundledCatalog, model)?.provider ??
+    Object.entries(PROVIDERS).find(([, { family }]) => model.startsWith(family + '-'))?.[0]
+  );
+}
+
+export function readUnit(
   spec: string,
   config: EffectiveConfig,
-  payment: 'subscription' | 'api',
+  client: ClientName | null,
   optionName = '--models',
 ): Unit {
+  if (/\s/u.test(spec))
+    throw invalid(
+      optionName,
+      '<model>:<effort> (or <provider>/<model>:<effort>), for example gpt-6.1-sol:xhigh',
+    );
   const slash = spec.indexOf('/');
   const explicitProvider =
     slash > 0 && Object.hasOwn(PROVIDERS, spec.slice(0, slash)) ? spec.slice(0, slash) : null;
   const body = explicitProvider ? spec.slice(slash + 1) : spec;
-  const match = /^(.+):([a-z][a-z0-9_-]*)$/u.exec(body);
+  const match = /^([^\s]+):([a-z][a-z0-9_-]*)$/u.exec(body);
   if (!match)
     throw invalid(
       optionName,
@@ -432,34 +436,104 @@ function parseUnit(
     (profile) =>
       profile.model === model && (!explicitProvider || profile.provider === explicitProvider),
   );
-  const catalog = priceEntry(bundledCatalog, model!);
+  const inferred = modelProvider(model!);
   const provider =
     explicitProvider ??
+    (client ? inferred : undefined) ??
     known?.provider ??
-    catalog?.provider ??
-    Object.entries(PROVIDERS).find(([, { family }]) => model!.startsWith(`${family}-`))?.[0];
-  const family = known?.family ?? (provider && providerOf(provider)?.family);
+    inferred ??
+    (client ? clientProviders[client] : optionName === '--image' ? 'openai' : undefined);
+  const family =
+    known && known.provider === provider ? known.family : provider && providerOf(provider)?.family;
   if (!provider || !family)
     throw invalid(
       optionName,
       'a known model or <provider>/<model>:<effort> with provider openai, anthropic or google',
     );
-  const efforts = effortsOf(provider, model!, payment);
-  if (efforts && !efforts.includes(effort!))
-    throw invalid(optionName, `one of the efforts ${efforts.join(', ')} for ${model}`);
   return { provider, family, model: model!, effort: effort! };
+}
+
+function sourceFor(unit: Unit, client: ClientName | null): ModelSourceKey {
+  if (client) return client;
+  const vendor = VENDOR_MODEL_SOURCES.find((source) => source === unit.provider);
+  if (!vendor) throw invalid('--models', 'a supported provider');
+  return vendor;
+}
+
+export function checkChoice(
+  unit: Unit,
+  saved: readonly ModelProfile[],
+  client: ClientName | null,
+  payment: 'subscription' | 'api',
+  selection?: Selection,
+  optionName = '--models',
+): Unit {
+  if (saved.some((profile) => sameUnit(unit, profile))) return unit;
+  const { model, effort, provider } = unit;
+  const source = sourceFor(unit, client);
+  const list = selection?.lists[source];
+  const label = sourceLabel(source, list);
+  const offered = list?.names.includes(model);
+  if (list && !offered) {
+    const nearest = nearestModel(model, list.names);
+    const suggestion = nearest ? `Try ${nearest}. ` : 'The list is empty. ';
+    if (!selection?.unchecked)
+      throw new CliRefusal(
+        'invalid_option',
+        suggestion +
+          `${label} does not list ${model}. ` +
+          (client ? 'Update the client and look up again' : 'Look up again') +
+          ' with temrax agents models --refresh, or repeat the same command with --unchecked to save this name. Nothing was written.',
+      );
+    selection.messages.add(`Saved ${model} unchecked (--unchecked). ${label} does not list it.`);
+  }
+  if (client && offered) {
+    const expected = modelProvider(model);
+    if (expected && expected !== provider)
+      throw invalid(optionName, `${expected}/${model} for this client`);
+  }
+  if (!list)
+    selection?.messages.add(
+      `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,
+    );
+  const confirmed = offered ? list?.efforts[model] : null;
+  const efforts = confirmed ?? effortsOf(provider, model, client ? 'subscription' : payment);
+  if (efforts && !efforts.includes(effort) && !(efforts.length === 0 && effort === 'none'))
+    throw invalid(
+      optionName,
+      efforts.length
+        ? `one of the efforts ${efforts.join(', ')} for ${model}`
+        : `${model}:none because this model has no effort setting`,
+    );
+  if (list && offered && !confirmed)
+    selection?.messages.add(`${label}: effort levels are not confirmed by the vendor.`);
+  return unit;
+}
+
+/** Only the profiles in this cell before the edit count, regardless of their order. */
+export function savedProfiles(config: EffectiveConfig, ids: readonly string[] = []) {
+  return config.models.filter(({ id }) => ids.includes(id));
 }
 
 function parseImageOption(
   spec: string,
   config: EffectiveConfig,
   payment: 'subscription' | 'api',
+  selection?: Selection,
 ): Unit | null {
   if (spec === 'off') return null;
-  const unit = spec === 'on' ? IMAGE_CHECKER : parseUnit(spec, config, payment, '--image');
+  const unit = spec === 'on' ? IMAGE_CHECKER : readUnit(spec, config, null, '--image');
   if (unit.provider !== IMAGE_CHECKER.provider)
     throw invalid('--image', 'on, off or a model of OpenAI, because only those check pictures');
-  return unit;
+  const original = config.router.assignments.find(({ role }) => role === IMAGE_ROLE);
+  return checkChoice(
+    unit,
+    savedProfiles(config, original?.profiles),
+    null,
+    payment,
+    selection,
+    '--image',
+  );
 }
 
 const sameUnit = (a: Unit, b: Pick<ModelProfile, 'provider' | 'family' | 'model' | 'effort'>) =>
@@ -662,6 +736,7 @@ export function applyAgentEdits(
   config: EffectiveConfig,
   edits: readonly CellEdit[],
   routerEdits: RouterEdits = EMPTY_ROUTER_EDITS,
+  selection?: Selection,
 ): ConfigFile {
   const effectiveMode =
     file.operation?.mode ?? (fromVersion5(config) ? config.operation.mode : 'single-user');
@@ -670,6 +745,16 @@ export function applyAgentEdits(
       'agents_unsupported',
       'operation.merge is only available in single-user mode. In team mode, repository protection and the merge queue control merges. Nothing was written.',
     );
+  if (routerEdits.pay === 'api' && (routerEdits.budget ?? file.router?.maxBudgetUsd) === 0) {
+    const policy =
+      routerEdits.atBudget ?? file.router?.budgetPolicy ?? config.router.budgetPolicy ?? 'stop';
+    throw new CliRefusal(
+      'budget_exceeded',
+      policy === 'warn'
+        ? 'The budget of a job is 0 USD with "warn" (which allows charges with a warning), so --pay api refuses to switch at 0 USD. Pass --budget with what one job over an API key may cost, for example --budget 10.'
+        : 'The budget of a job is 0 USD with "stop", so no paid job starts. Pass --budget with what one job over an API key may cost, for example --budget 10.',
+    );
+  }
 
   const nextRoute =
     routerEdits.pay === 'api'
@@ -711,7 +796,7 @@ export function applyAgentEdits(
 
   // Apply `--image` convenience option first as an `image-checker` router edit.
   if (routerEdits.image !== undefined) {
-    const imageUnit = parseImageOption(routerEdits.image, config, payment);
+    const imageUnit = parseImageOption(routerEdits.image, config, payment, selection);
     touchedTemraxAgents.add(IMAGE_ROLE);
     if (imageUnit === null) {
       const idx = assignments.findIndex((entry) => entry.role === IMAGE_ROLE);
@@ -773,7 +858,14 @@ export function applyAgentEdits(
 
   for (const edit of edits) {
     if (edit.remove) continue;
-    const units = edit.models.map((spec) => parseUnit(spec, config, payment));
+    const original =
+      edit.client === null
+        ? file.router?.assignments?.find(({ role }) => role === edit.agent)
+        : file.agents?.find(({ agent, client }) => agent === edit.agent && client === edit.client);
+    const saved = savedProfiles(config, original?.profiles);
+    const units = edit.models.map((spec) =>
+      checkChoice(readUnit(spec, config, edit.client), saved, edit.client, payment, selection),
+    );
     const profileIds = [...new Set(units.map(idFor))];
 
     if (edit.client !== null) {
@@ -815,14 +907,39 @@ export function applyAgentEdits(
     }
   }
 
+  for (const role of touchedTemraxAgents) {
+    if (!qaRequired?.some((entry) => entry.role === role)) continue;
+    const assignment = assignments.find((entry) => entry.role === role);
+    if (!assignment) continue;
+    const first = models.find((profile) => profile.id === assignment.profiles[0]);
+    if (!canRunQaProvider(first?.provider)) {
+      const option =
+        role === IMAGE_ROLE &&
+        routerEdits.image !== undefined &&
+        !edits.some((edit) => !edit.remove && edit.client === null && edit.agent === IMAGE_ROLE)
+          ? '--image'
+          : '--models';
+      throw invalid(
+        option,
+        `a model of Anthropic first for ${role}, because only Anthropic models write a QA plan`,
+      );
+    }
+  }
+
   // Prune only profiles that were replaced/removed by this command and are now unreferenced.
   const stillUsed = new Set<string>([
     ...assignments.flatMap(({ profiles }) => profiles),
     ...clientList.flatMap(({ profiles = [] }) => profiles),
     ...(writtenBy ?? []).flatMap(({ profiles }) => profiles),
   ]);
+  const writtenByModels = new Set<string>(
+    (writtenBy ?? []).flatMap(({ model }) => (model !== undefined ? [model] : [])),
+  );
   const prunedModels = models.filter(
-    (profile) => stillUsed.has(profile.id) || !touchedProfileIds.has(profile.id),
+    (profile) =>
+      stillUsed.has(profile.id) ||
+      writtenByModels.has(profile.model) ||
+      !touchedProfileIds.has(profile.id),
   );
 
   const nextReview =
@@ -1021,6 +1138,7 @@ function noticesFor(
     readonly matrix: AgentMatrix;
     readonly file: ConfigFile;
   },
+  routerEdits: RouterEdits,
 ): ChangeNotice[] {
   const notices: ChangeNotice[] = [];
   const oldReview = new Set(reviewSettings(before.config).required.map(({ role }) => role));
@@ -1073,6 +1191,20 @@ function noticesFor(
         grantsData: true,
         text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}${now.attachments ? ', with attachments' : ''}.`,
       });
+  }
+  if (
+    routerEdits.pay === 'api' &&
+    routerEdits.budget === undefined &&
+    before.file.router?.maxBudgetUsd === undefined &&
+    after.file.router?.maxBudgetUsd === BUDGET_USD
+  ) {
+    notices.push({
+      check: true,
+      text:
+        after.matrix.limits.budgetPolicy === 'warn'
+          ? `Default budget set to ${BUDGET_USD} USD per job over an API key (warn at limit); change it with --budget.`
+          : `Default budget set to ${BUDGET_USD} USD per job over an API key; change it with --budget.`,
+    });
   }
   const oldMerge = before.file.operation?.merge ?? 'default';
   const nowMerge = after.file.operation?.merge ?? 'default';
@@ -1132,6 +1264,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     );
 
   let effectiveEdits = parsed.edits;
+  let template: Parameters<typeof standardPlan>[0] | undefined;
   const extraNotices: Notice[] = [];
   if (parsed.standard) {
     const detected = await readComputer(host, configuredKeyNames(config));
@@ -1141,15 +1274,44 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
         'client_missing',
         'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Install one of them or choose a model manually (temrax agents set --agent … --client … --models …). Nothing was written.',
       );
-    const template = {
+    template = {
       foundClients: detected.clients,
       existingAgents: file.agents ?? [],
       routedRoles: (file.router?.assignments ?? []).map(({ role }) => role),
     };
     effectiveEdits = standardClientEdits(template);
-    const hint = skippedClientHint(template);
+  }
+
+  const needed = new Set<ModelSourceKey>();
+  for (const edit of effectiveEdits) {
+    for (const spec of edit.models)
+      needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
+  }
+  if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
+  const { lists, details } = await lookUpModels(host, root, config, needed, false);
+  const selection: Selection = {
+    lists,
+    unchecked: parsed.unchecked,
+    messages: new Set(details.values()),
+  };
+  if (template) {
+    const plan = standardPlan({ ...template, lists });
+    effectiveEdits = plan.edits;
+    const hint = skippedClientHint({ ...template, lists });
     if (hint) extraNotices.push({ check: false, text: hint });
-    if (effectiveEdits.length === 0)
+    for (const item of plan.skipped) {
+      extraNotices.push({
+        check: false,
+        text: `Skipped ${item.agent} in ${sourceLabel(item.client, lists[item.client])}. The list does not offer ${item.unavailable}.`,
+      });
+    }
+    for (const client of new Set(plan.skipped.map((item) => item.client))) {
+      extraNotices.push({
+        check: false,
+        text: `Update ${sourceLabel(client)} and look up the models again with temrax agents models --refresh`,
+      });
+    }
+    if (effectiveEdits.length === 0 && !plan.skipped.length)
       extraNotices.push({
         check: false,
         text: 'No missing standard client agents apply automatically for the clients found on this computer.',
@@ -1159,7 +1321,8 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   const next =
     parsed.standard && effectiveEdits.length === 0
       ? file
-      : applyAgentEdits(file, config, effectiveEdits, parsed.router);
+      : applyAgentEdits(file, config, effectiveEdits, parsed.router, selection);
+  for (const message of selection.messages) extraNotices.push({ check: false, text: message });
   const changes = changesOf(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next }, { keepOneLine: true });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
@@ -1167,38 +1330,32 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   const before = { config, matrix: describeAgents(config, computer), file };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer), file: next };
 
-  const main = await readMain(root, git);
-  const head = await resolveCommit({ repository: root, git }, 'HEAD');
-  const isFirst = head === null || !(await isCommitted(root, head, git));
-  const base = main.file;
-  const canDeliver = base.state === 'read';
-  const assignments = canDeliver
-    ? deriveRequired({ config: base.config, changed: [OWN_FILE], contract: null }).assignments
-    : [];
-  const settingsOnlyCriteria =
-    (await headInBase(root, head, main.commit, git)) &&
-    (await baseKnowsCriteria(root, main.commit, git));
+  const commands = next.evidence?.stack?.commands ?? [];
+  const edit = (version: string) => {
+    try {
+      const other = JSON.parse(version) as ConfigFile;
+      const nextOther =
+        parsed.standard && effectiveEdits.length === 0
+          ? other
+          : applyAgentEdits(other, accepted(version, ''), effectiveEdits, parsed.router, {
+              ...selection,
+              messages: new Set(),
+            });
+      return changesOf(other, nextOther).length === 0
+        ? version
+        : editJson(version, { ...nextOther }, { keepOneLine: true });
+    } catch (error) {
+      if (error instanceof CliRefusal || error instanceof SyntaxError) return null;
+      throw error;
+    }
+  };
+  const {
+    main,
+    next: nextStep,
+    notices: deliveryNotices,
+  } = await deliveryPlanFor(root, git, host, commands, { edited, edit });
 
-  let nextStep: Applied['next'];
-  if (isFirst && (base.state === 'missing' || (canDeliver && assignments.length === 0))) {
-    nextStep = {
-      kind: 'setup',
-      files: SETUP_FILES.filter((path) => existsSync(join(root, path))),
-      knowsCriteria: settingsOnlyCriteria,
-    };
-  } else if (base.state !== 'read') {
-    nextStep = { kind: 'wait', reason: base.state };
-  } else {
-    nextStep = {
-      kind: 'pr',
-      branch: await freeBranch(root, git),
-      isReviewed: assignments.some(({ qa }) => qa !== 'only'),
-      needsQa: assignments.some(({ qa }) => qa !== undefined),
-      knowsCriteria: settingsOnlyCriteria,
-    };
-  }
-
-  const notices = noticesFor(before, after);
+  const notices = noticesFor(before, after, parsed.router);
   if (changes.length > 0) {
     for (const notice of notices) {
       if (notice.grantsData)
@@ -1211,7 +1368,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   host.write(
     appliedText({
       changes,
-      notices: [...extraNotices, ...notices],
+      notices: [...extraNotices, ...notices, ...deliveryNotices],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,
