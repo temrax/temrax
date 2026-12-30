@@ -343,7 +343,7 @@ const commands = [
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
     [
-      criteriaShip,
+      // Upgrade fixtures derive pre-1.4 texts from the first entry. Keep its position stable.
       ship140,
       previousShipCurrentBeforeImage,
       previousShipCurrentWithoutMainFlag,
@@ -354,6 +354,7 @@ const commands = [
       previousShipOnMain,
       previousShipOnMainWithoutFlag,
       previousShip,
+      criteriaShip,
     ],
   ],
 ] as const;
