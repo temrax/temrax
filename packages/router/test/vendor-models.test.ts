@@ -447,3 +447,21 @@ test('fetchVendorModels keeps OpenAI ft: text models with non-text custom suffix
     { name: 'claude-opus-5-6', efforts: null, effortBasis: 'unknown' },
   ]);
 });
+
+test('unknown capabilities and effort without levels do not confirm an empty effort list', async () => {
+  for (const capabilities of [
+    null,
+    { effort: { supported: true }, thinking: { supported: false } },
+  ]) {
+    const result = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
+      jsonResponse({
+        data: [{ id: 'claude-text-ok', capabilities }],
+        has_more: false,
+      }),
+    );
+    assert.equal(result.state, 'connected');
+    assert.deepEqual(result.models, [
+      { name: 'claude-text-ok', efforts: null, effortBasis: 'unknown' },
+    ]);
+  }
+});

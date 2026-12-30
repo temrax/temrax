@@ -116,25 +116,30 @@ function parseProgram(raw: unknown): QueriedProgram | undefined | 'invalid' {
   };
 }
 
+/** A rejected payload is distinct from failure to write a valid list. */
+export class InvalidModelSnapshot extends Error {}
+
 function validateModels(models: readonly StoredModel[]): StoredModel[] {
   const seen = new Map<string, StoredModel>();
   for (const item of models) {
     if (typeof item.name !== 'string' || !MODEL_NAME.test(item.name))
-      throw new Error('model snapshot contains an invalid model name');
+      throw new InvalidModelSnapshot('model snapshot contains an invalid model name');
     let efforts: readonly string[] | null;
     if (item.effortBasis === 'source') {
       if (
         !Array.isArray(item.efforts) ||
         !item.efforts.every((e) => typeof e === 'string' && EFFORT_NAME.test(e))
       )
-        throw new Error('model snapshot contains invalid effort levels');
+        throw new InvalidModelSnapshot('model snapshot contains invalid effort levels');
       efforts = [...new Set(item.efforts)];
     } else if (item.effortBasis === 'unknown') {
       if (item.efforts !== null)
-        throw new Error('model snapshot with unknown effort basis must use null efforts');
+        throw new InvalidModelSnapshot(
+          'model snapshot with unknown effort basis must use null efforts',
+        );
       efforts = null;
     } else {
-      throw new Error('model snapshot contains an invalid effort basis');
+      throw new InvalidModelSnapshot('model snapshot contains an invalid effort basis');
     }
     if (!seen.has(item.name))
       seen.set(item.name, { name: item.name, efforts, effortBasis: item.effortBasis });
@@ -209,11 +214,12 @@ export function readModelSnapshot(
  */
 export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot): void {
   if (!MODEL_SOURCES.includes(snapshot.source))
-    throw new Error('model snapshot has an invalid source');
+    throw new InvalidModelSnapshot('model snapshot has an invalid source');
   if (!Number.isFinite(Date.parse(snapshot.fetchedAt)))
-    throw new Error('model snapshot has an invalid fetchedAt timestamp');
+    throw new InvalidModelSnapshot('model snapshot has an invalid fetchedAt timestamp');
   const program = parseProgram(snapshot.program);
-  if (program === 'invalid') throw new Error('model snapshot has an invalid program descriptor');
+  if (program === 'invalid')
+    throw new InvalidModelSnapshot('model snapshot has an invalid program descriptor');
   const clean: ModelListSnapshot = {
     schemaVersion: 1,
     source: snapshot.source,
@@ -223,7 +229,7 @@ export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot)
   };
   const payload = `${JSON.stringify(clean, null, 2)}\n`;
   if (Buffer.byteLength(payload, 'utf8') > MAX_SNAPSHOT_BYTES)
-    throw new Error('model snapshot exceeds maximum allowed size');
+    throw new InvalidModelSnapshot('model snapshot exceeds maximum allowed size');
 
   const home = realHome(host.home);
   const { root, models: folder } = placesOf(home);

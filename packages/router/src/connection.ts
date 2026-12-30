@@ -108,7 +108,8 @@ function anthropicEntry(entry: unknown): VendorModel | null | 'invalid' {
   if (retired !== undefined && typeof retired !== 'boolean') return 'invalid';
   if (retired === true) return null;
   const capabilities = field(entry, 'capabilities');
-  if (capabilities !== undefined && !isPlainObject(capabilities)) return 'invalid';
+  if (capabilities !== undefined && capabilities !== null && !isPlainObject(capabilities))
+    return 'invalid';
   const textCap = field(capabilities, 'text');
   if (textCap !== undefined) {
     if (typeof textCap === 'boolean') {
@@ -136,7 +137,8 @@ function anthropicEntry(entry: unknown): VendorModel | null | 'invalid' {
   if (thinking !== undefined && !isPlainObject(thinking)) return 'invalid';
   const thinkingSupported = field(thinking, 'supported');
   if (thinkingSupported !== undefined && typeof thinkingSupported !== 'boolean') return 'invalid';
-  if (thinkingSupported === false) return { name: id, efforts: [], effortBasis: 'source' };
+  if (effortSupported !== true && thinkingSupported === false)
+    return { name: id, efforts: [], effortBasis: 'source' };
   return { name: id, efforts: null, effortBasis: 'unknown' };
 }
 

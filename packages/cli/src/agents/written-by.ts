@@ -9,7 +9,7 @@ import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { shellWord } from '../shell-word.ts';
 import { changeAgents, invalid, tokenItemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
-import { readUnit, checkChoice, type Selection } from './set.ts';
+import { readUnit, checkChoice, savedProfiles, type Selection } from './set.ts';
 import { localLists } from './selection.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
 import { SECOND_REVIEW } from './hints.ts';
@@ -73,10 +73,24 @@ function worksOf(
   type Work = Pick<Reviewers, 'family' | 'model'>;
   const unitsOf = (value: string, option: '--by' | '--second', author: Work): Unit[] => {
     const items = tokenItemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
+    const role = option === '--second' ? secondRoleOf(file) : reviewRoleOf(file);
+    const original = file.review?.writtenBy?.find(
+      (entry) =>
+        entry.role === role &&
+        (author.model === null ? entry.family === author.family : entry.model === author.model),
+    );
+    const saved = savedProfiles(config, original?.profiles);
     const parsed = items.map((item) =>
       providerOf(item)
         ? null
-        : checkChoice(readUnit(item, config, null, option), null, payment, selection, option),
+        : checkChoice(
+            readUnit(item, config, null, option),
+            saved,
+            null,
+            payment,
+            selection,
+            option,
+          ),
     );
     const named = parsed.filter((unit) => unit !== null);
     return items.map((item, i) => {

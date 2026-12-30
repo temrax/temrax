@@ -6,10 +6,12 @@ import type { EffectiveConfig } from '@temrax/core/config';
 import { fetchVendorModels, Secret } from '@temrax/router';
 import type { ConnectionProvider, VendorModel } from '@temrax/router';
 import type { Host } from '../host.ts';
-import { cliCredentials, usualKeyName } from '../keys.ts';
+import { namesOf } from '../key-names.ts';
+import { cliCredentials } from '../keys.ts';
 import { placesOf, realHome } from '../places.ts';
 import {
   deleteModelSnapshot,
+  InvalidModelSnapshot,
   isSnapshotStale,
   readModelSnapshot,
   VENDOR_MODEL_SOURCES,
@@ -18,7 +20,7 @@ import {
 
 export interface VendorRefreshEntry {
   readonly source: ConnectionProvider;
-  readonly status: 'updated' | 'fresh' | 'no_key' | 'refused' | 'unconfirmed';
+  readonly status: 'updated' | 'fresh' | 'no_key' | 'refused' | 'unconfirmed' | 'store_failed';
   readonly fetchedAt: string | null;
   readonly keptPrevious: boolean;
   readonly count: number | null;
@@ -46,13 +48,6 @@ export function saveVendorModels(
   });
 }
 
-function keyNameFor(config: EffectiveConfig | null, vendor: ConnectionProvider): string {
-  return (
-    config?.credentials.names.find(({ provider }) => provider === vendor)?.name ??
-    usualKeyName(vendor)
-  );
-}
-
 /**
  * Refreshes vendor model lists over configured API keys when missing, older than 7 days, or forced.
  * Never called during `deliver`, `verify`, `gate`, or `review`. On offline, refused key, or broken
@@ -67,21 +62,27 @@ export async function refreshVendorModels(
   const force = options.force ?? false;
   const now = options.now ?? host.now?.() ?? new Date();
   const nowMs = now.getTime();
-  const names = vendors.map((vendor) => keyNameFor(config, vendor));
+  const all = namesOf(config);
+  const requested = vendors.map((id) => all.find(({ vendor }) => vendor === id)!);
   const credentials = cliCredentials({
     environment: host.environment,
     keyFile: placesOf(realHome(host.home)).keyFile,
-    names,
+    names: requested.map(({ name }) => name),
   });
 
   const results: VendorRefreshEntry[] = [];
-  for (const vendor of vendors) {
-    const rawKey = credentials.read(keyNameFor(config, vendor))?.trim();
+  for (const { vendor, name } of requested) {
+    const rawKey = credentials.read(name)?.trim();
     if (!rawKey) {
-      deleteModelSnapshot(host, vendor);
+      let status: VendorRefreshEntry['status'] = 'no_key';
+      try {
+        deleteModelSnapshot(host, vendor);
+      } catch {
+        status = 'store_failed';
+      }
       results.push({
         source: vendor,
-        status: 'no_key',
+        status,
         fetchedAt: null,
         keptPrevious: false,
         count: null,
@@ -113,10 +114,10 @@ export async function refreshVendorModels(
           count: answer.models.length,
         });
         continue;
-      } catch {
+      } catch (error) {
         results.push({
           source: vendor,
-          status: 'unconfirmed',
+          status: error instanceof InvalidModelSnapshot ? 'unconfirmed' : 'store_failed',
           fetchedAt: existing?.fetchedAt ?? null,
           keptPrevious: existing !== null,
           count: existing?.models.length ?? null,
