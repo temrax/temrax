@@ -127,7 +127,7 @@ Do no local work that repeats CI.
   parts together run every file once, and the workflow rules hold the four parts. Only after all pass
   can `publish` request the protected `npm-release` deployment. It checks the exact
   tarballs against that manifest. Only this job gets `id-token: write`.
-- After publication, `registry` on Windows x64 waits up to ten minutes for npm.
+- After publication, `registry` on Windows x64 waits up to twenty minutes for npm.
   It checks all published versions, latest tags, integrity values, downloadable
   provenance and tarball availability, then installs from npm into a fresh project
   with scripts disabled. The lock must include every target. Only compatible packages
