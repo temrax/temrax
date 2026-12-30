@@ -1918,3 +1918,127 @@ test('V1.382: lower-bound totals omit shares and role bars, and mark upper child
   assert.equal(validDetailRows[0]?.[6], '31 %');
   assert.equal(validDetailRows[1]?.[6], '69 %');
 });
+
+test('V1.384: Cost card counts post-update proof_open and not_verified changes while excluding earlier cost', () => {
+  const exact900: Amount = {
+    valued: 1,
+    min: '9000000000',
+    max: '9000000000',
+    upper: 0,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const exact200: Amount = {
+    valued: 1,
+    min: '2000000000',
+    max: '2000000000',
+    upper: 0,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const mkOutcome = (id: string, state: Outcome['state'], cost: Amount): Outcome => ({
+    id,
+    pullRequest: 1,
+    state,
+    level: state === 'earlier' ? 'tests' : null,
+    queued: false,
+    direct: false,
+    reasons: [],
+    landedAt: '2026-12-30T10:00:00.000Z',
+    refusedAt: null,
+    lastUsageAt: '2026-12-30T10:00:00.000Z',
+    cost,
+    work: [],
+    absence: { ...NOTHING_USED, qa: 'unused', review: 'unused' },
+    reviewsKept: true,
+    notYet: [],
+    demanded: [],
+    implementer: { model: 'claude-opus-5-6', effort: 'high' },
+    sessionSeconds: {},
+    findings: 0,
+    startToLandedSeconds: null,
+    secondsByPhase: {},
+    secondsWaited: {},
+    spans: {},
+    complete: true,
+    begunBefore: false,
+    headless: false,
+    missing: {},
+    evidence: { verification: [], reviews: [], gate: [], merges: [] },
+  });
+  const renderCard = (outcomes: Outcome[], proofsStarted: boolean) => {
+    const model: CostModel = {
+      outcomes,
+      proofsStarted,
+      earlier: 0,
+      startKnown: true,
+      unfetched: 0,
+      unbound: [],
+      setup: null,
+      unnamed: false,
+      current: [],
+      matrix: [],
+      changes: [],
+    };
+    const data = { ...FACTS, cost: model };
+    const makeEl = (tag: string) => ({
+      tag,
+      classList: { add() {} },
+      style: { setProperty() {} },
+      children: [] as unknown[],
+      setAttribute() {},
+      addEventListener() {},
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      querySelector() {
+        return { setAttribute() {}, append() {} };
+      },
+    });
+    const textOf = (node: unknown): string => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join(' ');
+      return textOf((node as { children?: unknown }).children);
+    };
+    const src = [
+      read('parts.js'),
+      read('figures.js'),
+      read('outcomes.js'),
+      read('detail.js'),
+      read('cost.js'),
+      '(() => { const f = figuresOf({ outcomes: COST.outcomes, unbound: COST.unbound, proofsStarted: COST.proofsStarted }); return [keyFigures(f, COST), proofNotes(f)]; })()',
+    ].join('\n');
+    const res = runInNewContext(src, {
+      document: {
+        getElementById: () => ({ textContent: JSON.stringify(data) }),
+        createElement: makeEl,
+      },
+      location: { hash: '#/cost', protocol: 'http:' },
+      Intl,
+      URLSearchParams,
+    });
+    return textOf(res);
+  };
+
+  const earlier = mkOutcome('OLD-1', 'earlier', exact900);
+  const poCard = renderCard([earlier, mkOutcome('NEW-PO', 'proof_open', exact200)], true);
+  assert.match(poCard, /0 of 1 landed/u);
+  assert.match(poCard, /1 change passed its checks with the proof open\./u);
+  assert.match(poCard, /1 change landed before 1\.6\.0 under the earlier rule\./u);
+  assert.match(poCard, /2\.00/u);
+  assert.doesNotMatch(poCard, /9\.00|11\.00/u);
+
+  const nvCard = renderCard([earlier, mkOutcome('NEW-NV', 'not_verified', exact200)], true);
+  assert.match(nvCard, /0 of 1 landed/u);
+  assert.match(nvCard, /1 landed without a proof recorded here\./u);
+  assert.match(nvCard, /2\.00/u);
+  assert.doesNotMatch(nvCard, /9\.00|11\.00/u);
+
+  const pureEarlierCard = renderCard([earlier], true);
+  assert.match(pureEarlierCard, /Changes with passed checks/u);
+  assert.match(pureEarlierCard, /1 of 1 landed/u);
+  assert.match(pureEarlierCard, /9\.00/u);
+});
