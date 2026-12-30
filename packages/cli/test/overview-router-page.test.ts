@@ -1001,10 +1001,13 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
   assert.equal(state.beforeDraftFp, '111111111111');
   assert.equal(state.afterDraftFp, '111111111111');
   assert.match(state.beforeText, /--expect 111111111111/u);
-  assert.doesNotMatch(state.beforeText, /changed on disk/u);
+  assert.doesNotMatch(state.beforeText, /changed while you were editing/u);
   assert.match(state.afterText, /--expect 111111111111/u);
   assert.doesNotMatch(state.afterText, /--expect fedcba987654/u);
-  assert.match(state.afterText, /changed on disk since you started editing/u);
+  assert.match(
+    state.afterText,
+    /temrax\.config\.json changed while you were editing\. Your changes are still here\. Check the latest settings before applying them\./u,
+  );
 });
 
 test('Agents in the Matrix explains how to add client agents only when every configured agent runs via the Smart API Router', () => {

@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -441,4 +442,139 @@ test('paused writer whose lock expires while another writer saves refuses with c
     },
   });
   assert.equal(readFileSync(cfgPath, 'utf8'), editedC);
+});
+
+test('P93: exclusive hold on temrax.config.json recovers when brief and refuses config_unwritable without residue when held', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const expectedSentence =
+    /temrax\.config\.json is held by another program\. Close it and try again\. Nothing was written\./u;
+
+  if (process.platform === 'win32') {
+    const startExclusiveHold = async (
+      readyFile: string,
+      stopFile: string,
+      autoReleaseMs?: number,
+    ) => {
+      const script = [
+        '$fs = [System.IO.File]::Open($env:HOLD_FILE, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)',
+        'try {',
+        '  [System.IO.File]::WriteAllText($env:READY_FILE, "ready")',
+        autoReleaseMs !== undefined
+          ? `  Start-Sleep -Milliseconds ${autoReleaseMs}`
+          : '  while (-not (Test-Path -LiteralPath $env:STOP_FILE)) { Start-Sleep -Milliseconds 25 }',
+        '} finally { $fs.Dispose() }',
+      ].join('\n');
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        env: { ...process.env, HOLD_FILE: cfgPath, READY_FILE: readyFile, STOP_FILE: stopFile },
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(readyFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(existsSync(readyFile), true, 'Windows exclusive file holder did not start');
+      return {
+        async release() {
+          writeFileSync(stopFile, 'stop', 'utf8');
+          await exited;
+        },
+        exited,
+      };
+    };
+
+    // 1. Brief 150 ms exclusive hold recovers cleanly during the short retry.
+    const brief = await startExclusiveHold(
+      join(project.root, 'brief.ready'),
+      join(project.root, 'brief.stop'),
+      150,
+    );
+    const briefRes = await project.run(
+      'agents',
+      'set',
+      '--budget',
+      '17',
+      '--repository',
+      project.folder,
+    );
+    await brief.exited;
+    assert.equal(briefRes.exit, EXIT.passed, briefRes.text);
+    assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).router.maxBudgetUsd, 17);
+
+    // 2. Persistent exclusive hold refuses cleanly with config_unwritable on CLI set and live Save.
+    const before = readFileSync(cfgPath, 'utf8');
+    const fp = fingerprintOf(before);
+    const held = await startExclusiveHold(
+      join(project.root, 'held.ready'),
+      join(project.root, 'held.stop'),
+    );
+    try {
+      const cliRes = await project.run(
+        'agents',
+        'set',
+        '--budget',
+        '29',
+        '--expect',
+        fp,
+        '--repository',
+        project.folder,
+      );
+      assert.equal(cliRes.exit, EXIT.refused, cliRes.text);
+      const parsedCli = JSON.parse(cliRes.text) as { refusal: string; message: string };
+      assert.equal(parsedCli.refusal, 'config_unwritable');
+      assert.match(parsedCli.message, expectedSentence);
+
+      const liveRes = await handleAgentSaveAction(
+        { kind: 'set', expect: fp, budget: 29 },
+        { repository: project.folder, git, host: project.host },
+      );
+      assert.equal(liveRes.status, 400);
+      assert.equal(liveRes.body.ok, false);
+      if (!liveRes.body.ok) {
+        assert.equal(liveRes.body.code, 'config_unwritable');
+        assert.match(liveRes.body.message, expectedSentence);
+      }
+
+      const applyRes = await handleAgentSaveAction(
+        { kind: 'apply', expect: fp, setup: 'verify' },
+        { repository: project.folder, git, host: project.host },
+      );
+      assert.equal(applyRes.status, 400);
+      assert.equal(applyRes.body.ok, false);
+      if (!applyRes.body.ok) {
+        assert.equal(applyRes.body.code, 'config_unwritable');
+        assert.match(applyRes.body.message, expectedSentence);
+      }
+    } finally {
+      await held.release();
+    }
+    assert.equal(readFileSync(cfgPath, 'utf8'), before);
+    assert.equal(
+      readdirSync(project.folder).some((name) => name.includes('.tmp')),
+      false,
+    );
+    return;
+  }
+
+  // On POSIX (when non-root), an EACCES-locked config refuses cleanly with config_unwritable.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+  const before = readFileSync(cfgPath, 'utf8');
+  const fp = fingerprintOf(before);
+  chmodSync(cfgPath, 0o000);
+  try {
+    const liveRes = await handleAgentSaveAction(
+      { kind: 'set', expect: fp, budget: 29 },
+      { repository: project.folder, git, host: project.host },
+    );
+    assert.equal(liveRes.status, 400);
+    assert.equal(liveRes.body.ok, false);
+    if (!liveRes.body.ok) {
+      assert.equal(liveRes.body.code, 'config_unwritable');
+      assert.match(liveRes.body.message, expectedSentence);
+    }
+  } finally {
+    chmodSync(cfgPath, 0o600);
+  }
 });

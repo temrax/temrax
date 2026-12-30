@@ -24,7 +24,11 @@ import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
 import { checkout, fingerprintOf } from './read.ts';
-import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
+import {
+  configChangedRefusal,
+  readOwnConfigWithRetry,
+  replaceOwnConfig,
+} from './replace-config.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
 import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
@@ -1214,7 +1218,7 @@ export async function executeSetAgents(
   };
   const root = checkout(host, fakeOptions);
   const git = gitExecutable(host, fakeOptions);
-  const text = readOwnConfigFile(join(root, OWN_FILE));
+  const text = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
   const request = expectedEdit(text, parsed.expect);
 
   const config = accepted(

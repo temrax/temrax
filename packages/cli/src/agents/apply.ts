@@ -41,7 +41,11 @@ import {
   readMain,
 } from './read.ts';
 import type { FileRead } from './read.ts';
-import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
+import {
+  configChangedRefusal,
+  readOwnConfigWithRetry,
+  replaceOwnConfig,
+} from './replace-config.ts';
 import {
   applyTemplate,
   exceedsSetups,
@@ -311,7 +315,7 @@ export async function workingDeliverySteps(
   if (!committed) {
     let edited: string;
     try {
-      edited = readOwnConfigFile(join(root, OWN_FILE));
+      edited = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
     } catch {
       return null;
     }
@@ -865,7 +869,7 @@ export async function executeChangeAgents(
   const root = checkout(host, options);
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
-  const text = readOwnConfigFile(join(root, OWN_FILE));
+  const text = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
   const request = expectedEdit(text, expected);
 
   const config = accepted(
