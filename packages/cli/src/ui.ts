@@ -1,4 +1,5 @@
 // The file remains available when the local live page is off or cannot start.
+import { isCiEnvironment } from '@temrax/router';
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { temraxCommand } from './cli-name.ts';
@@ -10,7 +11,7 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
-import { whereToOpen } from './ui/browser.ts';
+import { remoteFileHint, whereToOpen } from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
@@ -98,8 +99,9 @@ export async function ui(
   const project = await observedProject(host, options);
   // A wrong option is refused. Whatever goes wrong after this gives a page with the reason.
   await project.check();
+  const remote = remoteFileHint(host.environment, host.inContainer);
   let fileReason: string | undefined;
-  if (!options.flag('--no-open') && !options.flag('--file')) {
+  if (!remote && !options.flag('--no-open') && !options.flag('--file')) {
     const choice = displayFor(host, project.repository);
     if ('reason' in choice) {
       fileReason = choice.reason;
@@ -138,7 +140,10 @@ export async function ui(
   const page = await writePage(host, project.folder, renderPage(data));
   if (journal.state === 'collected') publish?.({ page, data }, 'fresh');
   const opened =
-    !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
+    !remote &&
+    !isCiEnvironment(host.environment) &&
+    !options.flag('--no-open') &&
+    ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;
   if (journal.message) host.liveCollection?.problem?.(journal.message);
   if (view?.deliveryHint) {
@@ -151,7 +156,7 @@ export async function ui(
   // A browser that was started may still show nothing, and only the user can see that.
   const words = opened
     ? `Opened in your browser. If you do not see the page, open this file: ${page}`
-    : whereToOpen(page, host.environment);
+    : whereToOpen(page, host.environment, undefined, remote);
   say(words);
   if (fileReason) say(fileReason);
   return EXIT.passed;

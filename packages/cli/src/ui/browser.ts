@@ -1,7 +1,7 @@
 // Starts the user's browser on one local file. Whatever goes wrong only means that no browser came
 // up: the command then names the file instead.
 import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, win32 } from 'node:path';
 import { programOnPath } from '@temrax/core/project-files';
@@ -32,7 +32,24 @@ function hasDesktop(tasklist: string, task: string, ask: Ask): boolean {
 
 /** The screen of a remote shell is not the one the user looks at. */
 const isRemote = (environment: Environment) =>
-  Boolean(environment.SSH_CONNECTION || environment.SSH_TTY);
+  Boolean(environment.SSH_CLIENT || environment.SSH_CONNECTION || environment.SSH_TTY);
+
+export const inContainer = () =>
+  process.platform === 'linux' && (existsSync('/.dockerenv') || existsSync('/run/.containerenv'));
+
+/** A Codespace also looks like a container or a remote shell. Name only the relevant transfer. */
+export function remoteFileHint(
+  environment: Environment,
+  container?: () => boolean,
+): string | undefined {
+  if (environment.CODESPACES === 'true')
+    return 'Copy this file from your Codespace to your computer with gh codespace cp.';
+  if (environment.REMOTE_CONTAINERS || environment.DEVCONTAINER || container?.())
+    return 'Copy this file from the container to your computer with docker cp.';
+  if (isRemote(environment))
+    return 'This is a remote shell. Copy the file to your own computer first, for example with scp.';
+  return undefined;
+}
 
 /** The program that opens the page, or `null` where no browser of the user can be reached. */
 export function browserFor(
@@ -74,10 +91,14 @@ export function browserFor(
 const windowsPath = (file: string, ask: Ask) => ask('/usr/bin/wslpath', ['-w', file]);
 
 /** What the user needs to open the page without the help of this computer. */
-export function whereToOpen(file: string, environment: Environment, ask: Ask = askSystem): string {
+export function whereToOpen(
+  file: string,
+  environment: Environment,
+  ask: Ask = askSystem,
+  hint = remoteFileHint(environment),
+): string {
   const words = `Open this file in your browser: ${file}`;
-  if (isRemote(environment))
-    return `${words}\nThis is a remote shell. Copy the file to your own computer first, for example with scp.`;
+  if (hint) return words + '\n' + hint;
   if (!environment.WSL_DISTRO_NAME) return words;
   try {
     return `${words}\nA browser in Windows finds it here: ${windowsPath(file, ask)}`;

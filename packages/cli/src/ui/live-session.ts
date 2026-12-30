@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
+import { remoteFileHint } from './browser.ts';
 import { liveShell, type PageData } from './page.ts';
 import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LivePage } from './live-service.ts';
@@ -16,18 +17,12 @@ type Choice = { readonly open: OpenBrowser } | { readonly reason: string };
 
 export function displayFor(host: Host, repository: string): Choice {
   const env = host.environment;
+  const remote = remoteFileHint(env, host.inContainer);
+  if (remote) return { reason: remote };
   if (env.TEMRAX_UI === 'file') return { reason: 'TEMRAX_UI=file selects a local file.' };
   if (env.WSL_DISTRO_NAME)
     return { reason: 'WSL uses a file so the Windows browser can open the page.' };
-  if (
-    startedByClient(env) ||
-    env.CODEX_SANDBOX ||
-    isCiEnvironment(env) ||
-    env.SSH_CLIENT ||
-    env.SSH_CONNECTION ||
-    env.SSH_TTY ||
-    !host.terminal?.()
-  ) {
+  if (startedByClient(env) || env.CODEX_SANDBOX || isCiEnvironment(env) || !host.terminal?.()) {
     const terminal =
       host.platform === 'win32' ? 'PowerShell, cmd or Windows Terminal' : 'a local terminal';
     return {

@@ -8,6 +8,7 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { liveShell, type PageData } from '../src/ui/page.ts';
 import { startLivePage } from '../src/ui/live-service.ts';
+import { remoteFileHint, whereToOpen } from '../src/ui/browser.ts';
 import { displayFor } from '../src/ui/live-session.ts';
 import { MAIN, observed, PATTERN } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
@@ -102,8 +103,10 @@ test('file and no-open avoid a listener even with a local terminal and browser',
     const before = shown.length;
     assert.equal(await run(args, { ...host, environment }), 0);
     const { page, opened } = JSON.parse(world.lines.at(-1)!);
-    assert.equal(opened, true);
-    assert.equal(shown[before], page);
+    const desktop = !('CI' in setting || 'SSH_CLIENT' in setting);
+    assert.equal(opened, desktop);
+    if (desktop) assert.equal(shown[before], page);
+    else assert.equal(shown.length, before);
     assert.doesNotMatch(readFileSync(page, 'utf8'), /connectPage\(|connect-src 'self'|#open=/u);
   }
   assert.equal(await run(['observe', ...args.slice(1)], host), 0);
@@ -120,6 +123,35 @@ test('file and no-open avoid a listener even with a local terminal and browser',
     assert.equal(await run([command, '--unknown-option'], host), 3, command);
   }
   assert.equal(listen.mock.callCount(), 0);
+});
+
+test('one file transfer hint names the nearest available way to retrieve it', (t) => {
+  const { host, root } = makeWorld(t);
+  for (const [environment, word] of [
+    [{ CODESPACES: 'true', DEVCONTAINER: 'yes', SSH_CLIENT: 'remote' }, 'gh codespace cp'],
+    [{ REMOTE_CONTAINERS: 'true', SSH_CONNECTION: 'remote' }, 'docker cp'],
+    [{ DEVCONTAINER: 'yes' }, 'docker cp'],
+    [{ SSH_CLIENT: 'remote' }, 'scp'],
+  ] as const) {
+    const hint = whereToOpen('sample.html', environment);
+    assert.ok(hint.includes(word));
+    assert.equal(hint.split('\n').length, 2);
+    assert.ok(
+      'reason' in
+        displayFor(
+          { ...host, terminal, environment, liveBrowser: () => assert.fail('remote browser') },
+          root,
+        ),
+    );
+  }
+  assert.match(
+    remoteFileHint({}, () => true)!,
+    /docker cp/u,
+  );
+  assert.match(
+    remoteFileHint({ SSH_CLIENT: 'remote' })!,
+    /Copy the file to your own computer first, for example with scp\./u,
+  );
 });
 
 test('a refused local port still gives the file and explains how to open it', async (t) => {
