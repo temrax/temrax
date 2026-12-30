@@ -46,6 +46,11 @@ that need additional permissions.
   `npm install --global temrax@<version>`: with `npx temrax`, a repository can start its own copy
   instead of the approved one. Leave the non-strict read profile, the routed worker and a resource
   that needs Docker switched off until somebody has approved each of them.
+- **Updating.** For a global install, run `npm install --global temrax@<version>` with the
+  approved version. This leaves project settings, keys and records in place. The first run
+  that needs a new helper installs it in its own version folder under `~/.temrax/helpers/`
+  or `TEMRAX_HELPER_STORE`. Check that application control permits the new path. Temrax can
+  remove older helper versions after seven days when no job uses them.
 - **Old reports.** Temrax never deletes the records of verification runs, which hold test reports
   and the output of failed test commands. Delete the folder `~/.temrax/state/verify` yourself while
   no command runs; the next delivery finds no earlier record and verifies again.

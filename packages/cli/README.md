@@ -76,12 +76,19 @@ Use `temrax <command> --help` to see a command's usage without starting it.
 
 ## Places
 
-Every place derives from the home folder of the user who runs the CLI. No option, environment
-variable or repository file moves them.
+Temrax keeps local data under `<home>/.temrax` by default. The table shows the locations
+for the user running the CLI.
 
 | Place                                 | Content                                                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------ |
 | `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                      |
+| `<home>/.temrax/helpers`              | Versioned helpers. Set `TEMRAX_HELPER_STORE` to use another absolute folder          |
+| `<home>/.temrax/state/verify`         | Verification records and test reports                                                |
+| `<home>/.temrax/state/router`         | Review results and job records                                                       |
+| `<home>/.temrax/state/observation`    | Project journals and reports                                                         |
+| `<home>/.temrax/state/models`         | Local model lists                                                                    |
+| `<home>/.temrax/state/config-locks`   | Temporary locks for changes to project settings                                      |
+| `<home>/.temrax/state/team-rulesets`  | GitHub ruleset files for team setup                                                  |
 | `<home>/.temrax/state/tmp`            | Checked private root for disposable work, independent of the system temporary folder |
 | `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                           |
 | `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                    |
@@ -90,9 +97,15 @@ variable or repository file moves them.
 | `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log            |
 | `<home>/.temrax/state/ui`             | The page of `temrax ui`, one file per project, replaced by each call                 |
 
-The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
-local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
-`<home>/.temrax/state/host/personal-host.json`.
+The settings `execution.slots.stateDir` and `evidence.verify.stateDir` choose a folder
+under `state/execution`. For `temrax observe`, command options and `TEMRAX_OBS_*` variables
+can name other sources and a store for the specified repository.
+
+On Windows, `temrax host` records the personal-host mark in
+`%LOCALAPPDATA%\Temrax\host\personal-host.json`. Elsewhere it uses
+`<home>/.temrax/state/host/personal-host.json`. On Linux a browser installed as a snap
+opens a copy of the page in `~/snap/<browser>/common/temrax/`. See
+[what Temrax writes and reads](https://github.com/temrax/temrax/blob/main/docs/delivery/needs.md#what-temrax-writes-and-reads-on-the-computer).
 
 On Windows the CLI creates `state` with an access list of its own that only the current user can
 write; the supervisor refuses a job directory that others can write. A job directory is the folder
