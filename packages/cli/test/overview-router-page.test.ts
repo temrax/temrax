@@ -931,11 +931,11 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
     afterText: string;
   };
 
-  assert.equal(state.beforeDraftFp, 'abcdef012345');
-  assert.equal(state.afterDraftFp, 'abcdef012345');
-  assert.match(state.beforeText, /--expect abcdef012345/u);
+  assert.equal(state.beforeDraftFp, '111111111111');
+  assert.equal(state.afterDraftFp, '111111111111');
+  assert.match(state.beforeText, /--expect 111111111111/u);
   assert.doesNotMatch(state.beforeText, /changed on disk/u);
-  assert.match(state.afterText, /--expect abcdef012345/u);
+  assert.match(state.afterText, /--expect 111111111111/u);
   assert.doesNotMatch(state.afterText, /--expect fedcba987654/u);
   assert.match(state.afterText, /changed on disk since you started editing/u);
 });
