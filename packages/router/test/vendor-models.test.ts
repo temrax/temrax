@@ -354,4 +354,49 @@ test('fetchVendorModels refuses malformed model names and malformed record field
   );
   assert.equal(anthropicBadCap.state, 'unconfirmed');
   assert.equal(anthropicBadCap.models, null);
+
+  // 5. Google wrong envelopes without `models` fail closed on page 1 and page 2,
+  // while legitimate `models: []` and `models` with additional fields stay connected.
+  for (const wrongEnvelope of [{ error: { message: 'no list' } }, { data: [{ id: 'b' }] }, {}]) {
+    const page1Wrong = await fetchVendorModels('google', new Secret(FAKE_KEY), async () =>
+      jsonResponse(wrongEnvelope),
+    );
+    assert.equal(page1Wrong.state, 'unconfirmed');
+    assert.equal(page1Wrong.models, null);
+
+    const page2Wrong = await fetchVendorModels('google', new Secret(FAKE_KEY), async (url) =>
+      !url.includes('pageToken=')
+        ? jsonResponse({
+            models: [
+              { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] },
+            ],
+            nextPageToken: 'p2',
+          })
+        : jsonResponse(wrongEnvelope),
+    );
+    assert.equal(page2Wrong.state, 'unconfirmed');
+    assert.equal(page2Wrong.models, null);
+  }
+
+  const googleEmpty = await fetchVendorModels('google', new Secret(FAKE_KEY), async () =>
+    jsonResponse({ models: [] }),
+  );
+  assert.equal(googleEmpty.state, 'connected');
+  assert.deepEqual(googleEmpty.models, []);
+
+  const googleExtraFields = await fetchVendorModels('google', new Secret(FAKE_KEY), async (url) =>
+    !url.includes('pageToken=')
+      ? jsonResponse({
+          models: [
+            { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] },
+          ],
+          nextPageToken: 'p2',
+          vendorMeta: { region: 'global' },
+        })
+      : jsonResponse({ models: [], extraFlag: true }),
+  );
+  assert.equal(googleExtraFields.state, 'connected');
+  assert.deepEqual(googleExtraFields.models, [
+    { name: 'gemini-4-neon', efforts: null, effortBasis: 'unknown' },
+  ]);
 });

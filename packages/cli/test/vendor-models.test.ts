@@ -291,7 +291,8 @@ test('temrax keys set caches multi-page vendor models on connect without leaking
 test('refreshVendorModels preserves previous snapshot and timestamp on malformed page-2 records across all three vendors', async (t) => {
   const day0 = new Date('2026-12-20T00:00:00Z');
   const day8 = new Date('2026-12-28T00:00:00Z');
-  let googleMode: 'broken-name' | 'bad-methods' | 'valid-non-text' = 'broken-name';
+  let googleMode: 'broken-name' | 'bad-methods' | 'wrong-envelope' | 'valid-non-text' =
+    'broken-name';
 
   const { host } = testHost(t, {
     environment: {
@@ -327,6 +328,9 @@ test('refreshVendorModels preserves previous snapshot and timestamp on malformed
         return jsonResponse({
           models: [{ name: 'models/gemini-4-carbon', supportedGenerationMethods: 42 }],
         });
+      }
+      if (googleMode === 'wrong-envelope') {
+        return jsonResponse({ error: { message: 'no list' } });
       }
       return jsonResponse({
         models: [
@@ -379,6 +383,15 @@ test('refreshVendorModels preserves previous snapshot and timestamp on malformed
   assert.equal(badMethods[0]?.status, 'unconfirmed');
   assert.equal(badMethods[0]?.keptPrevious, true);
   assert.equal(badMethods[0]?.fetchedAt, day0.toISOString());
+  assert.deepEqual(availableModels(host, day8.getTime()).bySource.google, ['gemini-4-neon']);
+  assert.equal(readModelSnapshot(host, 'google')?.fetchedAt, day0.toISOString());
+
+  // 2b. Google HTTP 200 wrong envelope `{ error: { message: 'no list' } }` on page 2 keeps prior snapshot.
+  googleMode = 'wrong-envelope';
+  const wrongEnvelope = await refreshVendorModels(host, null, { vendors: ['google'], now: day8 });
+  assert.equal(wrongEnvelope[0]?.status, 'unconfirmed');
+  assert.equal(wrongEnvelope[0]?.keptPrevious, true);
+  assert.equal(wrongEnvelope[0]?.fetchedAt, day0.toISOString());
   assert.deepEqual(availableModels(host, day8.getTime()).bySource.google, ['gemini-4-neon']);
   assert.equal(readModelSnapshot(host, 'google')?.fetchedAt, day0.toISOString());
 
