@@ -48,5 +48,5 @@ check(WScript.Arguments(0));
 if (WScript.Arguments.length === 4) {
   check(WScript.Arguments(2));
   check(WScript.Arguments(3));
-  WScript.Echo('checked 3');
+  WScript.StdOut.WriteLine('checked 3');
 }

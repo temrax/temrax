@@ -6,11 +6,11 @@
 // texts.
 import type { FailureReport } from '@temrax/gate';
 import { ViewRefusal } from '@temrax/router';
-import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { HelperFailure, SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import { GitReadFailure } from './git-objects.ts';
 
-export type ViewCause = 'git_read_failed' | 'end_unconfirmed' | 'view_refused';
+export type ViewCause = 'git_read_failed' | 'slot_occupied' | 'end_unconfirmed' | 'view_refused';
 
 /** Classes of Git's first error line, the first matching pattern wins. */
 const GIT_LINE_CLASSES: readonly (readonly [RegExp, string])[] = [
@@ -90,6 +90,13 @@ export function viewFailureOf(error: unknown, cause: ViewCause): FailureReport {
   }
   if (error instanceof HelperFailure)
     return { cause, class: 'helper_failed', operation: null, helper: helperOf(error.record) };
+  if (error instanceof SlotOccupied)
+    return {
+      cause,
+      class: 'slot_occupied',
+      operation: null,
+      helper: error.helper === null ? null : helperOf(error.helper),
+    };
   if (error instanceof UnconfirmedEnd)
     return {
       cause,

@@ -490,6 +490,7 @@ export interface GitReadInput {
   readonly maxBlobBytes?: number | undefined;
   /** Optional total non-oversized transfer ceiling in bytes. */
   readonly maxTotalBytes?: number | undefined;
+  readonly onWait?: ((message: string) => void) | undefined;
 }
 
 export interface RawTreeEntry {
@@ -531,6 +532,7 @@ export interface GitBlobBatchInput {
   readonly signal?: AbortSignal | undefined;
   readonly maxBlobBytes?: number | undefined;
   readonly maxTotalBytes?: number | undefined;
+  readonly onWait?: ((message: string) => void) | undefined;
 }
 
 export interface GitBlobBatch {
@@ -665,6 +667,7 @@ export async function readGitObjects(input: GitReadInput): Promise<GitRead> {
     input: '',
     deadline: input.deadline,
     signal: input.signal,
+    onWait: input.onWait,
   });
   if (!result.started || !result.confirmedEnd || result.code !== 0) throw readerFailure(result);
   let loaded: Map<string, GitObject>;
@@ -773,6 +776,7 @@ export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeM
     input: '',
     deadline: input.deadline,
     signal: input.signal,
+    onWait: input.onWait,
   });
   if (!result.started || !result.confirmedEnd || result.code !== 0) throw readerFailure(result);
   try {
@@ -915,6 +919,7 @@ export async function readGitBlobs(input: GitBlobBatchInput): Promise<GitBlobBat
     input: JSON.stringify({ ids: uniqueIds }),
     deadline: input.deadline,
     signal: input.signal,
+    onWait: input.onWait,
   });
   if (!result.started || !result.confirmedEnd || result.code !== 0) throw readerFailure(result);
   try {

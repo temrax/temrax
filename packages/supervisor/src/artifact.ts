@@ -522,9 +522,161 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
   return path;
 }
 
-/** The executable of a job's recorded version, through the one check before any run. */
+/**
+ * The executable of a job's recorded version, through the one check before any run.
+ * If the recorded path or its enclosing store folder is genuinely absent (`ENOENT`), an
+ * independently verified, authorised copy of the exact same version key and manifest digest in
+ * the current helper store may answer in its place. An existing tampered version, unexpected file,
+ * symlink/reparse point, folder policy failure, unauthorised digest or different digest never
+ * falls back.
+ */
 export function recordedHelper(record: ArtifactRecord, builder: HelperBuilder): string {
-  return checkedHelper(record, builder);
+  const { path, sha256 } = record;
+  const version = dirname(path);
+  const key = basename(version);
+  const variant = dirname(version);
+  const store = dirname(variant);
+  if (
+    basename(path) !== builder.executable ||
+    !versionName.test(key) ||
+    basename(variant) !== builder.variant ||
+    !isAbsolute(path) ||
+    resolve(path) !== path ||
+    !versionName.test(sha256) ||
+    (builder.authorised !== undefined && !builder.authorised.includes(sha256))
+  )
+    throw new Error('artifact-unavailable');
+
+  let pathAbsent = false;
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('artifact-unavailable');
+  } catch (error) {
+    if (code(error) === 'ENOENT') pathAbsent = true;
+    else throw new Error('artifact-unavailable');
+  }
+  if (!pathAbsent) return checkedHelper(record, builder);
+
+  const chain = [store, variant, version] as const;
+  const existingFolders: string[] = [];
+  let missingAncestor = false;
+  for (const folder of chain) {
+    try {
+      const stat = lstatSync(folder);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('artifact-unavailable');
+      existingFolders.push(folder);
+    } catch (error) {
+      if (code(error) === 'ENOENT') {
+        missingAncestor = true;
+        break;
+      }
+      throw new Error('artifact-unavailable');
+    }
+  }
+
+  if (existingFolders.length === 0) {
+    // When the recorded store folder itself is gone, validate the existing ancestor prefix so a
+    // missing store beneath a junction, symlink, short-name path, non-directory, or non-local
+    // Windows path never falls back. Single-user ACL checks start at `store` itself (the ACL
+    // boundary created below shared parents such as `%TEMP%`, `~/.temrax`, or `/tmp`, matching
+    // `checkedHelper` and `disposable.ts`); no bytes from the missing path are ever read or run,
+    // and the replacement in `currentStore` always undergoes full `checkedHelper` verification.
+    let cursor = dirname(store);
+    let ancestor: string;
+    for (;;) {
+      try {
+        const stat = lstatSync(cursor);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('artifact-unavailable');
+        ancestor = cursor;
+        break;
+      } catch (error) {
+        if (code(error) !== 'ENOENT') throw new Error('artifact-unavailable');
+        const parent = dirname(cursor);
+        if (parent === cursor) throw new Error('artifact-unavailable');
+        cursor = parent;
+      }
+    }
+    try {
+      const real = realpathSync.native(ancestor);
+      const canonical =
+        process.platform === 'win32'
+          ? /^[A-Za-z]:\\/u.test(ancestor) && real.toLowerCase() === ancestor.toLowerCase()
+          : real === ancestor;
+      if (!canonical) throw new Error('artifact-unavailable');
+      for (let current = ancestor; ;) {
+        const stat = lstatSync(current);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('artifact-unavailable');
+        const parent = dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+    } catch {
+      throw new Error('artifact-unavailable');
+    }
+  }
+
+  try {
+    if (existingFolders.length === 3) {
+      if (builder.checkVersionFolders) builder.checkVersionFolders(chain);
+      else for (const folder of chain) checkedFolder(folder, builder);
+    } else {
+      for (const folder of existingFolders) checkedFolder(folder, builder);
+    }
+  } catch (error) {
+    if (error instanceof HelperFailure) throw error;
+    throw new Error('artifact-unavailable');
+  }
+
+  let remainingFiles: string[] = [];
+  if (!missingAncestor) {
+    // Only the executable is absent inside an existing owned version folder: refuse fallback if
+    // any remaining entry is unexpected, a link, or a mismatched digest record.
+    try {
+      const allowed = new Set([...(builder.files ?? [builder.executable]), SUM]);
+      const entries = readdirSync(version);
+      for (const name of entries) {
+        if (!allowed.has(name)) throw new Error('unexpected');
+        const st = lstatSync(join(version, name));
+        if (st.isSymbolicLink() || !st.isFile()) throw new Error('not-a-file');
+      }
+      if (entries.includes(SUM) && readFileSync(join(version, SUM), 'utf8') !== sha256)
+        throw new Error('changed');
+      remainingFiles = entries.filter((name) => name !== SUM);
+    } catch {
+      throw new Error('artifact-unavailable');
+    }
+  }
+
+  let currentStore: string;
+  try {
+    currentStore = helperStore();
+  } catch {
+    throw new Error('artifact-unavailable');
+  }
+  const replacement = join(currentStore, builder.variant, key, builder.executable);
+  const samePath =
+    process.platform === 'win32'
+      ? replacement.toLowerCase() === path.toLowerCase()
+      : replacement === path;
+  if (samePath) throw new Error('artifact-unavailable');
+  const verified = checkedHelper({ path: replacement, sha256 }, builder);
+  if (remainingFiles.length > 0) {
+    // Every surviving sibling file in the original version folder must still match the verified
+    // copy byte for byte; never fall back when any file in the recorded version was modified.
+    const verifiedVersion = dirname(verified);
+    try {
+      for (const name of remainingFiles) {
+        if (
+          digest(readFileSync(join(version, name))) !==
+          digest(readFileSync(join(verifiedVersion, name)))
+        )
+          throw new Error('changed');
+      }
+    } catch {
+      throw new Error('artifact-unavailable');
+    }
+  }
+  return verified;
 }
 
 const referenceOf = (artifact: HelperArtifact, token: string) =>
