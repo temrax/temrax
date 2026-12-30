@@ -888,13 +888,19 @@ test('applyGeneration upgrades a compact overview-only page (cost: null) to full
     const beforeMatrixLen = MATRIX.length;
     const beforeEarlier = RESULTS.earlier[2];
     const beforeOverview = main.textContent;
+    DATA.outcomeCount = 1;
     location.hash = '#/cost';
+    show();
+    const whileLoading = main.textContent;
     applyGeneration(__full);
     ({
       beforeCost,
       beforeMatrixLen,
       beforeEarlier,
       beforeOverview,
+      whileLoading,
+      earlierGroup: reviewHeading('earlier tests', 2).head,
+      earlierWithReview: reviewHeading('earlier tests + review', 2).head,
       afterOutcomes: COST?.outcomes?.length ?? 0,
       afterMatrixLen: MATRIX.length,
       afterEarlier: RESULTS.earlier[2],
@@ -907,6 +913,9 @@ test('applyGeneration upgrades a compact overview-only page (cost: null) to full
     beforeMatrixLen: number;
     beforeEarlier: string;
     beforeOverview: string;
+    whileLoading: string;
+    earlierGroup: string;
+    earlierWithReview: string;
     afterOutcomes: number;
     afterMatrixLen: number;
     afterEarlier: string;
@@ -918,6 +927,10 @@ test('applyGeneration upgrades a compact overview-only page (cost: null) to full
   assert.equal(state.beforeMatrixLen, 0);
   assert.equal(state.beforeEarlier, 'Checks passed');
   assert.match(state.beforeOverview, /1 of 1 landed/u);
+  assert.doesNotMatch(state.whileLoading, /No verified outcome yet/u);
+  assert.match(state.whileLoading, /1 recorded outcome/u);
+  assert.equal(state.earlierGroup, 'Before 1.6.0 · checks passed by tests');
+  assert.equal(state.earlierWithReview, 'Before 1.6.0 · checks passed by tests and review');
   assert.equal(state.afterOutcomes, 1);
   assert.equal(state.afterMatrixLen, 1);
   assert.equal(state.afterEarlier, 'Checks passed (before 1.6.0)');

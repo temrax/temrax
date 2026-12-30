@@ -882,6 +882,17 @@ function ovNeedsYouCard(agentsData) {
     }
   }
 
+  if (DATA.journal.state === 'stored' || DATA.journal.state === 'unreadable') {
+    rawHints.push({
+      level: 'blocking',
+      code: DATA.journal.code,
+      cause:
+        DATA.journal.code === 'busy'
+          ? 'Another collection is still running.'
+          : 'The figures could not be refreshed.',
+      next: DATA.journal.message || 'Run temrax ui again in some minutes.',
+    });
+  }
   const grouped = agGroupHints(rawHints);
   const body =
     grouped.length === 0
