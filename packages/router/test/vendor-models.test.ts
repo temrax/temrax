@@ -400,3 +400,50 @@ test('fetchVendorModels refuses malformed model names and malformed record field
     { name: 'gemini-4-neon', efforts: null, effortBasis: 'unknown' },
   ]);
 });
+
+test('fetchVendorModels keeps OpenAI ft: text models with non-text custom suffixes and requires Anthropic has_more', async () => {
+  // 1. OpenAI fine-tuned text models keep custom suffixes like `my-image-assistant`, while non-text bases stay filtered.
+  const openAiFt = await fetchVendorModels('openai', new Secret(FAKE_KEY), async () =>
+    jsonResponse({
+      data: [
+        { id: 'ft:gpt-4.1:org:my-image-assistant:abc' },
+        { id: 'ft:gpt-4o-mini:org:audio-notes:xyz' },
+        { id: 'ft:babbage-002:org:chat-helper:111' },
+        { id: 'ft:davinci-002:org:text-helper:222' },
+        { id: 'ft:gpt-4o-audio-preview:org:voice:333' },
+        { id: 'gpt-image-1' },
+      ],
+      has_more: false,
+    }),
+  );
+  assert.equal(openAiFt.state, 'connected');
+  assert.deepEqual(openAiFt.models, [
+    { name: 'ft:gpt-4.1:org:my-image-assistant:abc', efforts: null, effortBasis: 'unknown' },
+    { name: 'ft:gpt-4o-mini:org:audio-notes:xyz', efforts: null, effortBasis: 'unknown' },
+  ]);
+
+  // 2. Anthropic responses omitting `has_more` fail closed on page 1 (non-empty or empty) and page 2.
+  for (const body of [{ data: [{ id: 'claude-opus-5-6' }] }, { data: [] }]) {
+    const missing = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
+      jsonResponse(body),
+    );
+    assert.equal(missing.state, 'unconfirmed');
+    assert.equal(missing.models, null);
+  }
+  const missingPage2 = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async (url) =>
+    !url.includes('after_id=')
+      ? jsonResponse({ data: [{ id: 'claude-opus-5-6' }], has_more: true, last_id: 'p1' })
+      : jsonResponse({ data: [{ id: 'claude-sonnet-5-6' }] }),
+  );
+  assert.equal(missingPage2.state, 'unconfirmed');
+  assert.equal(missingPage2.models, null);
+
+  // Counterpart: explicit `has_more: false` confirms the complete Anthropic list.
+  const complete = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
+    jsonResponse({ data: [{ id: 'claude-opus-5-6' }], has_more: false }),
+  );
+  assert.equal(complete.state, 'connected');
+  assert.deepEqual(complete.models, [
+    { name: 'claude-opus-5-6', efforts: null, effortBasis: 'unknown' },
+  ]);
+});
