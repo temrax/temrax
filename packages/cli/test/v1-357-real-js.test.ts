@@ -779,6 +779,206 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
   if (typeof negProjectPlan === 'string') assert.fail(negProjectPlan);
   assert.equal(negProjectPlan.commands.length, 2, JSON.stringify(negProjectPlan));
   assert.ok(negProjectPlan.commands.some((cmd) => cmd.args?.includes('test:integration')));
+
+  // 7. Vitest --project matching does no glob expansion: neither "unit?" vs "unit*" nor "unit*" vs "unit-a"
+  //    treats the second script as covered; only identical sets of written project names deduplicate.
+  for (const [label, existingProject, candidateProject] of [
+    ['glob vs glob', '"unit?"', '"unit*"'],
+    ['glob vs literal', '"unit*"', 'unit-a'],
+  ] as const) {
+    const projectFiles: Record<string, string> = {
+      'package.json': JSON.stringify({
+        name: 'vitest-project-no-glob',
+        scripts: {
+          test: `vitest run --project ${existingProject}`,
+          'test:other': `vitest run --project ${candidateProject}`,
+        },
+        devDependencies: { vitest: '3.2.4' },
+      }),
+      'package-lock.json': '{"lockfileVersion":3}\n',
+      'vitest.config.ts': 'export default {};\n',
+      'src/a.test.ts': 'import { test } from "vitest";\n',
+    };
+    const projectPlan = jsCommands({
+      paths: Object.keys(projectFiles).sort(),
+      read: (path) => projectFiles[path] ?? null,
+    });
+    if (typeof projectPlan === 'string') assert.fail(projectPlan);
+    assert.equal(projectPlan.commands.length, 2, `${label}: ${JSON.stringify(projectPlan)}`);
+    assert.ok(
+      projectPlan.commands.some((cmd) => cmd.args?.includes('test:other')),
+      label,
+    );
+  }
+
+  // Valid twin: identical set of written --project names (regardless of order) still deduplicates.
+  const sameProjectSetFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'vitest-same-project-set',
+      scripts: {
+        test: 'vitest run --project unit --project integration',
+        'test:cov': 'vitest run --project integration --project unit --coverage',
+      },
+      devDependencies: { vitest: '3.2.4' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'vitest.config.ts': 'export default {};\n',
+    'src/a.test.ts': 'import { test } from "vitest";\n',
+  };
+  const sameProjectSetPlan = jsCommands({
+    paths: Object.keys(sameProjectSetFiles).sort(),
+    read: (path) => sameProjectSetFiles[path] ?? null,
+  });
+  if (typeof sameProjectSetPlan === 'string') assert.fail(sameProjectSetPlan);
+  assert.equal(sameProjectSetPlan.commands.length, 1, JSON.stringify(sameProjectSetPlan));
+});
+
+test('V1.357 round 1 fixes: unparseable e2e alias avoids fabricated Playwright entry and mixed nested projects exclude Playwright', () => {
+  // 1. Root unit test + unparseable non-test-prefixed `e2e` script + root playwright.config.ts:
+  //    must NOT fabricate a bare Playwright JSON entry alongside the unparseable `e2e` notice.
+  const e2eShellFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'root-unparseable-e2e',
+      scripts: {
+        test: 'vitest run',
+        e2e: 'pnpm dev & playwright test',
+      },
+      devDependencies: { vitest: '3.2.4', '@playwright/test': '1.50.0' },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'vitest.config.ts': 'export default {};\n',
+    'playwright.config.ts': 'export default {};\n',
+    'src/a.test.ts': 'import { test } from "vitest";\n',
+    'e2e/app.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const e2eShellPlan = jsCommands({
+    paths: Object.keys(e2eShellFiles).sort(),
+    read: (path) => e2eShellFiles[path] ?? null,
+  });
+  if (typeof e2eShellPlan === 'string') assert.fail(e2eShellPlan);
+  assert.equal(e2eShellPlan.commands.length, 1);
+  assert.ok(!e2eShellPlan.environment.includes('PLAYWRIGHT_BROWSERS_PATH'));
+  assert.ok(
+    e2eShellPlan.notRun?.some((entry) => entry.reason.includes('"e2e"')),
+    `expected honest e2e notRun, got: ${JSON.stringify(e2eShellPlan.notRun)}`,
+  );
+  assert.ok(
+    !(e2eShellPlan.notRun ?? []).some((entry) => entry.reason.includes('evidence.stack.commands')),
+    `must not fabricate bare Playwright JSON entry: ${JSON.stringify(e2eShellPlan.notRun)}`,
+  );
+
+  // Valid twin: playwright:install helper is NOT a test script, so root playwright.config.ts still emits its JSON entry.
+  const installHelperFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'root-playwright-install-helper',
+      scripts: {
+        test: 'vitest run',
+        'playwright:install': 'playwright install --with-deps',
+      },
+      devDependencies: { vitest: '3.2.4', '@playwright/test': '1.50.0' },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'vitest.config.ts': 'export default {};\n',
+    'playwright.config.ts': 'export default {};\n',
+    'src/a.test.ts': 'import { test } from "vitest";\n',
+    'e2e/app.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const installHelperPlan = jsCommands({
+    paths: Object.keys(installHelperFiles).sort(),
+    read: (path) => installHelperFiles[path] ?? null,
+  });
+  if (typeof installHelperPlan === 'string') assert.fail(installHelperPlan);
+  assert.equal(installHelperPlan.commands.length, 1);
+  assert.ok(
+    installHelperPlan.notRun?.some(
+      (entry) =>
+        entry.file === 'playwright.config.ts' && entry.reason.includes('"evidence.stack.commands"'),
+    ),
+    `expected root playwright.config.ts JSON entry, got: ${JSON.stringify(installHelperPlan.notRun)}`,
+  );
+
+  // 2. Root without tests adopting nested `api/` (Vitest) + nested `web/` (solo Playwright):
+  //    combined result keeps only unit tests in `api/` and moves `web/` Playwright to `notRun` with rebased cwd.
+  const nestedMixedFiles: Record<string, string> = {
+    'package.json': JSON.stringify({ name: 'root-container', private: true }),
+    'api/package.json': JSON.stringify({
+      name: 'api',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.2.4' },
+    }),
+    'api/package-lock.json': '{"lockfileVersion":3}\n',
+    'api/vitest.config.ts': 'export default {};\n',
+    'api/src/a.test.ts': 'import { test } from "vitest";\n',
+    'web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.50.0' },
+    }),
+    'web/package-lock.json': '{"lockfileVersion":3}\n',
+    'web/playwright.config.ts': 'export default {};\n',
+    'web/e2e/home.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const nestedMixedPlan = jsCommands({
+    paths: Object.keys(nestedMixedFiles).sort(),
+    read: (path) => nestedMixedFiles[path] ?? null,
+  });
+  if (typeof nestedMixedPlan === 'string') assert.fail(nestedMixedPlan);
+  assert.equal(nestedMixedPlan.commands.length, 1, JSON.stringify(nestedMixedPlan));
+  assert.equal(nestedMixedPlan.commands[0]!.cwd, 'api');
+  assert.ok(!nestedMixedPlan.environment.includes('PLAYWRIGHT_BROWSERS_PATH'));
+  const webNotRun = nestedMixedPlan.notRun?.find((entry) => entry.folder === 'web');
+  assert.ok(
+    webNotRun,
+    `expected web Playwright in notRun: ${JSON.stringify(nestedMixedPlan.notRun)}`,
+  );
+  assert.match(webNotRun.reason, /"cwd":"web"/u);
+  assert.match(webNotRun.reason, /"evidence\.stack\.commands"/u);
+  assert.match(webNotRun.reason, /PLAYWRIGHT_BROWSERS_PATH/u);
+
+  // Subfolder twin: repository.folder = "frontend" rebases nested web Playwright cwd to "frontend/web".
+  const nestedSubfolderPaths = Object.keys(nestedMixedFiles)
+    .map((p) => `frontend/${p}`)
+    .sort();
+  const nestedSubfolderPlan = jsCommands({
+    paths: Object.keys(nestedMixedFiles).sort(),
+    read: (path) => nestedMixedFiles[path] ?? null,
+    repository: {
+      folder: 'frontend',
+      paths: nestedSubfolderPaths,
+      read: (path) =>
+        path.startsWith('frontend/')
+          ? (nestedMixedFiles[path.slice('frontend/'.length)] ?? null)
+          : null,
+    },
+  });
+  if (typeof nestedSubfolderPlan === 'string') assert.fail(nestedSubfolderPlan);
+  assert.equal(nestedSubfolderPlan.commands.length, 1);
+  assert.ok(!nestedSubfolderPlan.environment.includes('PLAYWRIGHT_BROWSERS_PATH'));
+  const subWebNotRun = nestedSubfolderPlan.notRun?.find((entry) => entry.folder === 'web');
+  assert.ok(subWebNotRun);
+  assert.match(subWebNotRun.reason, /"cwd":"frontend\/web"/u);
+
+  // Solo nested Playwright twin: root with ONLY nested `web/` Playwright stays configured automatically.
+  const nestedSoloPwFiles: Record<string, string> = {
+    'package.json': JSON.stringify({ name: 'root-container', private: true }),
+    'web/package.json': JSON.stringify({
+      name: 'web',
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.50.0' },
+    }),
+    'web/package-lock.json': '{"lockfileVersion":3}\n',
+    'web/playwright.config.ts': 'export default {};\n',
+    'web/e2e/home.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const nestedSoloPwPlan = jsCommands({
+    paths: Object.keys(nestedSoloPwFiles).sort(),
+    read: (path) => nestedSoloPwFiles[path] ?? null,
+  });
+  if (typeof nestedSoloPwPlan === 'string') assert.fail(nestedSoloPwPlan);
+  assert.equal(nestedSoloPwPlan.commands.length, 1);
+  assert.equal(nestedSoloPwPlan.commands[0]!.cwd, 'web');
+  assert.equal(nestedSoloPwPlan.commands[0]!.reports, 'stdout');
+  assert.ok(nestedSoloPwPlan.environment.includes('PLAYWRIGHT_BROWSERS_PATH'));
 });
 
 test('V1.357 M2b twin: unit-tests-only project does not emit browser-tests note', () => {
