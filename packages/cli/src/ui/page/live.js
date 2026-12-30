@@ -505,6 +505,8 @@ async function connectPage(draw, command) {
   async function post(path, body, keepalive = false) {
     const headers = { 'Content-Type': 'application/json' };
     if (right) headers.Authorization = 'Bearer ' + right;
+    // A throttled tab may wake after the retry deadline. Allow its last read to finish.
+    const remaining = retryUntil === undefined ? 0 : Math.ceil(retryUntil - performance.now());
     const response = await fetch(path, {
       method: 'POST',
       headers,
@@ -514,9 +516,7 @@ async function connectPage(draw, command) {
       mode: 'same-origin',
       credentials: 'omit',
       redirect: 'error',
-      signal: AbortSignal.timeout(
-        retryUntil ? Math.max(1, Math.ceil(retryUntil - performance.now())) : 15_000,
-      ),
+      signal: AbortSignal.timeout(remaining > 0 ? remaining : 15_000),
     });
     if (response.status === 409 && path === '/snapshot') return null;
     if (!response.ok) throw Error('UI unavailable');

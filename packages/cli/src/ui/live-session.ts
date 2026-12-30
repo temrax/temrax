@@ -162,6 +162,14 @@ function withVerifiedKeys(data: PageData, host: Host, verifiedKeys: VerifiedKeyS
   return { ...data, agents: { ...data.agents, verifiedKeys: matched } };
 }
 
+/** Windows looks up Path without regard to case, but a worker's private copy does not. */
+export function windowsReaderEnvironment(environment: NodeJS.ProcessEnv) {
+  const name = Object.keys(environment).find((key) => key.toUpperCase() === 'PATH');
+  if (!name || name === 'PATH') return environment;
+  const { [name]: path, ...rest } = environment;
+  return { ...rest, PATH: path };
+}
+
 /** Collection also does synchronous work. It cannot occupy the event loop serving the tab. */
 function watchPublications(
   argv: readonly string[],
@@ -181,6 +189,7 @@ function watchPublications(
   const finished = Promise.withResolvers<boolean>();
   let deferred = false;
   const reader = new Worker(new URL(module, import.meta.url), {
+    ...(process.platform === 'win32' && { env: windowsReaderEnvironment(process.env) }),
     workerData: { argv, flag, published },
     stdout: true,
     stderr: true,

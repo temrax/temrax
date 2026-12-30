@@ -1,6 +1,8 @@
 // Close the real listener as soon as the first worker starts. The browser cannot start another one.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -12,17 +14,36 @@ import { basename, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { Worker } from 'node:worker_threads';
+import { programOnPath } from '@temrax/core/project-files';
 import { acquireLock } from '@temrax/observer';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { ui } from '../src/ui.ts';
 import { lastPage } from '../src/ui/last-page.ts';
 import { startLivePage, type LivePage } from '../src/ui/live-service.ts';
-import { runLivePage } from '../src/ui/live-session.ts';
+import { runLivePage, windowsReaderEnvironment } from '../src/ui/live-session.ts';
 import { writeStartFile } from '../src/ui/start-file.ts';
 import { MAIN, PATTERN, observed } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
-import { makeWorld } from './support/world.ts';
+import { gitPath, makeWorld } from './support/world.ts';
+
+test('a reader with only Path can find Git outside the usual installation', async (t) => {
+  const { root, repository } = makeWorld(t);
+  const folder = join(root, 'user tools');
+  mkdirSync(folder);
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  const git = join(folder, name);
+  copyFileSync(gitPath(), git);
+  const reader = new Worker(
+    "require('node:worker_threads').parentPort.postMessage(process.env.PATH)",
+    {
+      eval: true,
+      env: windowsReaderEnvironment({ Path: folder }),
+    },
+  );
+  const [path] = await once(reader, 'message');
+  assert.equal(programOnPath([repository], [name], path)?.found, git);
+});
 
 const resources = () =>
   process

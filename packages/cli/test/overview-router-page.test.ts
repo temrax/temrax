@@ -2940,6 +2940,7 @@ test('the live shell displays three complete observations and recovers from a mi
   let generation = 1;
   let offline = false;
   let stall = false;
+  let timeout = 0;
   let problem = '';
   let tick = 0;
   let next: (() => Promise<void>) | undefined;
@@ -2950,7 +2951,12 @@ test('the live shell displays three complete observations and recovers from a mi
   const context = {
     document,
     URLSearchParams,
-    AbortSignal,
+    AbortSignal: {
+      timeout(ms: number) {
+        timeout = ms;
+        return AbortSignal.timeout(ms);
+      },
+    },
     location: { hash: '', protocol: 'http:' },
     sessionStorage: { getItem: () => 'toy' },
     performance: { now: () => tick },
@@ -3019,6 +3025,14 @@ test('the live shell displays three complete observations and recovers from a mi
   stall = false;
   tick += 1_000;
   await next();
+  assert.match(status(), /Live[.]/u);
+  offline = true;
+  await next();
+  // A background tab can wake after the retry window. Give it a full read.
+  tick += 60_000;
+  offline = false;
+  await next();
+  assert.equal(timeout, 15_000);
   assert.match(status(), /Live[.]/u);
   offline = true;
   await next();
