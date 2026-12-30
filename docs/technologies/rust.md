@@ -69,6 +69,55 @@ when all its tests are ignored. A package without any other test gets no command
 `"--run-ignored", "all"` in the `args` runs them.
 See the [nextest test selection options](https://nexte.st/docs/running/).
 
+## Custom test harnesses
+
+A `[[test]]` target with `harness = false` runs its own program. If it does not
+support the usual test listing, nextest cannot list it. In a package that also
+has ordinary tests, exclude that binary from nextest and run it separately with
+Cargo. The separate command counts as one required check.
+
+For example, the `url` member of a workspace has an integration test called
+`url_wpt`. In `temrax.config.json` on the default branch, replace that member's
+entry in `evidence.stack.commands` with these two entries. Keep the other
+members and settings. This example uses the `ci` profile and no tracked lockfile.
+
+```json
+[
+  {
+    "name": "rust-4",
+    "tool": "cargo",
+    "args": [
+      "nextest",
+      "run",
+      "--offline",
+      "--profile",
+      "ci",
+      "--no-fail-fast",
+      "--no-tests",
+      "fail",
+      "--ignore-default-filter",
+      "--manifest-path",
+      "url/Cargo.toml",
+      "-E",
+      "not binary(=url_wpt)"
+    ],
+    "format": "junit-xml",
+    "reports": [
+      {
+        "files": "target/nextest/ci/junit.xml"
+      }
+    ]
+  },
+  {
+    "name": "url-wpt",
+    "tool": "cargo",
+    "args": ["test", "--offline", "--manifest-path", "url/Cargo.toml", "--test", "url_wpt"],
+    "format": "exit-code",
+    "reports": "stdout"
+  }
+]
+```
+
 ## Setup limits
 
 Use ordinary `[package]` tables with literal names, one workspace root, standard

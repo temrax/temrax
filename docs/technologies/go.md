@@ -1,6 +1,6 @@
 # Go
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Go 1.20 or newer on `PATH` outside the checkout with module dependencies fetched.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus Go 1.20 or newer on `PATH` outside the checkout with module dependencies fetched.
 
 Check the installed tool with `go version`. [Go 1.20](https://go.dev/doc/go1.20) added
 `go test -skip`, the `-C` directory option and the package start event that Temrax
@@ -11,11 +11,13 @@ Run `npx temrax init` on your default branch, commit and land the setup files, t
 ## Setup
 
 Commit your module files and tests first; `npx temrax init` reads tracked files without starting Go.
-Each `go.mod` with a `*_test.go` file defining a `Test`, `Example` or `Fuzz` function gets one
-command in `temrax.config.json`. Modules with only benchmarks or helpers are listed under
-`notCovered` in `temrax init`'s JSON output (folders with no runnable tests) and do not block setup. A nested module owns its own
-tests, and setup skips vendored code, `testdata`, hidden names and names starting with an
-underscore.
+Each `go.mod` with a `*_test.go` file defining a `Test` (other than `TestMain`), an `Example` with
+an `// Output:` or `// Unordered output:` comment, or a `Fuzz` function normally gets one command in
+`temrax.config.json` (long package pattern lists split across multiple commands, up to 64 commands
+across the repository). Modules with only benchmarks, outputless examples, or helpers are listed
+under `notCovered` in `temrax init`'s JSON output (folders with no runnable tests) and do not block
+setup. A nested module owns its own tests, and setup skips `vendor`, `testdata`, `node_modules`,
+hidden names and names starting with an underscore.
 
 For a single root module, Temrax runs `go test -json -count=1 -run=. -skip= -short=false ./...`.
 For a [workspace](https://go.dev/ref/mod#workspaces) containing `orders` and `tax`, Temrax runs one
@@ -30,11 +32,16 @@ A root module runs without `-C`. Tests guarded by a custom build tag such as
 `//go:build integration` are listed under `notRun` (grouped into one line per tag with the number
 of folders) rather than run silently; to include them, pass a test command with `-tags integration`.
 When a package uses a negated tag with an untracked `//go:embed` beside a positive-tag stub (such
-as `//go:build !noweb` beside `//go:build noweb`), setup adds `-tags` automatically and lists any
-test files switched off by that tag under `notRun`. When a module has unit tests alongside a
-smaller `e2e`, `test/bench` (`tests/bench`) or `test/integration` (`tests/integration`) folder,
-setup leaves that folder out of the package list and lists it under `notRun` with the command to
-run it too. When an enclosing `go.work` lists `use` directories, setup runs only the modules listed
+as `//go:build !noweb` beside `//go:build noweb`), or a module's `Makefile` / `GNUmakefile` exports
+one unconditional literal `GOFLAGS` `-tags` value, setup adds `-tags` automatically and lists any
+test files switched off by that tag under `notRun`. When a module has at least as many unit test files as excluded test files combined across `e2e`
+folders (`e2e`, `e2e_*`, `e2e-*`, `e2etest`, `e2etests`, or direct subfolders `test/e2e*`,
+`tests/e2e*`, `testing/e2e*`), `test/bench` (`tests/bench`, `testing/bench`), or `test/integration`
+(`tests/integration`, `testing/integration`), setup leaves those folders out of the package list and
+lists them under `notRun` with the command to run them too (a non-root module containing only such
+folders is also left out under `notRun` with that command). A module detected as a Complement
+(`github.com/matrix-org/complement`) container integration suite — including at the root — is left
+out as a whole and listed under `notRun` as needing a built server image. When an enclosing `go.work` lists `use` directories, setup runs only the modules listed
 in `go.work` and lists other tested `go.mod` folders
 under `notRun` in `temrax init`'s JSON output (tests setup left out). Go selects the workspace and
 the [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep workspace members
@@ -53,14 +60,20 @@ npx temrax init --test-command "go -C orders test -json -count=1 -run=. -skip= -
 - **Custom build tags:** Tests guarded by a custom build tag such as `//go:build integration` are
   listed under `notRun` rather than skipped silently. To include them, specify a test command with
   `-tags integration`.
-- **Untracked `//go:embed` stubs:** If a package embeds generated files that are not checked into
-  Git behind a build tag (for example `//go:build !noweb` alongside a `//go:build noweb` stub),
-  `temrax init` automatically passes `-tags noweb` so tests compile in a clean checkout, and lists
-  any test files switched off by that tag under `notRun`.
-- **Separate `e2e`, integration and benchmark folders:** When a module has unit tests alongside a
-  smaller `e2e`, `test/bench` (`tests/bench`) or `test/integration` (`tests/integration`) folder,
-  setup leaves that folder out of the package list and lists it under `notRun` with the command to
-  run it too.
+- **Untracked `//go:embed` stubs and `Makefile` `GOFLAGS`:** If a package embeds generated files
+  that are not checked into Git behind a build tag (for example `//go:build !noweb` alongside a
+  `//go:build noweb` stub), or a module's `Makefile` / `GNUmakefile` exports one unconditional
+  literal `GOFLAGS` `-tags` value, `temrax init` automatically passes `-tags` so tests compile in a
+  clean checkout, and lists any test files switched off by that tag under `notRun`.
+- **Separate `e2e`, integration, benchmark, and Complement suites:** When a module has at least as
+  many unit test files as excluded test files combined across `e2e` folders (`e2e`, `e2e_*`,
+  `e2e-*`, `e2etest`, `e2etests`, or direct subfolders `test/e2e*`, `tests/e2e*`, `testing/e2e*`),
+  `test/bench` (`tests/bench`, `testing/bench`), or `test/integration` (`tests/integration`,
+  `testing/integration`), setup leaves those folders out of the package list and lists them under
+  `notRun` with the command to run them too (a non-root module containing only such folders is also
+  left out under `notRun` with that command). A module detected as a Complement
+  (`github.com/matrix-org/complement`) container integration suite — including at the root — is left
+  out as a whole and listed under `notRun` as needing a built server image.
 
 ## What counts
 
@@ -83,5 +96,6 @@ Check [Go's user settings](https://pkg.go.dev/cmd/go#hdr-Environment_variables)
 for other overrides such as build tags, overlays or a custom test launcher
 before verification.
 
-To reach **Verified**, report each criterion value on the test's last line with `t.Attr` (Go 1.25+)
-— see [Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, report each criterion value on the test's last line with `t.Attr` where
+supported, or `TEMRAX_PROOF` otherwise — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

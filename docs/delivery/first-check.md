@@ -21,6 +21,7 @@ The second command also shows what `git status` hides. Commit each file, or add 
 
 ## 2. A test failed
 
+> A test failed; its name stands under "failures" … Nothing was merged.
 > A test failed; its name stands under "failed" … Nothing was merged.
 
 This is what Temrax is for. Run your tests in the same folder, for example with `npm test`. If they
@@ -88,7 +89,7 @@ git check-ignore -v -- temrax.config.json
 
 ## 8. Your main branch is behind GitHub
 
-> Branch "main" does not match the current main branch on GitHub.
+> Branch "main" does not match the current main branch on origin.
 
 `init` starts only from the newest default branch.
 
@@ -121,7 +122,7 @@ sudo apt update && sudo apt install git
 
 ## Criteria and Verified
 
-> No commit of this branch names the results the user asked for … Nothing was tested or merged yet.
+> Nothing was tested or merged yet. No commit of this branch names the results the user asked for …
 > The tests are green, but a reported value differs from the expected one … Nothing was merged.
 
 Follow the numbered steps in `next` for a one-time criteria stop, or fix the code, test, or expected

@@ -108,7 +108,11 @@ test('standalone Flutter repository stops in init with notRun reason', async (t)
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(answer.refusal, 'stack_unknown');
   assert.match(answer.message, /pubspec\.yaml.*junitreport.*FLUTTER_ROOT/u);
-  assert.match(answer.message, /tool\/test_junit\.dart.*docs\/technologies\/dart\.md/u);
+  assert.match(
+    answer.message,
+    /tool\/test_junit\.dart.*https:\/\/github\.com\/temrax\/temrax\/blob\/main\/docs\/technologies\/dart\.md/u,
+  );
+  assert.doesNotMatch(answer.message, /from docs\/technologies\/dart\.md/u);
   assert.doesNotMatch(answer.message, /\.\.$/u);
   assert.doesNotMatch(answer.message, /but no test|Add a test/u);
   assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);

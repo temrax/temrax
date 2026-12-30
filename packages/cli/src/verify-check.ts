@@ -102,8 +102,8 @@ type Ctx = {
 const adapt = (h: string) =>
   h
     .replaceAll(
-      'Repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.',
-      'Fix the cause or update temrax.config.json, then run "temrax verify check" again.',
+      'Otherwise repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.',
+      'Otherwise fix the cause or update temrax.config.json, then run "temrax verify check" again.',
     )
     .replaceAll(
       'Repair the cause, commit, push and run Temrax again.',

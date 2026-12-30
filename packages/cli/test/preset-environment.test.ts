@@ -564,6 +564,10 @@ export default defineConfig((configEnv) => ({
   });
   assert.equal(typeof browserOnlyRefusal, 'string');
   assert.match(browserOnlyRefusal as string, /enables browser tests/u);
+  assert.match(
+    browserOnlyRefusal as string,
+    /If all tests run in a browser and the browser is installed on this machine, omit --project, keep any --mode or --config flags from your test script, and add --test-environment PLAYWRIGHT_BROWSERS_PATH\./u,
+  );
 
   for (const [label, cfg] of [
     [

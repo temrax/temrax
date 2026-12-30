@@ -73,6 +73,7 @@ import {
   dotnetMtpHint,
   generalCommandHint,
   hintForTechnology,
+  ignoredDetails,
   ignoredFiles,
   ignoredNote,
   submoduleAdvice,
@@ -394,10 +395,14 @@ function prepareProcedure(
   return { name, file, previous, stat, write, whole: false };
 }
 
-function hasReviewOrQa(text: string): boolean {
+function hasSavedRequirements(text: string): boolean {
   try {
     const settings = parseConfig(text);
-    return 'review' in settings || 'qa' in settings;
+    return (
+      'review' in settings ||
+      'qa' in settings ||
+      ('evidence' in settings && (settings.evidence?.stack?.checks?.length ?? 0) > 0)
+    );
   } catch {
     return true;
   }
@@ -443,7 +448,7 @@ function prepareConfiguration(
     conflict(
       'temrax.config.json',
       'to change test commands, edit "evidence.stack" on the default branch and keep all other settings.' +
-        (hasReviewOrQa(previous)
+        (hasSavedRequirements(previous)
           ? ''
           : ` Only if you intend to discard all existing settings, delete the file and run ${temraxCommand('init')} again with --test-command and --test-reports.`),
     );
@@ -887,6 +892,29 @@ function stackOf(root: string) {
   const node = has('package.json');
   const python = has('pyproject.toml') || has('pytest.ini') || has('requirements.txt');
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
+}
+
+function phpAndNodeChoice(
+  paths: readonly string[],
+  stack: string,
+  commands: readonly TestCommandConfig[],
+) {
+  if (!paths.includes('composer.json') || !paths.includes('package.json')) return null;
+  const php = commands.some(({ tool }) => tool === 'php' || tool === 'composer');
+  const node =
+    stack === 'node' || commands.some(({ tool }) => /^(?:node|npm|npx|pnpm|yarn|bun)$/u.test(tool));
+  const found = 'Found package.json and composer.json.';
+  if (php && node) return found + ' Setup includes both Node and PHP commands.';
+  if (!php && !node) return null;
+  const choice = php
+    ? 'Setup selected PHP. To include Node tests, use the command for your runner.'
+    : 'Setup selected Node. To include PHP tests, use the command for your runner.';
+  return [
+    found,
+    choice,
+    hintForTechnology(php ? 'JavaScript' : 'PHP'),
+    'Include every suite you need. For an existing configuration, keep its settings and add the commands under evidence.stack.commands with the command adapter.',
+  ].join(' ');
 }
 
 /** The text of an ordinary file of the project, or `null`. */
@@ -1453,8 +1481,8 @@ async function stackSettings(
       }
     const coverageNote = unmatchedSuites(setup, [], active);
     const upgradeSetupNote =
-      setup && !coverageNote
-        ? `Temrax kept your existing temrax.config.json, though it can now configure this project with explicit test commands. To switch to the new setup, delete temrax.config.json and run ${temraxCommand('init')} again.`
+      setup && !coverageNote && !hasSavedRequirements(keptBuiltIn)
+        ? `Temrax kept your existing temrax.config.json, though it can now configure this project with explicit test commands. Deleting this file discards all saved settings. To switch to the new setup, delete temrax.config.json and run ${temraxCommand('init')} again.`
         : null;
     // A retained Node adapter must choose its own launcher. A competing root lock
     // blocks that choice even if the proposed preset would have ignored the lock.
@@ -1851,13 +1879,21 @@ export async function init(
     scriptsOf(readManifest(read, 'package.json'))['test']?.startsWith('node --test ')
       ? 'Temrax cannot reproduce this Node test script, so give the full command and report with --test-command and --test-reports.'
       : problem;
+  const mixedChoice = phpAndNodeChoice(files.paths, stack, configured);
   const pendingChecks =
     changes.length === 0 && saved.checks?.length && hint
       ? 'Resolve the required checks before verification.'
       : null;
   const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured, pythonLookup);
+  // A pre-existing file may contain personal settings. Only suggest sharing it if Git tracks it.
+  const canSuggestCommit = (name: string) =>
+    created.includes(name) ||
+    (files.committed && files.paths.includes(name) && !ignored.some((file) => file.name === name));
+  const toCommit = changed.filter(canSuggestCommit);
   const otherChangesNote = hasOtherUncommitted
-    ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
+    ? (toCommit.length
+        ? `Other uncommitted changes are in this folder; commit only these setup files: ${toCommit.join(', ')}. `
+        : 'Other uncommitted changes are in this folder. ') +
       'Before verification, check git status. Commit your work separately. For local settings and generated output, commit the appropriate rules in .gitignore.'
     : personalNote;
   const setupNote = [other?.note, otherChangesNote].filter(Boolean).join(' ');
@@ -1880,9 +1916,31 @@ export async function init(
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
-  const jsonNotes = presetNotes.filter(
-    (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
-  );
+  const reports = reportsInCheckout(commands);
+  const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
+  const advice = [
+    ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,
+    ...ignored
+      .filter(({ name }) => !toCommit.includes(name))
+      .map(
+        ({ name }) =>
+          `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
+      ),
+    externalNote,
+    rustNote,
+    upgradeSetupNote,
+    pythonVenvNote,
+    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
+    changes.length > 0 && reports.length > 0
+      ? `Git has to ignore the test reports: ${reports.join(', ')}.`
+      : null,
+  ].flatMap((note) => (typeof note === 'string' && note ? note.split('\n') : []));
+  const jsonNotes = [
+    ...presetNotes.filter(
+      (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+    ),
+    ...advice,
+  ];
   host.write(
     JSON.stringify({
       command: 'init',
@@ -1896,7 +1954,7 @@ export async function init(
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(jsonNotes.length > 0 ? { notes: jsonNotes } : {}),
-      ...(topHint ? { hint: topHint } : {}),
+      ...(topHint || mixedChoice ? { hint: [topHint, mixedChoice].filter(Boolean).join(' ') } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
@@ -1938,7 +1996,6 @@ export async function init(
   );
   if (full) return EXIT.passed;
   // Keep stdout as a single JSON result, including when piped to another tool.
-  const reports = reportsInCheckout(commands);
   const alreadyListed =
     coverageNote &&
     coverageNote.missing.length > 0 &&
@@ -1962,6 +2019,7 @@ export async function init(
   const terminal = host.terminal?.();
   const notes = [
     ...teamNotes,
+    ...(mixedChoice ? [mixedChoice] : []),
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
@@ -1995,18 +2053,12 @@ export async function init(
         ? [`Temrax did not install ${names.join(', ')}: ${found.reason}.`]
         : [];
     }),
-    ...(externalNote ? [externalNote] : []),
-    ...(rustNote ? [rustNote] : []),
-    ...(upgradeSetupNote ? [upgradeSetupNote] : []),
-    ...(pythonVenvNote ? [pythonVenvNote] : []),
-    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
+    ...ignoredDetails(ignored),
+    ...advice,
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
         ]
-      : []),
-    ...(changes.length > 0 && reports.length > 0
-      ? [`Git has to ignore the test reports: ${reports.join(', ')}.`]
       : []),
     ...(otherExtensions.length > 0
       ? [`Temrax added its part to ${otherExtensions.join(', ')}. Everything else in there stays.`]
@@ -2018,7 +2070,6 @@ export async function init(
         ]),
     ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
-    ...(ignored.length > 0 ? [ignoredNote(ignored, needed)] : []),
     ...(setupNote ? [setupNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
     ...(!other && changed.includes(agents.name)

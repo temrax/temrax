@@ -827,6 +827,18 @@ function inspectCheckCommand(
   return null;
 }
 
+// Only skip standalone flags here. A value such as "--project run" or a path after "--" is a selection.
+function vitestRun(args: readonly string[]) {
+  const first = args.findIndex((arg) => !/^--coverage(?:=true)?$/u.test(arg));
+  const run = args[first] === 'run';
+  const rest = run ? args.filter((_, index) => index !== first) : args;
+  return {
+    args: rest,
+    addRun: !run && !args.includes('--run') && !args.includes('--watch=false'),
+    coverage: rest.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
+  };
+}
+
 export function inspectScriptLink(link: string) {
   const words = commandWords(link);
   if (words === null) return { kind: 'shell' as const };
@@ -925,14 +937,9 @@ export function inspectScriptLink(link: string) {
           directNodeModules: true,
         };
       }
-      const runArgs = args[0] === 'run' ? args.slice(1) : args;
-      const singleRun =
-        args[0] === 'run' || args.includes('--run') || args.includes('--watch=false');
+      const { args: runArgs, ...options } = vitestRun(args);
       return {
-        ...matchedRunner('vitest', runArgs, {
-          addRun: !singleRun,
-          coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
-        }),
+        ...matchedRunner('vitest', runArgs, options),
         directNodeModules: true,
       };
     }
@@ -962,16 +969,9 @@ export function inspectScriptLink(link: string) {
         wrapped,
       };
     }
-    const runArgs = vitestArgs[0] === 'run' ? vitestArgs.slice(1) : vitestArgs;
-    const singleRun =
-      vitestArgs[0] === 'run' ||
-      vitestArgs.includes('--run') ||
-      vitestArgs.includes('--watch=false');
+    const { args: runArgs, ...options } = vitestRun(vitestArgs);
     return {
-      ...matchedRunner('vitest', runArgs, {
-        addRun: !singleRun,
-        coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
-      }),
+      ...matchedRunner('vitest', runArgs, options),
       wrapped: wrapped || tool === 'vp',
     };
   }

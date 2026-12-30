@@ -53,6 +53,7 @@ import { imageDelivery } from './commands/image-delivery.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import {
+  advanceOriginTrackingRef,
   inspectRemoteBranches,
   parsePushOrigin,
   pushConditionally,
@@ -1248,6 +1249,10 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       'update_unconfirmed',
       `The push to ${remote.target} on ${origin.displayHost} exited without error, but Temrax could not confirm that ${remote.target} now points to ${head.slice(0, 7)}. Check ${remote.target} on ${origin.displayHost} before retrying.`,
     );
+
+  // Best-effort forward-only refresh of local origin/<target> so immediate observe/ui see the
+  // confirmed delivery without requiring a manual `git fetch`.
+  await advanceOriginTrackingRef(repo, remote.target, head);
 
   const verifiedCases = collectVerifiedCases(
     originalCases,
