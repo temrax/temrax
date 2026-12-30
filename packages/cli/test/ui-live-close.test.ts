@@ -259,3 +259,99 @@ test('a reader that exits unexpectedly tells the tab and terminal and returns on
   assert.match(reason, /reader stopped unexpectedly.*ui --file/u);
   assert.ok(world.output.stderr.includes(reason));
 });
+
+for (const failure of ['busy', 'thrown'] as const) {
+  test('closing during a retry finishes the first file after ' + failure, async (t) => {
+    const { world, args, repository } = readerProject(t);
+    const closed = Promise.withResolvers<void>();
+    let attempts = 0;
+    const send = Worker.prototype.postMessage;
+    t.mock.method(Worker.prototype, 'postMessage', function (this: Worker, command: string) {
+      if (command !== 'collect' || ++attempts !== 1) return send.call(this, command);
+      const notice =
+        failure === 'busy'
+          ? { kind: 'failed', result: { page: 'incomplete.html', journal: 'busy', code: 'busy' } }
+          : { kind: 'failed', message: 'Could not read this project.' };
+      queueMicrotask(() => this.emit('message', notice));
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page: LivePage = {
+      address: '',
+      consumed: new AbortController().signal,
+      claimed: Promise.resolve(true),
+      closed: closed.promise,
+      refreshing() {
+        if (attempts === 1) closed.resolve();
+      },
+      stale() {
+        queueMicrotask(() => t.mock.timers.tick(2_000));
+      },
+      publish() {},
+      readerStopped: assert.fail,
+      async stop() {
+        closed.resolve();
+      },
+    };
+    assert.equal(
+      await runLivePage(
+        world.host,
+        args,
+        repository,
+        async () => true,
+        async () => null,
+        async () => page,
+      ),
+      'live',
+    );
+    assert.equal(attempts, 2);
+    assert.match(world.output.stderr, /Finishing the first collection/u);
+    assert.equal(world.lines.length, 1);
+    const result = JSON.parse(world.lines[0]!);
+    assert.equal(result.exit, 0);
+    assert.equal(result.journal, 'collected');
+    assert.equal(dataOf(readFileSync(result.page, 'utf8')).journal.state, 'collected');
+  });
+}
+
+test('Ctrl+C after a complete page reports the process exit in JSON', async (t) => {
+  const { world, args, repository } = readerProject(t);
+  const existing = new Set(process.listeners('SIGINT'));
+  const closed = Promise.withResolvers<void>();
+  const interrupted = new Error('process exited');
+  let exit: number | undefined;
+  t.mock.method(process, 'exit', (code: number) => {
+    exit = code;
+    throw interrupted;
+  });
+  const page: LivePage = {
+    address: '',
+    consumed: new AbortController().signal,
+    claimed: Promise.resolve(true),
+    closed: closed.promise,
+    refreshing() {},
+    stale: assert.fail,
+    publish() {
+      const interrupt = process.listeners('SIGINT').find((fn) => !existing.has(fn));
+      assert.ok(interrupt);
+      queueMicrotask(() => interrupt('SIGINT'));
+    },
+    readerStopped: assert.fail,
+    async stop() {
+      closed.resolve();
+    },
+  };
+  await assert.rejects(
+    runLivePage(
+      world.host,
+      args,
+      repository,
+      async () => true,
+      async () => null,
+      async () => page,
+    ),
+    (error) => error === interrupted,
+  );
+  assert.equal(exit, 130);
+  assert.equal(world.lines.length, 1);
+  assert.equal(JSON.parse(world.lines[0]!).exit, 130);
+});

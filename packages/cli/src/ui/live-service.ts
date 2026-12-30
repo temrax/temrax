@@ -132,7 +132,7 @@ export async function startLivePage(
   function contactTime() {
     const now = clock();
     // A suspended computer cannot send a heartbeat. Allow the tab to resume once timers run again.
-    if (connected && now - lastTick > START_MS) deadline = Math.max(deadline, now + RELOAD_MS);
+    if (connected && now - lastTick > START_MS) deadline = now + ABSENT_MS;
     lastTick = now;
     return now;
   }

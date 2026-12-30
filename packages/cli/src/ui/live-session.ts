@@ -127,7 +127,7 @@ function watchPublications(
   readerStopped: () => void,
   published: boolean,
   warn: (text: string) => void,
-): () => Promise<void> {
+) {
   const module = import.meta.url.endsWith('.ts') ? './live-reader.ts' : './live-reader.js';
   const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const released = Promise.withResolvers<void>();
@@ -140,7 +140,7 @@ function watchPublications(
   });
   reader.stdout.resume();
   reader.stderr.resume();
-  let running = false;
+  let running: PromiseWithResolvers<void> | undefined;
   let pending = false;
   let busy = false;
   let lockMoved = false;
@@ -156,7 +156,7 @@ function watchPublications(
     pending = false;
     if (!projectChanged && read && coversCurrentInput(read)) return;
     projectChanged = false;
-    running = true;
+    running = Promise.withResolvers<void>();
     lockMoved = false;
     page.refreshing();
     reader.postMessage('collect');
@@ -221,7 +221,8 @@ function watchPublications(
       });
       return;
     }
-    running = false;
+    running?.resolve();
+    running = undefined;
     busy = message.kind === 'failed' && message.result?.code === 'busy';
     if (message.kind === 'failed') {
       failed(message.result, message.message);
@@ -239,6 +240,7 @@ function watchPublications(
   function lostReader() {
     if (stopped) return;
     stopped = true;
+    running?.resolve();
     readerStopped();
   }
   reader.on('error', lostReader);
@@ -248,16 +250,21 @@ function watchPublications(
     lostReader();
   });
   refresh();
-  return async () => {
-    stopped = true;
-    clearTimeout(scheduled);
-    watchers.close();
-    if (stopRequested(flag)) await released.promise;
-    if (deferred) {
-      reader.postMessage('finish');
-      if (!(await finished.promise)) warn('Could not save the final observation report.');
-    }
-    await reader.terminate();
+  return {
+    get collecting() {
+      return running?.promise;
+    },
+    async stop() {
+      stopped = true;
+      clearTimeout(scheduled);
+      watchers.close();
+      if (stopRequested(flag)) await released.promise;
+      if (deferred) {
+        reader.postMessage('finish');
+        if (!(await finished.promise)) warn('Could not save the final observation report.');
+      }
+      await reader.terminate();
+    },
   };
 }
 
@@ -282,13 +289,14 @@ export async function runLivePage(
       return 'port-refused';
     return 'unavailable';
   }
-  let finish: (() => Promise<void>) | undefined;
-  const firstResult = Promise.withResolvers<void>();
+  let reader: ReturnType<typeof watchPublications> | undefined;
+  let output: Result | undefined;
+  const interrupted = Promise.withResolvers<void>();
   let exit: number | undefined;
   const interrupt = (signal: NodeJS.Signals) => {
     if (exit !== undefined) process.exit(exit);
     exit = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
-    firstResult.resolve();
+    interrupted.resolve();
     void page.stop();
   };
   const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const;
@@ -302,10 +310,10 @@ export async function runLivePage(
       );
     const preview = prior().catch(() => null);
     if (!(await Promise.race([page.claimed, launched]))) return 'unavailable';
-    let result: Result | undefined;
+    let complete: Result | undefined;
+    let failure: Result | undefined;
     const announce = (next: Result) => {
-      if (!result || next.journal === 'collected') result = next;
-      firstResult.resolve();
+      complete = next;
     };
     const previous = await preview;
     if (previous) {
@@ -315,7 +323,6 @@ export async function runLivePage(
       announce({ page: previous.page, journal: 'stored', code: overview.journal.code });
     }
     const warn = (text: string) => host.output('stderr', Buffer.from(text + '\n'));
-    let missing: string | undefined;
     let lost = false;
     const failed = (attempt?: Result, message?: string) => {
       const reason = message || problemFor(attempt);
@@ -323,11 +330,7 @@ export async function runLivePage(
       const notice = 'Attempted ' + at + ' UTC. ' + reason;
       page.stale(notice);
       warn(notice);
-      if (attempt) announce(attempt);
-      else {
-        missing = reason;
-        firstResult.resolve();
-      }
+      failure = attempt;
     };
     const readerStopped = () => {
       lost = true;
@@ -335,10 +338,9 @@ export async function runLivePage(
         'The collection reader stopped unexpectedly. Run ' + temraxCommand('ui --file') + ' again.';
       warn(reason);
       page.readerStopped(reason);
-      firstResult.resolve();
     };
     try {
-      finish = watchPublications(
+      reader = watchPublications(
         argv,
         repository,
         page,
@@ -353,24 +355,23 @@ export async function runLivePage(
       readerStopped();
     }
     await page.closed;
-    // A closed tab has no remaining access. Only the first file can still need its result.
-    if (!result && !lost && !missing && exit === undefined) {
+    // Wait only for the attempt already in flight. A failed attempt may have a path but
+    // does not supply a complete page, and a pending retry must not start after close.
+    const collecting = reader?.collecting;
+    if (!complete && collecting && !lost && exit === undefined) {
       host.output(
         'stderr',
         Buffer.from(
           'The page was closed. Finishing the first collection, so the next start is fast. Press Ctrl+C to stop.\n',
         ),
       );
-      await firstResult.promise;
+      await Promise.race([collecting, interrupted.promise]);
     }
     // A dead reader is a CLI failure, even if an earlier generation was already visible.
     // Emit just one terminal result, once the outcome of the command is known.
     if (lost) throw new Error('UI reader stopped');
-    if (!result) {
-      throw new Error('UI file unavailable');
-    }
-    const { page: file, journal, code } = result;
-    host.write(JSON.stringify({ command: 'ui', exit: 0, page: file, opened: true, journal, code }));
+    output = complete ?? failure;
+    if (!output) throw new Error('UI file unavailable');
     return 'live';
   } finally {
     await page.stop();
@@ -379,11 +380,17 @@ export async function runLivePage(
       1_000,
     );
     try {
-      await finish?.();
+      await reader?.stop();
     } finally {
       clearTimeout(reminder);
     }
     for (const signal of signals) process.off(signal, interrupt);
+    if (output) {
+      const { page: file, journal, code } = output;
+      host.write(
+        JSON.stringify({ command: 'ui', exit: exit ?? 0, page: file, opened: true, journal, code }),
+      );
+    }
     if (exit !== undefined) process.exit(exit);
   }
 }

@@ -26,7 +26,7 @@ as work continues, the browser needs a way to receive new figures from the runni
    Require it for reads as well. The page may contact only its own service. Other pages may
    neither embed the live page nor read its data.
 3. Run in the foreground. Stop on Ctrl+C or terminal exit. Allow 15 seconds for a reload after
-   the tab closes and 15 seconds to reconnect after the computer wakes. Stop after 90 seconds
+   the tab closes and 90 seconds to reconnect after the computer wakes. Stop after 90 seconds
    without contact. Close the listener and discard access when the tab expires. If there is no
    saved page, finish the first collection to return its path unless the user interrupts it.
 4. Keep the file available without a service. `--file` opens the snapshot, `--no-open` writes it
