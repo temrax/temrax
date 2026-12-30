@@ -255,7 +255,9 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
   return {
     report,
     modelLists: pageLists(lists),
-    ...(folder.state === 'read' ? { standard: standardOffer(folder.config, report, lists) } : {}),
+    ...(folder.state === 'read' && folder.config.schemaVersion >= 7
+      ? { standard: standardOffer(folder.config, report, lists) }
+      : {}),
     ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
     inEffectConfig:
       main.state === 'read'

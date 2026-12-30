@@ -38,7 +38,7 @@ import {
 } from './read.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { standardClientEdits, standardPlan } from './standard.ts';
+import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
 import { VENDOR_MODEL_SOURCES } from './model-store.ts';
 import type { ModelSourceKey } from './model-store.ts';
 import { clientProviders, lookUpModels, nearestModel, sourceLabel } from './selection.ts';
@@ -746,7 +746,7 @@ export function applyAgentEdits(
   if (routerEdits.merge !== undefined && effectiveMode === 'team')
     throw new CliRefusal(
       'agents_unsupported',
-      'operation.merge is only available in single-user mode. Nothing was written.',
+      'operation.merge is only available in single-user mode. In team mode, repository protection and the merge queue control merges. Nothing was written.',
     );
 
   const nextRoute =
@@ -1045,12 +1045,18 @@ function readOwnFile(file: string): string {
   if (!stat)
     throw new CliRefusal('config_refused', `There is no ${OWN_FILE}. Run temrax init first.`);
   if (!stat.isFile() || stat.nlink !== 1)
-    throw new CliRefusal('config_refused', `${OWN_FILE} is a link or no file.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${OWN_FILE} is a link or no file. Replace it with a regular file and try again.`,
+    );
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
-    throw new CliRefusal('config_refused', `${OWN_FILE} is not in UTF-8. Nothing was written.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${OWN_FILE} is not in UTF-8. Save the file as UTF-8 and try again. Nothing was written.`,
+    );
   }
 }
 
@@ -1073,11 +1079,16 @@ function replaceFile(root: string, previous: string, text: string) {
     renameSync(temporary, file);
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
-    throw new CliRefusal('config_unwritable', `${OWN_FILE} could not be written. It is unchanged.`);
+    throw new CliRefusal(
+      'config_unwritable',
+      `${OWN_FILE} could not be written. It is unchanged. Check file permissions or close programs locking it, then try again.`,
+    );
   } finally {
     rmSync(temporary, { force: true });
   }
 }
+
+type ChangeNotice = Notice & { readonly grantsData?: true };
 
 function noticesFor(
   before: {
@@ -1090,8 +1101,8 @@ function noticesFor(
     readonly matrix: AgentMatrix;
     readonly file: ConfigFile;
   },
-): Notice[] {
-  const notices: Notice[] = [];
+): ChangeNotice[] {
+  const notices: ChangeNotice[] = [];
   const oldReview = new Set(reviewSettings(before.config).required.map(({ role }) => role));
   const nowReview = new Set(reviewSettings(after.config).required.map(({ role }) => role));
   for (const role of oldReview) {
@@ -1139,6 +1150,7 @@ function noticesFor(
     if (more)
       notices.push({
         check: true,
+        grantsData: true,
         text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}${now.attachments ? ', with attachments' : ''}.`,
       });
   }
@@ -1194,7 +1206,10 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   );
   const file = JSON.parse(text) as ConfigFile;
   if (file.schemaVersion < 7)
-    throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init on an untouched setup, or update schemaVersion in ${OWN_FILE} by hand, then try again.`,
+    );
 
   let effectiveEdits = parsed.edits;
   let template: Parameters<typeof standardPlan>[0] | undefined;
@@ -1205,7 +1220,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     if (!claude && !codex && !agy)
       throw new CliRefusal(
         'client_missing',
-        'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Nothing was written.',
+        'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Install one of them or choose a model manually (temrax agents set --agent … --client … --models …). Nothing was written.',
       );
     template = {
       foundClients: detected.clients,
@@ -1230,6 +1245,8 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   if (template) {
     const plan = standardPlan({ ...template, lists });
     effectiveEdits = plan.edits;
+    const hint = skippedClientHint({ ...template, lists });
+    if (hint) extraNotices.push({ check: false, text: hint });
     for (const item of plan.skipped) {
       extraNotices.push({
         check: false,
@@ -1245,7 +1262,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     if (effectiveEdits.length === 0 && !plan.skipped.length)
       extraNotices.push({
         check: false,
-        text: 'No missing standard client agents apply for the clients found on this computer.',
+        text: 'No missing standard client agents apply automatically for the clients found on this computer.',
       });
   }
 
@@ -1292,11 +1309,20 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     };
   }
 
-  if (changes.length > 0) replaceFile(root, text, edited);
+  const notices = noticesFor(before, after);
+  if (changes.length > 0) {
+    for (const notice of notices) {
+      if (notice.grantsData)
+        host.write(
+          `Before writing security.providerData — ${notice.text.replace(/\p{Cc}/gu, '?')}`,
+        );
+    }
+    replaceFile(root, text, edited);
+  }
   host.write(
     appliedText({
       changes,
-      notices: [...extraNotices, ...noticesFor(before, after)],
+      notices: [...extraNotices, ...notices],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,

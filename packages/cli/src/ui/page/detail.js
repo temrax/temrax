@@ -4,17 +4,20 @@ function identifier(text, what) {
   if (text === null) return nothing();
   const button = h('button', { class: 'ui-copy tx-screen', type: 'button' }, 'Copy');
   button.setAttribute('aria-label', `Copy ${what}`);
+  const answer = h('span', { class: 'tx-muted', role: 'status' });
   button.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(text);
       button.textContent = 'Copied';
+      answer.textContent = '';
     } catch {
       shown.textContent = text;
       getSelection().selectAllChildren(shown);
+      answer.textContent = 'Selected. Use the copy shortcut.';
     }
   });
   const shown = code(text.length > 16 ? text.slice(0, 12) : text);
-  return h('span', { class: 'ui-id', title: text }, shown, button);
+  return h('span', { class: 'ui-id', title: text }, shown, button, answer);
 }
 
 /**
@@ -459,7 +462,7 @@ function measurementOfRow(outcome) {
       ? h(
           'p',
           null,
-          `Work on this change began before Temrax was set up. What ended before ${day(COST.setup.since)} is not part of its cost.`,
+          `Work on this change began before Temrax was set up. What ended before ${day(COST.setup.since)} UTC is not part of its cost.`,
         )
       : null,
     reasonList(unknown),

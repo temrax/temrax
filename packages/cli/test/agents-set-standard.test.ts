@@ -10,11 +10,13 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { resolveConfig } from '@temrax/core/config';
 import { writeModelSnapshot } from '../src/agents/model-store.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
 import { setAgents } from '../src/agents/set.ts';
 import { EXIT } from '../src/outcome.ts';
+import { agentsModel } from '../src/ui/agents-model.ts';
 import { example, makeProject, verifyOnly } from './support/agents-world.ts';
 import { gitPath } from './support/world.ts';
 
@@ -106,7 +108,11 @@ test('temrax agents set --standard writes exact client cells for all 8 installed
         (err: unknown) =>
           typeof err === 'object' &&
           err !== null &&
-          (err as { code?: string }).code === 'client_missing',
+          (err as { code?: string }).code === 'client_missing' &&
+          err instanceof Error &&
+          /Claude Code.*Codex.*Antigravity.*Install.*temrax agents set --agent .* --client .* --models /u.test(
+            err.message,
+          ),
       );
       assert.equal(textOf(project), before, '0 clients must write nothing');
       continue;
@@ -260,4 +266,87 @@ test('temrax agents set --standard refuses mixing with other options, duplicates
   const helpExit = await setAgents(['--help'], { ...host, write: (l) => helpLines.push(l) });
   assert.equal(helpExit, EXIT.passed);
   assert.match(helpLines.join('\n'), /--standard/u);
+});
+
+test('the agent command names a new data permission before changing the file', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const before = textOf(project);
+  const permissions: string[] = [];
+  const host = {
+    ...project.host,
+    write(line: string) {
+      if (textOf(project) === before) permissions.push(line);
+    },
+  };
+  const args = ['--repository', project.folder, '--image', 'gpt-6.1-terra:max'];
+  assert.equal(await setAgents(args, host), EXIT.passed);
+  assert.match(
+    permissions.join('\n'),
+    /security\.providerData.*OpenAI may receive project data: review, base, with attachments/u,
+  );
+  assert.deepEqual(fileOf(project).security.providerData, [
+    { provider: 'openai', operations: ['review'], sides: ['base'], attachments: true },
+  ]);
+  permissions.length = 0;
+  assert.equal(
+    await setAgents(args, { ...host, write: (line) => permissions.push(line) }),
+    EXIT.passed,
+  );
+  assert.doesNotMatch(permissions.join('\n'), /may receive project data/u);
+});
+
+test('a later client installation explains the missing cells and offers one working command', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const first = withInstalledClients(t, project, ['claude', 'agy']);
+  const later = withInstalledClients(t, project, ['claude', 'agy', 'codex']);
+  const args = ['--repository', project.folder];
+  await setAgents([...args, '--standard'], first.host);
+  const before = textOf(project);
+  await setAgents([...args, '--standard'], later.host);
+  assert.equal(textOf(project), before);
+  const result = later.lines.join('\n');
+  assert.match(result, /already configured.*architect.*implementer.*runner/u);
+  const command =
+    /temrax agents set --agent architect --client codex --models "gpt-6\.3-astra:xhigh"/u.exec(
+      result,
+    );
+  assert.ok(command);
+  await setAgents([...args, ...command[0].replaceAll('"', '').split(' ').slice(3)], later.host);
+  const old = JSON.parse(before).agents;
+  const now = fileOf(project).agents;
+  assert.equal(now.length, old.length + 1);
+  assert.deepEqual(
+    now.filter((a: { client: string }) => a.client !== 'codex'),
+    old,
+  );
+});
+
+test('the offer needs a writable schema and explains data use before each optional action', async (t) => {
+  const project = makeProject(t, { ...verifyOnly, schemaVersion: 6 });
+  const repository = { repository: project.folder, git: gitPath() };
+  const old = await agentsModel(repository, project.host);
+  assert.equal(old.report.workingFolder.state, 'read');
+  assert.equal(old.standard, undefined);
+  project.write(verifyOnly);
+  const page = await agentsModel(repository, project.host);
+  assert.ok(page.standard);
+  const script = readFileSync(new URL('../src/ui/page/agents.js', import.meta.url), 'utf8');
+  const rows = runInNewContext(script + '; agOptionalAgents(offer,"abc",page)', {
+    offer: page.standard,
+    page,
+    h: (_tag: string, _props: unknown, ...children: unknown[]) => children,
+    muted: String,
+    code: String,
+    agShellQuote: String,
+    agActionBar: ({ commandText }: { commandText: string }) => commandText,
+  })
+    .flat(Infinity)
+    .join(' ');
+  assert.doesNotMatch(rows, /does not share data|--agent qa-engineer/u);
+  assert.match(rows, /qa-engineer.*Anthropic.*security\.providerData.*review-and-qa/u);
+  assert.match(rows, /image-checker.*OpenAI.*security\.providerData.*--image gpt-6\.1-terra:max/u);
+  assert.match(
+    rows,
+    /harness-architect.*Anthropic.*security\.providerData.*--agent harness-architect/u,
+  );
 });

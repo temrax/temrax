@@ -127,15 +127,53 @@ test('the prompts change a model or effort in the same client when the project o
   const [one, later, review] = examples([current, same, different]);
   assert.match(one![1], /alternate at high effort for the implementer in Claude Code/u);
   assert.match(later![1], /local-two at medium effort for the implementer in Codex/u);
-  assert.match(later![1], /Make this a separate change\.$/u);
+  assert.equal(
+    later![1],
+    'From now on, use local-two at medium effort for the implementer in Codex. Save it with `temrax agents set` as a separate change.',
+  );
   assert.match(later![2], /run the command yourself/u);
   assert.equal(review![1], 'Skip the review.');
   assert.equal(review![3], false);
-  assert.match(review![2], /default branch/u);
+  const explanation =
+    'The default branch decides whether a review is required and who reviews. If one is required, delivery still asks for it.';
+  assert.equal(review![2], explanation);
+  assert.equal(examples([])[2]![2], explanation);
   assert.match(examples([current, same])[0]![2], /Adapt it/u);
   const router = { agent: 'review', set: { temrax: pair('openai', 'router-only', 'high') } };
   for (const example of examples([router]).slice(0, 2)) {
     assert.match(example[1], /<model>/u);
     assert.doesNotMatch(example[1], /router-only/u);
+  }
+});
+
+test('the optional table has a visible name with and without the standard choices', () => {
+  const script = ['overview', 'agents']
+    .map((name) => readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'))
+    .join('\n');
+  for (const missingClients of [[], ['codex']]) {
+    const titles: string[] = [];
+    let label: string | undefined;
+    const standard = {
+      hasMatrix: true,
+      edits: [],
+      missingClients,
+      optional: [{ agent: 'qa-engineer', guide: 'See the guide.' }],
+    };
+    runInNewContext(
+      script +
+        '; agStandardPanel({standard, report:{workingFolder:{state:"read",fingerprint:"abc"}}})',
+      {
+        standard,
+        muted: String,
+        code: String,
+        h(tag: string, props: Record<string, string> | null, text: unknown) {
+          if ((tag === 'h3' || tag === 'summary') && text === 'Optional router agents' && props?.id)
+            titles.push(props.id);
+          if (tag === 'table') label = props?.['aria-labelledby'];
+        },
+      },
+    );
+    assert.ok(label);
+    assert.deepEqual(titles, [label]);
   }
 });

@@ -1,5 +1,7 @@
 // Shared pieces of the page. Every value becomes a text node or an attribute, never markup.
-const DATA = JSON.parse(document.getElementById('data').textContent);
+const DATA = JSON.parse(
+  document.getElementById('opening')?.textContent || document.getElementById('data').textContent,
+);
 /** The areas that exist, in the order of the navigation. Each file of an area adds its own. */
 const AREAS = [];
 
@@ -8,7 +10,7 @@ function h(tag, attributes, ...children) {
   for (const [name, value] of Object.entries(attributes ?? {})) {
     if (value === undefined || value === null || value === false) continue;
     if (name.startsWith('on')) node.addEventListener(name.slice(2), value);
-    else node.setAttribute(name, value === true ? '' : String(value));
+    else node.setAttribute(name, value === true && !name.startsWith('aria-') ? '' : String(value));
   }
   node.append(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
   return node;
@@ -122,7 +124,7 @@ function setupDay() {
   const setup = DATA.cost?.setup ?? null;
   if (setup === null) return null;
   return muted(
-    `Temrax was set up on ${day(setup.setUpAt)}. Sessions last used before ${day(setup.since)} are not read.`,
+    `Temrax was set up on ${day(setup.setUpAt)} UTC. Sessions last used before ${day(setup.since)} UTC are not read.`,
   );
 }
 

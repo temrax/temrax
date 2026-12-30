@@ -1,5 +1,6 @@
 import type { ClientAgent } from '@temrax/core/config';
 import { bundledCatalog } from '@temrax/pricing';
+import { shellWord } from '../shell-word.ts';
 import type { Computer } from './computer.ts';
 import { effortsOf } from './matrix.ts';
 import type { Lists } from './selection.ts';
@@ -121,25 +122,43 @@ export function standardClientEdits(input: StandardInput) {
   return standardPlan(input).edits;
 }
 
-// These assignments always need a separate decision. An assignment alone
-// neither releases project data nor adds a delivery requirement.
+/** Keep a configured name intact. Offer just one missing client cell as an explicit edit. */
+export function skippedClientHint(input: StandardInput): string | undefined {
+  if (!input.existingAgents.length) return;
+  const missing = standardClientEdits({ ...input, existingAgents: [] }).filter(
+    ({ agent, client }) => {
+      const configured = input.existingAgents.filter((entry) => entry.agent === agent);
+      return configured.length && !configured.some((entry) => entry.client === client);
+    },
+  );
+  const first = missing[0];
+  if (!first?.client) return;
+  const names = [...new Set(missing.map(({ agent }) => agent))].join(', ');
+  const tokens = first.callerModel ? ['caller', ...first.models] : first.models;
+  const models = shellWord(tokens.join(','));
+  if (!models) return;
+  return `Skipped other clients for names already configured here: ${names}. To add one cell, run temrax agents set --agent ${first.agent} --client ${first.client} --models ${models}`;
+}
+
+// A QA assignment alone would not configure the required paths.
 export const optionalRouterAgents = [
   {
     agent: 'qa-engineer',
-    model: 'claude-opus-5-6:max',
     description:
-      'A QA plan sends the permitted project files and task to Anthropic and uses subscription or API credit. Delivery waits for the plan only where QA is required.',
+      'A QA plan uses subscription or API credit. Setup allows Anthropic to receive the task and permitted base files through security.providerData. Delivery waits for a plan on the required paths.',
+    guide:
+      'See “temrax agents apply” in the CLI guide for review-and-qa. It also sets up review. QA uses the rules on the default branch.',
   },
   {
     agent: 'image-checker',
     model: 'gpt-6.1-terra:max',
     description:
-      'An image check sends the selected pictures and questions to OpenAI and uses subscription or API credit. The check waits for the answer.',
+      'This command permits OpenAI to receive base files and attachments for review through security.providerData. An image check sends the selected pictures and questions, uses subscription or API credit and waits for the answer.',
   },
   {
     agent: 'harness-architect',
     model: 'claude-fable-5-2:xhigh',
     description:
-      'A harness request sends the prompt and permitted project files to Anthropic and uses subscription or API credit. Only the requested job waits for the answer.',
+      'This route can grant Anthropic access to base and candidate files for review through security.providerData when data sharing or checks are configured. A harness request uses subscription or API credit. Only the requested job waits for the answer.',
   },
 ] as const;
