@@ -2223,14 +2223,14 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
   );
 });
 
-test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCaseFilter in notRun', () => {
+test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCaseFilter in notRun', async (t) => {
   const proj = (extra = '') =>
     `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsTestProject>true</IsTestProject>${extra}</PropertyGroup>` +
     '<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0"/><PackageReference Include="xunit" Version="2.9.0"/></ItemGroup></Project>';
   const cs = {
     'Shop.Tests/Cart.cs': 'using Xunit; public class Cart { [Fact] public void Fast() {} }',
   };
-  const run = (body: string) =>
+  const runSettings = (body: string) =>
     `<?xml version="1.0"?><RunSettings><RunConfiguration>${body}</RunConfiguration></RunSettings>`;
 
   // Named in .csproj (with XML entity decoding).
@@ -2285,7 +2285,7 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
     const inRunsettings = configured({
       ...cs,
       'Shop.Tests/Shop.Tests.csproj': proj(`<RunSettingsFilePath>${ref}</RunSettingsFilePath>`),
-      'Shop.Tests/test.runsettings': run('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
+      'Shop.Tests/test.runsettings': runSettings('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
     });
     assert.deepEqual(
       inRunsettings.notRun,
@@ -2299,6 +2299,55 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
       ref,
     );
   }
+
+  // Subfolder .NET project with root Directory.Build.targets or sibling config/*.runsettings
+  // preserves the subfolder command and still names the repository-level filter in notRun.
+  const runSubInit = async (files: Files) => {
+    const { root, host, lines } = makeHost(t);
+    const repo = makeRepository(root, files);
+    const exit = await run(['init', '--repository', repo], host);
+    assert.equal(exit, EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!) as { notRun?: unknown[] };
+    const cfg = JSON.parse(readFileSync(join(repo, 'temrax.config.json'), 'utf8')) as {
+      evidence: { stack: { commands: { cwd?: string; args?: string[] }[] } };
+    };
+    return { answer, commands: cfg.evidence.stack.commands };
+  };
+
+  const subTargets = await runSubInit({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(),
+    'Directory.Build.targets':
+      '<Project><PropertyGroup><VSTestTestCaseFilter>Level!=Remote</VSTestTestCaseFilter></PropertyGroup></Project>',
+  });
+  assert.equal(subTargets.commands[0]?.cwd, 'Shop.Tests');
+  assert.equal(subTargets.commands[0]?.args?.[1], './Shop.Tests.csproj');
+  assert.deepEqual(subTargets.answer.notRun, [
+    {
+      technology: '.NET',
+      folder: '.',
+      file: 'Directory.Build.targets',
+      reason: 'filters tests through VSTestTestCaseFilter (Level!=Remote)',
+    },
+  ]);
+
+  const subRunsettings = await runSubInit({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(
+      '<RunSettingsFilePath>$(MSBuildProjectDirectory)\\..\\config\\lab.runsettings</RunSettingsFilePath>',
+    ),
+    'config/lab.runsettings': runSettings('<TestCaseFilter>Kind=Unit</TestCaseFilter>'),
+  });
+  assert.equal(subRunsettings.commands[0]?.cwd, 'Shop.Tests');
+  assert.equal(subRunsettings.commands[0]?.args?.[1], './Shop.Tests.csproj');
+  assert.deepEqual(subRunsettings.answer.notRun, [
+    {
+      technology: '.NET',
+      folder: 'config',
+      file: 'config/lab.runsettings',
+      reason: 'filters tests through TestCaseFilter (Kind=Unit)',
+    },
+  ]);
 
   // Quiet twins: plain project, empty/commented filter, referenced .runsettings without filter, unreferenced .runsettings.
   for (const files of [
@@ -2314,12 +2363,12 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
       'Shop.Tests/Shop.Tests.csproj': proj(
         '<RunSettingsFilePath>$(MSBuildProjectDirectory)/test.runsettings</RunSettingsFilePath>',
       ),
-      'Shop.Tests/test.runsettings': run('<MaxCpuCount>2</MaxCpuCount>'),
+      'Shop.Tests/test.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
     },
     {
       ...cs,
       'Shop.Tests/Shop.Tests.csproj': proj(),
-      'Shop.Tests/test.runsettings': run('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
+      'Shop.Tests/test.runsettings': runSettings('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
     },
   ] as Readonly<Record<string, string>>[]) {
     const quiet = configured(files);

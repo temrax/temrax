@@ -1509,7 +1509,7 @@ export function commands(
 ): PresetAnswer {
   const readCache = new Map<string, string | null>();
   const project: PresetProject = {
-    paths: rawProject.paths,
+    ...rawProject,
     read: (path: string) => {
       if (readCache.has(path)) return readCache.get(path)!;
       const text = rawProject.read(path);
@@ -1728,6 +1728,7 @@ export function commands(
 
 const dotnetFilterHost =
   /(?:^|\/)(?:[^/]+\.(?:cs|fs|vb)proj|Directory\.Build\.(?:props|targets))$/iu;
+const directoryBuildFile = /^Directory\.Build\.(?:props|targets)$/iu;
 const runsettingsFile = /\.runsettings$/iu;
 
 const xmlElementValues = (xml: string, tag: string): readonly string[] => {
@@ -1743,19 +1744,39 @@ const xmlElementValues = (xml: string, tag: string): readonly string[] => {
 };
 
 /**
- * Names non-empty `<VSTestTestCaseFilter>` in tracked project/props/targets files and non-empty
- * `<TestCaseFilter>` in tracked `.runsettings` files referenced by `<RunSettingsFilePath>`.
+ * Names non-empty `<VSTestTestCaseFilter>` in tracked project/props/targets files (including
+ * ancestor `Directory.Build.props`/`Directory.Build.targets` when `.NET` sits in a subfolder) and
+ * non-empty `<TestCaseFilter>` in tracked `.runsettings` files referenced by `<RunSettingsFilePath>`.
  */
 function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
   const found: NotRun[] = [];
   const referencedRunsettings = new Set<string>();
-  for (const file of project.paths) {
-    if (!projectPath(file) || !dotnetFilterHost.test(file)) continue;
-    const raw = project.read(file);
+  const repo = project.repository;
+  const projectFolder = repo?.folder ?? '.';
+  const scanPaths = repo?.paths ?? project.paths;
+  const toLocal = (file: string) => (repo ? posix.relative(projectFolder, file) : file);
+  const readRepo = (file: string) => project.read(toLocal(file));
+
+  const ancestors = new Set<string>(['.']);
+  if (projectFolder !== '.') {
+    const parts = projectFolder.split('/');
+    for (let i = 1; i < parts.length; i += 1) ancestors.add(parts.slice(0, i).join('/'));
+  }
+  const inScopeHost = (file: string): boolean => {
+    if (!projectPath(file) || !dotnetFilterHost.test(file)) return false;
+    if (projectFolder === '.') return true;
+    if (file === projectFolder || file.startsWith(`${projectFolder}/`)) return true;
+    return directoryBuildFile.test(posix.basename(file)) && ancestors.has(posix.dirname(file));
+  };
+
+  for (const file of scanPaths) {
+    if (!inScopeHost(file)) continue;
+    const raw = readRepo(file);
     if (raw === null) continue;
-    const folder = posix.dirname(file);
+    const relFile = toLocal(file);
+    const relFolder = posix.dirname(relFile);
     for (const filter of xmlElementValues(raw, 'VSTestTestCaseFilter')) {
-      found.push(filteredTestsNotRun(folder, file, `VSTestTestCaseFilter (${filter})`));
+      found.push(filteredTestsNotRun(relFolder, relFile, `VSTestTestCaseFilter (${filter})`));
     }
     for (const ref of xmlElementValues(raw, 'RunSettingsFilePath')) {
       const base = posix
@@ -1766,14 +1787,15 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
     }
   }
   if (referencedRunsettings.size > 0) {
-    for (const file of project.paths) {
+    for (const file of scanPaths) {
       if (!projectPath(file) || !runsettingsFile.test(file)) continue;
       if (!referencedRunsettings.has(posix.basename(file).toLowerCase())) continue;
-      const raw = project.read(file);
+      const raw = readRepo(file);
       if (raw === null) continue;
-      const folder = posix.dirname(file);
+      const relFile = toLocal(file);
+      const relFolder = posix.dirname(relFile);
       for (const filter of xmlElementValues(raw, 'TestCaseFilter')) {
-        found.push(filteredTestsNotRun(folder, file, `TestCaseFilter (${filter})`));
+        found.push(filteredTestsNotRun(relFolder, relFile, `TestCaseFilter (${filter})`));
       }
     }
   }
