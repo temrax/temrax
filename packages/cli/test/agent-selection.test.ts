@@ -177,6 +177,7 @@ test('only a first edit or explicit refresh asks for data and an offline attempt
     transport: async () => {
       requests++;
       if (requests === 2) throw Error('offline');
+      if (requests === 3) return new Response(null, { status: 401 });
       return Response.json({ data: [{ id: 'gpt-future' }], has_more: false });
     },
   };
@@ -195,6 +196,11 @@ test('only a first edit or explicit refresh asks for data and an offline attempt
   assert.equal(requests, 1);
   assert.equal(await invoke('models', '--refresh'), EXIT.passed, p.lines.at(-1));
   assert.equal(requests, 2);
+  assert.match(p.lines.at(-1)!, /gpt-future/u);
+  assert.doesNotMatch(p.lines.at(-1)!, /temrax keys set/u);
+  assert.equal(await invoke('models', '--refresh'), EXIT.passed);
+  assert.equal(requests, 3);
+  assert.match(p.lines.at(-1)!, /refused\n[^\n]*temrax keys set openai\./u);
   assert.match(p.lines.at(-1)!, /gpt-future/u);
   assert(!p.lines.join('').includes(KEY_VALUE));
   assert.equal(config(p), written);

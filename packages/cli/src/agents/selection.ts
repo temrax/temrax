@@ -97,6 +97,8 @@ export async function listModels(argv: readonly string[], host: Host) {
     const list = lists[source];
     const result = status.get(source);
     lines.push(sourceLabel(source, list) + (result ? ' · ' + result.replaceAll('_', ' ') : ''));
+    if (result === 'refused' && VENDOR_MODEL_SOURCES.some((vendor) => vendor === source))
+      lines.push(`  Update the key in your environment or run temrax keys set ${source}.`);
     if (!list) {
       lines.push('  No list. Price list and custom names are not checked.');
       continue;
