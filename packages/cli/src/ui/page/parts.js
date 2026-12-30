@@ -57,9 +57,9 @@ const COMPACT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFra
 const tokenCount = ({ count, open }) => `${open ? '≥ ' : ''}${COMPACT.format(count)}`;
 
 /** One command to copy. The page itself never runs or writes anything. */
-function command(text) {
+function command(text, { label = 'Copy command' } = {}) {
   const shown = code(text);
-  const button = h('button', { class: 'tx-btn', type: 'button' }, 'Copy command');
+  const button = h('button', { class: 'tx-btn', type: 'button' }, label);
   const answer = h('span', { class: 'tx-muted', role: 'status' });
   button.addEventListener('click', async () => {
     try {

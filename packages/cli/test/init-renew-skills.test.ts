@@ -47,6 +47,28 @@ Then go on, whatever it answers.
 const claude = '.claude/skills/temrax-ship/SKILL.md';
 const agents = '.agents/skills/temrax-ship/SKILL.md';
 
+test('init renews the earlier client guidance but preserves a local edit', async (t) => {
+  const current = skillFiles.find((file) => file.name === agents)!.text;
+  const old = current.replace(
+    'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
+    'Follow its SHIP section for the\norder given with this command.',
+  );
+  assert.notEqual(old, current);
+  const own = old.replace('Follow its SHIP section', 'Follow our project rules');
+  const p = project(t, { ...files, [claude]: old, [agents]: own });
+  const blocked = await p.init();
+  assert.equal(blocked.exit, EXIT.refused);
+  assert.equal(blocked.answer.refusal, 'init_conflict');
+  assert.equal(readFileSync(join(p.folder, agents), 'utf8'), own);
+  assert.equal(readFileSync(join(p.folder, claude), 'utf8'), old);
+
+  writeFileSync(join(p.folder, agents), old);
+  commitAll(p.folder, {});
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const name of [agents, claude])
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), current);
+});
+
 test('init renews both untouched SHIP files once and keeps their line endings', async (t) => {
   const p = project(t, {
     ...files,

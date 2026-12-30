@@ -37,6 +37,7 @@ import {
 } from './read.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
+import { skippedClientHint, standardClientEdits } from './standard.ts';
 import { appliedText } from './text.ts';
 import type { Applied, Notice } from './text.ts';
 
@@ -89,6 +90,7 @@ export interface RouterEdits {
 }
 
 interface ParsedSet {
+  readonly standard: boolean;
   readonly edits: readonly CellEdit[];
   readonly router: RouterEdits;
   readonly expect: string | undefined;
@@ -97,6 +99,7 @@ interface ParsedSet {
 }
 
 const SET_HELP = [
+  'temrax agents set --standard [--expect <fingerprint>] [--repository <path>] [--git <path>]',
   'temrax agents set [--agent <name> [--client <claude-code|codex|antigravity>]',
   '  --models <model>:<effort>[,...] | --remove]... [--pay subscription|api]',
   '  [--budget <usd>] [--at-budget stop|warn] [--timeout <minutes>]',
@@ -105,6 +108,8 @@ const SET_HELP = [
   '  [--collect-after-delivery on|off]',
   '  [--expect <fingerprint>] [--repository <path>] [--git <path>]',
   '',
+  'Use --standard alone to add the standard client agents for clients found on this computer',
+  'without overwriting existing entries or turning on router agents or reviews.',
   'Repeat --agent ... to change several cells in one write. For a client cell,',
   'include "caller" in --models to try the caller model first. For a model',
   'outside the price catalog, prefix the provider: <provider>/<model>:<effort>.',
@@ -167,6 +172,7 @@ function parseShareSpec(spec: string): ShareEdit {
 }
 
 function parseSetArgs(argv: readonly string[]): ParsedSet {
+  let standard = false;
   const edits: CellEdit[] = [];
   const shares: ShareEdit[] = [];
   let pay: 'subscription' | 'api' | undefined;
@@ -229,7 +235,11 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
-    if (arg === '--agent') {
+    if (arg === '--standard') {
+      flush();
+      if (standard) throw new CliRefusal('invalid_option', 'option --standard is given twice');
+      standard = true;
+    } else if (arg === '--agent') {
       flush();
       const agent = nextValue(index, '--agent');
       if (!IDENTIFIER.test(agent))
@@ -364,10 +374,15 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     image !== undefined ||
     merge !== undefined ||
     collectAfterDelivery !== undefined;
-  if (edits.length === 0 && !hasRouterEdit)
+  if (standard && (edits.length > 0 || hasRouterEdit))
+    throw new CliRefusal(
+      'invalid_option',
+      'use --standard alone without --agent or other setting options',
+    );
+  if (!standard && edits.length === 0 && !hasRouterEdit)
     throw new CliRefusal(
       'missing_option',
-      'give --agent or a setting option (--pay, --budget, --at-budget, --timeout, --share, --image, --merge, --collect-after-delivery)',
+      'give --standard, --agent or a setting option (--pay, --budget, --at-budget, --timeout, --share, --image, --merge, --collect-after-delivery)',
     );
   const keys = edits.map(({ agent, client }) => `${agent}@${client ?? 'temrax'}`);
   if (new Set(keys).size < keys.length)
@@ -378,6 +393,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
   )
     throw new CliRefusal('invalid_option', `use either --image or --agent ${IMAGE_ROLE}, not both`);
   return {
+    standard,
     edits,
     router: {
       pay,
@@ -992,6 +1008,8 @@ function replaceFile(root: string, previous: string, text: string) {
   }
 }
 
+type ChangeNotice = Notice & { readonly grantsData?: true };
+
 function noticesFor(
   before: {
     readonly config: EffectiveConfig;
@@ -1003,8 +1021,8 @@ function noticesFor(
     readonly matrix: AgentMatrix;
     readonly file: ConfigFile;
   },
-): Notice[] {
-  const notices: Notice[] = [];
+): ChangeNotice[] {
+  const notices: ChangeNotice[] = [];
   const oldReview = new Set(reviewSettings(before.config).required.map(({ role }) => role));
   const nowReview = new Set(reviewSettings(after.config).required.map(({ role }) => role));
   for (const role of oldReview) {
@@ -1052,6 +1070,7 @@ function noticesFor(
     if (more)
       notices.push({
         check: true,
+        grantsData: true,
         text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}${now.attachments ? ', with attachments' : ''}.`,
       });
   }
@@ -1112,7 +1131,35 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
       `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init on an untouched setup, or update schemaVersion in ${OWN_FILE} by hand, then try again.`,
     );
 
-  const next = applyAgentEdits(file, config, parsed.edits, parsed.router);
+  let effectiveEdits = parsed.edits;
+  const extraNotices: Notice[] = [];
+  if (parsed.standard) {
+    const detected = await readComputer(host, configuredKeyNames(config));
+    const { claude, codex, agy } = detected.clients;
+    if (!claude && !codex && !agy)
+      throw new CliRefusal(
+        'client_missing',
+        'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Install one of them or choose a model manually (temrax agents set --agent … --client … --models …). Nothing was written.',
+      );
+    const template = {
+      foundClients: detected.clients,
+      existingAgents: file.agents ?? [],
+      routedRoles: (file.router?.assignments ?? []).map(({ role }) => role),
+    };
+    effectiveEdits = standardClientEdits(template);
+    const hint = skippedClientHint(template);
+    if (hint) extraNotices.push({ check: false, text: hint });
+    if (effectiveEdits.length === 0)
+      extraNotices.push({
+        check: false,
+        text: 'No missing standard client agents apply automatically for the clients found on this computer.',
+      });
+  }
+
+  const next =
+    parsed.standard && effectiveEdits.length === 0
+      ? file
+      : applyAgentEdits(file, config, effectiveEdits, parsed.router);
   const changes = changesOf(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next }, { keepOneLine: true });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
@@ -1151,11 +1198,20 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     };
   }
 
-  if (changes.length > 0) replaceFile(root, text, edited);
+  const notices = noticesFor(before, after);
+  if (changes.length > 0) {
+    for (const notice of notices) {
+      if (notice.grantsData)
+        host.write(
+          `Before writing security.providerData — ${notice.text.replace(/\p{Cc}/gu, '?')}`,
+        );
+    }
+    replaceFile(root, text, edited);
+  }
   host.write(
     appliedText({
       changes,
-      notices: noticesFor(before, after),
+      notices: [...extraNotices, ...notices],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,
