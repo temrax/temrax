@@ -449,8 +449,17 @@ function agActionBar({
     );
   }
 
+  function agLiveLead(lead) {
+    if (!lead) return null;
+    if (typeof lead === 'string') return lead.startsWith('Run ') ? 'Or r' + lead.slice(1) : lead;
+    if (Array.isArray(lead) && typeof lead[0] === 'string' && lead[0].startsWith('Run '))
+      return ['Or r' + lead[0].slice(1), ...lead.slice(1)];
+    return lead;
+  }
+
   saveButton.addEventListener('click', () => void submit(false));
 
+  const liveLead = agLiveLead(lead);
   return h(
     'div',
     { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'save' },
@@ -461,12 +470,13 @@ function agActionBar({
       h('span', { class: 'tx-muted' }, 'Writes ', code('temrax.config.json'), ' in this checkout.'),
     ),
     statusSlot,
-    lead ? h('p', null, lead) : null,
+    liveLead ? h('p', null, liveLead) : null,
     command(commandText),
   );
 }
 
 function agDeliveryBox(isFirstSetup = false) {
+  const live = Boolean(agLiveConnection());
   return h(
     'div',
     { class: 'ui-rm-delivery' },
@@ -475,8 +485,12 @@ function agDeliveryBox(isFirstSetup = false) {
       null,
       h('strong', null, 'Not in effect yet. '),
       isFirstSetup
-        ? 'The command writes temrax.config.json in your working folder and prints the exact Git lines to commit and push your setup to the main branch.'
-        : 'Temrax enforces temrax.config.json from the main branch. When you run the command above, follow the exact Git lines it prints for this checkout to deliver the change.',
+        ? live
+          ? 'Save writes temrax.config.json in your working folder and shows the exact Git lines to commit and push your setup to the main branch.'
+          : 'The command writes temrax.config.json in your working folder and prints the exact Git lines to commit and push your setup to the main branch.'
+        : live
+          ? 'Temrax enforces temrax.config.json from the main branch. After you save (or run the command above), follow the exact Git lines shown for this checkout to deliver the change.'
+          : 'Temrax enforces temrax.config.json from the main branch. When you run the command above, follow the exact Git lines it prints for this checkout to deliver the change.',
     ),
   );
 }
@@ -950,11 +964,17 @@ function ovConnectionsPanel(agentsData) {
     h(
       'div',
       { class: 'tx-pad ui-end' },
-      muted(
-        'Key values are never read into this page. Run ',
-        code('temrax keys'),
-        ' in a terminal to check or change keys. Whether a client is signed in is not checked.',
-      ),
+      agLiveConnection()
+        ? muted(
+            'Key values are never read into this page. Open Smart API Router to enter, check or remove keys here, or run ',
+            code('temrax keys'),
+            ' in a terminal. Whether a client is signed in is not checked.',
+          )
+        : muted(
+            'Key values are never read into this page. Run ',
+            code('temrax keys'),
+            ' in a terminal to check or change keys. Whether a client is signed in is not checked.',
+          ),
     ),
   );
 }

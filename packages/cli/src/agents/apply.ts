@@ -742,7 +742,8 @@ export async function executeChangeAgents(
   if (policy.confirmed === false && changes.length > 0 && warnings.length > 0)
     return { status: 'confirmation_required', warnings };
 
-  if (changes.length > 0) await replaceOwnConfig(host, root, text, edited);
+  if (changes.length > 0)
+    await replaceOwnConfig(host, root, text, edited, { requireLock: policy.requireLock });
   const fingerprint = fingerprintOf(edited);
   const inEffect = main.file.state === 'read' && main.file.fingerprint === fingerprint;
   const applied: Applied = {

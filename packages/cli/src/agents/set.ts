@@ -1331,7 +1331,7 @@ export async function executeSetAgents(
           );
       }
     }
-    await replaceOwnConfig(host, root, text, edited);
+    await replaceOwnConfig(host, root, text, edited, { requireLock: policy.requireLock });
   }
   const fingerprint = fingerprintOf(edited);
   const inEffect = main.file.state === 'read' && main.file.fingerprint === fingerprint;

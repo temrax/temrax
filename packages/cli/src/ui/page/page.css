@@ -1553,3 +1553,16 @@
     word-break: normal;
   }
 }
+
+.tx .ui-live-action-row {
+  margin-block-start: 0.25rem;
+}
+.tx [data-live-key-entry] .tx-row {
+  flex-wrap: wrap;
+  margin-block-start: 0.25rem;
+}
+.tx input[data-live-action='key-input'] {
+  flex: 1 1 22rem;
+  min-width: min(22rem, 100%);
+  max-width: 100%;
+}

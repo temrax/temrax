@@ -70,18 +70,7 @@ function project(t: TestContext, branch = 'trunk') {
     if (args.join(' ') === 'check-ignore -z --stdin') return { status: 1, stdout: '' };
     return { status: 1, stdout: Buffer.alloc(0) };
   });
-  const realExecFileSync = childProcess.execFileSync;
-  const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
-  const system32 = systemRoot ? join(systemRoot, 'System32').toLowerCase() : null;
-  t.mock.method(
-    childProcess,
-    'execFileSync',
-    (file: string, args?: readonly string[], options?: Parameters<typeof realExecFileSync>[2]) => {
-      if (process.platform === 'win32' && system32 && file.toLowerCase().startsWith(system32))
-        return realExecFileSync(file, args, options);
-      return '';
-    },
-  );
+  t.mock.method(childProcess, 'execFileSync', () => '');
   syncBuiltinESMExports();
   t.after(() => {
     t.mock.restoreAll();
@@ -93,10 +82,7 @@ function project(t: TestContext, branch = 'trunk') {
     const exit = await run(['agents', ...args, '--repository', root], {
       ...processHost(),
       home: root,
-      environment: {
-        LOCALAPPDATA: root,
-        ...(systemRoot ? { SystemRoot: systemRoot } : {}),
-      },
+      environment: { LOCALAPPDATA: root },
       write: (line) => lines.push(line),
     });
     const text = lines.at(-1)!;

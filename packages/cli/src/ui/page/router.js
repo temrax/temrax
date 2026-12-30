@@ -1081,6 +1081,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
     }
   }
 
+  const live = Boolean(agLiveConnection());
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'rt-pending-title' },
@@ -1093,7 +1094,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
         h(
           'h3',
           { id: 'rt-pending-title' },
-          `Changes to copy (${plural(changes.length, 'setting change')})`,
+          `${live ? 'Pending changes' : 'Changes to copy'} (${plural(changes.length, 'setting change')})`,
         ),
         h(
           'button',
@@ -1142,7 +1143,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
               h(
                 'div',
                 { class: 'tx-note tx-warn' },
-                h('strong', null, 'Check before copying'),
+                h('strong', null, live ? 'Check before saving' : 'Check before copying'),
                 h('p', null, text),
               ),
             ),

@@ -433,6 +433,7 @@ export interface AgentWritePolicy {
   readonly confirmed?: boolean;
   readonly localModelsOnly?: boolean;
   readonly writePreNotice?: boolean;
+  readonly requireLock?: boolean;
 }
 
 export type AgentWriteOutcome =
