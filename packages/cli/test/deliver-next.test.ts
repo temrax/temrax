@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { checkoutPull, deliverProject, project } from '../src/deliver.ts';
+import { CliRefusal, EXIT } from '../src/outcome.ts';
+import { setup } from './support/delivery.ts';
+import { git } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
+
+test('a conflict names at most five files and leaves the work and the decision alone', async (t) => {
+  const { world, service, row, hostFor } = await setup(t, 'pass', 'develop');
+  const { work, base, head } = world;
+  const files = (text: string) =>
+    Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => [name + '.txt', text]));
+  row.head = world.commitOn(head, files('ours\n'), 'Local additions');
+  row.base = world.commitOn(base, files('theirs\n'), 'Other additions');
+  git(work, ['switch', row.branch]);
+  git(work, ['merge', '--ff-only', row.head]);
+  const host = hostFor([row]);
+  for (const dirty of [false, true]) {
+    if (dirty) writeFileSync(join(work, 'notes.txt'), 'not committed\n');
+    const before = git(work, ['status', '--porcelain']);
+    assert.equal(
+      await deliverProject(host, await project(host, work, gitPath())),
+      EXIT.domainBlocked,
+    );
+    const answer = world.last();
+    assert.equal(answer.outcome, 'merge_refused');
+    assert.equal(answer.merge.refused, 'merge_conflict');
+    assert.equal(answer.judgements, 0);
+    assert.equal(answer.decision, null);
+    assert.match(answer.message, /a\.txt.*b\.txt.*c\.txt.*d\.txt.*e\.txt.*and 2 more/u);
+    assert.doesNotMatch(answer.message, /[fg]\.txt/u);
+    assert.match(
+      answer.message,
+      /git fetch origin.*git merge origin\/develop.*resolve.*git add.*git commit.*git push.*temrax deliver/iu,
+    );
+    assert.equal(/commit your .*changes first/iu.test(answer.message), dirty);
+    assert.equal(git(work, ['status', '--porcelain']), before);
+    assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+  }
+  assert.deepEqual(service.advances(), []);
+});
+
+test('ask for the first change before a pull request even when the base moved', async (t) => {
+  const { world, row, hostFor, remote, service } = await setup(t, 'pass');
+  const { work, base } = world;
+  const later = world.commitOn(base, { 'more.txt': 'new\n' }, 'Advance main');
+  git(work, ['switch', row.branch]);
+  git(work, ['branch', '-m', 'original']);
+  git(work, ['switch', '-c', row.branch, base]);
+  const target = await project(world.host, work, gitPath());
+  for (const tip of [base, later]) {
+    remote.tip = tip;
+    await assert.rejects(checkoutPull(hostFor([]), target, 'deliver'), (error: Error) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'pull_refused');
+      assert.match(error.message, /Nothing to deliver yet.*commit.*temrax deliver/iu);
+      assert.doesNotMatch(error.message, /pull request/iu);
+      return true;
+    });
+  }
+  git(work, ['merge', '--ff-only', 'original']);
+  const changed = await project(world.host, work, gitPath());
+  await assert.rejects(checkoutPull(hostFor([]), changed, 'deliver'), {
+    code: 'pull_refused',
+    message: /open one pull request/u,
+  });
+  assert.deepEqual(service.advances(), []);
+});
+
+test('a branch without a first commit gets a first-commit step', async (t) => {
+  const { world } = await setup(t, 'pass');
+  git(world.work, ['switch', '--orphan', 'blank']);
+  await assert.rejects(project(world.host, world.work, gitPath()), {
+    code: 'checkout_refused',
+    message: /first commit/iu,
+  });
+});

@@ -9,6 +9,8 @@ import { runInNewContext } from 'node:vm';
 import { ownerMerges, resolveConfig } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { providerDataOf } from '@temrax/router';
+import { applyTemplate } from '../src/agents/template.ts';
+import { agentsText } from '../src/agents/text.ts';
 import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
@@ -719,6 +721,73 @@ test('Smart API Router shows Set/Not set, no budget set (never 0 USD), accurate 
   assert.match(boxText.update, /Not in effect yet\./u);
   assert.match(boxText.update, /exact Git lines it prints for this checkout/u);
   assert.doesNotMatch(boxText.update, /git commit/u);
+});
+
+async function reviewDisplays(t: test.TestContext, file: object) {
+  const project = makeProject(t, file);
+  const agents = await agentsModel({ repository: project.folder, git: gitPath() }, project.host);
+  const show = (expression: string) =>
+    textOf(renderInVm({ ...BASE_FACTS, agents }, expression).result).replace(/\s+/gu, ' ');
+  return {
+    overview: show('ovInEffectCard(DATA.agents)'),
+    terminal: agentsText(agents.report, false),
+    table: () => show('agMatrixPanel(DATA.agents)'),
+  };
+}
+
+test('review coverage names a tagged reviewer even without a first review', async (t) => {
+  const file = example();
+  file.review.required = [];
+  file.review.second = { role: 'review', tags: ['security'] };
+  const tagged = await reviewDisplays(t, file);
+  assert.match(tagged.overview, /Reviews\s*changes tagged security by review/u);
+  assert.match(tagged.terminal, /review\s+\S+\s+reviews changes tagged security/u);
+  assert.doesNotMatch(tagged.terminal, /No model reviews/u);
+  file.review.second.role = 'audit';
+  const unassigned = await reviewDisplays(t, file);
+  assert.match(unassigned.terminal, /Changes tagged security need a review by audit\./u);
+  file.review.second.tags = [];
+  const none = await reviewDisplays(t, file);
+  assert.match(none.overview, /Reviews\s*off/u);
+  assert.match(none.terminal, /No model reviews/u);
+});
+
+test('review coverage combines paths and includes a repository-wide audit', async (t) => {
+  const file = example();
+  file.router.assignments.push({ ...file.router.assignments[0], role: 'audit' });
+  file.review.familyPolicy.push({ role: 'audit', policy: 'other-family' });
+  file.review.required = [
+    { role: 'review', paths: ['a'] },
+    { role: 'audit', paths: 'repository' },
+  ];
+  const all = await reviewDisplays(t, file);
+  assert.match(all.overview, /Reviews\s*every change/u);
+  assert.match(all.terminal, /audit\s+\S+\s+reviews every change/u);
+  file.review.required[1].paths = ['a', 'b'];
+  assert.match((await reviewDisplays(t, file)).overview, /Reviews\s*2 paths/u);
+});
+
+test('review coverage shows both duties of a shared QA and review agent', async (t) => {
+  const role = 'qa-engineer';
+  const template = applyTemplate(
+    { ...example(), schemaVersion: 11 },
+    {
+      setup: 'review-and-qa',
+      writers: ['claude', 'gpt'],
+      pay: 'subscription',
+    },
+  );
+  const file = {
+    ...template,
+    review: { ...template.review, required: [{ role, paths: ['a'] }] },
+    qa: { required: [{ role, paths: ['b'] }] },
+  };
+  const shared = await reviewDisplays(t, file);
+  assert.match(
+    shared.terminal,
+    /qa-engineer\s+\S+\s+plans tests for changes under b and reviews changes under a/u,
+  );
+  assert.match(shared.table(), /qa-engineer\s*QA on b · Review on a/u);
 });
 
 test('every command printed by Smart API Router executes cleanly, stale --expect writes nothing, and key values never leak', async (t) => {
@@ -2965,4 +3034,163 @@ test('Image checker names the candidate side inherited from another operation', 
       panel,
       /OpenAI may receive project data for .*review.*\(base and candidate, with attachments\)/u,
     );
+});
+
+test('V1.384: cards switch to the new rule as soon as any post-update delivery exists while keeping pure-earlier and legacy views unchanged', () => {
+  const expensiveEarlier = makeOutcome({
+    id: 'OLD-1',
+    state: 'earlier',
+    cost: {
+      valued: 1,
+      min: '9000000000',
+      max: '9000000000',
+      upper: 0,
+      lower: 0,
+      interval: false,
+      gaps: {},
+    },
+  });
+  const cheapNew = (
+    id: string,
+    state: Outcome['state'],
+    landedAt: string | null = '2026-12-30T10:00:00.000Z',
+  ) =>
+    makeOutcome({
+      id,
+      state,
+      landedAt,
+      refusedAt: state === 'refused' ? '2026-12-30T10:00:00.000Z' : null,
+      cost: {
+        valued: 1,
+        min: '2000000000',
+        max: '2000000000',
+        upper: 0,
+        lower: 0,
+        interval: false,
+        gaps: {},
+      },
+    });
+
+  // 1. P132 tierA-54 / g10: 1 earlier + 1 proof_open (0 verified, proofsStarted: true)
+  const proofOpenModel = makeCostModel([expensiveEarlier, cheapNew('NEW-PO', 'proof_open')], true);
+  const poCompact = overviewSummary(proofOpenModel);
+  assert.ok(poCompact);
+  assert.equal(poCompact.previous, false);
+  assert.equal(poCompact.verified, 0);
+  assert.equal(poCompact.landed, 1);
+  assert.equal(poCompact.proofOpen, 1);
+  assert.equal(poCompact.oldCount, 1);
+  assert.equal(poCompact.outcomeCount, 1);
+  const poFromFull = textOf(
+    renderInVm({ ...BASE_FACTS, cost: proofOpenModel, overview: poCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  const poFromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: poCompact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(poFromCompact, poFromFull);
+  assert.match(poFromFull, /0 of 1 landed/u);
+  assert.match(poFromFull, /1 change with checks passed, proof open/u);
+  assert.match(poFromFull, /1 earlier before 1\.6\.0/u);
+  // Earlier $9.00 stays out of figuresOf recorded / lost (only new $2.00 appears)
+  const poFigs = renderInVm(
+    { ...BASE_FACTS, cost: proofOpenModel, overview: poCompact },
+    '(() => { const f = figuresOf(COST); return { previous: f.previous, verified: f.verified, landed: f.landed, proofOpen: f.proofOpen, oldCount: f.oldCount, recorded: money(f.recorded), lost: money(f.lost) }; })()',
+  ).result as {
+    previous: boolean;
+    verified: number;
+    landed: number;
+    proofOpen: number;
+    oldCount: number;
+    recorded: string | null;
+    lost: string | null;
+  };
+  assert.deepEqual(
+    { ...poFigs },
+    {
+      previous: false,
+      verified: 0,
+      landed: 1,
+      proofOpen: 1,
+      oldCount: 1,
+      recorded: '2.00',
+      lost: '2.00',
+    },
+  );
+
+  // 2. P132 tierA-498: 1 earlier + 1 not_verified (0 verified, proofsStarted: true)
+  const notVerModel = makeCostModel([expensiveEarlier, cheapNew('NEW-NV', 'not_verified')], true);
+  const nvCompact = overviewSummary(notVerModel);
+  assert.ok(nvCompact);
+  assert.equal(nvCompact.previous, false);
+  assert.equal(nvCompact.verified, 0);
+  assert.equal(nvCompact.landed, 1);
+  assert.equal(nvCompact.proofOpen, 0);
+  assert.equal(nvCompact.oldCount, 1);
+  const nvFromFull = textOf(
+    renderInVm({ ...BASE_FACTS, cost: notVerModel, overview: nvCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  const nvFromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: nvCompact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(nvFromCompact, nvFromFull);
+  assert.match(nvFromFull, /0 of 1 landed/u);
+  assert.match(nvFromFull, /1 landed without proof/u);
+  assert.match(nvFromFull, /1 earlier before 1\.6\.0/u);
+
+  // 3. 1 earlier + 1 refused / 1 open (0 verified, proofsStarted: true)
+  const refOpenModel = makeCostModel(
+    [expensiveEarlier, cheapNew('NEW-REF', 'refused', null), cheapNew('NEW-OPEN', 'open', null)],
+    true,
+  );
+  const roCompact = overviewSummary(refOpenModel);
+  assert.ok(roCompact);
+  assert.equal(roCompact.previous, false);
+  assert.equal(roCompact.refused, 1);
+  assert.equal(roCompact.open, 1);
+  assert.equal(roCompact.oldCount, 1);
+  assert.equal(
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: null, overview: roCompact }, 'ovFiguresPanel()').result,
+    ),
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: refOpenModel, overview: roCompact }, 'ovFiguresPanel()')
+        .result,
+    ),
+  );
+
+  // 4. Valid counterpart A: project with nothing but earlier deliveries keeps the earlier-rule view unchanged
+  const pureEarlierModel = makeCostModel([expensiveEarlier], true);
+  const peCompact = overviewSummary(pureEarlierModel);
+  assert.ok(peCompact);
+  assert.equal(peCompact.previous, true);
+  assert.equal(peCompact.verified, 1);
+  assert.equal(peCompact.landed, 1);
+  assert.equal(peCompact.oldCount, 1);
+  const peOverview = textOf(
+    renderInVm({ ...BASE_FACTS, cost: pureEarlierModel, overview: peCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  assert.match(peOverview, /Changes with passed checks/u);
+  assert.match(peOverview, /1 of 1 landed/u);
+  assert.match(peOverview, /earlier rule before 1\.6\.0/u);
+
+  // 5. Valid counterpart B: pre-1.6.0 repo (proofsStarted: false) with earlier + not_verified keeps legacy view unchanged
+  const legacyModel = makeCostModel([expensiveEarlier, cheapNew('OLD-NV', 'not_verified')], false);
+  const legCompact = overviewSummary(legacyModel);
+  assert.ok(legCompact);
+  assert.equal(legCompact.previous, true);
+  assert.equal(legCompact.verified, 1);
+  assert.equal(legCompact.landed, 2);
+  assert.equal(legCompact.oldCount, 1);
+  assert.equal(
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: null, overview: legCompact }, 'ovFiguresPanel()').result,
+    ),
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: legacyModel, overview: legCompact }, 'ovFiguresPanel()')
+        .result,
+    ),
+  );
 });

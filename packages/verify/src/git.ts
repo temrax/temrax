@@ -25,6 +25,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
 import { checkoutDifference, gitBlobDigest, type TreeDifference } from './checkout.ts';
+import { hasFixedValueReport } from './fixed-value.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 export { gitBlobDigest };
@@ -198,27 +199,28 @@ export async function reportsName(
   commit: string,
   name: string,
 ): Promise<boolean> {
-  return (await searchReports(target, commit, name, '-q')).code === 0;
+  return (await searchReports(target, commit, name, 'exists')).code === 0;
 }
 
 async function searchReports(
   target: GitRepository,
   commit: string,
   name: string,
-  output: '-q' | '-h',
+  mode: 'exists' | 'context',
 ) {
   if (!isAbsolute(target.git) || !isAbsolute(target.repository))
     throw new VerifyRefusal('unresolvable_source');
   if (!objectIdPattern.test(commit) || !/^[a-z][a-z0-9_-]{0,63}$/u.test(name))
     throw new VerifyRefusal('git_failed');
+  const outputArgs = mode === 'exists' ? ['-q'] : ['-z', '-n', '-B', '19', '-A', '19'];
   const result = await executeGit(
     target,
     [
       'grep',
-      output,
+      ...outputArgs,
       '--no-color',
       '-I',
-      '-F',
+      '-E',
       '--no-textconv',
       '--no-recurse-submodules',
       '-e',
@@ -228,7 +230,7 @@ async function searchReports(
       '-e',
       '`' + name + '`',
       '-e',
-      name + '=',
+      name + ' *=',
       commit,
       '--',
     ],
@@ -238,100 +240,9 @@ async function searchReports(
   return result;
 }
 
-const quotes = ["'", '"', '`'] as const;
-
-function escapePattern(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-}
-
-function escapedText(value: string, quote: string) {
-  return value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote);
-}
-
-function literalText(value: string, quote: string) {
-  return escapePattern(escapedText(value, quote));
-}
-
-function quoted(value: string) {
-  return '(?:' + quotes.map((q) => q + literalText(value, q) + q).join('|') + ')';
-}
-
-function joinedOperand(tail: string) {
-  const suffix = tail.trimStart();
-  const operator = /^(?:\+{1,2}|<<|<>|&|\.\.|\.(?!\w+\s*\())\s*/u.exec(suffix);
-  if (operator) return suffix.slice(operator[0].length);
-  // Python and C/C++ also concatenate adjacent quoted strings without an operator.
-  return /^['"]/u.test(suffix) ? suffix : null;
-}
-
-function startsNewLine(operand: string) {
-  return /^(?:['"`](?:\\r)?\\n|(?:(?:os\.)?EOL|os\.linesep|PHP_EOL|Environment\.NewLine|(?:std::)?endl)\b|(?:System\.)?lineSeparator\s*\(\s*\))/u.test(
-    operand,
-  );
-}
-
-// A complete quoted value stays fixed unless a joined suffix can still change it.
-function endsValue(tail: string) {
-  const next = joinedOperand(tail);
-  return next === null || startsNewLine(next);
-}
-
-// A comma can join output in a list ("name=", 2, suffix) or separate call
-// arguments ("name=" + 2, flags). Only the first form can add to the value.
-function fixedOperand(tail: string, expected: string, bare: boolean) {
-  const suffix = tail.trimStart();
-  const list = suffix.startsWith(',');
-  const operand = list ? suffix.slice(1).trimStart() : joinedOperand(suffix);
-  if (!operand) return false;
-
-  const endsOperand = (rest: string) => {
-    const next = rest.trimStart();
-    if (list && next.startsWith(',')) {
-      const argument = next.slice(1).trimStart();
-      // Python print options are separate from the positional values.
-      return /^(?:sep|end|file|flush)\s*=(?!=)/u.test(argument) || startsNewLine(argument);
-    }
-    return endsValue(next);
-  };
-  for (const quote of quotes) {
-    const start = quote + escapedText(expected, quote);
-    if (!operand.startsWith(start)) continue;
-    const rest = operand.slice(start.length);
-    return /^(?:\\r)?\\n/u.test(rest) || (rest.startsWith(quote) && endsOperand(rest.slice(1)));
-  }
-  if (!bare || !operand.startsWith(expected)) return false;
-  const rest = operand.slice(expected.length).trimStart();
-  // A bare number must end here. A longer number or an arithmetic expression stays free.
-  return (/^(?:[,;)}\]]|$)/u.test(rest) || joinedOperand(rest) !== null) && endsOperand(rest);
-}
-
-// A quoted write can contain several name=value lines. Consume escaped backslashes
-// in pairs so that a literal backslash followed by n never starts a new entry.
-function* literalReports(line: string, name: string, expected: string, bare: boolean) {
-  const prefix = name + '=';
-  for (const match of line.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/gu)) {
-    const quote = match[1]!;
-    const body = match[2]!;
-    if (!body.includes(prefix)) continue;
-    const fixed = prefix + escapedText(expected, quote);
-    let start = 0;
-    for (const end of body.matchAll(/\\\\|(?:\\r)?\\n|$/gu)) {
-      if (end[0] === '\\\\') continue;
-      if (body.startsWith(prefix, start)) {
-        const entry = body.slice(start, end.index);
-        const tail = line.slice(match.index + match[0].length);
-        if (end[0] !== '') yield entry === fixed;
-        else if (entry === prefix) yield fixedOperand(tail, expected, bare);
-        else yield entry === fixed && endsValue(tail);
-      }
-      start = end.index + end[0].length;
-    }
-  }
-}
-
 /**
- * Read only a reporting position. A test title or a number elsewhere in the call proves nothing.
- * These common single-line forms miss values behind variables and do not parse the language.
+ * Read only reporting positions in code files using a closed list of literal forms (up to 20-line
+ * calls). Values behind variables, custom helpers, or paired with a computed report stay open.
  */
 export async function reportsFixedValue(
   target: GitRepository,
@@ -339,40 +250,9 @@ export async function reportsFixedValue(
   name: string,
   expected: string,
 ): Promise<boolean> {
-  const { stdout } = await searchReports(target, commit, name, '-h');
+  const { stdout } = await searchReports(target, commit, name, 'context');
   if (!stdout.length || !isUtf8(stdout)) return false;
-
-  const key = quoted(name);
-  const bare = /^(?:-?\d+(?:\.\d+)?|true|false|True|False)$/u.test(expected);
-  const value = bare
-    ? '(?:' + quoted(expected) + '|' + escapePattern(expected) + ')'
-    : quoted(expected);
-  const property = new RegExp(
-    '\\b(?:Attr|record_property|publishEntry)\\s*\\(\\s*' + key + '\\s*,',
-    'gu',
-  );
-  const lastValue = new RegExp('^\\s*' + value + '\\s*(?:,\\s*)?\\)', 'u');
-  const secondName = new RegExp(',\\s*' + key + '\\s*[,)]', 'u');
-  const annotation = new RegExp('^\\s*' + value + '\\s*' + secondName.source, 'u');
-  let found = false;
-  for (const [line] of stdout.toString('utf8').matchAll(/[^\r\n]+/gu)) {
-    if (/^\s*(?:\/\/|#|\/\*.*\*\/\s*$)/u.test(line)) continue;
-    for (const match of line.matchAll(property)) {
-      if (!lastValue.test(line.slice(match.index + match[0].length))) return false;
-      found = true;
-    }
-    for (const fixed of literalReports(line, name, expected, bare)) {
-      if (!fixed) return false;
-      found = true;
-    }
-    // Vitest puts the name second. A conditional before it is not a literal.
-    for (const args of line.split(/\bannotate\s*\(/u).slice(1)) {
-      if (!secondName.test(args)) continue;
-      if (!annotation.test(args)) return false;
-      found = true;
-    }
-  }
-  return found;
+  return hasFixedValueReport(stdout.toString('utf8'), commit, name, expected);
 }
 
 /** The internal release rule never trusts the candidate's paths, working tree or scripts. */

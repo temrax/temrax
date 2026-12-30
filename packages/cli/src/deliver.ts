@@ -292,6 +292,8 @@ async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false
     return `The "origin" remote is not a GitHub repository. Check the origin and configured host, or run "${verifyRun}" locally.`;
   if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
     return `This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "${deliver}" again.`;
+  if (readCheckedGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) === null)
+    return `This branch has no commits yet. Add your project files and make the first commit before running "${deliver}" again.`;
   return `Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "${verifyRun}" locally.`;
 }
 
@@ -690,6 +692,19 @@ export async function checkoutPull(
       throw new CliRefusal(
         'pull_refused',
         `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
+      );
+    }
+    if (
+      purpose === 'deliver' &&
+      (head === tip || (await isAncestor(target.repo, head, tip).catch(() => false)))
+    ) {
+      const start =
+        branch === main
+          ? ' Create a branch for your change first with "git switch -c <name>".'
+          : '';
+      throw new CliRefusal(
+        'pull_refused',
+        `Nothing to deliver yet.${start} Commit your changes and run "${temraxCommand('deliver')}" again.`,
       );
     }
     if (branch === main) {
@@ -1402,6 +1417,18 @@ export async function deliverProject(host: Host, target: Project, git = branchGi
   return exit;
 }
 
+function conflictMessage(files: readonly string[], main: string, clean: boolean): string {
+  const names = files.slice(0, 5).join(', ');
+  const more = files.length > 5 ? ` and ${files.length - 5} more` : '';
+  const conflict = names ? `Merge conflict in ${names}${more}.` : 'Merge conflict.';
+  const first = clean ? '' : ' Commit your local changes first.';
+  return (
+    `${conflict}${first} Run "git fetch origin", then "git merge origin/${main}". ` +
+    'Resolve the conflicts, run "git add -- <file>" for each resolved file, then "git commit" and "git push". ' +
+    `Run "${temraxCommand('deliver')}" again.`
+  );
+}
+
 async function decide(
   host: Host,
   target: Project,
@@ -1456,7 +1483,10 @@ async function decide(
       );
   }
   // The gate needs this merge in any case. What keeps Git from it is said before the tests.
-  const merged = await mergeCommit(repo, pull.base, head).catch((error: unknown) => {
+  let conflicts: readonly string[] = [];
+  const merged = await mergeCommit(repo, pull.base, head, (files) => {
+    conflicts = files;
+  }).catch((error: unknown) => {
     throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
   });
   let moved: readonly string[] = [];
@@ -1468,6 +1498,11 @@ async function decide(
           exit: EXIT.domainBlocked,
           outcome: 'merge_refused',
           merge: { refused: 'merge_conflict' },
+          message: conflictMessage(
+            conflicts,
+            pull.main,
+            await isWorkingTreeClean(repo, head).catch(() => false),
+          ),
           judgements: 0,
           decision: null,
           report: null,

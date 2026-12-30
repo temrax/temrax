@@ -116,13 +116,23 @@ const SETUPS = {
   'review-and-qa': 'Review before merge, and a QA plan before work starts.',
 } as const;
 
-const scopeOf = ({ required, risks, duty }: AgentEntry) => {
-  if (duty === 'work' || duty === 'image') return ', when you start it';
-  if (required === null && risks.length > 0) return ` changes tagged ${risks.join(', ')}`;
-  if (required === null) return ', not required';
-  if (required === 'repository') return ' every change';
-  return ` changes under ${required.length === 1 ? required[0]! : `${required.length} paths`}`;
-};
+function scopeOf(paths: NonNullable<AgentEntry['required']>): string {
+  if (paths === 'repository') return 'every change';
+  return `changes under ${paths.length === 1 ? paths[0] : `${paths.length} paths`}`;
+}
+
+function dutiesOf({ required, risks, duty, reviewPaths }: AgentEntry): string {
+  if (duty === 'work' || duty === 'image') return DUTIES[duty] + ', when you start it';
+  const paths = duty === 'review' ? required : reviewPaths;
+  const reviews = [
+    ...(paths ? [scopeOf(paths)] : []),
+    ...(risks.length ? [`changes tagged ${risks.join(', ')}`] : []),
+  ];
+  const duties = [];
+  if (duty === 'qa' && required) duties.push(`${DUTIES.qa} ${scopeOf(required)}`);
+  if (reviews.length) duties.push(`${DUTIES.review} ${reviews.join(' or ')}`);
+  return duties.join(' and ') || DUTIES[duty] + ', not required';
+}
 const DUTIES = {
   review: 'reviews',
   qa: 'plans tests for',
@@ -183,7 +193,7 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
     ...shown.map((entry) => [
       all && later.has(listName(entry)) ? `${listName(entry)} ${entry.place}` : listName(entry),
       unitOf(entry),
-      DUTIES[entry.duty] + scopeOf(entry),
+      dutiesOf(entry),
       labelOf(entry.provider),
       entry.access.payments.map((payment) => PAYMENTS[payment]).join(', then '),
       readyText(entry.access),
@@ -257,10 +267,13 @@ function limitsLine({ limits, agents }: AgentMatrix): string {
 }
 
 function matrixLines(matrix: AgentMatrix, all = false): string[] {
-  const { agents, pairings, shares, hints } = matrix;
+  const { agents, pairings, shares, hints, taggedReview } = matrix;
+  const tags = taggedReview
+    ? ` Changes tagged ${taggedReview.tags.join(', ')} need a review by ${taggedReview.role}.`
+    : '';
   const byClient = matrix.matrix.some(({ set }) => Object.keys(set).some((at) => at !== 'temrax'));
   return [
-    `  ${SETUPS[matrix.setup]}`,
+    `  ${SETUPS[matrix.setup]}${tags}`,
     ...(byClient ? ['', ...matrixTable(matrix.matrix, all)] : []),
     ...(pairings.length > 0 ? ['', '  Cross-model review', ...pairingsTable(pairings)] : []),
     ...(agents.length > 0 ? ['', ...agentsTable(agents, all), limitsLine(matrix)] : []),
