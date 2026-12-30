@@ -198,6 +198,10 @@ function openRoles(outcome) {
     (a, b) => rankOf(a) - rankOf(b),
   );
 }
+/** Whether an open role neither ran in `work` nor was demanded by the gate. */
+const unconfirmedRole = ({ work, demanded }, role) =>
+  !work.some((entry) => roleOf(entry) === role) &&
+  !demanded.some((entry) => roleOf(entry) === role);
 const measurementOf = (outcome) => {
   if (outcome.cost.valued === 0) return 'unknown';
   const gaps = Object.keys(outcome.cost.gaps).length + openRoles(outcome).length;
