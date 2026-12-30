@@ -146,7 +146,7 @@ function rtChanges(base, draft) {
       changes.push({
         key: `share:${provider}`,
         provider,
-        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${sidesLabel}${after.attachments ? ', with attachments' : ''})`,
+        summary: `${agProviderLabel(provider)} receives ${rtFormatOps(after.operations)} (${sidesLabel}${after.attachments ? ', with attachments' : ', without attachments'})`,
         flag: ['--share', `${provider}:${ops}:${sides}:${att}`],
       });
     }
@@ -935,6 +935,11 @@ function rtPendingPanel(agentsData, base, current, changes) {
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
+  const upgrade = changes.some((c) => c.key === 'collectAfterDelivery')
+    ? 10
+    : changes.some((c) => c.key === 'atBudget')
+      ? 9
+      : null;
   const notices = [];
   if (staleDraft) {
     notices.push(
@@ -970,7 +975,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
       (after.attachments && !before.attachments);
     if (widened) {
       notices.push(
-        `${agProviderLabel(change.provider)} will newly receive ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ''}).`,
+        `${agProviderLabel(change.provider)} will newly receive ${rtFormatOps(after.operations)} (${after.sides.join(' and ')}${after.attachments ? ', with attachments' : ', without attachments'}).`,
       );
     }
     if (
@@ -1063,6 +1068,10 @@ function rtPendingPanel(agentsData, base, current, changes) {
           )
         : agActionBar({
             commandText: cmd,
+            upgrade:
+              !changes.some((c) => c.key === 'merge') && upgrade
+                ? agUpgrade(agentsData, upgrade)
+                : null,
             lead: [
               'Run this command in your project folder to write ',
               code('temrax.config.json'),

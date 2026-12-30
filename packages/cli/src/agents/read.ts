@@ -33,6 +33,8 @@ export type FileRead =
       readonly config: EffectiveConfig;
       readonly fingerprint: string;
       readonly budgetInFile: boolean;
+      readonly routeInFile: boolean;
+      readonly reviewRounds: number | undefined;
     }
   | NotRead;
 
@@ -66,14 +68,18 @@ export async function readFile(
   const read = async (from: ConfigSource) => (text = await readConfigSource(from));
   try {
     const config = await loadConfig({ source }, { read });
-    const raw = JSON.parse(text) as { router?: unknown } | null;
-    const budgetInFile =
-      raw !== null &&
-      typeof raw === 'object' &&
-      raw.router !== null &&
-      typeof raw.router === 'object' &&
-      Object.hasOwn(raw.router, 'maxBudgetUsd');
-    return { state: 'read', config, fingerprint: fingerprintOf(text), budgetInFile };
+    const raw = JSON.parse(text) as { router?: unknown; review?: { rounds?: number } } | null;
+    const router = raw?.router;
+    const hasSetting = (name: string) =>
+      router !== null && typeof router === 'object' && Object.hasOwn(router, name);
+    return {
+      state: 'read',
+      config,
+      fingerprint: fingerprintOf(text),
+      budgetInFile: hasSetting('maxBudgetUsd'),
+      routeInFile: hasSetting('route'),
+      reviewRounds: raw?.review?.rounds,
+    };
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     const { code } = error;
