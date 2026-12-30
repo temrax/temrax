@@ -37,12 +37,15 @@ function clearExpired(folder: string): void {
 }
 
 /** The caller has claimed this folder for the user alone. No project text enters this file. */
-export function writeStartFile(folder: string, address: string, consumed: AbortSignal): string {
+export function writeStartFile(
+  folder: string,
+  address: string,
+  consumed: AbortSignal,
+  snap: string | null = null,
+): string {
   if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/#open=[A-Za-z0-9_-]{43}$/u.test(address))
     throw new Error('Invalid local UI address');
-  clearExpired(folder);
-  consumed.throwIfAborted();
-  const file = join(folder, `temrax-start-${process.pid}-${randomUUID()}.html`);
+  const name = `temrax-start-${process.pid}-${randomUUID()}.html`;
   const html = `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -53,12 +56,17 @@ export function writeStartFile(folder: string, address: string, consumed: AbortS
 <script>${REDIRECT}</script>
 </html>
 `;
-  try {
-    writeFileSync(file, html, { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') remove(file);
-    throw error;
+  for (const directory of snap ? [folder, snap] : [folder]) {
+    clearExpired(directory);
+    consumed.throwIfAborted();
+    const file = join(directory, name);
+    try {
+      writeFileSync(file, html, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') remove(file);
+      throw error;
+    }
+    consumed.addEventListener('abort', () => remove(file), { once: true });
   }
-  consumed.addEventListener('abort', () => remove(file), { once: true });
-  return file;
+  return join(snap ?? folder, name);
 }

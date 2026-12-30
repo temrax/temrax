@@ -207,8 +207,7 @@ export function liveBrowser(
         basename(name) === 'xdg-open'
           ? await snapPageFolder(platform, environment, repository, ask, home)
           : null;
-      const file = writeStartFile(folder, address, consumed);
-      const opened = snap ? writeStartFile(snap, address, consumed) : file;
+      const opened = writeStartFile(folder, address, consumed, snap);
       return openBrowser(name, [opened], start);
     };
   } catch {
