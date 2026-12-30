@@ -16,12 +16,7 @@ import type { GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
 import { IMAGE_ROLE } from '../agents/hints.ts';
-import { type FileRead, readFile, readMain } from '../agents/read.ts';
-import { EXIT } from '../outcome.ts';
-import { describeAgents } from '../agents/matrix.ts';
-import { type Computer, readComputer } from '../agents/computer.ts';
-import type { Reading } from '../agents/text.ts';
-import { configuredKeyNames } from '../keys.ts';
+import { agentsState } from '../agents.ts';
 import { PROVIDERS, providerOf } from '../agents/computer.ts';
 import { effortsOf } from '../agents/matrix.ts';
 import { usualKeyName } from '../keys.ts';
@@ -206,53 +201,4 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
       },
     },
   };
-}
-
-// Preview until the command exports its shared reader.
-const readingOf = (file: FileRead, computer: Computer): Reading =>
-  file.state === 'read'
-    ? {
-        state: 'read',
-        fingerprint: file.fingerprint,
-        matrix: describeAgents(file.config, computer),
-      }
-    : file;
-
-const blocks = (reading: Reading) =>
-  reading.state === 'refused' ||
-  (reading.state === 'read' && reading.matrix.hints.some(({ level }) => level === 'blocking'));
-
-async function agentsState(
-  repository: string,
-  git: string,
-  host: Host,
-  extraNames: readonly string[],
-) {
-  const main = await readMain(repository, git);
-  const folder = await readFile(
-    { kind: 'installation', directory: repository },
-    'Run temrax init in this folder.',
-    'Correct the file. git diff shows what changed.',
-  );
-  const names = [main.file, folder].flatMap((file) =>
-    file.state === 'read' ? configuredKeyNames(file.config) : [],
-  );
-  const computer = await readComputer(host, [...names, ...extraNames]);
-  const inEffect = readingOf(main.file, computer);
-  const working = readingOf(folder, computer);
-  const both = inEffect.state === 'read' && working.state === 'read';
-  const report: AgentsReport = {
-    command: 'agents',
-    exit: blocks(inEffect) || blocks(working) ? EXIT.domainBlocked : EXIT.passed,
-    inEffect: { branch: main.branch, commit: main.commit, ...inEffect },
-    workingFolder: {
-      ...working,
-      differs: both ? inEffect.fingerprint !== working.fingerprint : null,
-      agentsDiffer: both
-        ? JSON.stringify(inEffect.matrix) !== JSON.stringify(working.matrix)
-        : null,
-    },
-    computer,
-  };
-  return { report, main: main.file, folder };
 }

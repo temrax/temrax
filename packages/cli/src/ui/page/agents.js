@@ -29,6 +29,8 @@ const AG_CHECK_WORDS = new Set(['qa', 'image', 'img']);
 const AG_STATE = {
   edit: false,
   reviewMode: null,
+  review: {},
+  reviewEdits: new Map(),
   staged: new Map(),
   editor: null,
   setup: null,
@@ -73,9 +75,11 @@ function agStatsFor(
   }
 
   const now = Date.parse(generatedAt);
-  const since = Number.isFinite(now) ? now - AG_WINDOW_DAYS * AG_DAY_MS : -Infinity;
-  const recent = (at) =>
-    since === -Infinity || (at !== null && at !== undefined && Date.parse(at) >= since);
+  const since = now - AG_WINDOW_DAYS * AG_DAY_MS;
+  const recent = (at) => {
+    const end = Date.parse(at);
+    return end >= since && end <= now;
+  };
 
   const matchedWork = [];
   const matchedReviews = [];
@@ -116,6 +120,7 @@ function agStatsFor(
   const amounts = [];
   const paidBy = new Set();
   const samples = [];
+  let groupedTime = false;
 
   for (const entry of matchedWork) {
     if (typeof entry.runs === 'number') {
@@ -131,14 +136,15 @@ function agStatsFor(
     else missingCostEntries += 1;
     for (const p of entry.paidBy ?? []) paidBy.add(p);
     if (typeof entry.seconds === 'number' && entry.timed > 0) {
-      const perJob = entry.seconds / entry.timed;
-      for (let i = 0; i < entry.timed; i += 1) samples.push(perJob);
+      // The cost model may retain only a sum. A group average is not a sample.
+      if (entry.timed === 1) samples.push(entry.seconds);
+      else groupedTime = true;
     }
   }
 
   const noDataReason = isRouter
     ? 'No jobs recorded in the last 30 days'
-    : `No sessions recorded in the last 30 days — run temrax observe session --role ${agent}`;
+    : 'No sessions recorded for this agent in the last 30 days';
 
   // 1. Jobs / Sessions
   let jobs = null;
@@ -191,9 +197,9 @@ function agStatsFor(
         missingGaps.length === 0;
       cost = money({ ...total, sure });
       if (paidBy.has('subscription')) {
-        costNotes.push('API equivalent; amount paid is unknown');
+        costNotes.push('API equivalent. Amount paid is unknown.');
       } else if (paidBy.size === 0) {
-        costNotes.push('API equivalent; payment method not recorded');
+        costNotes.push('API equivalent. Payment method not recorded.');
       } else {
         costNotes.push('paid via API');
       }
@@ -213,7 +219,9 @@ function agStatsFor(
   let medianSeconds = null;
   let medianReason = null;
   let medianNote = null;
-  if (samples.length === 0) {
+  if (groupedTime) {
+    medianReason = 'Only combined durations recorded for some jobs';
+  } else if (samples.length === 0) {
     if (matchedWork.length === 0 && matchedReviews.length === 0) {
       medianReason = isRouter
         ? 'No jobs recorded in the last 30 days'
@@ -315,9 +323,7 @@ function agRenderStatsBox(stats) {
       parts.push(`${stats.outcomes.changesRequested} changes requested`);
     if (stats.outcomes.blocked > 0) parts.push(`${stats.outcomes.blocked} blocked`);
     outcomeVal = parts.length > 0 ? parts.join(' · ') : dash();
-    outcomeNotes = [
-      `${plural(stats.outcomes.total, 'review')} recorded (timeouts are counted under blocked)`,
-    ];
+    outcomeNotes = [`${plural(stats.outcomes.total, 'review')} recorded`];
   }
 
   return h(
@@ -330,9 +336,7 @@ function agRenderStatsBox(stats) {
         'span',
         { class: 'ui-ag-stats-title' },
         `Last ${AG_WINDOW_DAYS} days · `,
-        isRouter
-          ? 'Smart API Router'
-          : ['Client sessions via ', code(`temrax observe session --role ${stats.agent}`)],
+        isRouter ? 'Smart API Router' : ['Sessions recorded under ', code(stats.agent)],
       ),
       h('a', { href: '#/cost', class: 'ui-ag-stats-link' }, 'Open Cost area'),
     ),
@@ -371,6 +375,11 @@ function agBuildSetCommand(edits, fingerprint, catalogModels = [], existingModel
   const existingNames = new Set(existingModels.map((entry) => entry.model));
   const parts = ['temrax', 'agents', 'set'];
   for (const edit of edits) {
+    if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
+      const image = edit.models[0];
+      parts.push('--image', edit.remove ? 'off' : agShellQuote(image.model + ':' + image.effort));
+      continue;
+    }
     parts.push('--agent', agShellQuote(edit.agent));
     if (edit.starter !== 'temrax') parts.push('--client', agShellQuote(edit.starter));
     if (edit.remove) {
@@ -404,6 +413,15 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
 
   for (const edit of edits) {
     const existing = routed.filter((entry) => entry.agent === edit.agent);
+    if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
+      add({
+        check: true,
+        text: edit.remove
+          ? 'Image checks will turn off.'
+          : 'OpenAI may receive pictures as attachments for image checks.',
+      });
+      continue;
+    }
     if (edit.starter === 'temrax' && edit.remove) {
       if (existing.some((entry) => entry.duty === 'review' && entry.required !== null)) {
         add({
@@ -621,9 +639,15 @@ function agEditorPanel(agentsData, workingMatrix) {
       show();
       return;
     }
+    if (ed.mode === 'add' && agent === 'image-checker') {
+      ed.error = 'Use the Image checker selector below the matrix.';
+      show();
+      return;
+    }
     const existingRow = workingMatrix?.matrix.find((row) => row.agent === agent);
     const hasTemrax =
-      Boolean(existingRow?.set.temrax) && !AG_STATE.staged.get(agCellKey(agent, 'temrax'))?.remove;
+      (Boolean(existingRow?.set.temrax) || AG_STATE.staged.has(agCellKey(agent, 'temrax'))) &&
+      !AG_STATE.staged.get(agCellKey(agent, 'temrax'))?.remove;
     const hasClient = AG_STARTERS.some(
       ([s]) =>
         s !== 'temrax' &&
@@ -656,6 +680,11 @@ function agEditorPanel(agentsData, workingMatrix) {
     }
     const seen = new Set();
     for (const item of cleaned) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(item.model)) {
+        ed.error = 'Use a model name made of letters, digits, dots, underscores or hyphens.';
+        show();
+        return;
+      }
       if (!item.effort || !/^[a-z][a-z0-9_-]*$/u.test(item.effort)) {
         ed.error = `Choose a valid effort for ${item.model}.`;
         show();
@@ -1063,19 +1092,11 @@ function agPendingPanel(agentsData, workingMatrix) {
           ),
         )
       : null,
-    h(
-      'div',
-      { class: 'ui-rm-setup-cmd' },
-      h(
-        'p',
-        null,
-        'Run this command in your project folder to write ',
-        code('temrax.config.json'),
-        ':',
-      ),
-      command(cmd),
-    ),
-    agDeliveryBox(isFirstSetup),
+    agActionBar({
+      commandText: cmd,
+      lead: 'Run in your project folder to update temrax.config.json.',
+    }),
+    agDeliveryBox(isFirstSetup, agentsData.inEffectConfig?.knowsCriteria),
   );
 }
 
@@ -1135,7 +1156,11 @@ function agMatrixPanel(agentsData) {
         const mainChoice = mainRow?.set[starter];
         const workingChoice = workingRow?.set[starter];
         const staged = AG_STATE.staged.get(agCellKey(agent, starter));
-        const shownChoice = staged ? agEditToChoice(staged) : (workingChoice ?? mainChoice);
+        const shownChoice = staged
+          ? agEditToChoice(staged)
+          : workingMatrix
+            ? workingChoice
+            : mainChoice;
         const isEditing =
           AG_STATE.editor?.mode === 'cell' &&
           AG_STATE.editor.agent === agent &&
@@ -1172,7 +1197,7 @@ function agMatrixPanel(agentsData) {
         }
 
         const editButton =
-          editable && AG_STATE.edit
+          editable && AG_STATE.edit && agent !== 'image-checker'
             ? h(
                 'span',
                 { class: 'ui-ag-edit-slot' },
@@ -1293,8 +1318,8 @@ function agMatrixPanel(agentsData) {
       h('div', { class: 'ui-ag-bar' }, h('h2', { id: 'ag-matrix-title' }, 'Agents'), headActions),
       muted(
         compare
-          ? 'First choice in bold, replacements below it. Highlighted cells differ between main and your working folder.'
-          : 'First choice in bold, the replacements below it in their order.',
+          ? 'Ordered choices, first in bold. Highlighted cells differ between main and your working folder.'
+          : 'Choices in the order set in your project. The first is in bold.',
       ),
     ),
     h(
@@ -1317,6 +1342,7 @@ function agMatrixPanel(agentsData) {
       ),
     ),
     agEditorPanel(agentsData, workingMatrix),
+    agImageEditor(agentsData, workingMatrix),
     agPendingPanel(agentsData, workingMatrix),
     h(
       'div',
@@ -1329,7 +1355,6 @@ function agMatrixPanel(agentsData) {
 }
 
 function agPairingLabel(pairing) {
-  if (!pairing) return h('span', { class: 'tx-muted' }, '– nobody');
   if (pairing.code === 'author_unknown') return agState('tx-warn', '!', 'Author unknown');
   if (pairing.code === 'no_eligible_profile')
     return agState('tx-warn', '!', 'No eligible reviewer');
@@ -1347,7 +1372,7 @@ function agReviewRows(matrix, config) {
   const pairings = matrix.pairings;
   const second = config.secondReviewRole;
   const roles = [...new Set(pairings.map((p) => p.agent))];
-  const first = roles.filter((role) => role !== second);
+  const first = roles.filter((role) => role !== second || config.firstReviews.includes(role));
   const authors = new Map();
   for (const { author } of pairings) {
     const family = author.family;
@@ -1388,7 +1413,7 @@ function agReviewList(matrix, pairing) {
 }
 
 function agReviewCell(pairing, label, mode, fallback = false) {
-  const issue = !fallback ? agPairingLabel(pairing) : null;
+  const issue = !fallback && pairing ? agPairingLabel(pairing) : null;
   const profile = fallback ? pairing?.fallback : pairing?.reviewer;
   const content = !profile
     ? null
@@ -1437,6 +1462,262 @@ function agReviewDetails(matrix, pairings) {
   );
 }
 
+// Review changes share a single fingerprint. Omitting --second preserves a project's
+// existing rule. A replacement belongs to the same vendor as the first model.
+function agBuildReviewCommand(rows, fingerprint) {
+  if (!rows.length || !fingerprint) return null;
+  const args = ['temrax', 'agents', 'review'];
+  for (const { author, by, fallback, second } of rows) {
+    if (!by || by.provider === author.provider || (fallback && fallback.provider !== by.provider))
+      return null;
+    args.push(
+      '--written-by',
+      agShellQuote(author.model ?? author.provider),
+      '--by',
+      agShellQuote([by.token, fallback?.token].filter(Boolean).join(',')),
+    );
+    if (second) args.push('--second', agShellQuote(second.token));
+  }
+  args.push('--expect', agShellQuote(fingerprint));
+  return args.join(' ');
+}
+
+function agModelOptions(data) {
+  return agAvailableModels(data)
+    .filter(
+      ({ provider, model }) =>
+        AG_PROVIDER_FAMILY[provider] && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(model),
+    )
+    .flatMap(({ provider, model }) =>
+      agEffortsFor(data, provider, model, 'temrax').map((effort) => ({
+        provider,
+        model,
+        effort,
+        token: model + ':' + effort,
+        label: model + ' · ' + effort,
+      })),
+    );
+}
+
+function agSelect(label, choices, selected, update, placeholder) {
+  return h(
+    'label',
+    { class: 'tx-field' },
+    label,
+    h(
+      'select',
+      {
+        class: 'tx-input',
+        'data-keep': 'ag-' + label,
+        onchange: (event) => {
+          update(choices.find((item) => item.token === event.target.value) ?? null);
+          show();
+        },
+      },
+      h('option', { value: '', selected: !selected }, placeholder),
+      choices.map(({ token, label }) =>
+        h('option', { value: token, selected: selected?.token === token }, label),
+      ),
+    ),
+  );
+}
+
+function agReviewEditor(data, mode, matrix) {
+  if (!AG_STATE.edit || !matrix) return null;
+  const config = data.workingConfig;
+  if (config.reviewRoleCount !== 1)
+    return h(
+      'div',
+      { class: 'tx-pad' },
+      muted(
+        config.reviewRoleCount
+          ? 'This project has several required review roles. Edit their lists in temrax.config.json.'
+          : 'Turn on required review before choosing reviewers by author.',
+      ),
+    );
+  const state = AG_STATE.review;
+  const vendors = AG_PROVIDERS.map(([provider, label]) => ({
+    provider,
+    label,
+    token: provider,
+    model: null,
+  }));
+  const models = agModelOptions(data);
+  const exact = mode === 'agent';
+  const exceptions = [
+    ...new Map(
+      models.map(({ model, provider }) => [
+        model,
+        { provider, model, token: model, label: 'Only ' + model },
+      ]),
+    ).values(),
+  ];
+  const authors = exact ? [...vendors, ...exceptions] : vendors;
+  const reviewers = exact ? models : vendors;
+  const choices = reviewers.filter((item) => item.provider !== state.author?.provider);
+  const alternatives =
+    exact && state.by
+      ? choices.filter(
+          (item) => item.provider === state.by.provider && item.token !== state.by.token,
+        )
+      : [];
+  const seconds = reviewers.filter((item) =>
+    item.model ? item.model !== state.by?.model : item.provider !== state.by?.provider,
+  );
+
+  const staged = AG_STATE.reviewEdits;
+  const keep = () => {
+    staged.set(state.author.token, { ...state });
+    AG_STATE.review = {};
+    show();
+  };
+  const rows = [...staged.values()];
+  const cmd = agBuildReviewCommand(rows, data.report.workingFolder.fingerprint);
+  const changes = rows.map((row) => ({
+    agent: config.firstReviews[0],
+    starter: 'temrax',
+    remove: false,
+    models: [row.by, row.fallback, row.second].filter(Boolean),
+  }));
+  const notices = agSetNotices(changes, matrix, data.catalog.models).filter((n) => n.check);
+  return h(
+    'div',
+    { class: 'tx-pad ui-rm-editor', role: 'region', 'aria-label': 'Edit review lists' },
+    h('h3', null, exact ? 'Choose reviewers by model' : 'Choose reviewers by vendor'),
+    h(
+      'div',
+      { class: 'ui-rm-editor-add-fields' },
+      agSelect(
+        'Work written by',
+        authors,
+        state.author,
+        (author) => {
+          AG_STATE.review = { author };
+        },
+        'Choose author',
+      ),
+      state.author
+        ? agSelect(
+            'First review',
+            choices,
+            state.by,
+            (by) => {
+              AG_STATE.review = { author: state.author, by };
+            },
+            'Choose reviewer',
+          )
+        : null,
+      alternatives.length
+        ? agSelect(
+            'If unavailable',
+            alternatives,
+            state.fallback,
+            (item) => {
+              state.fallback = item;
+            },
+            'No replacement',
+          )
+        : null,
+      state.by && config.firstReviews[0] !== config.secondReviewRole
+        ? agSelect(
+            'Second review (risk)',
+            seconds,
+            state.second,
+            (item) => {
+              state.second = item;
+            },
+            'Keep current rule',
+          )
+        : null,
+    ),
+    h(
+      'div',
+      { class: 'tx-row' },
+      h(
+        'button',
+        { class: 'tx-btn tx-primary', type: 'button', disabled: !state.by, onclick: keep },
+        'Keep review rule',
+      ),
+    ),
+    rows.length
+      ? h(
+          'ul',
+          { class: 'ui-rm-pending-list' },
+          rows.map((row) =>
+            h(
+              'li',
+              { class: 'ui-rm-pending-item' },
+              h(
+                'span',
+                null,
+                row.author.label,
+                ' → ',
+                row.by.label,
+                row.fallback ? ' then ' + row.fallback.label : '',
+                row.second ? ' · Second review by ' + row.second.label : '',
+              ),
+              h(
+                'button',
+                {
+                  class: 'tx-btn ui-rm-icon-btn',
+                  type: 'button',
+                  onclick: () => {
+                    staged.delete(row.author.token);
+                    show();
+                  },
+                },
+                'Undo',
+              ),
+            ),
+          ),
+        )
+      : null,
+    notices.map((n) => h('p', { class: 'tx-note tx-warn' }, n.text)),
+    rows.some((row) => row.second) && !config.secondReviewTags.length
+      ? h('p', { class: 'tx-note tx-warn' }, 'No risk tags require a second review yet.')
+      : null,
+    cmd
+      ? agActionBar({
+          commandText: cmd,
+          lead: 'Run in your project folder. Each row replaces its first review list.',
+        })
+      : null,
+    cmd
+      ? agDeliveryBox(data.report.inEffect.state === 'missing', data.inEffectConfig?.knowsCriteria)
+      : null,
+  );
+}
+
+function agImageEditor(data, matrix) {
+  if (!AG_STATE.edit || !matrix) return null;
+  const checker = data.workingConfig.imageChecker;
+  const options = agModelOptions(data).filter((item) => item.provider === 'openai');
+  const selected = AG_STATE.staged.get(agCellKey('image-checker', 'temrax'));
+  const current = selected ? selected.models[0] : checker;
+  const value = current
+    ? options.find((item) => item.model === current.model && item.effort === current.effort)
+    : null;
+  return h(
+    'div',
+    { class: 'tx-pad ui-rm-editor' },
+    agSelect(
+      'Image checker',
+      options,
+      value,
+      (model) =>
+        agStageEdit(matrix, {
+          agent: 'image-checker',
+          starter: 'temrax',
+          remove: !model,
+          callerModel: false,
+          models: model ? [model] : [],
+        }),
+      current && !value ? current.model + ' · ' + current.effort : 'Off',
+    ),
+    muted('Image checks send pictures as attachments to OpenAI.'),
+  );
+}
+
 function agCrossModelPanel(agentsData) {
   const { report } = agentsData;
   const workingMatrix = report.workingFolder.state === 'read' ? report.workingFolder.matrix : null;
@@ -1446,7 +1727,16 @@ function agCrossModelPanel(agentsData) {
   const reviewAgents = [...new Set(active.pairings.map((p) => p.agent))];
   const multiple = new Set(rows.map((row) => row.role)).size > 1;
   const precise =
-    multiple || rows.some((row) => row.author.model || row.first?.fallback || row.second?.fallback);
+    multiple ||
+    rows.some((row) => row.author.model || row.first?.fallback || row.second?.fallback) ||
+    AG_PROVIDERS.some(
+      ([provider]) =>
+        new Set(
+          active.agents
+            .filter((entry) => entry.duty === 'review' && entry.provider === provider)
+            .map((entry) => entry.id),
+        ).size > 1,
+    );
   const mode = AG_STATE.reviewMode ?? (precise ? 'agent' : 'vendor');
   const modeToggle = h(
     'div',
@@ -1462,6 +1752,7 @@ function agCrossModelPanel(agentsData) {
           'aria-pressed': String(mode === id),
           onclick: () => {
             AG_STATE.reviewMode = id;
+            AG_STATE.review = {};
             show();
           },
         },
@@ -1516,7 +1807,7 @@ function agCrossModelPanel(agentsData) {
       { class: 'tx-pad ui-end' },
       muted(
         config.firstReviews.length
-          ? 'A model rule takes priority over the vendor rule. '
+          ? 'A model rule takes priority over the vendor rule. Only a model from the same vendor can replace an unavailable reviewer. '
           : 'No review is required. ',
         config.secondReviewTags.length
           ? 'A second review applies to ' + config.secondReviewTags.join(', ') + '.'
@@ -1546,6 +1837,8 @@ function agCrossModelPanel(agentsData) {
             { class: 'ui-ag-review-list' },
             configuredReviewAgents.map((agentName, idx) => {
               const key = `review:${agentName}`;
+              const choice = active.matrix.find((row) => row.agent === agentName)?.set.temrax;
+              const listed = choice?.profiles.map((item) => setup(item)) ?? [];
               const isOpen = AG_STATE.openStats.has(key);
               const boxId = `ag-review-stats-${idx + 1}`;
               const toggle = () => {
@@ -1569,6 +1862,7 @@ function agCrossModelPanel(agentsData) {
                   arrow('closed'),
                   code(agentName),
                 ),
+                listed.length ? h('div', { class: 'tx-row' }, listed) : null,
                 isOpen
                   ? h(
                       'div',
@@ -1608,6 +1902,7 @@ function agCrossModelPanel(agentsData) {
       ),
     ),
     body,
+    agReviewEditor(agentsData, mode, workingMatrix),
     reviewActivity,
   );
 }
@@ -1698,13 +1993,11 @@ function agEmptyPanel(agentsData) {
             ),
           )
         : null,
-      h(
-        'div',
-        { class: 'ui-rm-setup-cmd' },
-        h('p', null, 'Copy and run this command in your project folder:'),
-        command(cmd),
+      agActionBar({ commandText: cmd, lead: 'Run this command in your project folder.' }),
+      agDeliveryBox(
+        agentsData.report.inEffect.state === 'missing',
+        agentsData.inEffectConfig?.knowsCriteria,
       ),
-      agDeliveryBox(agentsData.report.inEffect.state === 'missing'),
     ),
   );
 }
@@ -1740,6 +2033,14 @@ function drawAgents() {
     (report.inEffect.state === 'read' &&
       (report.inEffect.matrix.matrix.length > 0 || report.inEffect.matrix.agents.length > 0));
 
+  const refused = [report.inEffect, report.workingFolder].filter(
+    (reading) => reading.state === 'refused',
+  );
+  if (refused.length)
+    return [
+      head,
+      ...refused.map((reading) => note(reading.cause, [code(reading.code), ' ', reading.next])),
+    ];
   if (!hasAny) return [head, agEmptyPanel(agentsData)];
   return [head, agMatrixPanel(agentsData), agCrossModelPanel(agentsData)];
 }
