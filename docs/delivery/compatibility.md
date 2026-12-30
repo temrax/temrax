@@ -15,6 +15,9 @@ Records have their own integer versions. A newer writer does not change the
 meaning of an older record. Reject an unknown version on a protective path and
 report a gap when reading it for measurement.
 
+After a return to 1.5.0, `temrax observe` can count more deliveries as Verified under the
+older rule, but the records stay intact and 1.6.0 shows the original classifications again.
+
 ## Commands and options
 
 The **stable** single-user path is `temrax init` on the trusted default branch and
