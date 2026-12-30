@@ -88,6 +88,8 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   branch, leaving delivery as **Checks passed, proof open** until the missing commits are fetched.
   Run `git fetch --unshallow` locally when `temrax deliver` advises it, and fetch full history
   (`fetch-depth: 0`) in CI or merge-queue workflows that check reviews with criteria.
+- **Reverting a verified change.** A change that you revert later still counts as a landed
+  **Verified** change. Temrax does not connect a revert with the delivery it takes back.
 
 ## Review coverage
 

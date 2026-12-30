@@ -163,7 +163,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **milestone** — A roadmap delivery point. Write the word in procedure text. A project can choose its own identifiers.
 - **SPEC** — The planning phase that proposes package boundaries. Suite tasks use `SPEC` as their task kind and report `cut_quality` against hidden target points.
 - **DEFINE** — The procedure phase in which the architect settles the package contract and test plan. A `DEFINE` suite task is assessed through its paired `SHIP` task.
-- **SHIP** — The procedure phase that implements a package against its contract and carries it through verification and merge. In the suite, `SHIP` identifies the task with the independent oracle.
+- **SHIP** — The procedure phase that implements a package against its contract and carries it through verification and merge. `temrax deliver` is the check at its end that decides whether it may land. In the suite, `SHIP` identifies the task with the independent oracle.
 - **target point** — An independently identified expectation kept hidden when a SPEC task is given to the agent. Its category and basis let the evaluator assess the resulting package cut.
 - **late boundary** — A division of work recognized late in the original delivery, assessed only when the earlier evidence could support it. Its suite category is `late_boundary`.
 - **spec file** — A test file expressing expected behavior.
