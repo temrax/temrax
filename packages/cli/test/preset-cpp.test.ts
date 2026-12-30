@@ -1563,3 +1563,242 @@ test('V1.362: CMake test preset filter is named in notRun, and an unfiltered pre
   assert.ok(typeof withoutFilter !== 'string', String(withoutFilter));
   assert.equal(withoutFilter.notRun, undefined);
 });
+
+test('V1.363: CMake off test option beside one preset is named unless the configure preset switches it on', () => {
+  const optional =
+    `${shop['CMakeLists.txt']}option(BUILD_INTEGRATION_TESTS "integration" OFF)\n` +
+    'if(BUILD_INTEGRATION_TESTS)\n  add_test(NAME integration COMMAND integration)\nendif()\n';
+
+  // Named when off and not switched on by the single configure preset.
+  const offWithPreset = commands(
+    project({
+      ...shop,
+      'CMakeLists.txt': optional,
+      ...presetFile({
+        version: 4,
+        configurePresets: [{ name: 'ci', generator: 'Ninja', binaryDir: 'build' }],
+        testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+      }),
+    }),
+  );
+  assert.ok(typeof offWithPreset !== 'string', String(offWithPreset));
+  assert.deepEqual(offWithPreset.notRun, [
+    {
+      folder: '.',
+      file: 'CMakeLists.txt',
+      reason: 'filters tests through CMake option BUILD_INTEGRATION_TESTS off',
+    },
+  ]);
+
+  // Quiet when the configure preset switches the option on (string, bool, typed object, Y, non-zero number, or inherited).
+  for (const presets of [
+    {
+      version: 4,
+      configurePresets: [
+        {
+          name: 'ci',
+          generator: 'Ninja',
+          binaryDir: 'build',
+          cacheVariables: { BUILD_INTEGRATION_TESTS: 'ON' },
+        },
+      ],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    },
+    {
+      version: 4,
+      configurePresets: [
+        {
+          name: 'ci',
+          generator: 'Ninja',
+          binaryDir: 'build',
+          cacheVariables: { BUILD_INTEGRATION_TESTS: 'Y' },
+        },
+      ],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    },
+    {
+      version: 4,
+      configurePresets: [
+        {
+          name: 'ci',
+          generator: 'Ninja',
+          binaryDir: 'build',
+          cacheVariables: { BUILD_INTEGRATION_TESTS: '2' },
+        },
+      ],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    },
+    {
+      version: 4,
+      configurePresets: [
+        {
+          name: 'ci',
+          generator: 'Ninja',
+          binaryDir: 'build',
+          cacheVariables: { BUILD_INTEGRATION_TESTS: '-0.5' },
+        },
+      ],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    },
+    {
+      version: 4,
+      configurePresets: [
+        {
+          name: 'ci',
+          generator: 'Ninja',
+          binaryDir: 'build',
+          cacheVariables: { BUILD_INTEGRATION_TESTS: { type: 'BOOL', value: true } },
+        },
+      ],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    },
+    {
+      version: 4,
+      configurePresets: [
+        { name: 'base', hidden: true, cacheVariables: { BUILD_INTEGRATION_TESTS: 'TRUE' } },
+        { name: 'ci', inherits: 'base', generator: 'Ninja', binaryDir: 'build' },
+      ],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    },
+  ]) {
+    const enabled = commands(
+      project({ ...shop, 'CMakeLists.txt': optional, ...presetFile(presets) }),
+    );
+    assert.ok(typeof enabled !== 'string', String(enabled));
+    assert.equal(enabled.notRun, undefined);
+  }
+
+  // Zero numeric values in cacheVariables keep the option off and reported.
+  for (const zeroValue of ['0', '0.0', 0]) {
+    const stillOff = commands(
+      project({
+        ...shop,
+        'CMakeLists.txt': optional,
+        ...presetFile({
+          version: 4,
+          configurePresets: [
+            {
+              name: 'ci',
+              generator: 'Ninja',
+              binaryDir: 'build',
+              cacheVariables: { BUILD_INTEGRATION_TESTS: zeroValue },
+            },
+          ],
+          testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+        }),
+      }),
+    );
+    assert.ok(typeof stillOff !== 'string', String(stillOff));
+    assert.deepEqual(stillOff.notRun, [
+      {
+        folder: '.',
+        file: 'CMakeLists.txt',
+        reason: 'filters tests through CMake option BUILD_INTEGRATION_TESTS off',
+      },
+    ]);
+  }
+
+  // Unchanged wording when no preset is present.
+  const withoutPreset = commands(project({ ...shop, 'CMakeLists.txt': optional }));
+  assert.ok(typeof withoutPreset !== 'string', String(withoutPreset));
+  assert.deepEqual(withoutPreset.notRun, [
+    {
+      folder: '.',
+      file: 'CMakeLists.txt',
+      reason: 'leaves option BUILD_INTEGRATION_TESTS off',
+    },
+  ]);
+
+  // Deciding off option (gates every add_test) beside a single preset is named unless enabled by cacheVariables.
+  const decidingOnly = [
+    'cmake_minimum_required(VERSION 3.21)',
+    'project(shop CXX)',
+    'option(BUILD_TESTING "Build tests" OFF)',
+    'if(BUILD_TESTING)',
+    '  enable_testing()',
+    '  add_test(NAME fast COMMAND fast)',
+    'endif()',
+  ].join('\n');
+  const decidingOff = commands(
+    project({
+      'tests/fast.cpp': 'int main(){return 0;}\n',
+      'CMakeLists.txt': decidingOnly,
+      ...presetFile({
+        version: 4,
+        configurePresets: [{ name: 'ci', generator: 'Ninja', binaryDir: 'build' }],
+        testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+      }),
+    }),
+  );
+  assert.ok(typeof decidingOff !== 'string', String(decidingOff));
+  assert.deepEqual(decidingOff.notRun, [
+    {
+      folder: '.',
+      file: 'CMakeLists.txt',
+      reason: 'filters tests through CMake option BUILD_TESTING off',
+    },
+  ]);
+  const decidingOn = commands(
+    project({
+      'tests/fast.cpp': 'int main(){return 0;}\n',
+      'CMakeLists.txt': decidingOnly,
+      ...presetFile({
+        version: 4,
+        configurePresets: [
+          {
+            name: 'ci',
+            generator: 'Ninja',
+            binaryDir: 'build',
+            cacheVariables: { BUILD_TESTING: 'ON' },
+          },
+        ],
+        testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+      }),
+    }),
+  );
+  assert.ok(typeof decidingOn !== 'string', String(decidingOn));
+  assert.equal(decidingOn.notRun, undefined);
+
+  // Direct gate and optional addition beside a variable-mediated option all stay reported unless enabled.
+  const mixedGates = [
+    'cmake_minimum_required(VERSION 3.21)',
+    'project(shop CXX)',
+    'enable_testing()',
+    'add_test(NAME base COMMAND base)',
+    'option(BUILD_INTEGRATION_TESTS "Build integration tests" OFF)',
+    'option(BUILD_UNIT_TESTS "Build unit tests" OFF)',
+    'set(RUN_UNITS ${BUILD_UNIT_TESTS})',
+    'if(BUILD_INTEGRATION_TESTS)',
+    '  add_test(NAME integration COMMAND integration)',
+    'endif()',
+    'if(RUN_UNITS)',
+    '  add_test(NAME fast COMMAND fast)',
+    'endif()',
+  ].join('\n');
+  const onlyUnitOn = commands(
+    project({
+      'tests/fast.cpp': 'int main(){return 0;}\n',
+      'CMakeLists.txt': mixedGates,
+      ...presetFile({
+        version: 4,
+        configurePresets: [
+          {
+            name: 'ci',
+            generator: 'Ninja',
+            binaryDir: 'build',
+            cacheVariables: { BUILD_UNIT_TESTS: 'ON' },
+          },
+        ],
+        testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+      }),
+    }),
+  );
+  assert.ok(typeof onlyUnitOn !== 'string', String(onlyUnitOn));
+  assert.deepEqual(onlyUnitOn.notRun, [
+    {
+      folder: '.',
+      file: 'CMakeLists.txt',
+      reason: 'filters tests through CMake option BUILD_INTEGRATION_TESTS off',
+    },
+  ]);
+});

@@ -156,7 +156,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         file,
         reason:
           `\`${runner}\` writes JSON lines (--file-reporter json:), not JUnit XML, without \`junitreport\`.${deviceNote} ` +
-          'Run `dart pub global activate junitreport`, commit the runner `tool/test_junit.dart` from https://github.com/temrax/temrax/blob/main/docs/technologies/dart.md, then run ' +
+          'Run `dart pub global activate junitreport`, commit and push the runner `tool/test_junit.dart` from https://github.com/temrax/temrax/blob/main/docs/technologies/dart.md, then run ' +
           (word === null
             ? `the test command for ${folder} with --test-folder and --test-reports.`
             : `\`temrax init${folderFlag} --test-command "dart run tool/test_junit.dart {reports}/junit.xml" --test-reports "{reports}/junit.xml"${env}\`.${subfolderHint}`),

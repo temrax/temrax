@@ -400,6 +400,147 @@ test('V1.362: Gradle names JUnit includeTags directly and stays quiet without an
   );
 });
 
+test('V1.363: Maven names non-empty Surefire/Failsafe groups and excludedGroups without changing existing filters', () => {
+  const mavenFiles = (xml: string) => ({
+    'pom.xml': xml,
+    'src/test/java/shop/CartTest.java': `package shop; class CartTest { ${it} }`,
+  });
+
+  // Named: Surefire excludedGroups and groups (with XML entity decoding), and Failsafe groups.
+  assert.deepEqual(
+    notRun(
+      mavenFiles(root(build(plugin('surefire', config('<excludedGroups>slow</excludedGroups>'))))),
+    ),
+    [['.', 'pom.xml', 'filters tests through Maven Surefire <excludedGroups> (slow)']],
+  );
+  assert.deepEqual(
+    notRun(
+      mavenFiles(root(build(plugin('surefire', config('<groups>fast &amp; !slow</groups>'))))),
+    ),
+    [['.', 'pom.xml', 'filters tests through Maven Surefire <groups> (fast & !slow)']],
+  );
+  assert.deepEqual(
+    notRun(mavenFiles(root(build(plugin('failsafe', config('<groups>integration</groups>')))))),
+    [['.', 'pom.xml', 'filters tests through Maven Failsafe <groups> (integration)']],
+  );
+  // Opening tags with XML attributes (e.g. combine.self="override") are still recognized.
+  assert.deepEqual(
+    notRun(
+      mavenFiles(
+        root(
+          build(
+            plugin(
+              'surefire',
+              '<configuration combine.self="override"><groups combine.self="override">fast</groups></configuration>',
+            ),
+          ),
+        ),
+      ),
+    ),
+    [['.', 'pom.xml', 'filters tests through Maven Surefire <groups> (fast)']],
+  );
+
+  // Quiet twins: empty tags, comments, <properties>, <profiles>, and non-test plugins.
+  for (const xml of [
+    root(build(plugin('surefire', config('<trimStackTrace>false</trimStackTrace>')))),
+    root(build(plugin('surefire', config('<excludedGroups></excludedGroups><groups>  </groups>')))),
+    root(build(plugin('surefire', config('<!-- <excludedGroups>slow</excludedGroups> -->')))),
+    root(
+      '<properties><groups>fast</groups><excludedGroups>slow</excludedGroups></properties>' +
+        build(plugin('surefire', '')),
+    ),
+    root(
+      build(plugin('surefire', '')) +
+        '<profiles><profile><id>fast</id>' +
+        build(plugin('surefire', config('<excludedGroups>slow</excludedGroups>'))) +
+        '</profile></profiles>',
+    ),
+    root(
+      build(
+        '<plugin><artifactId>maven-compiler-plugin</artifactId><configuration><groups>fast</groups></configuration></plugin>' +
+          plugin('surefire', ''),
+      ),
+    ),
+  ]) {
+    assert.deepEqual(notRun(mavenFiles(xml)), [], xml);
+  }
+});
+
+test('V1.363: Gradle names direct exclude/include and filter tests-matching calls while staying quiet on empty filter blocks, sub-blocks, and extra tasks', () => {
+  const groovy = (body: string) => ({
+    'settings.gradle': "rootProject.name = 'shop'\n",
+    'build.gradle': `plugins { id 'java' }\ntest {\n  useJUnitPlatform()\n  ${body}\n}\n`,
+    'src/test/java/CartTest.java': `class CartTest { ${it} }`,
+  });
+  const kotlin = (body: string) => ({
+    'settings.gradle.kts': 'rootProject.name = "shop"\n',
+    'build.gradle.kts': `plugins { java }\ntasks.test {\n  useJUnitPlatform()\n  ${body}\n}\n`,
+    'src/test/java/CartTest.java': `class CartTest { ${it} }`,
+  });
+
+  // Named: Groovy and Kotlin exclude/include and filter { excludeTestsMatching / includeTestsMatching }.
+  assert.deepEqual(notRun(groovy("exclude '**/ExtraTest*'")), [
+    ['.', 'build.gradle', 'filters tests through Gradle exclude ("**/ExtraTest*")'],
+  ]);
+  assert.deepEqual(notRun(kotlin('exclude("**/ExtraTest*")')), [
+    ['.', 'build.gradle.kts', 'filters tests through Gradle exclude ("**/ExtraTest*")'],
+  ]);
+  assert.deepEqual(notRun(kotlin('include("**/FastTest*")')), [
+    ['.', 'build.gradle.kts', 'filters tests through Gradle include ("**/FastTest*")'],
+  ]);
+  assert.deepEqual(notRun(kotlin('filter { excludeTestsMatching("*ExtraTest") }')), [
+    ['.', 'build.gradle.kts', 'filters tests through Gradle excludeTestsMatching ("*ExtraTest")'],
+  ]);
+  assert.deepEqual(notRun(groovy("filter { includeTestsMatching '*CartTest' }")), [
+    ['.', 'build.gradle', 'filters tests through Gradle includeTestsMatching ("*CartTest")'],
+  ]);
+  assert.deepEqual(notRun(kotlin('exclude(dynamicPattern)')), [
+    ['.', 'build.gradle.kts', 'filters tests through Gradle exclude filter'],
+  ]);
+  // Closure-based dynamic exclude/include filters name the filter kind.
+  assert.deepEqual(
+    notRun(groovy('exclude { element -> element.name.endsWith("SlowTest.class") }')),
+    [['.', 'build.gradle', 'filters tests through Gradle exclude filter']],
+  );
+  assert.deepEqual(notRun(kotlin('include { it.name.contains("Fast") }')), [
+    ['.', 'build.gradle.kts', 'filters tests through Gradle include filter'],
+  ]);
+  assert.deepEqual(
+    notRun({
+      'settings.gradle.kts': 'rootProject.name = "shop"\n',
+      'build.gradle.kts':
+        'tasks.withType<Test>().configureEach { useJUnitPlatform(); exclude("**/Slow*") }',
+      'src/test/java/CartTest.java': `class CartTest { ${it} }`,
+    }),
+    [['.', 'build.gradle.kts', 'filters tests through Gradle exclude ("**/Slow*")']],
+  );
+
+  // Quiet twins: filter block without pattern, variable references before )/,/=, deeper sub-blocks, fileTree.exclude, and extra tasks.
+  assert.deepEqual(notRun(kotlin('filter { isFailOnNoMatchingTests = false }')), []);
+  assert.deepEqual(
+    notRun(kotlin('val include = true\n  println(include)\n  listOf(include, false)')),
+    [],
+  );
+  assert.deepEqual(
+    notRun(
+      kotlin(
+        'doFirst { fileTree("libs") { exclude("*.tmp") }; filter { excludeTestsMatching("*Ignored") } }\n' +
+          'filter { isFailOnNoMatchingTests = false; also { excludeTestsMatching("*Nested") } }',
+      ),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    notRun({
+      'settings.gradle.kts': 'rootProject.name = "shop"\n',
+      'build.gradle.kts':
+        'tasks.register<Test>("smokeTest") { exclude("**/Extra*"); filter { includeTestsMatching("*Fast") } }',
+      'src/test/java/CartTest.java': `class CartTest { ${it} }`,
+    }),
+    [],
+  );
+});
+
 test('Gradle: the tests of an included build are named, those of a module are not', () => {
   const tests = { 'codegen/src/functionalTest/java/PluginTest.java': it };
   const wired = (text: string, build = '') =>
@@ -437,7 +578,9 @@ test('Gradle: the tests of an included build are named, those of a module are no
     ['my build (1)'],
   );
   const globs = `test { exclude '**/*Slow.class' }\n${asks}\njar { exclude '**/*.txt' }`;
-  assert.deepEqual(wired("includeBuild('codegen')", globs), []);
+  assert.deepEqual(wired("includeBuild('codegen')", globs), [
+    ['.', 'build.gradle', 'filters tests through Gradle exclude ("**/*Slow.class")'],
+  ]);
   for (const text of ["// includeBuild('codegen')", "includeBuild('../codegen')"])
     assert.ok(wired(text).every(([, , reason]) => !reason!.includes('includeBuild')));
 });

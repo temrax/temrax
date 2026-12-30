@@ -14,7 +14,7 @@ import {
   testsPerFolder,
   type CMakeFile,
 } from './cmake-folders.ts';
-import { testOptions } from './cmake-options.ts';
+import { offTestOptions, testOptions } from './cmake-options.ts';
 import {
   filteredTestsNotRun,
   type NotRun,
@@ -491,24 +491,34 @@ function chooseBuild(
     return `Temrax cannot read ${presets} of the CMake presets among the tracked files. ${NAME_IT}`;
   const { usable, misnamed, untested, needToolchain } = presets;
   const [preset] = usable;
-  if (preset)
-    return usable.length + misnamed.length > 1
-      ? choosePreset(presets)
-      : {
-          build: preset,
-          notRun:
-            preset.filter.length > 0
-              ? [
-                  filteredTestsNotRun(
-                    '.',
-                    'CMakePresets.json',
-                    `CMake test preset "${preset.name}" (${preset.filter
-                      .map((arg) => (/\s/u.test(arg) ? JSON.stringify(arg) : arg))
-                      .join(' ')})`,
-                  ),
-                ]
-              : [],
-        };
+  if (preset) {
+    if (usable.length + misnamed.length > 1) return choosePreset(presets);
+    const enabled = new Set(preset.enabledOptions ?? []);
+    const offOptions = offTestOptions(own, registered).flatMap((entry) => {
+      const name = /^leaves option (\S+) off$/u.exec(entry.reason)?.[1];
+      if (name !== undefined && enabled.has(name)) return [];
+      return [
+        filteredTestsNotRun(
+          entry.folder,
+          entry.file,
+          name !== undefined ? `CMake option ${name} off` : `CMake ${entry.reason}`,
+        ),
+      ];
+    });
+    const presetFilter =
+      preset.filter.length > 0
+        ? [
+            filteredTestsNotRun(
+              '.',
+              'CMakePresets.json',
+              `CMake test preset "${preset.name}" (${preset.filter
+                .map((arg) => (/\s/u.test(arg) ? JSON.stringify(arg) : arg))
+                .join(' ')})`,
+            ),
+          ]
+        : [];
+    return { build: preset, notRun: [...presetFilter, ...offOptions] };
+  }
   if (misnamed.length === 0 && needToolchain)
     return `CMakePresets.json has no test preset, and each of its configure presets names a toolchain file that a plain build would miss: ${untested.join(', ')}. Add a preset to testPresets with the name of the configure preset that counts, commit it and run temrax init again.`;
   if (misnamed.length > 0)

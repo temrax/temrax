@@ -551,7 +551,7 @@ function reachableCMakeFiles<T extends { readonly path: string; readonly calls: 
  * ones. `other` holds options that block setup because no tests would be built without them.
  * `notRun` names off options that only add tests beside a suite that already runs.
  */
-export function testOptions(
+function analyzeTestOptions(
   files: readonly CMakeFile[],
   registered: readonly CMakeFile[],
   onRead?: () => void,
@@ -559,6 +559,7 @@ export function testOptions(
   readonly deciding: readonly string[];
   readonly other: readonly string[];
   readonly notRun: readonly NotRun[];
+  readonly presetOff: readonly NotRun[];
 } {
   const registeredAncestors = new Set<string>();
   const registeredByBasename = new Map<string, string>();
@@ -698,7 +699,7 @@ export function testOptions(
   }
 
   const names = new Set(optionFiles.keys());
-  if (names.size === 0) return { deciding: [], other: [], notRun: [] };
+  if (names.size === 0) return { deciding: [], other: [], notRun: [], presetOff: [] };
 
   const own = testFunctions(parsed.map(({ calls }) => calls));
   const registers = ({ name }: Call) => registersTest.test(name) || own.has(name);
@@ -816,6 +817,7 @@ export function testOptions(
   const other: string[] = [];
   const otherAdditions: string[] = [];
   const additions: string[] = [];
+  const allActive: string[] = [];
   for (const name of names) {
     const readings: Reading[] = [];
     for (const fileIndex of filesMentioningOption.get(name) ?? []) {
@@ -832,6 +834,7 @@ export function testOptions(
         (readings.some(({ used }) => used) ||
           blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))));
     if (!active) continue;
+    allActive.push(name);
     const subParent = dependentSubOption.get(name);
     const blockedByOffParent = subParent !== undefined && !names.has(subParent);
     const isAddition = isAdditionOption(name) || (subParent !== undefined && names.has(subParent));
@@ -850,26 +853,59 @@ export function testOptions(
       other.push(name);
     }
   }
+  const presetOff = allActive.map(toNotRun);
+  const resultOf = (
+    d: readonly string[],
+    o: readonly string[],
+    n: readonly NotRun[],
+  ): {
+    readonly deciding: readonly string[];
+    readonly other: readonly string[];
+    readonly notRun: readonly NotRun[];
+    readonly presetOff: readonly NotRun[];
+  } => ({ deciding: d, other: o, notRun: n, presetOff });
   if (blockedViaVariable.length > 0) {
-    return { deciding: [], other: [...blockedViaVariable, ...other], notRun: [] };
+    return resultOf([], [...blockedViaVariable, ...other], []);
   }
-  if (some) return { deciding: [], other: [], notRun: additions.map(toNotRun) };
+  if (some) return resultOf([], [], additions.map(toNotRun));
   if (deciding.length === 1) {
-    return {
+    return resultOf(
       deciding,
-      other: [],
-      notRun: [...decidingAdditions, ...other, ...otherAdditions].map(toNotRun),
-    };
+      [],
+      [...decidingAdditions, ...other, ...otherAdditions].map(toNotRun),
+    );
   }
   if (deciding.length === 0 && other.length === 0 && decidingAdditions.length === 1) {
-    return {
-      deciding: decidingAdditions,
-      other: [],
-      notRun: otherAdditions.map(toNotRun),
-    };
+    return resultOf(decidingAdditions, [], otherAdditions.map(toNotRun));
   }
-  if (deciding.length > 1) return { deciding, other: [], notRun: [] };
+  if (deciding.length > 1) return resultOf(deciding, [], []);
   const blocked =
     other.length > 0 ? other : decidingAdditions.length > 0 ? decidingAdditions : otherAdditions;
-  return { deciding: [], other: blocked, notRun: [] };
+  return resultOf([], blocked, []);
+}
+
+/**
+ * The options that are off and named after the tests. No test is registered without the `deciding`
+ * ones. `other` holds options that block setup because no tests would be built without them.
+ * `notRun` names off options that only add tests beside a suite that already runs.
+ */
+export function testOptions(
+  files: readonly CMakeFile[],
+  registered: readonly CMakeFile[],
+  onRead?: () => void,
+): {
+  readonly deciding: readonly string[];
+  readonly other: readonly string[];
+  readonly notRun: readonly NotRun[];
+} {
+  const { deciding, other, notRun } = analyzeTestOptions(files, registered, onRead);
+  return { deciding, other, notRun };
+}
+
+/** All off test options (`deciding`, `other`, and `notRun`) with their declaring CMake file. */
+export function offTestOptions(
+  files: readonly CMakeFile[],
+  registered: readonly CMakeFile[],
+): readonly NotRun[] {
+  return analyzeTestOptions(files, registered).presetOff;
 }
