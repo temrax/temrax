@@ -31,6 +31,24 @@ function select(files: Files) {
   return account(files).answer;
 }
 
+test('plain pip leaves incomplete TOML addopts to pytest and keeps simple options', () => {
+  for (const [options, keep] of [
+    ['"""\n--cov=example\n--doctest-modules\n-k fast\n"""', false],
+    ["'''\n-k fast\n'''", false],
+    ['["-q",', false],
+    ['["-ra", "--strict-markers"]', true],
+    ['"-q --strict-markers"', true],
+  ] as const) {
+    const answer = select({
+      'pyproject.toml': '[tool.pytest.ini_options]\naddopts = ' + options + '\n',
+      'tests/test_sum.py': 'def test_fast(): pass\n',
+    });
+    assert.ok(typeof answer !== 'string');
+    assert.equal(answer.keepAdapter, keep, options);
+    if (!keep) assert.ok(answer.commands[0]?.args?.includes('--junitxml={reports}/pytest.xml'));
+  }
+});
+
 test('plain pip keeps only pytest selections that the built-in listing can read', () => {
   for (const [options, keep] of [
     ['-ra --strict-markers', true],

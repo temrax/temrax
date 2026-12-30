@@ -496,6 +496,8 @@ function extractTomlSection(
       values.set(key, val);
     }
   }
+  // An unfinished array has a key but no usable value.
+  if (pendingKey === 'addopts') values.set(pendingKey, '');
   return found ? values : null;
 }
 
@@ -655,7 +657,10 @@ function parsePytestConfig(
       .flatMap((entry) => entry.split(/\s+/u))
       .filter(Boolean);
     const testpaths = parseListOption(map.get('testpaths'), isToml).map(normalizeRelativeFolder);
-    const addoptsArgs = parseAddoptsOption(map.get('addopts'), isToml);
+    const addopts = map.get('addopts');
+    // The TOML reader only sees the first line of a multiline string.
+    const incomplete = isToml && addopts !== undefined && /^(?:$|"""|''')/u.test(addopts);
+    const addoptsArgs = parseAddoptsOption(incomplete ? undefined : addopts, isToml);
     const { addoptsPaths, ignorePaths, filters, doctestGlobs } = inspectAddopts(addoptsArgs);
     const hasDjangoSettings =
       map.has('django_settings_module') ||
@@ -675,6 +680,7 @@ function parsePytestConfig(
       addoptsFilters: filters,
       doctestGlobs,
       needsPytestReport:
+        incomplete ||
         doctestGlobs.length > 0 ||
         addoptsArgs.some(
           (arg) => arg === '--doctest-modules' || arg === '--cov' || arg.startsWith('--cov='),
