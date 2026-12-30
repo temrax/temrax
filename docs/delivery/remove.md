@@ -168,6 +168,10 @@ key file `keys.env`. The output of test
 commands can contain private data of your project. Nothing runs in the background: after a delivery
 a collection runs for a few seconds and ends by itself.
 
+At the rate of our sample of 250 deliveries and 400 sessions per project each quarter, five
+projects would add about 470 MiB of journal data in a year, before reports and verification
+evidence. Each successful collection also saves two new reports, one in Markdown and one in JSON.
+
 On Linux and macOS (or Git Bash on Windows):
 
 ```sh
