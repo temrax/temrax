@@ -37,7 +37,11 @@ import {
 } from './read.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { standardClientEdits } from './standard.ts';
+import { standardClientEdits, standardPlan } from './standard.ts';
+import { VENDOR_MODEL_SOURCES } from './model-store.ts';
+import type { ModelSourceKey } from './model-store.ts';
+import { clientProviders, lookUpModels, nearestModel, sourceLabel } from './selection.ts';
+import type { Lists } from './selection.ts';
 import { appliedText } from './text.ts';
 import type { Applied, Notice } from './text.ts';
 
@@ -91,6 +95,7 @@ export interface RouterEdits {
 
 interface ParsedSet {
   readonly standard: boolean;
+  readonly unchecked: boolean;
   readonly edits: readonly CellEdit[];
   readonly router: RouterEdits;
   readonly expect: string | undefined;
@@ -105,11 +110,13 @@ const SET_HELP = [
   '  [--budget <usd>] [--at-budget stop|warn] [--timeout <minutes>]',
   '  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...',
   '  [--image on|off|<model>:<effort>] [--merge default|owner]',
-  '  [--collect-after-delivery on|off]',
+  '  [--collect-after-delivery on|off] [--unchecked]',
   '  [--expect <fingerprint>] [--repository <path>] [--git <path>]',
   '',
   'Use --standard alone to add the standard client agents for clients found on this computer',
   'without overwriting existing entries or turning on router agents or reviews.',
+  'Use --unchecked to save a name missing from a known list. Effort checks still apply.',
+  'Use :none where a client offers no effort setting. Look up again with temrax agents models --refresh.',
   'Repeat --agent ... to change several cells in one write. For a client cell,',
   'include "caller" in --models to try the caller model first. For a model',
   'outside the price catalog, prefix the provider: <provider>/<model>:<effort>.',
@@ -173,6 +180,7 @@ function parseShareSpec(spec: string): ShareEdit {
 
 function parseSetArgs(argv: readonly string[]): ParsedSet {
   let standard = false;
+  let unchecked = false;
   const edits: CellEdit[] = [];
   const shares: ShareEdit[] = [];
   let pay: 'subscription' | 'api' | undefined;
@@ -235,7 +243,10 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
-    if (arg === '--standard') {
+    if (arg === '--unchecked') {
+      if (unchecked) throw new CliRefusal('invalid_option', 'option --unchecked is given twice');
+      unchecked = true;
+    } else if (arg === '--standard') {
       flush();
       if (standard) throw new CliRefusal('invalid_option', 'option --standard is given twice');
       standard = true;
@@ -374,7 +385,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     image !== undefined ||
     merge !== undefined ||
     collectAfterDelivery !== undefined;
-  if (standard && (edits.length > 0 || hasRouterEdit))
+  if (standard && (unchecked || edits.length > 0 || hasRouterEdit))
     throw new CliRefusal(
       'invalid_option',
       'use --standard alone without --agent or other setting options',
@@ -394,6 +405,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
     throw new CliRefusal('invalid_option', `use either --image or --agent ${IMAGE_ROLE}, not both`);
   return {
     standard,
+    unchecked,
     edits,
     router: {
       pay,
@@ -411,10 +423,16 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
   };
 }
 
-function parseUnit(
+interface Selection {
+  readonly lists: Lists;
+  readonly unchecked: boolean;
+  readonly messages: Set<string>;
+}
+
+function readUnit(
   spec: string,
   config: EffectiveConfig,
-  payment: 'subscription' | 'api',
+  client: ClientName | null,
   optionName = '--models',
 ): Unit {
   const slash = spec.indexOf('/');
@@ -437,29 +455,80 @@ function parseUnit(
     explicitProvider ??
     known?.provider ??
     catalog?.provider ??
-    Object.entries(PROVIDERS).find(([, { family }]) => model!.startsWith(`${family}-`))?.[0];
+    Object.entries(PROVIDERS).find(([, { family }]) => model!.startsWith(`${family}-`))?.[0] ??
+    (client ? clientProviders[client] : optionName === '--image' ? 'openai' : undefined);
   const family = known?.family ?? (provider && providerOf(provider)?.family);
   if (!provider || !family)
     throw invalid(
       optionName,
       'a known model or <provider>/<model>:<effort> with provider openai, anthropic or google',
     );
-  const efforts = effortsOf(provider, model!, payment);
-  if (efforts && !efforts.includes(effort!))
-    throw invalid(optionName, `one of the efforts ${efforts.join(', ')} for ${model}`);
   return { provider, family, model: model!, effort: effort! };
+}
+
+function sourceFor(unit: Unit, client: ClientName | null): ModelSourceKey {
+  if (client) return client;
+  const vendor = VENDOR_MODEL_SOURCES.find((source) => source === unit.provider);
+  if (!vendor) throw invalid('--models', 'a supported provider');
+  return vendor;
+}
+
+function checkChoice(
+  unit: Unit,
+  client: ClientName | null,
+  payment: 'subscription' | 'api',
+  selection?: Selection,
+  optionName = '--models',
+): Unit {
+  const { model, effort, provider } = unit;
+  const source = sourceFor(unit, client);
+  const list = selection?.lists[source];
+  const label = sourceLabel(source, list);
+  const offered = list?.names.includes(model);
+  if (list && !offered) {
+    const nearest = nearestModel(model, list.names);
+    const suggestion = nearest ? `Try ${nearest}. ` : 'The list is empty. ';
+    if (!selection?.unchecked)
+      throw new CliRefusal(
+        'invalid_option',
+        suggestion +
+          `${label} does not list ${model}. ` +
+          (client ? 'Update the client and look up again' : 'Look up again') +
+          ' with temrax agents models --refresh, or repeat the same command with --unchecked to save this name. Nothing was written.',
+      );
+    selection.messages.add(`Saved ${model} unchecked (--unchecked). ${label} does not list it.`);
+  }
+  if (list && client && clientProviders[client] !== provider)
+    throw invalid(optionName, `a model of ${clientProviders[client]} for ${client}`);
+  if (!list)
+    selection?.messages.add(
+      `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,
+    );
+  const confirmed = offered ? list?.efforts[model] : null;
+  const efforts = confirmed ?? effortsOf(provider, model, client ? 'subscription' : payment);
+  if (efforts && !efforts.includes(effort) && !(efforts.length === 0 && effort === 'none'))
+    throw invalid(
+      optionName,
+      efforts.length
+        ? `one of the efforts ${efforts.join(', ')} for ${model}`
+        : `${model}:none because this model has no effort setting`,
+    );
+  if (list && offered && !confirmed)
+    selection?.messages.add(`${label}: effort levels are not confirmed by the vendor.`);
+  return unit;
 }
 
 function parseImageOption(
   spec: string,
   config: EffectiveConfig,
   payment: 'subscription' | 'api',
+  selection?: Selection,
 ): Unit | null {
   if (spec === 'off') return null;
-  const unit = spec === 'on' ? IMAGE_CHECKER : parseUnit(spec, config, payment, '--image');
+  const unit = spec === 'on' ? IMAGE_CHECKER : readUnit(spec, config, null, '--image');
   if (unit.provider !== IMAGE_CHECKER.provider)
     throw invalid('--image', 'on, off or a model of OpenAI, because only those check pictures');
-  return unit;
+  return checkChoice(unit, null, payment, selection, '--image');
 }
 
 const sameUnit = (a: Unit, b: Pick<ModelProfile, 'provider' | 'family' | 'model' | 'effort'>) =>
@@ -662,6 +731,7 @@ export function applyAgentEdits(
   config: EffectiveConfig,
   edits: readonly CellEdit[],
   routerEdits: RouterEdits = EMPTY_ROUTER_EDITS,
+  selection?: Selection,
 ): ConfigFile {
   const effectiveMode =
     file.operation?.mode ?? (fromVersion5(config) ? config.operation.mode : 'single-user');
@@ -711,7 +781,7 @@ export function applyAgentEdits(
 
   // Apply `--image` convenience option first as an `image-checker` router edit.
   if (routerEdits.image !== undefined) {
-    const imageUnit = parseImageOption(routerEdits.image, config, payment);
+    const imageUnit = parseImageOption(routerEdits.image, config, payment, selection);
     touchedTemraxAgents.add(IMAGE_ROLE);
     if (imageUnit === null) {
       const idx = assignments.findIndex((entry) => entry.role === IMAGE_ROLE);
@@ -773,7 +843,9 @@ export function applyAgentEdits(
 
   for (const edit of edits) {
     if (edit.remove) continue;
-    const units = edit.models.map((spec) => parseUnit(spec, config, payment));
+    const units = edit.models.map((spec) =>
+      checkChoice(readUnit(spec, config, edit.client), edit.client, payment, selection),
+    );
     const profileIds = [...new Set(units.map(idFor))];
 
     if (edit.client !== null) {
@@ -1117,6 +1189,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
 
   let effectiveEdits = parsed.edits;
+  let template: Parameters<typeof standardPlan>[0] | undefined;
   const extraNotices: Notice[] = [];
   if (parsed.standard) {
     const detected = await readComputer(host, configuredKeyNames(config));
@@ -1126,12 +1199,32 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
         'client_missing',
         'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Nothing was written.',
       );
-    effectiveEdits = standardClientEdits({
+    template = {
       foundClients: detected.clients,
       existingAgents: file.agents ?? [],
       routedRoles: (file.router?.assignments ?? []).map(({ role }) => role),
-    });
-    if (effectiveEdits.length === 0)
+    };
+    effectiveEdits = standardClientEdits(template);
+  }
+
+  const needed = new Set<ModelSourceKey>();
+  for (const edit of effectiveEdits) {
+    for (const spec of edit.models)
+      needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
+  }
+  if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
+  const { lists } = await lookUpModels(host, root, config, needed, false);
+  const selection: Selection = { lists, unchecked: parsed.unchecked, messages: new Set() };
+  if (template) {
+    const plan = standardPlan({ ...template, lists });
+    effectiveEdits = plan.edits;
+    for (const item of plan.skipped) {
+      extraNotices.push({
+        check: false,
+        text: `Skipped ${item.agent} in ${sourceLabel(item.client, lists[item.client])}. The list does not offer ${item.unavailable}. To add this cell later, run ${item.command}`,
+      });
+    }
+    if (effectiveEdits.length === 0 && !plan.skipped.length)
       extraNotices.push({
         check: false,
         text: 'No missing standard client agents apply for the clients found on this computer.',
@@ -1141,7 +1234,8 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   const next =
     parsed.standard && effectiveEdits.length === 0
       ? file
-      : applyAgentEdits(file, config, effectiveEdits, parsed.router);
+      : applyAgentEdits(file, config, effectiveEdits, parsed.router, selection);
+  for (const message of selection.messages) extraNotices.push({ check: false, text: message });
   const changes = changesOf(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next }, { keepOneLine: true });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');

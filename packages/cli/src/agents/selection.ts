@@ -1,0 +1,143 @@
+import type { EffectiveConfig } from '@temrax/core/config';
+import type { Host } from '../host.ts';
+import { parseOptions } from '../options.ts';
+import { EXIT } from '../outcome.ts';
+import { refreshClientModels } from './client-models.ts';
+import {
+  availableModels,
+  CLIENT_MODEL_SOURCES,
+  MODEL_SOURCES,
+  VENDOR_MODEL_SOURCES,
+} from './model-store.ts';
+import type {
+  AvailableModelsResult,
+  ClientModelSource,
+  ModelSourceKey,
+  SourceAvailability,
+  VendorModelSource,
+} from './model-store.ts';
+import { checkout, readFile } from './read.ts';
+import { refreshVendorModels } from './vendor-models.ts';
+
+export type Lists = AvailableModelsResult['sources'];
+export const clientProviders: Record<ClientModelSource, VendorModelSource> = {
+  'claude-code': 'anthropic',
+  codex: 'openai',
+  antigravity: 'google',
+};
+
+const labels = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  anthropic: 'Anthropic API',
+  openai: 'OpenAI API',
+  google: 'Google API',
+};
+
+export function sourceLabel(source: ModelSourceKey, list?: SourceAvailability) {
+  const age = list?.stale ? ` (list from ${list.ageDays} days ago)` : '';
+  return labels[source] + age;
+}
+
+export function localLists(host: Host): Lists {
+  return availableModels(host, host.now?.().getTime()).sources;
+}
+
+/** Only an explicit refresh or the first edit for a missing source can start a lookup. */
+export async function lookUpModels(
+  host: Host,
+  repository: string,
+  config: EffectiveConfig | null,
+  needed: ReadonlySet<ModelSourceKey>,
+  force: boolean,
+) {
+  const previous = localLists(host);
+  const ask = (source: ModelSourceKey) => needed.has(source) && (force || !previous[source]);
+  const clients = CLIENT_MODEL_SOURCES.filter(ask);
+  const vendors = VENDOR_MODEL_SOURCES.filter(ask);
+  const answers = await Promise.all([
+    clients.length ? refreshClientModels(host, { clients, repository, force }) : [],
+    vendors.length ? refreshVendorModels(host, config, { vendors, force }) : [],
+  ]);
+  const lists = clients.length || vendors.length ? localLists(host) : previous;
+  const status = new Map<ModelSourceKey, string>();
+  for (const entry of [...answers[0], ...answers[1]]) {
+    status.set(entry.source, entry.status);
+    if (entry.status === 'not_signed_in' || entry.status === 'no_key') delete lists[entry.source];
+  }
+  return { lists, status };
+}
+
+export async function listModels(argv: readonly string[], host: Host) {
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    host.write(
+      'temrax agents models [--refresh] [--repository <path>]\nShow local model lists. Use --refresh to look up the names again.',
+    );
+    return EXIT.passed;
+  }
+  const options = parseOptions(argv, { '--refresh': 'flag', '--repository': 'value' });
+  let lists = localLists(host);
+  let status = new Map<ModelSourceKey, string>();
+  if (options.flag('--refresh')) {
+    const repository = checkout(host, options);
+    const file = await readFile({ kind: 'installation', directory: repository }, '', '');
+    ({ lists, status } = await lookUpModels(
+      host,
+      repository,
+      file.state === 'read' ? file.config : null,
+      new Set(MODEL_SOURCES),
+      true,
+    ));
+  }
+  const lines: string[] = [];
+  for (const source of MODEL_SOURCES) {
+    const list = lists[source];
+    const result = status.get(source);
+    lines.push(sourceLabel(source, list) + (result ? ' · ' + result.replaceAll('_', ' ') : ''));
+    if (!list) {
+      lines.push('  No list. Price list and custom names are not checked.');
+      continue;
+    }
+    lines.push('  ' + list.fetchedAt);
+    if (!list.names.length) lines.push('  Empty list. No model offered.');
+    for (const name of list.names) {
+      const levels = list.efforts[name];
+      lines.push(
+        '  ' +
+          name +
+          ' · ' +
+          (levels
+            ? levels.join(', ') || 'no effort setting'
+            : 'effort not confirmed by the vendor'),
+      );
+    }
+  }
+  host.write([...lines, 'Look up again with temrax agents models --refresh.'].join('\n'));
+  return EXIT.passed;
+}
+
+/** Edit distance within the selected source, keeping list order on ties. */
+export function nearestModel(name: string, names: readonly string[]): string | undefined {
+  let best: string | undefined;
+  let distance = Infinity;
+  const needle = name.toLowerCase().slice(0, 200);
+  for (const candidate of names) {
+    if (Math.abs(candidate.length - needle.length) >= distance) continue;
+    const row = Array.from({ length: needle.length + 1 }, (_, i) => i);
+    for (const letter of candidate.toLowerCase()) {
+      let diagonal = row[0]!;
+      row[0] = diagonal + 1;
+      for (let i = 1; i < row.length; i++) {
+        const above = row[i]!;
+        row[i] = Math.min(above + 1, row[i - 1]! + 1, diagonal + Number(needle[i - 1] !== letter));
+        diagonal = above;
+      }
+    }
+    if (row[needle.length]! < distance) {
+      best = candidate;
+      distance = row[needle.length]!;
+    }
+  }
+  return best;
+}
