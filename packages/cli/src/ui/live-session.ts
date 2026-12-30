@@ -211,13 +211,16 @@ function watchPublications(
     if (pending) changed(true);
   });
   // The tab keeps its last figures and tells the user to restart when the reader dies.
-  reader.on('error', () => {
-    if (!stopped) void page.stop();
-  });
+  function lostReader() {
+    if (stopped) return;
+    failed();
+    void page.stop();
+  }
+  reader.on('error', lostReader);
   reader.once('exit', () => {
     released.resolve();
     finished.resolve(false);
-    if (!stopped) void page.stop();
+    lostReader();
   });
   refresh();
   return async () => {
@@ -240,10 +243,11 @@ export async function runLivePage(
   repository: string,
   open: OpenBrowser,
   prior: () => Promise<PreviousPage | null>,
+  start = startLivePage,
 ): Promise<'live' | 'port-refused' | 'unavailable'> {
   let page: LivePage;
   try {
-    page = await startLivePage(liveShell());
+    page = await start(liveShell());
   } catch (error) {
     const failure = error as NodeJS.ErrnoException | null;
     if (
@@ -254,10 +258,12 @@ export async function runLivePage(
     return 'unavailable';
   }
   let finish: (() => Promise<void>) | undefined;
+  const firstResult = Promise.withResolvers<void>();
   let exit: number | undefined;
   const interrupt = (signal: NodeJS.Signals) => {
     if (exit !== undefined) process.exit(exit);
     exit = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
+    firstResult.resolve();
     void page.stop();
   };
   const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const;
@@ -275,6 +281,7 @@ export async function runLivePage(
     const announce = ({ page: file, journal, code }: Result) => {
       if (announced) return;
       announced = true;
+      firstResult.resolve();
       host.write(
         JSON.stringify({ command: 'ui', exit: 0, page: file, opened: true, journal, code }),
       );
@@ -286,19 +293,48 @@ export async function runLivePage(
       page.refreshing();
       announce({ page: previous.page, journal: 'stored', code: overview.journal.code });
     }
+    let missingResult = false;
     const failed = (result?: Result) => {
       page.stale(problemFor(result));
       if (result) announce(result);
+      else {
+        missingResult = true;
+        firstResult.resolve();
+      }
     };
+    function readerError(): never {
+      host.output(
+        'stderr',
+        Buffer.from(
+          'The reader stopped before a file was ready. Run ' +
+            temraxCommand('ui --file') +
+            ' again.\n',
+        ),
+      );
+      throw new Error('UI reader stopped');
+    }
     try {
       finish = watchPublications(argv, repository, page, announce, failed, !!previous, (text) =>
         host.output('stderr', Buffer.from(text + '\n')),
       );
     } catch {
-      return announced ? 'live' : 'unavailable';
+      if (!announced) readerError();
+      return 'live';
     }
     host.output('stderr', Buffer.from('Live page open. Close the tab or press Ctrl+C to stop.\n'));
     await page.closed;
+    // A closed tab has no remaining access. Only the first file can still need its result.
+    if (!announced && exit === undefined) {
+      if (missingResult) readerError();
+      host.output(
+        'stderr',
+        Buffer.from(
+          'The page was closed. Finishing the first collection, so the next start is fast. Press Ctrl+C to stop.\n',
+        ),
+      );
+      await firstResult.promise;
+      if (!announced && exit === undefined) readerError();
+    }
     return 'live';
   } finally {
     await page.stop();
