@@ -1,0 +1,620 @@
+// Tests for Overview (`#/overview`), Smart API Router (`#/router`), shared delivery helpers,
+// and compact `overviewSummary` parity with `figures.js` (TR-10 & V1.370). All names invented.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
+import { overviewSummary } from '../src/ui/overview-model.ts';
+import { renderPage, type PageData } from '../src/ui/page.ts';
+import { dataOf } from './support/page.ts';
+
+const PAGE_DIR = new URL('../src/ui/page/', import.meta.url);
+const readPage = (name: string) => readFileSync(new URL(name, PAGE_DIR), 'utf8');
+
+interface FakeNode {
+  readonly tag: string;
+  readonly attrs: Record<string, string>;
+  readonly listeners: Record<string, ((event: unknown) => void)[]>;
+  readonly children: (FakeNode | string)[];
+  textContent: string;
+  append(...items: (FakeNode | string)[]): void;
+  setAttribute(name: string, value: string): void;
+  addEventListener(name: string, fn: (event: unknown) => void): void;
+  replaceChildren(...items: (FakeNode | string)[]): void;
+}
+
+function makeNode(tag: string): FakeNode {
+  const attrs: Record<string, string> = {};
+  const listeners: Record<string, ((event: unknown) => void)[]> = {};
+  const children: (FakeNode | string)[] = [];
+  const node: FakeNode = {
+    tag,
+    attrs,
+    listeners,
+    children,
+    append(...items) {
+      children.push(...items);
+    },
+    setAttribute(name, value) {
+      attrs[name] = value;
+    },
+    addEventListener(name, fn) {
+      (listeners[name] ??= []).push(fn);
+    },
+    replaceChildren(...items) {
+      children.length = 0;
+      children.push(...items);
+    },
+    get textContent(): string {
+      return children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+    },
+    set textContent(value: string) {
+      children.length = 0;
+      children.push(value);
+    },
+  };
+  return node;
+}
+
+function findAll(node: FakeNode, pred: (n: FakeNode) => boolean, out: FakeNode[] = []): FakeNode[] {
+  if (pred(node)) out.push(node);
+  for (const child of node.children) {
+    if (typeof child !== 'string') findAll(child, pred, out);
+  }
+  return out;
+}
+
+function renderInVm(data: PageData, expr: string) {
+  const json = dataOf(renderPage(data));
+  const dataEl = makeNode('script');
+  dataEl.textContent = JSON.stringify(json);
+  const fakeDocument = {
+    getElementById: (id: string) => (id === 'data' ? dataEl : makeNode('div')),
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+  };
+  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'overview.js', 'router.js']
+    .map(readPage)
+    .join('\n');
+  let redrawCount = 0;
+  const result = runInNewContext(
+    `${scripts}\nfunction show() { __redraw(); }\n(${expr})`,
+    {
+      document: fakeDocument,
+      __redraw: () => {
+        redrawCount += 1;
+      },
+      Intl,
+      Date,
+      Math,
+      Object,
+      Array,
+      Set,
+      Map,
+      JSON,
+      String,
+      Number,
+      BigInt,
+      URLSearchParams,
+    },
+  );
+  return { result, redrawCount };
+}
+
+function textOf(nodes: unknown): string {
+  if (nodes == null || typeof nodes === 'boolean') return '';
+  if (typeof nodes === 'string' || typeof nodes === 'number') return String(nodes);
+  if (Array.isArray(nodes)) return nodes.map(textOf).join('\n');
+  return (nodes as FakeNode).textContent;
+}
+
+const BASE_FACTS: PageData = {
+  format: 'temrax-ui/1',
+  generatedAt: '2026-12-30T01:50:00.000Z',
+  project: { name: 'toy/repo', github: 'toy/repo' },
+  journal: { state: 'collected', code: null, message: null, lastCollection: null },
+  cost: null,
+  overview: null,
+  agents: null,
+};
+
+function makeOutcome(overrides: Partial<Outcome> & { readonly id: string }): Outcome {
+  const { id, ...rest } = overrides;
+  return {
+    id,
+    pullRequest: 1,
+    state: 'verified',
+    level: 'tests',
+    reasons: [],
+    queued: false,
+    direct: true,
+    landedAt: '2026-12-29T10:00:00.000Z',
+    confirmedAt: '2026-12-29T10:00:00.000Z',
+    refusedAt: null,
+    lastUsageAt: '2026-12-29T09:50:00.000Z',
+    startToLandedSeconds: 600,
+    secondsByPhase: {},
+    secondsWaited: {},
+    sessionSeconds: {},
+    spans: {},
+    implementer: { model: 'toy-model', effort: 'high' },
+    cost: {
+      valued: 1,
+      min: '1000000000',
+      max: '1000000000',
+      upper: 0,
+      lower: 0,
+      interval: false,
+      gaps: {},
+    },
+    complete: true,
+    begunBefore: false,
+    reviewsKept: true,
+    missing: {},
+    headless: false,
+    absence: { worker: 'unused', qa: 'unused', review: 'unused', other: 'unused' },
+    demanded: [],
+    notYet: [],
+    work: [
+      {
+        role: 'implementer',
+        name: null,
+        caller: null,
+        model: 'toy-model',
+        effort: 'high',
+        client: 'codex',
+        runs: 1,
+        priced: 1,
+        paidBy: ['subscription'],
+        billed: 1,
+        switched: 0,
+        tokens: { input: 100, cached: 0, output: 50, open: 0 },
+        cost: {
+          valued: 1,
+          min: '1000000000',
+          max: '1000000000',
+          upper: 0,
+          lower: 0,
+          interval: false,
+          gaps: {},
+        },
+        from: '2026-12-29T09:40:00.000Z',
+        to: '2026-12-29T09:50:00.000Z',
+        seconds: null,
+        timed: 0,
+      },
+    ],
+    findings: null,
+    evidence: { verification: [], reviews: [], gate: [], merges: [] },
+    ...rest,
+  };
+}
+
+function makeCostModel(outcomes: readonly Outcome[], proofsStarted = true): CostModel {
+  return {
+    proofsStarted,
+    outcomes,
+    unbound: [],
+    current: [],
+    matrix: [],
+    changes: [],
+    earlier: 0,
+    directCommits: 0,
+    startKnown: true,
+    setup: null,
+    unfetched: 0,
+    unnamed: false,
+    timedOut: [],
+    undecidableSharedUsage: 0,
+  };
+}
+
+function makeAgentsData(overrides: Record<string, unknown> = {}) {
+  const defaultReport = {
+    command: 'agents',
+    exit: 0,
+    inEffect: {
+      branch: 'origin/main',
+      commit: 'a'.repeat(40),
+      state: 'read',
+      fingerprint: '111111111111',
+      matrix: {
+        schemaVersion: 11,
+        gate: 'required',
+        setup: 'review',
+        matrix: [
+          {
+            agent: 'architect',
+            set: {
+              'claude-code': {
+                callerModel: false,
+                profiles: [
+                  {
+                    id: 'claude-arch',
+                    provider: 'anthropic',
+                    family: 'claude',
+                    model: 'claude-opus-5-6',
+                    effort: 'high',
+                  },
+                ],
+              },
+            },
+          },
+          {
+            agent: 'review',
+            set: {
+              temrax: {
+                callerModel: false,
+                profiles: [
+                  {
+                    id: 'openai-review',
+                    provider: 'openai',
+                    family: 'gpt',
+                    model: 'gpt-6.1-sol',
+                    effort: 'xhigh',
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        agents: [
+          {
+            id: 'openai-review',
+            provider: 'openai',
+            family: 'gpt',
+            model: 'gpt-6.1-sol',
+            effort: 'xhigh',
+            agent: 'review',
+            duty: 'review',
+            writtenBy: null,
+            place: 1,
+            required: 'repository',
+            risks: [],
+            access: {
+              payments: ['api'],
+              keyName: 'TEMRAX_OPENAI_API_KEY',
+              ready: true,
+              check: null,
+              code: null,
+            },
+            priced: true,
+            effortAccepted: true,
+            refusal: null,
+          },
+        ],
+        pairings: [],
+        shares: [
+          {
+            provider: 'openai',
+            operations: ['review'],
+            sides: ['base', 'candidate'],
+            attachments: false,
+            withheld: [],
+          },
+        ],
+        limits: { maxBudgetUsd: 10, budgetPolicy: 'stop', timeoutMs: 1_800_000 },
+        hints: [],
+      },
+    },
+    workingFolder: {
+      state: 'read',
+      fingerprint: '111111111111',
+      differs: false,
+      agentsDiffer: false,
+      matrix: {
+        schemaVersion: 11,
+        gate: 'required',
+        setup: 'review',
+        matrix: [],
+        agents: [
+          {
+            id: 'openai-review',
+            provider: 'openai',
+            family: 'gpt',
+            model: 'gpt-6.1-sol',
+            effort: 'xhigh',
+            agent: 'review',
+            duty: 'review',
+            writtenBy: null,
+            place: 1,
+            required: 'repository',
+            risks: [],
+            access: {
+              payments: ['api'],
+              keyName: 'TEMRAX_OPENAI_API_KEY',
+              ready: true,
+              check: null,
+              code: null,
+            },
+            priced: true,
+            effortAccepted: true,
+            refusal: null,
+          },
+        ],
+        pairings: [],
+        shares: [
+          {
+            provider: 'openai',
+            operations: ['review'],
+            sides: ['base', 'candidate'],
+            attachments: false,
+            withheld: [],
+          },
+        ],
+        limits: { maxBudgetUsd: 10, budgetPolicy: 'stop', timeoutMs: 1_800_000 },
+        hints: [],
+      },
+    },
+    computer: {
+      clients: { claude: true, codex: true, agy: false },
+      subscriptions: ['anthropic', 'openai'],
+      ci: false,
+      keys: {
+        TEMRAX_ANTHROPIC_API_KEY: 'not_set',
+        TEMRAX_OPENAI_API_KEY: 'set',
+        TEMRAX_GOOGLE_API_KEY: 'not_set',
+      },
+      checked: {},
+    },
+  };
+  const defaultConfig = {
+    schemaVersion: 11,
+    operationMode: 'single-user',
+    merge: 'owner',
+    collectAfterDelivery: false,
+    firstReviews: ['review'],
+    hasWrittenBy: true,
+    reviewRoleCount: 1,
+    imageChecker: null,
+    secondReviewRole: 'second-review',
+    secondReviewTags: [],
+    familyMode: 'cross-family',
+    route: 'api-first',
+    scope: 'repository',
+    credentialNames: {
+      anthropic: 'TEMRAX_ANTHROPIC_API_KEY',
+      openai: 'TEMRAX_OPENAI_API_KEY',
+      google: 'TEMRAX_GOOGLE_API_KEY',
+    },
+    knowsCriteria: true,
+  };
+  return {
+    report: defaultReport,
+    inEffectConfig: defaultConfig,
+    workingConfig: { ...defaultConfig, exceedsSetups: false, writers: ['claude'], existingModels: [] },
+    catalog: { retrievedAt: '2026-12-30', models: [] },
+    providerEfforts: {},
+    ...overrides,
+  };
+}
+
+test('TR-10 O1–O4 & V1.370: overviewSummary matches figuresOf, keeps USD recorded qualifier, counts 8 Verified, shows Too few below 3 reviews, and renders identically without cost', () => {
+  const reviewOk = {
+    round: 1,
+    role: 'review',
+    status: 'finished',
+    verdict: 'approve',
+    findings: { blocker: 0, major: 0, minor: 0 },
+    reviewer: { model: 'gpt-6.1-sol', effort: 'xhigh' },
+    result: 'a'.repeat(64),
+    at: '2026-12-29T09:55:00.000Z',
+  } as const;
+  const reviewAsk = { ...reviewOk, verdict: 'request_changes' as const, result: 'b'.repeat(64) };
+  // R4-like: 8 verified (one partial so USD recorded applies), 1 proof_open landed, 1 earlier, 1 refused, 1 open; only 2 reviewed (1 asked for changes).
+  const outcomes: Outcome[] = [
+    makeOutcome({
+      id: 'V1',
+      complete: false,
+      evidence: { verification: [], reviews: [reviewOk], gate: [], merges: [] },
+    }),
+    makeOutcome({
+      id: 'V2',
+      evidence: { verification: [], reviews: [reviewAsk, reviewOk], gate: [], merges: [] },
+    }),
+    ...Array.from({ length: 6 }, (_, i) => makeOutcome({ id: `V${i + 3}` })),
+    makeOutcome({ id: 'OPEN_PROOF', state: 'proof_open' }),
+    makeOutcome({ id: 'OLD', state: 'earlier' }),
+    makeOutcome({ id: 'REF', state: 'refused', landedAt: null, refusedAt: '2026-12-29T11:00:00.000Z' }),
+    makeOutcome({ id: 'OPEN', state: 'open', landedAt: null }),
+  ];
+  const cost = makeCostModel(outcomes, true);
+  const compact = overviewSummary(cost);
+  assert.ok(compact);
+  assert.equal(compact.verified, 8);
+  assert.equal(compact.landed, 9);
+  assert.equal(compact.proofOpen, 1);
+  assert.equal(compact.oldCount, 1);
+  assert.equal(compact.refused, 1);
+  assert.equal(compact.open, 1);
+  assert.equal(compact.allIn?.sure, false);
+  assert.equal(compact.reviewedCount, 2);
+  assert.equal(compact.askedForChangesCount, 1);
+  assert.equal(compact.askedForChangesShare, null);
+
+  const fromFull = textOf(renderInVm({ ...BASE_FACTS, cost, overview: compact }, 'ovFiguresPanel()').result);
+  const fromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: compact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(fromCompact, fromFull);
+  // O1: keeps "USD recorded" qualifier, never a bare dollar sign
+  assert.match(fromFull, /USD recorded/u);
+  assert.doesNotMatch(fromFull, /\$\d/u);
+  // O2: 8 of 9 landed
+  assert.match(fromFull, /8 of 9 landed/u);
+  assert.match(fromFull, /1 change with checks passed, proof open/u);
+  // O3: below 3 reviews shows Too few and 1 of 2, never 50 %
+  assert.match(fromFull, /Too few/u);
+  assert.match(fromFull, /1 of 2 reviewed outcomes/u);
+  assert.doesNotMatch(fromFull, /50\s*%/u);
+
+  // O4: empty R0 shows prose and zero fake 0s
+  const emptyText = textOf(
+    renderInVm({ ...BASE_FACTS, cost: makeCostModel([]), overview: overviewSummary(makeCostModel([])) }, 'ovFiguresPanel()')
+      .result,
+  );
+  assert.match(emptyText, /No deliveries yet/u);
+  assert.doesNotMatch(emptyText, /\b0\b|\$0/u);
+
+  // V1.370 first-ever loading state shows honest loading text and zero fake 0s
+  const loadingText = textOf(
+    renderInVm(
+      {
+        ...BASE_FACTS,
+        journal: { state: 'loading', code: null, message: null, lastCollection: null },
+        cost: null,
+        overview: null,
+      },
+      'ovFiguresPanel()',
+    ).result,
+  );
+  assert.match(loadingText, /First collection running/u);
+  assert.doesNotMatch(loadingText, /\b0\b|\$0/u);
+});
+
+test('TR-10 O5–O8 & A8: Overview uses Set (never Connected), shows merge/collectAfterDelivery, groups hints with STOPS first, and never fakes 0 agents on refused config', () => {
+  const agentsData = makeAgentsData();
+  // O5 + O6 (R2: owner merge + collectAfterDelivery off + key Set never Connected)
+  const overviewNodes = renderInVm(
+    { ...BASE_FACTS, agents: agentsData as unknown as PageData['agents'] },
+    'drawOverview()',
+  ).result;
+  const text = textOf(overviewNodes);
+  assert.match(text, /✓Set/u);
+  assert.doesNotMatch(text, /Connected/u);
+  assert.match(text, /You press merge/u);
+  assert.match(text, /Collect after delivery/u);
+  assert.match(text, /–Off/u);
+  assert.match(text, /Verified requires every active criterion/u);
+
+  // O7: grouped hints, one box per code, STOPS first
+  const grouped = renderInVm(
+    BASE_FACTS,
+    `agGroupHints([
+      { level: 'warning', code: 'subscription_not_personal', cause: 'OpenAI not allowed', next: 'Mark personal' },
+      { level: 'blocking', code: 'delivery_mode', cause: 'Gate observing', next: 'Set required' },
+      { level: 'warning', code: 'subscription_not_personal', cause: 'Google not allowed', next: 'Mark personal' },
+      { level: 'warning', code: 'provider_data_missing', cause: 'No providerData', next: 'Add release' },
+    ])`,
+  ).result as { level: string; code: string; causes: string[] }[];
+  assert.equal(grouped.length, 3);
+  assert.equal(grouped[0]!.level, 'blocking');
+  assert.equal(grouped[0]!.code, 'delivery_mode');
+  const subGroup = grouped.find((g) => g.code === 'subscription_not_personal')!;
+  assert.equal(subGroup.causes.length, 2);
+
+  // A8: refused config names reason and never shows "0 agents" or "Verify only"
+  const refusedAgents = makeAgentsData({
+    report: {
+      ...agentsData.report,
+      inEffect: {
+        branch: 'origin/main',
+        commit: 'a'.repeat(40),
+        state: 'refused',
+        code: 'invalid_document',
+        cause: 'Temrax does not accept temrax.config.json.',
+        next: 'Correct the file.',
+      },
+    },
+    inEffectConfig: null,
+  });
+  const refusedText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: refusedAgents as unknown as PageData['agents'] },
+      'drawOverview()',
+    ).result,
+  );
+  assert.match(refusedText, /Refused \(invalid_document\)/u);
+  assert.doesNotMatch(refusedText, /0 agents|Verify only/u);
+});
+
+test('TR-10 S1–S5 & B3–B5: Smart API Router shows Set/Not set, no budget set (never 0 USD), accurate fallback wording, exact Git lines with Criterion none, and builds valid temrax agents set commands', () => {
+  // R1-like: subscription-only, maxBudgetUsd: 0 -> MUST say "no budget set", NEVER "0 USD" or "$0.00"
+  const r1Agents = makeAgentsData();
+  r1Agents.report.inEffect.matrix.limits.maxBudgetUsd = 0;
+  r1Agents.report.workingFolder.matrix.limits.maxBudgetUsd = 0;
+  r1Agents.inEffectConfig.route = 'subscription-only';
+  r1Agents.workingConfig.route = 'subscription-only';
+  r1Agents.inEffectConfig.merge = 'default';
+  r1Agents.workingConfig.merge = 'default';
+  r1Agents.inEffectConfig.collectAfterDelivery = true;
+  r1Agents.workingConfig.collectAfterDelivery = true;
+  const r1Text = textOf(
+    renderInVm({ ...BASE_FACTS, agents: r1Agents as unknown as PageData['agents'] }, 'drawRouter()')
+      .result,
+  );
+  assert.match(r1Text, /no budget set/u);
+  assert.doesNotMatch(r1Text, /\b0 USD|\$0\.00/u);
+  assert.doesNotMatch(r1Text, /Connected/u);
+  // S5 & M7: accurate fallback wording
+  assert.match(
+    r1Text,
+    /for OpenAI and Anthropic also when the provider is unavailable \(not for Google\)/u,
+  );
+  assert.match(r1Text, /to another model of the same vendor when a model is unavailable/u);
+  assert.doesNotMatch(r1Text, /to a replacement when a vendor is unavailable/u);
+
+  // Zero password / text inputs for API keys anywhere in router DOM
+  const routerNodes = renderInVm(
+    { ...BASE_FACTS, agents: r1Agents as unknown as PageData['agents'] },
+    'drawRouter()',
+  ).result as FakeNode[];
+  const wrapper = makeNode('div');
+  wrapper.append(...routerNodes.filter(Boolean));
+  const inputs = findAll(wrapper, (n) => n.tag === 'input');
+  for (const inp of inputs) {
+    assert.ok(
+      inp.attrs.type === 'radio' || inp.attrs.type === 'number',
+      `Unexpected input type in Smart API Router: ${inp.attrs.type}`,
+    );
+  }
+
+  // Command builder covers pay, budget, at-budget, timeout, share, merge, collect-after-delivery, expect
+  const built = renderInVm(
+    BASE_FACTS,
+    `(() => {
+      const base = {
+        pay: 'subscription',
+        budget: 0,
+        atBudget: 'stop',
+        timeoutMinutes: 30,
+        shares: { openai: { operations: [], sides: [], attachments: false } },
+        mode: 'single-user',
+        merge: 'default',
+        collectAfterDelivery: true,
+      };
+      const draft = {
+        pay: 'api',
+        budget: 10,
+        atBudget: 'warn',
+        timeoutMinutes: 45,
+        shares: { openai: { operations: ['review'], sides: ['base', 'candidate'], attachments: true } },
+        mode: 'single-user',
+        merge: 'owner',
+        collectAfterDelivery: false,
+      };
+      const changes = rtChanges(base, draft);
+      return { changes, cmd: rtBuildCommand(changes, 'abcdef012345') };
+    })()`,
+  ).result as { changes: { key: string }[]; cmd: string };
+  assert.equal(
+    built.cmd,
+    'temrax agents set --pay api --budget 10 --at-budget warn --timeout 45 --share openai:review:base,candidate:attachments --merge owner --collect-after-delivery off --expect abcdef012345',
+  );
+
+  // B4: Not in effect yet defers exact Git lines (including Criterion none when appropriate) to the command itself
+  const boxText = renderInVm(
+    BASE_FACTS,
+    `({
+      setup: agDeliveryBox(true).textContent,
+      update: agDeliveryBox(false).textContent,
+    })`,
+  ).result as { setup: string; update: string };
+  assert.match(boxText.setup, /Not in effect yet\./u);
+  assert.match(boxText.setup, /prints the exact Git lines/u);
+  assert.doesNotMatch(boxText.setup, /git commit/u);
+  assert.match(boxText.update, /Not in effect yet\./u);
+  assert.match(boxText.update, /exact Git lines it prints for this checkout/u);
+  assert.doesNotMatch(boxText.update, /git commit/u);
+});
