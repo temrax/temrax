@@ -3,7 +3,8 @@
 // and `~/.temrax/keys.env` writer as `temrax keys set` and `temrax keys remove`. Never returns,
 // logs, or persists any key value, substring, or length. Tracks live-session `"works"` status
 // strictly in memory for the lifetime of the running interactive `temrax ui` process.
-import { CREDENTIAL_NAME } from '@temrax/router';
+import { CREDENTIAL_NAME, isCiEnvironment } from '@temrax/router';
+import { startedByClient } from '@temrax/telemetry';
 import type { Host } from '../host.ts';
 import { removePersonalKey, storePersonalKey } from '../keys-command.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -54,8 +55,13 @@ function rejectUnknownKeys(record: Record<string, unknown>, allowed: ReadonlySet
   }
 }
 
-function hasSshSession(environment: Host['environment']): boolean {
-  return Boolean(environment.SSH_CLIENT || environment.SSH_CONNECTION || environment.SSH_TTY);
+function isUnattendedSession(environment: Host['environment']): boolean {
+  return (
+    isCiEnvironment(environment) ||
+    startedByClient(environment) ||
+    Boolean(environment.CODEX_SANDBOX) ||
+    Boolean(environment.SSH_CLIENT || environment.SSH_CONNECTION || environment.SSH_TTY)
+  );
 }
 
 /**
@@ -68,10 +74,10 @@ export async function handleKeyAction(
   target: KeyActionTarget,
 ): Promise<KeyActionResponse> {
   try {
-    if (hasSshSession(target.host.environment)) {
+    if (isUnattendedSession(target.host.environment)) {
       throw new CliRefusal(
         'terminal_required',
-        'Personal keys cannot be entered or removed through a live page over SSH. Run temrax keys in your own terminal instead.',
+        'Personal keys can only be entered or removed in a local interactive session. Run temrax keys in your own terminal instead.',
       );
     }
     const body = plainObject(payload);

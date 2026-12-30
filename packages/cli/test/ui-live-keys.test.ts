@@ -422,6 +422,7 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
     { document: fakeDoc, show: () => {} },
   );
   assert.equal(findAll(staticPanel, (n) => n.tag === 'input').length, 0);
+  assert.match(JSON.stringify(staticPanel), /never enters this page/u);
 
   // Live mode: execute real live.js connectPage + router.js to verify password input clearing,
   // expectedName forwarding, "Works" vs "Set, not checked yet" badges, and refusal durability
@@ -570,6 +571,8 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
   const renderedText = JSON.stringify(panelResult);
   assert.match(renderedText, /"Works"/u);
   assert.match(renderedText, /"Set, not checked yet"/u);
+  assert.match(renderedText, /Enter it hidden here or in your terminal/u);
+  assert.doesNotMatch(renderedText, /never enters this page/u);
 
   // live.js clears password inputs on disconnect/pagehide, defers redraws while typing or checking,
   // and keeps the session alive on structured 403 or TimeoutError.

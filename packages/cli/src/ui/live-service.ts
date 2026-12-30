@@ -150,6 +150,12 @@ export async function startLivePage(
     return current.generation;
   }
 
+  function publishAgentsUpdate(data: PageData): number {
+    if (stopping) return current?.generation ?? 0;
+    current = publication(data, (current?.generation ?? 0) + 1);
+    return current.generation;
+  }
+
   function serializeAction<T>(work: () => Promise<T>): Promise<T> {
     const run = actionQueue.then(work, work);
     actionQueue = run.then(
@@ -300,7 +306,7 @@ export async function startLivePage(
           : current.data;
         const nextGeneration =
           outcome.nextAgents !== undefined
-            ? publish({ ...baseData, agents: outcome.nextAgents })
+            ? publishAgentsUpdate({ ...baseData, agents: outcome.nextAgents })
             : current.generation;
         json({ ...outcome.body, generation: nextGeneration }, outcome.status);
       });

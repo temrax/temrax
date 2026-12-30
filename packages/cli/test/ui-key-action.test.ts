@@ -406,3 +406,38 @@ test('shell environment override never marks an unchecked env var as verified Wo
   assert.equal(res.body.environmentOverrides, true);
   assert.deepEqual(verifiedKeys.currentMatches(ui.host, ['TEMRAX_ANTHROPIC_API_KEY']), []);
 });
+
+test('unattended CI, agent, sandbox, and SSH sessions return 403 terminal_required before parsing payload', async (t) => {
+  const verifiedKeys = createVerifiedKeyStore();
+  const canary = `${KEY_VALUE}-UNATTENDED-403`;
+  const badPayloads: readonly unknown[] = [
+    null,
+    { bad: canary },
+    { kind: 'set', vendor: 'openai', expectedName: 'TEMRAX_OPENAI_API_KEY', key: '' },
+    { kind: 'set', vendor: 'unknown-vendor', expectedName: 'TEMRAX_OPENAI_API_KEY', key: canary },
+    { kind: 'remove', vendor: 'unknown-vendor' },
+  ];
+  for (const env of [
+    { CI: 'true' },
+    { CLAUDE_CODE_SESSION_ID: '00000000' },
+    { CODEX_SANDBOX: '1' },
+    { SSH_CONNECTION: '10.0.0.1 12345 10.0.0.2 22' },
+  ]) {
+    const host = makeTestHost(t, { environment: env, transportStatus: 200 });
+    for (const payload of badPayloads) {
+      const res = await handleKeyAction(payload, {
+        repository: null,
+        host: host.host,
+        verifiedKeys,
+      });
+      assert.equal(res.status, 403, `${JSON.stringify(env)} / ${JSON.stringify(payload)}`);
+      assert.equal(res.body.ok, false);
+      if (!res.body.ok) {
+        assert.equal(res.body.code, 'terminal_required');
+        assert.doesNotMatch(res.body.message, /command line/iu);
+      }
+      assertNoSecretLeak(JSON.stringify(res), canary);
+      assert.ok(!existsSync(placesOf(host.home).keyFile));
+    }
+  }
+});

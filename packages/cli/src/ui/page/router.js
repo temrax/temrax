@@ -418,7 +418,9 @@ function rtKeysPanel(agentsData) {
       { class: 'tx-pad ui-head' },
       h('h2', { id: 'rt-keys-title' }, 'API keys'),
       muted(
-        'One key for each vendor. You type it in your terminal, hidden; it is stored in your home folder, readable only by you, and never enters this page, the clipboard, the project or an agent.',
+        live
+          ? 'One key for each vendor. Enter it hidden here or in your terminal; it is stored only in your home folder, readable only by you, and never enters a saved file, the project or an agent.'
+          : 'One key for each vendor. You type it in your terminal, hidden; it is stored in your home folder, readable only by you, and never enters this page, the clipboard, the project or an agent.',
       ),
     ),
     h(
