@@ -122,6 +122,36 @@ test('file and no-open avoid a listener even with a local terminal and browser',
   assert.equal(listen.mock.callCount(), 0);
 });
 
+test('a refused local port still gives the file and explains how to open it', async (t) => {
+  const world = makeWorld(t);
+  const { repository, store } = observed(world, { schemaVersion: 2 });
+  const host = {
+    ...world.host,
+    terminal,
+    liveBrowser: () => async () => assert.fail('no browser without a listener'),
+  };
+  t.mock.method(Server.prototype, 'listen', () => {
+    throw Object.assign(new Error('not for display'), { syscall: 'listen', code: 'EACCES' });
+  });
+  const args = [
+    'ui',
+    '--repository',
+    repository,
+    '--root',
+    store,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+  ];
+  assert.equal(await run(args, host), 0);
+  const { page, opened } = JSON.parse(world.lines.at(-1)!);
+  assert.equal(opened, false);
+  assert.equal(dataOf(readFileSync(page, 'utf8')).journal.state, 'collected');
+  assert.match(world.output.stderr, /refused the local port.*temrax ui --file/u);
+  assert.doesNotMatch(world.output.stderr, /not for display/u);
+});
+
 const first: PageData = {
   format: 'temrax-ui/1',
   generatedAt: '2030-01-01T00:00:00.000Z',

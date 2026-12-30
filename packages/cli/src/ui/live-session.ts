@@ -191,12 +191,18 @@ export async function runLivePage(
   argv: readonly string[],
   repository: string,
   open: OpenBrowser,
-): Promise<boolean> {
+): Promise<'live' | 'port-refused' | 'unavailable'> {
   let page: LivePage;
   try {
     page = await startLivePage(liveShell());
-  } catch {
-    return false;
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException | null;
+    if (
+      (failure?.syscall === 'listen' || failure?.syscall === 'bind') &&
+      (failure.code === 'EACCES' || failure.code === 'EPERM')
+    )
+      return 'port-refused';
+    return 'unavailable';
   }
   let finish: (() => Promise<void>) | undefined;
   let exit: number | undefined;
@@ -213,7 +219,7 @@ export async function runLivePage(
         (ok) => (ok ? page.claimed : false),
         () => false,
       );
-    if (!(await Promise.race([page.claimed, launched]))) return false;
+    if (!(await Promise.race([page.claimed, launched]))) return 'unavailable';
     let announced = false;
     const announce = ({ page: file, journal, code }: Result) => {
       if (announced) return;
@@ -237,11 +243,11 @@ export async function runLivePage(
     try {
       finish = watchPublications(argv, repository, page, announce, failed);
     } catch {
-      return false;
+      return 'unavailable';
     }
     host.output('stderr', Buffer.from('Live page open. Close the tab or press Ctrl+C to stop.\n'));
     await page.closed;
-    return announced;
+    return announced ? 'live' : 'unavailable';
   } finally {
     await page.stop();
     await finish?.();

@@ -103,8 +103,12 @@ export async function ui(
     if ('reason' in choice) {
       fileReason = choice.reason;
     } else {
-      if (await runLivePage(host, argv, project.repository, choice.open)) return EXIT.passed;
-      fileReason = 'The live page could not start. Open the file instead.';
+      const start = await runLivePage(host, argv, project.repository, choice.open);
+      if (start === 'live') return EXIT.passed;
+      fileReason =
+        start === 'port-refused'
+          ? 'This computer refused the local port. Run "temrax ui --file" to open a snapshot.'
+          : 'The live page could not start. Open the file instead.';
       host = { ...host, showPage: async () => false, terminal: () => null };
     }
   }
