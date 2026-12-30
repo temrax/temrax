@@ -522,6 +522,11 @@ test('rendered page never leaks secret API key values and safely escapes hostile
     },
   };
   const data = await agentsModel({ repository: project.folder, git: gitPath() }, hostWithSecret);
+  assert.equal(data.keySources.TEMRAX_ANTHROPIC_API_KEY, 'environment');
+  assert.equal(data.keySources.TEMRAX_OPENAI_API_KEY, 'environment');
+  assert.equal(data.keySources.TEMRAX_GOOGLE_API_KEY, 'not_set');
+  assert.ok(Array.isArray(data.keyUsers.TEMRAX_OPENAI_API_KEY));
+  assert.ok(!JSON.stringify(data).includes(SECRET_VALUE));
   const hostile = '</script><script>alert(1)</script><img src=x onerror=alert(1)>';
   const injected: AgentsPageData = {
     ...data,

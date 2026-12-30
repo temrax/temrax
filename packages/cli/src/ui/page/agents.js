@@ -1023,7 +1023,6 @@ function agPendingPanel(agentsData, workingMatrix) {
     agentsData.workingConfig?.existingModels ?? [],
   );
   const notices = agSetNotices(edits, workingMatrix, agentsData.catalog?.models ?? []);
-  const isFirstSetup = agentsData.report.inEffect.state === 'missing';
 
   const describeEdit = (edit) => {
     const place = AG_STARTER_LABEL[edit.starter] ?? edit.starter;
@@ -1096,7 +1095,7 @@ function agPendingPanel(agentsData, workingMatrix) {
       commandText: cmd,
       lead: 'Run in your project folder to update temrax.config.json.',
     }),
-    agDeliveryBox(isFirstSetup, agentsData.inEffectConfig?.knowsCriteria),
+    agDeliveryBox(),
   );
 }
 
@@ -1682,9 +1681,7 @@ function agReviewEditor(data, mode, matrix) {
           lead: 'Run in your project folder. Each row replaces its first review list.',
         })
       : null,
-    cmd
-      ? agDeliveryBox(data.report.inEffect.state === 'missing', data.inEffectConfig?.knowsCriteria)
-      : null,
+    cmd ? agDeliveryBox() : null,
   );
 }
 
@@ -1994,10 +1991,7 @@ function agEmptyPanel(agentsData) {
           )
         : null,
       agActionBar({ commandText: cmd, lead: 'Run this command in your project folder.' }),
-      agDeliveryBox(
-        agentsData.report.inEffect.state === 'missing',
-        agentsData.inEffectConfig?.knowsCriteria,
-      ),
+      agDeliveryBox(),
     ),
   );
 }

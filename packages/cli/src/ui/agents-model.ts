@@ -19,6 +19,8 @@ import { IMAGE_ROLE } from '../agents/hints.ts';
 import { agentsState } from '../agents.ts';
 import { PROVIDERS, providerOf } from '../agents/computer.ts';
 import { effortsOf } from '../agents/matrix.ts';
+import { keyStates, type KeyState } from '../keys-command.ts';
+import { CliRefusal } from '../outcome.ts';
 import { usualKeyName } from '../keys.ts';
 import type { AgentsReport } from '../agents/text.ts';
 
@@ -68,6 +70,8 @@ export interface WorkingConfigSummary extends ConfigSummary {
 
 export interface AgentsPageData {
   readonly report: AgentsReport;
+  readonly keySources: Readonly<Record<string, KeyState['source'] | 'unreadable'>>;
+  readonly keyUsers: Readonly<Record<string, readonly string[]>>;
   readonly inEffectConfig: ConfigSummary | null;
   readonly workingConfig: WorkingConfigSummary | null;
   readonly catalog: {
@@ -89,9 +93,6 @@ const DEFAULT_CREDENTIAL_NAMES = Object.fromEntries(
 function credentialNamesOf(config: EffectiveConfig): Record<string, string> {
   const names: Record<string, string> = { ...DEFAULT_CREDENTIAL_NAMES };
   for (const entry of config.credentials.names) names[entry.provider] = entry.name;
-  for (const model of config.models) {
-    if (model.credentialName) names[model.provider] = model.credentialName;
-  }
   return names;
 }
 
@@ -169,6 +170,29 @@ function workingSummary(config: EffectiveConfig, report: AgentsReport): WorkingC
   };
 }
 
+/** Use the same vendor names, status and users as temrax keys. No values enter the page. */
+async function keySummary(
+  config: EffectiveConfig | null,
+  host: Host,
+): Promise<Pick<AgentsPageData, 'keySources' | 'keyUsers'>> {
+  try {
+    const states = await keyStates(config, host);
+    return {
+      keySources: Object.fromEntries(states.map(({ name, source }) => [name, source])),
+      keyUsers: Object.fromEntries(states.map(({ name, agents }) => [name, agents ?? []])),
+    };
+  } catch (error) {
+    if (!(error instanceof CliRefusal)) throw error;
+    const names = config ? credentialNamesOf(config) : DEFAULT_CREDENTIAL_NAMES;
+    return {
+      keySources: Object.fromEntries(
+        Object.values(names).map((name) => [name, 'unreadable' as const]),
+      ),
+      keyUsers: {},
+    };
+  }
+}
+
 export async function agentsModel(repository: GitRepository, host: Host): Promise<AgentsPageData> {
   const { report, main, folder } = await agentsState(
     repository.repository,
@@ -179,6 +203,7 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
   // Keep the configuration files and credential values out of the page.
   return {
     report,
+    ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
     inEffectConfig:
       main.state === 'read'
         ? {
