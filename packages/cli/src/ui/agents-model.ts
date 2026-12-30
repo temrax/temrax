@@ -18,6 +18,7 @@ import type { GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
 import { IMAGE_ROLE, QA_PROVIDER } from '../agents/hints.ts';
+import { REVIEW_ROUNDS } from '../agents/template.ts';
 import { agentsState } from '../agents.ts';
 import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agents/standard.ts';
 import { localLists, sourceLabel } from '../agents/selection.ts';
@@ -67,6 +68,8 @@ export interface ConfigSummary {
 }
 
 export interface WorkingConfigSummary extends ConfigSummary {
+  readonly routeInFile?: boolean;
+  readonly reviewRounds?: number;
   readonly exceedsSetups: boolean;
   readonly writers: readonly string[];
   readonly existingModels: readonly {
@@ -280,7 +283,12 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
         : null,
     workingConfig:
       folder.state === 'read'
-        ? { ...workingSummary(folder.config, report), budgetInFile: folder.budgetInFile }
+        ? {
+            ...workingSummary(folder.config, report),
+            budgetInFile: folder.budgetInFile,
+            routeInFile: folder.routeInFile,
+            reviewRounds: folder.reviewRounds ?? REVIEW_ROUNDS,
+          }
         : null,
     catalog: catalogModels(),
     qaProviders: [QA_PROVIDER],

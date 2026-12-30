@@ -14,7 +14,7 @@ import { agentsModel } from '../src/ui/agents-model.ts';
 import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
 import { overviewSummary } from '../src/ui/overview-model.ts';
 import { liveShell, renderPage, type PageData } from '../src/ui/page.ts';
-import { example, makeProject, READY } from './support/agents-world.ts';
+import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
 import { dataOf } from './support/page.ts';
 import { gitPath } from './support/world.ts';
 
@@ -1654,6 +1654,164 @@ test('UTC labels appear on setup dates, pre-setup detail note, and performance c
     perfNames.detailSource,
     /What ended before \$\{utc\(COST\.setup\.since\)\} UTC is not part of its cost\./u,
   );
+});
+
+for (const [route, budget, blocked] of [
+  [null, null, false],
+  [null, 0, false],
+  ['api-first', null, false],
+  ['api-first', 10, false],
+  ['api-first', 0, true],
+  ['subscription-only', 0, false],
+] as const) {
+  test(`Agents setup never chooses payment for ${route ?? 'a new project'} at ${budget ?? 'no budget'}`, async (t) => {
+    const project = makeProject(t, {
+      ...verifyOnly,
+      schemaVersion: route === null && budget === null ? 7 : 10,
+      router:
+        route === null && budget === null
+          ? undefined
+          : { route: route ?? undefined, maxBudgetUsd: budget ?? undefined },
+    });
+    const agents = await agentsModel({ repository: project.folder, git: gitPath() }, project.host);
+    const working = agents.report.workingFolder;
+    assert.equal(working.state, 'read');
+    const { fingerprint } = working;
+    const { result } = renderInVm(
+      { ...BASE_FACTS, agents },
+      `(() => {
+        const data=DATA.agents;
+        const panel=(setup)=>{
+          agInitSetup(data).setup=setup;
+          return agEmptyPanel(data).textContent;
+        };
+        const image=agOptionalAgents({optional:[{agent:'image-checker',model:'gpt-example:high',description:'Check pictures'}]},data.report.workingFolder.fingerprint,{...data,modelLists:{}});
+        AG_STATE.staged.set('helper@@codex',{agent:'helper',starter:'codex',callerModel:true,models:[]});
+        return {
+          verify:panel('verify'),review:panel('review'),qa:panel('review-and-qa'),
+          image:image.filter(Boolean).map(n=>n.textContent).join(' '),
+          edit:agPendingPanel(data,data.report.workingFolder.matrix).textContent,
+        };
+      })()`,
+    );
+    const { verify, review, qa, image, edit } = result as Record<
+      'verify' | 'review' | 'qa' | 'image' | 'edit',
+      string
+    >;
+    assert.ok(verify.includes('temrax agents apply --setup verify --expect ' + fingerprint));
+    if (!route && budget === null) {
+      assert.match(qa, /schemaVersion 8/u);
+      assert.match(edit, /schemaVersion 10/u);
+      for (const [writers, reviewer, planner] of [
+        [['claude'], 'OpenAI', 'base'],
+        [['antigravity'], 'OpenAI', 'base'],
+        [['codex'], 'Anthropic', 'base and candidate'],
+      ] as const) {
+        const panel = String(
+          renderInVm(
+            { ...BASE_FACTS, agents },
+            `(() => {
+          const choice=agInitSetup(DATA.agents);
+          choice.setup='review-and-qa';
+          choice.writers=${JSON.stringify(writers)};
+          return agEmptyPanel(DATA.agents).textContent;
+        })()`,
+          ).result,
+        );
+        assert.ok(panel.includes(reviewer + ' may receive project data for review'));
+        assert.ok(panel.includes('QA (' + planner + ', without attachments)'));
+        if (reviewer === 'Anthropic') assert.doesNotMatch(panel, /OpenAI may receive/u);
+        else assert.doesNotMatch(panel, /Anthropic may receive project data for review/u);
+      }
+      const command =
+        /temrax agents apply --setup review-and-qa --writers "claude,codex" --expect [a-f0-9]{12}/u.exec(
+          qa,
+        )![0];
+      const args = command.replaceAll('"', '').split(' ').slice(1);
+      const result = await project.run(...args, '--repository', project.folder);
+      assert.equal(result.exit, EXIT.passed, result.text);
+      const saved = JSON.parse(readFileSync(join(project.folder, 'temrax.config.json'), 'utf8'));
+      assert.equal(saved.router.route, 'subscription-only');
+      assert.equal(saved.router.maxBudgetUsd, undefined);
+      assert.equal(saved.review.rounds, 4);
+      assert.equal(saved.schemaVersion, 8);
+      assert.deepEqual(saved.security.providerData, [
+        {
+          provider: 'openai',
+          operations: ['review'],
+          sides: ['base', 'candidate'],
+          attachments: false,
+        },
+        {
+          provider: 'anthropic',
+          operations: ['review', 'qa'],
+          sides: ['base', 'candidate'],
+          attachments: false,
+        },
+      ]);
+    }
+    assert.match(image, /temrax agents set --image /u);
+    assert.match(edit, /temrax agents set --agent helper --client codex --models caller/u);
+    assert.doesNotMatch([verify, image, edit, review, qa].join(' '), /--pay/u);
+    for (const [panel, setup] of [
+      [review, 'review'],
+      [qa, 'review-and-qa'],
+    ] as const) {
+      if (blocked) {
+        assert.doesNotMatch(panel, /temrax agents apply/u);
+        assert.match(panel, /0 USD/u);
+      } else {
+        assert.match(panel, /OpenAI.*review.*base and candidate.*without attachments/u);
+        assert.match(panel, /Anthropic.*review.*base and candidate.*without attachments/u);
+        assert.match(panel, /4 rounds/u);
+        assert.match(panel, /technical entries/u);
+        if (setup === 'review-and-qa') assert.match(panel, /Anthropic.*QA/u);
+        if (route === 'api-first' && budget === null) assert.match(panel, /10 USD/u);
+        if (!route) assert.match(panel, /subscriptions only/iu);
+        assert.ok(
+          panel.includes(
+            'temrax agents apply --setup ' +
+              setup +
+              ' --writers "claude,codex" --expect ' +
+              fingerprint,
+          ),
+          panel,
+        );
+      }
+    }
+  });
+}
+
+test('review lists show both the API budget and each new permission before copying', () => {
+  for (const mode of ['agent', 'vendor']) {
+    for (const budget of [null, 0, 5]) {
+      const { result } = renderInVm(
+        { ...BASE_FACTS, agents: makeAgentsData() as unknown as PageData['agents'] },
+        `(() => {
+          const data=DATA.agents;
+          const matrix=data.report.workingFolder.matrix;
+          data.workingConfig.schemaVersion=7;
+          data.workingConfig.budgetInFile=${budget !== null};
+          matrix.limits.maxBudgetUsd=${budget ?? 0};
+          AG_STATE.edit=true;
+          const vendor=provider=>({provider,token:provider,label:provider,model:null});
+          AG_STATE.reviewEdits.set('anthropic',{author:vendor('anthropic'),by:vendor('openai'),second:vendor('google')});
+          return agReviewEditor(data,'${mode}',matrix).textContent;
+        })()`,
+      );
+      const text = String(result);
+      if (budget === 0) {
+        assert.doesNotMatch(text, /temrax agents review --written-by/u);
+        assert.match(text, /0 USD/u);
+      } else {
+        assert.match(text, /temrax agents review --written-by/u);
+        assert.match(text, budget === null ? /10 USD/u : /5 USD/u);
+        assert.match(text, /Google.*base and candidate.*without attachments/u);
+        assert.match(text, /schemaVersion 10/u);
+        assert.match(text, /different model/u);
+      }
+    }
+  }
 });
 
 test('printed page commands double-quote commas, spaces, and @ for PowerShell and cmd while falling back to single quotes for shell-active chars', () => {

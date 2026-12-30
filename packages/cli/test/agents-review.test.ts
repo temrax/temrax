@@ -60,6 +60,30 @@ function reviewersOf(
     : answer.reason.code;
 }
 
+test('a missing QA planner does not excuse a new first model from the wrong vendor', async (t) => {
+  const project = await reviewed(t);
+  const file = fileOf(project);
+  file.schemaVersion = 10;
+  file.qa = { required: [{ role: 'second-review', paths: 'repository' }] };
+  file.router.assignments = file.router.assignments.filter(
+    ({ role }: { role: string }) => role !== 'second-review',
+  );
+  project.write(file);
+  const before = textOf(project);
+  const missing = /No model is assigned to the QA agent second-review/u;
+  assert.match((await project.show()).text, missing);
+  const choice = ['--written-by', 'anthropic', '--by', 'openai', '--second'];
+  const invalid = await write(project, 'review', ...choice, 'google');
+  assert.equal(invalid.exit, EXIT.refused, invalid.text);
+  assert.match(
+    invalid.text,
+    /The first model of the agent second-review must be one of Anthropic/u,
+  );
+  assert.equal(textOf(project), before);
+  const unchanged = await written(project, 'review', '--written-by', 'anthropic', '--by', 'openai');
+  assert.match(unchanged, missing);
+});
+
 test('agents review keeps an existing QA stop visible while changing reviewers', async (t) => {
   const project = await reviewed(t);
   const file = fileOf(project);

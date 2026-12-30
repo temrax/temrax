@@ -239,13 +239,23 @@ function agHintLink(code) {
  * One action slot for configuration changes. Today it shows the command to copy; built as one
  * container so a direct Save action can sit here later without changing the surrounding pages.
  */
-function agActionBar({ commandText, lead, saveAction = null }) {
+function agActionBar({ commandText, lead, saveAction = null, upgrade = null, technical = true }) {
   return h(
     'div',
     {
       class: 'ui-rm-setup-cmd ui-ag-action-slot',
       'data-action-mode': saveAction ? 'save' : 'copy',
     },
+    upgrade
+      ? muted(
+          `This changes temrax.config.json to schemaVersion ${upgrade}. Update older clients before using the file.`,
+        )
+      : null,
+    technical
+      ? muted(
+          'Also writes the technical entries these agents need. The command lists every change.',
+        )
+      : null,
     lead ? h('p', null, lead) : null,
     saveAction
       ? h(
