@@ -576,8 +576,12 @@ can write these down too:
 - `agent` is a name of your choice. Each agent stands once for a client.
 - `profiles` names entries of `models`, the first choice first. `callerModel` puts the model of the
   session that calls the agent before them.
-- It is a statement, not a rule. Temrax starts, checks and blocks nothing because of it. The
-  instructions that `temrax init` installs tell an agent to take model and effort from here.
+- Temrax does not start client agents or enforce their model choices. The installed instructions
+  give your prompt precedence over the model and effort listed here.
+  A choice for one task leaves the matrix unchanged. To save a default, ask the agent to use
+  `temrax agents set` with `--client`.
+- The default branch determines whether a delivery needs review and who may review it.
+  A prompt cannot change either decision.
 - An agent in `router.assignments` is not repeated here (`agent_routed`): Temrax starts it itself.
 
 `temrax agents` then shows one table with every agent, a column for each client and one for the Smart API

@@ -246,7 +246,7 @@ const previousDefine = define120
     'with a plan, the package ID stands first in the title. Write the user, the result and the check\ninto the draft. For a public contract or a protective function, write the observable acceptance\nbefore building: the refusal with its reason and the nearest valid case. If the change touches a\n`qa.required` path, run `temrax qa`. Each time the draft is open or changed, run',
   );
 
-const ship = ship140.replace(
+const criteriaShip = ship140.replace(
   `On GitHub, \`temrax deliver\` evaluates the checks required for this change and can reuse matching results.
 Give the command as long as the tests take, even when it is quiet. Read the outcome.
 A queued change is still waiting. Confirm that the pull request has merged before reporting delivery.`,
@@ -264,6 +264,11 @@ Confirm that the pull request has merged before reporting delivery. If delivery 
 write the user's request word for word into a file outside the checkout and pass it with
 \`temrax review run --request-file <file>\` (it goes to the reviewer's provider under the same data
 release).`,
+);
+
+const ship = criteriaShip.replace(
+  'Follow its SHIP section for the\norder given with this command.',
+  'Follow its SHIP section.\nFor lasting client changes, use `temrax agents set` with `--client`. Never edit the JSON by hand.',
 );
 
 const previousShipCurrentBeforeImage = ship140.replace(
@@ -338,6 +343,7 @@ const commands = [
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
     [
+      criteriaShip,
       ship140,
       previousShipCurrentBeforeImage,
       previousShipCurrentWithoutMainFlag,
