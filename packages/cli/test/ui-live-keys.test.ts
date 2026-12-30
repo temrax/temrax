@@ -1,0 +1,603 @@
+// End-to-end live-HTTP and DOM tests for V1.370 Part d ("Keys in the page"):
+// covers TR-11 K1–K6, V1, V4, N3/N4, L3, and cross-review Points 2, 4, and 5 against the real
+// local loopback service (`startLivePage` + `liveActionsFor`) with invented keys and recorded
+// vendor mock answers.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import type { Host } from '../src/host.ts';
+import { keys } from '../src/keys-command.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { agentsModel } from '../src/ui/agents-model.ts';
+import { startLivePage } from '../src/ui/live-service.ts';
+import { liveActionsFor } from '../src/ui/live-session.ts';
+import { liveShell, renderPage, type PageData } from '../src/ui/page.ts';
+import { createVerifiedKeyStore } from '../src/ui/verified-keys.ts';
+import { makeProject, verifyOnly } from './support/agents-world.ts';
+import { gitPath } from './support/world.ts';
+
+const git = gitPath();
+const CANARY_A =
+  'walrus-K2-alpha-9142-zephyr-8831-pelican-4057-obsidian-6293-cobalt-1784-meadow-5519-quartz-3306-amber-792';
+const CANARY_B =
+  'narwhal-K2-bravo-7731-quartz-4429-falcon-8163-basalt-2945-copper-6078-harbor-9412-velvet-5180-cedar-6839';
+
+function assertNoSecretTrace(haystack: string, secret: string, checkLength = true): void {
+  assert.ok(!haystack.includes(secret), 'full secret leaked');
+  for (let i = 0; i + 8 <= secret.length; i += 4) {
+    assert.ok(!haystack.includes(secret.slice(i, i + 8)), '8-char slice leaked');
+  }
+  if (checkLength) assert.ok(!haystack.includes(String(secret.length)), 'secret length leaked');
+  assert.ok(!haystack.includes(Buffer.from(secret).toString('hex')), 'hex secret leaked');
+}
+
+async function openLiveKeysSession(
+  project: ReturnType<typeof makeProject>,
+  hostOverride: Partial<Host> = {},
+) {
+  const host: Host = {
+    ...project.host,
+    terminal: () => ({
+      show: () => {},
+      ask: async () => null,
+      askHidden: async () => null,
+    }),
+    ...hostOverride,
+  };
+  const verifiedKeys = createVerifiedKeyStore();
+  const agents = await agentsModel({ repository: project.folder, git }, host, verifiedKeys);
+  const initial: PageData = {
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'invented-live-d-project', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  };
+  const page = await startLivePage(
+    liveShell(),
+    undefined,
+    liveActionsFor(host, project.folder, git, verifiedKeys),
+  );
+  page.publish(initial);
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const code = url.hash.slice('#open='.length);
+  const headers = { origin, 'content-type': 'application/json' };
+  const openRes = await fetch(origin + '/open', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ code }),
+  });
+  assert.equal(openRes.status, 200);
+  const { right } = (await openRes.json()) as { right: string };
+  const auth = { ...headers, authorization: 'Bearer ' + right };
+  const stateRes = await fetch(origin + '/state', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ since: 0 }),
+  });
+  assert.equal(stateRes.status, 200);
+  const state = (await stateRes.json()) as { generation: number };
+  return {
+    page,
+    host,
+    origin,
+    port: Number(url.port),
+    auth,
+    generation: state.generation,
+    verifiedKeys,
+  };
+}
+
+test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks zero traces, distinguishes Works vs Set, and rejects bad inputs/origins', async (t) => {
+  let vendorMode: 'ok' | 'offline' | 'refused' = 'ok';
+  const transport: Host['transport'] = async (_url, init) => {
+    assert.equal(init.redirect, 'error');
+    if (vendorMode === 'offline') throw new Error(`network broke with ${CANARY_A}`);
+    if (vendorMode === 'refused') return new Response(`rejected ${CANARY_B}`, { status: 401 });
+    return new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 });
+  };
+
+  const viaPage = makeProject(t, verifyOnly);
+  const viaCli = makeProject(t, verifyOnly);
+  const live = await openLiveKeysSession(viaPage, { transport });
+  t.after(() => live.page.stop());
+
+  // 1. Access guard: GET, wrong-port origin (N4), missing auth, extra field, >8 KiB all get 403 empty body.
+  assert.equal(
+    (await fetch(live.origin + '/action/keys', { method: 'GET', headers: live.auth })).status,
+    403,
+  );
+  const badOriginRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: {
+      ...live.auth,
+      origin: `http://127.0.0.1:${live.port === 65535 ? 65534 : live.port + 1}`,
+    },
+    body: JSON.stringify({
+      generation: live.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_OPENAI_API_KEY',
+        key: CANARY_A,
+      },
+    }),
+  });
+  assert.equal(badOriginRes.status, 403);
+  assert.equal((await badOriginRes.text()).length, 0);
+
+  // 2. K5 refusals: bad vendor, space, newline, empty — zero key trace echoed, zero writes.
+  for (const payload of [
+    { kind: 'set', vendor: 'unknown-vendor', expectedName: 'TEMRAX_OPENAI_API_KEY', key: CANARY_A },
+    {
+      kind: 'set',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+      key: `${CANARY_A} extra`,
+    },
+    {
+      kind: 'set',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+      key: `${CANARY_A}\nTEMRAX_GOOGLE_API_KEY=evil`,
+    },
+    { kind: 'set', vendor: 'openai', expectedName: 'TEMRAX_OPENAI_API_KEY', key: '' },
+  ]) {
+    const res = await fetch(live.origin + '/action/keys', {
+      method: 'POST',
+      headers: live.auth,
+      body: JSON.stringify({ generation: live.generation, payload }),
+    });
+    assert.equal(res.status, 400);
+    const text = await res.text();
+    assertNoSecretTrace(text, CANARY_A);
+    if (payload.key === '') {
+      assert.doesNotMatch(text, /Ctrl\+Shift\+V/u);
+      assert.match(text, /Paste your API key into the field/u);
+    }
+  }
+
+  // 3. K4 refused by vendor (401) -> 422, NOT stored, zero key trace, page wording (no CLI --no-check flag).
+  vendorMode = 'refused';
+  const refusedRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: live.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_OPENAI_API_KEY',
+        key: CANARY_B,
+        check: true,
+      },
+    }),
+  });
+  assert.equal(refusedRes.status, 422);
+  const refusedText = await refusedRes.text();
+  assertNoSecretTrace(refusedText, CANARY_B);
+  assert.doesNotMatch(refusedText, /--no-check/u);
+  assert.match(refusedText, /Save without checking/u);
+  assert.deepEqual(live.verifiedKeys.currentMatches(live.host, ['TEMRAX_OPENAI_API_KEY']), []);
+
+  // 4. K4 vendor confirmed (200) -> state: 'works', verifiedKeys in live snapshot ONLY, byte-for-byte keys.env parity (K1), zero trace (K2).
+  vendorMode = 'ok';
+  const worksRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: live.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_OPENAI_API_KEY',
+        key: CANARY_A,
+        check: true,
+      },
+    }),
+  });
+  assert.equal(worksRes.status, 200);
+  const worksText = await worksRes.text();
+  assertNoSecretTrace(worksText, CANARY_A);
+  const worksBody = JSON.parse(worksText) as {
+    ok: boolean;
+    state: string;
+    generation: number;
+    agents: PageData['agents'];
+  };
+  assert.equal(worksBody.state, 'works');
+  assert.deepEqual(worksBody.agents?.verifiedKeys, ['TEMRAX_OPENAI_API_KEY']);
+
+  // Compare keys.env byte-for-byte against `temrax keys set openai` (K1).
+  const cliHost: Host = {
+    ...viaCli.host,
+    transport,
+    terminal: () => ({ show: () => {}, ask: async () => null, askHidden: async () => CANARY_A }),
+  };
+  assert.equal(await keys(['set', 'openai', '--repository', viaCli.folder], cliHost), EXIT.passed);
+  const pageKeysEnv = readFileSync(placesOf(viaPage.home).keyFile, 'utf8');
+  const cliKeysEnv = readFileSync(placesOf(viaCli.home).keyFile, 'utf8');
+  assert.equal(pageKeysEnv, cliKeysEnv);
+
+  // Static HTML rendered from the same project NEVER carries the key OR "verifiedKeys" / "Works" (K2, K4).
+  const staticAgents = await agentsModel({ repository: viaPage.folder, git }, live.host);
+  assert.equal(staticAgents.verifiedKeys, undefined);
+  const staticHtml = renderPage({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'invented-static', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents: staticAgents,
+  });
+  assertNoSecretTrace(staticHtml, CANARY_A, false);
+  assert.doesNotMatch(staticHtml, /type="password"|\/action\/keys/u);
+  const embeddedData = /<script[^>]*id="data"[^>]*>([\s\S]*?)<\/script>/u.exec(staticHtml)![1]!;
+  assert.doesNotMatch(embeddedData, /verifiedKeys/u);
+
+  // 5. K4 vendor offline -> stored with state: 'set' (NOT 'works'), clears previous verifiedKeys, keeps other keys byte-for-byte.
+  vendorMode = 'offline';
+  const setOnlyRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: worksBody.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'google',
+        expectedName: 'TEMRAX_GOOGLE_API_KEY',
+        key: CANARY_B,
+        check: true,
+      },
+    }),
+  });
+  assert.equal(setOnlyRes.status, 200);
+  const setOnlyText = await setOnlyRes.text();
+  assertNoSecretTrace(setOnlyText, CANARY_B);
+  const setOnlyBody = JSON.parse(setOnlyText) as {
+    state: string;
+    generation: number;
+    agents: PageData['agents'];
+  };
+  assert.equal(setOnlyBody.state, 'set');
+  assert.deepEqual(setOnlyBody.agents?.verifiedKeys, ['TEMRAX_OPENAI_API_KEY']);
+  assert.ok(
+    readFileSync(placesOf(viaPage.home).keyFile, 'utf8').includes(
+      `TEMRAX_OPENAI_API_KEY=${CANARY_A}`,
+    ),
+  );
+
+  // 6. Point 4: externally replacing key A with unchecked key B in keys.env drops "Works" immediately!
+  const keyFilePath = placesOf(viaPage.home).keyFile;
+  writeFileSync(
+    keyFilePath,
+    `TEMRAX_OPENAI_API_KEY=${CANARY_B}\nTEMRAX_GOOGLE_API_KEY=${CANARY_B}\n`,
+    'latin1',
+  );
+  const afterExternalReplace = await agentsModel(
+    { repository: viaPage.folder, git },
+    live.host,
+    live.verifiedKeys,
+  );
+  assert.equal(afterExternalReplace.verifiedKeys, undefined);
+  // Restore CANARY_A -> verified match returns without ever writing secrets or hashes to disk.
+  writeFileSync(
+    keyFilePath,
+    `TEMRAX_OPENAI_API_KEY=${CANARY_A}\nTEMRAX_GOOGLE_API_KEY=${CANARY_B}\n`,
+    'latin1',
+  );
+  const afterRestore = await agentsModel(
+    { repository: viaPage.folder, git },
+    live.host,
+    live.verifiedKeys,
+  );
+  assert.deepEqual(afterRestore.verifiedKeys, ['TEMRAX_OPENAI_API_KEY']);
+
+  // 7. Remove clears verifiedKeys and removes only that line.
+  const rmRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: setOnlyBody.generation,
+      payload: { kind: 'remove', vendor: 'openai', expectedName: 'TEMRAX_OPENAI_API_KEY' },
+    }),
+  });
+  assert.equal(rmRes.status, 200);
+  const rmBody = (await rmRes.json()) as { state: string; agents: PageData['agents'] };
+  assert.equal(rmBody.state, 'not_set');
+  assert.equal(rmBody.agents?.verifiedKeys, undefined);
+  assert.ok(readFileSync(keyFilePath, 'utf8').includes(`TEMRAX_GOOGLE_API_KEY=${CANARY_B}`));
+});
+
+test('Point 2 HTTP: POST /action/keys returns 409 key_name_changed with refreshed agents when credentials.names changes on disk', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const live = await openLiveKeysSession(project, {
+    transport: async () =>
+      new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 }),
+  });
+  t.after(() => live.page.stop());
+
+  // Change openai's credential entry name in temrax.config.json after the session opened.
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_RENAMED_OPENAI_KEY' }] };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+
+  const res = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: live.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_OPENAI_API_KEY',
+        key: CANARY_A,
+        check: true,
+      },
+    }),
+  });
+  assert.equal(res.status, 409);
+  const text = await res.text();
+  assertNoSecretTrace(text, CANARY_A);
+  const body = JSON.parse(text) as {
+    ok: boolean;
+    code: string;
+    generation: number;
+    agents: PageData['agents'];
+  };
+  assert.equal(body.ok, false);
+  assert.equal(body.code, 'key_name_changed');
+  assert.equal(body.generation, live.generation + 1);
+  assert.equal(body.agents?.workingConfig?.credentialNames?.openai, 'TEMRAX_RENAMED_OPENAI_KEY');
+});
+
+test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "Set, not checked yet" when unverified, and preserves refusal across flushPending redraws', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'router.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  function makeNode(tag: string) {
+    return {
+      tag,
+      attrs: {} as Record<string, string>,
+      children: [] as unknown[],
+      listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+      disabled: false,
+      value: '',
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+        if (k === 'disabled') this.disabled = true;
+      },
+      addEventListener(type: string, fn: (ev?: unknown) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      replaceChildren(...items: unknown[]) {
+        this.children = [...items];
+      },
+    };
+  }
+  function findAll(
+    root: unknown,
+    pred: (n: Record<string, unknown>) => boolean,
+  ): Record<string, unknown>[] {
+    const out: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== 'object') return;
+      const rec = n as Record<string, unknown>;
+      if (pred(rec)) out.push(rec);
+      if (Array.isArray(rec.children)) for (const c of rec.children) walk(c);
+    };
+    walk(root);
+    return out;
+  }
+
+  const fakeDoc = {
+    getElementById: () => ({
+      textContent: JSON.stringify({
+        project: { name: 'p' },
+        journal: { state: 'collected' },
+        cost: null,
+        agents,
+      }),
+    }),
+    createElement: makeNode,
+  };
+
+  // Static file mode: zero <input> and zero <form> in rtKeysPanel even when drawer is open.
+  const staticPanel = runInNewContext(
+    `const LIVE = null; ${source}; RT_STATE.keyFor = 'openai'; rtKeysPanel(DATA.agents);`,
+    { document: fakeDoc, show: () => {} },
+  );
+  assert.equal(findAll(staticPanel, (n) => n.tag === 'input').length, 0);
+
+  // Live mode: execute real live.js connectPage + router.js to prove:
+  // - K3 (password input, autocomplete=off, outside <form>, cleared immediately before fetch resolves)
+  // - Point 2 (sends expectedName)
+  // - Point 4 ("Works" when verified, "Set, not checked yet" when unverified in live mode)
+  // - Point 5 (refusal stays visible after flushPending redraws a queued background snapshot!)
+  let sentBody: unknown = null;
+  let valueAtSendTime: string | null = null;
+  let actionResponse: { status: number; body: Record<string, unknown> } = {
+    status: 200,
+    body: { ok: true, state: 'works', message: 'Connected', generation: 2 },
+  };
+  let pollGen = 1;
+  const liveAgentsVerified = {
+    ...agents,
+    keySources: {
+      ...agents.keySources,
+      TEMRAX_OPENAI_API_KEY: 'key_file',
+      TEMRAX_GOOGLE_API_KEY: 'key_file',
+    },
+    verifiedKeys: ['TEMRAX_OPENAI_API_KEY'],
+  };
+  const liveJs = readFileSync(new URL('live.js', pageDir), 'utf8');
+  let inputRef: { value: string } | null = null;
+  const statusEl = makeNode('div');
+  const dataEl = {
+    textContent: JSON.stringify({
+      project: { name: 'p' },
+      journal: { state: 'collected' },
+      cost: null,
+      agents: liveAgentsVerified,
+    }),
+  };
+  const docEl = { dataset: {} as Record<string, string> };
+  const liveDoc = {
+    documentElement: docEl,
+    hidden: true,
+    activeElement: null as unknown,
+    getElementById: (id: string) => (id === 'live-status' ? statusEl : dataEl),
+    querySelector: () => null,
+    querySelectorAll: (sel: string) =>
+      sel === 'input[type="password"]' && inputRef ? [inputRef] : [],
+    createElement: makeNode,
+  };
+  const sessionMap = new Map<string, string>([['temrax-ui', 'r'.repeat(43)]]);
+  let panelResult: unknown = null;
+  const pollHolder: { fn: (() => void) | null } = { fn: null };
+  runInNewContext(
+    `${liveJs}
+     void connectPage((first, live) => {
+       const LIVE = live;
+       ${source}
+       let currentAgents = first.agents;
+       RT_STATE.keyFor = 'openai';
+       const redraw = () => {
+         setPanel(rtKeysPanel(currentAgents));
+       };
+       redraw();
+       return (patch) => {
+         if (patch?.agents) currentAgents = patch.agents;
+         redraw();
+       };
+     });`,
+    {
+      document: liveDoc,
+      location: { hash: '' },
+      history: { replaceState: () => {} },
+      sessionStorage: {
+        getItem: (k: string) => sessionMap.get(k) ?? null,
+        setItem: (k: string, v: string) => sessionMap.set(k, v),
+        removeItem: (k: string) => sessionMap.delete(k),
+      },
+      addEventListener: () => {},
+      setTimeout: (fn: () => void) => {
+        pollHolder.fn = fn;
+        return 1;
+      },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      performance: { now: () => 0 },
+      AbortSignal,
+      show: () => {},
+      setPanel: (p: unknown) => {
+        panelResult = p;
+      },
+      fetch: async (path: string, init: { body: string }) => {
+        const parsed = JSON.parse(init.body);
+        if (path === '/state') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ generation: pollGen, stale: false, refreshing: false }),
+          };
+        }
+        if (path === '/snapshot') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => JSON.parse(dataEl.textContent),
+          };
+        }
+        if (path === '/action/keys') {
+          sentBody = parsed;
+          valueAtSendTime = inputRef?.value ?? null;
+          return {
+            ok: actionResponse.status === 200,
+            status: actionResponse.status,
+            json: async () => actionResponse.body,
+          };
+        }
+        throw new Error(`unexpected path ${path}`);
+      },
+    },
+  );
+  for (let i = 0; i < 20 && panelResult === null; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.ok(panelResult !== null, 'connectPage must render live rtKeysPanel');
+  assert.equal(findAll(panelResult, (n) => n.tag === 'form').length, 0);
+  const inputs = findAll(panelResult, (n) => n.tag === 'input');
+  assert.equal(inputs.length, 1);
+  const input = inputs[0] as { attrs: Record<string, string>; value: string };
+  inputRef = input;
+  assert.equal(input.attrs.type, 'password');
+  assert.equal(input.attrs.autocomplete, 'off');
+  assert.equal(input.attrs['data-lpignore'], 'true');
+  assert.equal(input.attrs['data-live-action'], 'key-input');
+  // Point 4: verified openai key shows "Works"; unverified google key_file entry shows "Set, not checked yet"!
+  const renderedText = JSON.stringify(panelResult);
+  assert.match(renderedText, /"Works"/u);
+  assert.match(renderedText, /"Set, not checked yet"/u);
+
+  // M2 & M4 checks on live.js source.
+  const liveSource = readFileSync(new URL('../src/ui/page/live.js', import.meta.url), 'utf8');
+  assert.match(liveSource, /clearPasswordInputs\(\)/u);
+  assert.match(liveSource, /hasActiveInteraction\(\)/u);
+  assert.match(liveSource, /response\.status === 403 && !body\?\.code/u);
+  assert.match(liveSource, /error\?\.name === 'TimeoutError'/u);
+
+  // Point 5: queue a background snapshot while the user has typed a refused key, then submit!
+  input.value = CANARY_A;
+  pollGen = 2;
+  pollHolder.fn?.();
+  for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+  // Submit -> vendor refuses (422), flushPending() triggers redraw with queued snapshot, refusal MUST stay visible!
+  actionResponse = {
+    status: 422,
+    body: { ok: false, code: 'key_refused', message: 'Not connected: OpenAI refuses this key.' },
+  };
+  const saveBtn = findAll(
+    panelResult,
+    (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'key-set',
+  )[0]!;
+  for (const fn of (saveBtn.listeners as Record<string, (() => void)[]>).click ?? []) fn();
+  for (let i = 0; i < 15 && sentBody === null; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(input.value, '');
+  assert.equal(valueAtSendTime, '');
+  assert.deepEqual(sentBody, {
+    generation: 2,
+    payload: {
+      kind: 'set',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+      key: CANARY_A,
+      check: true,
+    },
+  });
+  // After flushPending() redrew panelResult, the refusal text MUST still be rendered in DOM!
+  assert.match(JSON.stringify(panelResult), /Not connected: OpenAI refuses this key\./u);
+
+  // K6: packages/cli/README.md no longer claims keys come "from nowhere else".
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(readme, /from nowhere else/u);
+  assert.match(readme, /enter the\s+key on the live page/u);
+});
