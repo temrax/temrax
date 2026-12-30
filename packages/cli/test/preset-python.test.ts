@@ -122,6 +122,39 @@ const POETRY_ENV = [
   'APPDATA',
 ];
 
+test('plain pip runs module doctests and filtered tests through the project pytest command', async (t) => {
+  const ini =
+    '[pytest]\naddopts = -m "not hypothesis" --doctest-modules -p pytest_cov --cov=example\n';
+  const one = project(t, {
+    'pyproject.toml': '[project]\nname = "example"\n',
+    'pytest.ini': ini,
+    'example.py': '"""\n>>> 1 + 1\n2\n"""\n',
+    'tests/test_sum.py': 'def test_sum():\n    assert 1 + 1 == 2\n',
+  });
+  const { exit, answer } = await one.init();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(one.stack().adapter, 'command');
+  assert.deepEqual(one.stack().commands, [
+    {
+      name: 'python',
+      tool: 'python',
+      args: [
+        '-B',
+        '-m',
+        'pytest',
+        '-o',
+        'cache_dir={reports}/pytest-cache',
+        '--junitxml={reports}/pytest.xml',
+      ],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/pytest.xml' }],
+    },
+  ]);
+  assert.match(JSON.stringify(answer.notRun), /not hypothesis/u);
+  assert.equal(readFileSync(join(one.folder, 'pytest.ini'), 'utf8'), ini);
+  assert.deepEqual((await one.init()).answer.changed, []);
+});
+
 test('init configures uv projects, uv workspaces, and uv projects with poetry-core build backend', async (t) => {
   const uvProject: Files = {
     'pyproject.toml':
