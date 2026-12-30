@@ -8,6 +8,7 @@ import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 import { remoteFileHint } from './browser.ts';
+import type { PageSnapshot, PreviousPage } from './last-page.ts';
 import { liveShell, type PageData } from './page.ts';
 import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LivePage } from './live-service.ts';
@@ -38,11 +39,6 @@ export function displayFor(host: Host, repository: string): Choice {
   return open ? { open } : { reason: 'Live updates need a local browser. Showing a file here.' };
 }
 
-export interface PublishedPage {
-  readonly page: string;
-  readonly data: PageData;
-}
-
 interface Result {
   readonly page: string;
   readonly journal: PageData['journal']['state'];
@@ -62,7 +58,7 @@ function problemFor(result?: Result): string {
 type ReaderNotice =
   | {
       readonly kind: 'snapshot';
-      readonly snapshot: PublishedPage;
+      readonly snapshot: PageSnapshot;
       readonly phase: 'prior' | 'fresh';
       readonly read?: ReadPosition;
     }
@@ -120,6 +116,7 @@ function watchPublications(
   page: LivePage,
   announce: (result: Result) => void,
   failed: (result?: Result) => void,
+  published: boolean,
   warn: (text: string) => void,
 ): () => Promise<void> {
   const module = import.meta.url.endsWith('.ts') ? './live-reader.ts' : './live-reader.js';
@@ -128,7 +125,7 @@ function watchPublications(
   const finished = Promise.withResolvers<boolean>();
   let deferred = false;
   const reader = new Worker(new URL(module, import.meta.url), {
-    workerData: { argv, flag },
+    workerData: { argv, flag, published },
     stdout: true,
     stderr: true,
   });
@@ -242,6 +239,7 @@ export async function runLivePage(
   argv: readonly string[],
   repository: string,
   open: OpenBrowser,
+  prior: () => Promise<PreviousPage | null>,
 ): Promise<'live' | 'port-refused' | 'unavailable'> {
   let page: LivePage;
   try {
@@ -271,6 +269,7 @@ export async function runLivePage(
         (ok) => (ok ? page.claimed : false),
         () => false,
       );
+    const preview = prior().catch(() => null);
     if (!(await Promise.race([page.claimed, launched]))) return 'unavailable';
     let announced = false;
     const announce = ({ page: file, journal, code }: Result) => {
@@ -280,16 +279,23 @@ export async function runLivePage(
         JSON.stringify({ command: 'ui', exit: 0, page: file, opened: true, journal, code }),
       );
     };
+    const previous = await preview;
+    if (previous) {
+      const { overview, full } = previous.live();
+      page.publish(overview, full);
+      page.refreshing();
+      announce({ page: previous.page, journal: 'stored', code: overview.journal.code });
+    }
     const failed = (result?: Result) => {
       page.stale(problemFor(result));
       if (result) announce(result);
     };
     try {
-      finish = watchPublications(argv, repository, page, announce, failed, (text) =>
+      finish = watchPublications(argv, repository, page, announce, failed, !!previous, (text) =>
         host.output('stderr', Buffer.from(text + '\n')),
       );
     } catch {
-      return 'unavailable';
+      return announced ? 'live' : 'unavailable';
     }
     host.output('stderr', Buffer.from('Live page open. Close the tab or press Ctrl+C to stop.\n'));
     await page.closed;

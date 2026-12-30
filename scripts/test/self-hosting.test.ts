@@ -39,7 +39,7 @@ const googleReviewers = [
 
 test('each Google review profile names the corresponding model and thinking level', () => {
   const profiles = config.models.filter(
-    ({ provider, id }) => provider === 'google' && !id.startsWith('google-work-'),
+    ({ provider, credentialName }) => provider === 'google' && credentialName !== undefined,
   );
   assert.equal(profiles.length, googleReviewers.length);
   for (const id of googleReviewers) {
@@ -50,6 +50,21 @@ test('each Google review profile names the corresponding model and thinking leve
     assert.equal(profile.model, 'gemini-4-' + variant);
     assert.equal(profile.effort, effort);
     assert.equal(profile.credentialName, 'TEMRAX_GOOGLE_API_KEY');
+  }
+  const clientOnlyGoogle = config.models.filter(
+    ({ provider, id, credentialName }) =>
+      provider === 'google' && !id.startsWith('google-work-') && credentialName === undefined,
+  );
+  assert.deepEqual(
+    clientOnlyGoogle.map(({ id }) => id),
+    ['gemini-helium-high', 'gemini-helium-low'],
+  );
+  for (const profile of clientOnlyGoogle) {
+    assert.equal(profile.credentialName, undefined);
+    assert.equal(profile.endpoint, undefined);
+    for (const assignment of config.router.assignments) {
+      assert.ok(!assignment.profiles.includes(profile.id), assignment.role);
+    }
   }
 });
 

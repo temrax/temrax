@@ -14,7 +14,7 @@ if (
 
 const host = processHost();
 const control = writer(workerData.flag, () => parent.postMessage({ kind: 'released' }));
-let published = false;
+let published = workerData.published === true;
 let initial = true;
 let lastReport: (() => Promise<unknown>) | undefined;
 parent.on('message', async (command) => {

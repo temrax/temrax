@@ -48,6 +48,10 @@
       {
         "role": "work-agy-xhigh",
         "profiles": ["google-work-neon-xhigh"]
+      },
+      {
+        "role": "harness-architect",
+        "profiles": ["claude-fable-5-2-xhigh", "gpt-6-3-astra-max", "google-carbon-high"]
       }
     ],
     "maxBudgetUsd": 10,
@@ -198,6 +202,69 @@
       "family": "gpt",
       "model": "gpt-6.3-astra",
       "effort": "xhigh"
+    },
+    {
+      "id": "claude-fable-5-2-xhigh",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-fable-5-2",
+      "effort": "xhigh"
+    },
+    {
+      "id": "gpt-6-3-astra-max",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.3-astra",
+      "effort": "max"
+    },
+    {
+      "id": "claude-opus-5-6-xhigh",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-opus-5-6",
+      "effort": "xhigh"
+    },
+    {
+      "id": "claude-sonnet-5-6-high",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-sonnet-5-6",
+      "effort": "high"
+    },
+    {
+      "id": "gpt-6-3-astra-medium",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.3-astra",
+      "effort": "medium"
+    },
+    {
+      "id": "claude-haiku-5-5-low",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-haiku-5-5",
+      "effort": "low"
+    },
+    {
+      "id": "gpt-6-1-sol-medium",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.1-sol",
+      "effort": "medium"
+    },
+    {
+      "id": "gemini-helium-high",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-helium",
+      "effort": "high"
+    },
+    {
+      "id": "gemini-helium-low",
+      "provider": "google",
+      "family": "gemini",
+      "model": "gemini-helium",
+      "effort": "low"
     }
   ],
   "credentials": {
@@ -587,5 +654,143 @@
   },
   "qa": {
     "required": []
-  }
+  },
+  "agents": [
+    {
+      "agent": "architect",
+      "client": "claude-code",
+      "profiles": ["anthropic-qa"]
+    },
+    {
+      "agent": "architect",
+      "client": "codex",
+      "profiles": ["openai-work-xhigh"]
+    },
+    {
+      "agent": "architect",
+      "client": "antigravity",
+      "profiles": ["google-neon-xhigh"]
+    },
+    {
+      "agent": "define-author",
+      "client": "claude-code",
+      "profiles": ["anthropic-qa"]
+    },
+    {
+      "agent": "define-author",
+      "client": "codex",
+      "profiles": ["openai-work-xhigh"]
+    },
+    {
+      "agent": "define-author",
+      "client": "antigravity",
+      "profiles": ["google-carbon-high"]
+    },
+    {
+      "agent": "implementer",
+      "client": "claude-code",
+      "profiles": ["anthropic-review"]
+    },
+    {
+      "agent": "implementer",
+      "client": "codex",
+      "profiles": ["openai-work"]
+    },
+    {
+      "agent": "implementer",
+      "client": "antigravity",
+      "profiles": ["google-neon-high"]
+    },
+    {
+      "agent": "implementer-risk",
+      "client": "claude-code",
+      "profiles": ["anthropic-review"]
+    },
+    {
+      "agent": "implementer-risk",
+      "client": "codex",
+      "profiles": ["openai-work"]
+    },
+    {
+      "agent": "implementer-risk",
+      "client": "antigravity",
+      "profiles": ["google-neon-xhigh"]
+    },
+    {
+      "agent": "advisor-risk",
+      "client": "antigravity",
+      "profiles": ["google-carbon-high"]
+    },
+    {
+      "agent": "implementer-protective",
+      "client": "claude-code",
+      "profiles": ["claude-opus-5-6-xhigh"]
+    },
+    {
+      "agent": "implementer-protective",
+      "client": "codex",
+      "profiles": ["openai-work"]
+    },
+    {
+      "agent": "implementer-protective",
+      "client": "antigravity",
+      "profiles": ["google-neon-xhigh"]
+    },
+    {
+      "agent": "co-author-protective",
+      "client": "antigravity",
+      "profiles": ["google-carbon-high"]
+    },
+    {
+      "agent": "advisor-protective",
+      "client": "claude-code",
+      "profiles": ["anthropic-qa"]
+    },
+    {
+      "agent": "advisor-protective",
+      "client": "antigravity",
+      "profiles": ["google-carbon-high"]
+    },
+    {
+      "agent": "implementer-mechanical",
+      "client": "claude-code",
+      "profiles": ["claude-sonnet-5-6-high"]
+    },
+    {
+      "agent": "implementer-mechanical",
+      "client": "codex",
+      "profiles": ["gpt-6-3-astra-medium"]
+    },
+    {
+      "agent": "implementer-mechanical",
+      "client": "antigravity",
+      "profiles": ["google-neon-medium"]
+    },
+    {
+      "agent": "helper",
+      "client": "claude-code",
+      "callerModel": true,
+      "profiles": ["claude-sonnet-5-6-high", "claude-haiku-5-5-low"]
+    },
+    {
+      "agent": "helper",
+      "client": "codex",
+      "profiles": ["gpt-6-1-sol-medium"]
+    },
+    {
+      "agent": "helper",
+      "client": "antigravity",
+      "profiles": ["gemini-helium-high"]
+    },
+    {
+      "agent": "runner",
+      "client": "codex",
+      "profiles": ["gpt-6-1-sol-medium"]
+    },
+    {
+      "agent": "runner",
+      "client": "antigravity",
+      "profiles": ["gemini-helium-low"]
+    }
+  ]
 }

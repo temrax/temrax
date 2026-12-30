@@ -1,0 +1,955 @@
+// The area "Overview" (`#/overview`, default start page) plus shared helpers for the Agents
+// (`#/agents`) and Smart API Router (`#/router`) areas. Every value becomes a text node or
+// attribute via `h(...)` from `parts.js`, never raw markup. The page never writes or sends
+// anything.
+const AG_STARTERS = [
+  ['claude-code', 'Claude Code'],
+  ['codex', 'Codex'],
+  ['antigravity', 'Antigravity'],
+  ['temrax', 'Smart API Router'],
+];
+const AG_STARTER_LABEL = Object.fromEntries(AG_STARTERS);
+
+const AG_PROVIDERS = [
+  [
+    'anthropic',
+    'Anthropic',
+    'Claude Code',
+    'claude',
+    'claude',
+    'claude',
+    'TEMRAX_ANTHROPIC_API_KEY',
+  ],
+  ['openai', 'OpenAI', 'Codex', 'codex', 'codex', 'gpt', 'TEMRAX_OPENAI_API_KEY'],
+  ['google', 'Google', 'Antigravity', 'agy', 'antigravity', 'gemini', 'TEMRAX_GOOGLE_API_KEY'],
+];
+const AG_PROVIDER_LABEL = Object.fromEntries(AG_PROVIDERS.map(([id, label]) => [id, label]));
+const AG_PROVIDER_FAMILY = Object.fromEntries(
+  AG_PROVIDERS.map(([id, , , , , family]) => [id, family]),
+);
+const AG_FAMILY_PROVIDER = Object.fromEntries(
+  AG_PROVIDERS.map(([id, , , , , family]) => [family, id]),
+);
+const AG_WRITER_LIST = AG_PROVIDERS.map(([id, , client, , writer, family]) => ({
+  provider: id,
+  client,
+  writer,
+  family,
+}));
+
+const AG_SETUPS = {
+  verify: 'Verify only',
+  review: 'Review before merge',
+  qa: 'QA plan only',
+  'review-and-qa': 'Review and QA plan',
+};
+
+/** Review agents leave the Agents table and are displayed in Cross-model review below it. Pure. */
+function agIsReviewAgent(agent, duty) {
+  const words = agent.toLowerCase().split(/[-_]/u);
+  if (
+    duty === 'qa' ||
+    duty === 'work' ||
+    words.includes('qa') ||
+    words.includes('image') ||
+    words.includes('img') ||
+    words.includes('harness')
+  )
+    return false;
+  return words.includes('review') || duty === 'review';
+}
+
+/** Counts the visible non-review agents and places shown in the Agents table. Pure. */
+function ovInEffectCounts(matrix) {
+  const dutyByAgent = new Map();
+  for (const entry of matrix?.agents ?? []) {
+    if (!dutyByAgent.has(entry.agent)) dutyByAgent.set(entry.agent, entry.duty);
+  }
+  const rows = matrix?.matrix ?? [];
+  const visible = rows.filter(
+    (row) => !agIsReviewAgent(row.agent, dutyByAgent.get(row.agent) ?? null),
+  );
+  const places = new Set();
+  for (const row of visible) {
+    for (const starter of Object.keys(row.set)) places.add(starter);
+  }
+  return {
+    agentCount: visible.length,
+    placeCount: places.size,
+    reviewCount: rows.length - visible.length,
+  };
+}
+
+function agImageCheckerOf(matrix) {
+  return (
+    (matrix?.agents ?? []).find(
+      (entry) =>
+        entry.agent === 'image-checker' && (entry.place === 1 || entry.place === undefined),
+    ) ?? null
+  );
+}
+
+function agState(kind, sign, label) {
+  return h('span', { class: `tx-state ${kind}` }, h('span', { 'aria-hidden': true }, sign), label);
+}
+
+function agProviderLabel(id) {
+  return AG_PROVIDER_LABEL[id] ?? id;
+}
+
+function agShellQuote(value) {
+  return /^[A-Za-z0-9._:/,@+-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function agKeyNameFor(agentsData, providerId) {
+  const fromWorking = agentsData?.workingConfig?.credentialNames?.[providerId];
+  const fromMain = agentsData?.inEffectConfig?.credentialNames?.[providerId];
+  const fallback = AG_PROVIDERS.find(([id]) => id === providerId)?.[6];
+  return fromWorking ?? fromMain ?? fallback ?? `TEMRAX_${providerId.toUpperCase()}_API_KEY`;
+}
+
+function agKeyStateFor(agentsData, providerId) {
+  const computer = agentsData?.report?.computer;
+  if (!computer) return 'not_set';
+  const name = agKeyNameFor(agentsData, providerId);
+  const recorded = computer.keys?.[name];
+  if (recorded === 'set' || recorded === 'unknown' || recorded === 'not_set') return recorded;
+  const prefix = `TEMRAX_${providerId.toUpperCase()}_`;
+  const alt = Object.entries(computer.keys ?? {}).find(([key]) => key.startsWith(prefix));
+  return alt ? alt[1] : 'not_set';
+}
+
+function agKeySourceFor(agentsData, providerId) {
+  const name = agKeyNameFor(agentsData, providerId);
+  const source = agentsData?.keySources?.[name];
+  if (
+    source === 'environment' ||
+    source === 'key_file' ||
+    source === 'not_set' ||
+    source === 'unreadable'
+  )
+    return source;
+  const state = agKeyStateFor(agentsData, providerId);
+  if (state === 'set') return 'environment';
+  if (state === 'unknown') return 'key_file_present';
+  return 'not_set';
+}
+
+function agKeyStatusBadge(state, source = null) {
+  if (source === 'environment') return [agState('tx-ok', '✓', 'Set'), sub('in your shell')];
+  if (source === 'key_file') return [agState('tx-ok', '✓', 'Set'), sub('in ~/.temrax/keys.env')];
+  if (source === 'unreadable')
+    return [agState('tx-warn', '!', 'Key file unreadable'), sub('run temrax keys')];
+  if (source === 'key_file_present')
+    return [agState('', '○', 'Key file present'), sub('check with temrax keys')];
+  if (source === 'not_set') return agState('tx-warn', '!', 'Not set');
+  if (state === 'set') return agState('tx-ok', '✓', 'Set');
+  if (state === 'unknown') return agState('', '○', 'Key file present');
+  return agState('tx-warn', '!', 'Not set');
+}
+
+function agActiveMatrix(report) {
+  if (!report) return null;
+  if (report.workingFolder.state === 'read') return report.workingFolder.matrix;
+  if (report.inEffect.state === 'read') return report.inEffect.matrix;
+  return null;
+}
+
+/**
+ * Groups hints one box per code (preserving blocking -> warning -> info priority) so repeated
+ * hints of the same code never push the page down. Pure.
+ */
+function agGroupHints(hints) {
+  const rank = { blocking: 0, warning: 1, info: 2 };
+  const sorted = [...hints].sort((a, b) => (rank[a.level] ?? 3) - (rank[b.level] ?? 3));
+  const byKey = new Map();
+  for (const hint of sorted) {
+    const key = hint.code ? `${hint.level}:${hint.code}` : `${hint.level}:plain:${hint.cause}`;
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        level: hint.level,
+        code: hint.code,
+        causes: [],
+        nexts: [],
+      };
+      byKey.set(key, group);
+    }
+    if (!group.causes.includes(hint.cause)) group.causes.push(hint.cause);
+    if (hint.next && !group.nexts.includes(hint.next)) group.nexts.push(hint.next);
+  }
+  return [...byKey.values()];
+}
+
+function agHintLink(code) {
+  if (
+    code === 'key_missing' ||
+    code === 'subscription_not_personal' ||
+    code === 'route_unsupported' ||
+    code === 'budget_exceeded' ||
+    code === 'time_limit_exceeded' ||
+    code === 'provider_data_missing' ||
+    code === 'provider_data_unreleased' ||
+    code === 'attachments_unreleased'
+  )
+    return { href: '#/router', label: 'Open Smart API Router' };
+  return { href: '#/agents', label: 'Open Agents' };
+}
+
+/**
+ * One action slot for configuration changes. Today it shows the command to copy; built as one
+ * container so a direct Save action can sit here later without changing the surrounding pages.
+ */
+function agActionBar({ commandText, lead, saveAction = null }) {
+  return h(
+    'div',
+    {
+      class: 'ui-rm-setup-cmd ui-ag-action-slot',
+      'data-action-mode': saveAction ? 'save' : 'copy',
+    },
+    lead ? h('p', null, lead) : null,
+    saveAction
+      ? h(
+          'div',
+          { class: 'tx-row' },
+          h('button', { class: 'tx-btn tx-primary', type: 'button', onclick: saveAction }, 'Save'),
+        )
+      : command(commandText),
+  );
+}
+
+function agDeliveryBox(isFirstSetup = false) {
+  return h(
+    'div',
+    { class: 'ui-rm-delivery' },
+    h(
+      'p',
+      null,
+      h('strong', null, 'Not in effect yet. '),
+      isFirstSetup
+        ? 'The command writes temrax.config.json in your working folder and prints the exact Git lines to commit and push your setup to the main branch.'
+        : 'Temrax enforces temrax.config.json from the main branch. When you run the command above, follow the exact Git lines it prints for this checkout to deliver the change.',
+    ),
+  );
+}
+
+function ovSummaryFromData() {
+  const cost = DATA.cost;
+  if (cost !== null && Array.isArray(cost.outcomes) && cost.outcomes.length > 0) {
+    const figures = figuresOf(cost);
+    const {
+      verified,
+      landed,
+      open,
+      refused,
+      allIn,
+      verifiedTime,
+      time,
+      clean,
+      previous,
+      proofOpen,
+      oldCount,
+    } = figures;
+    const medianSeconds = verifiedTime.value ?? time.value;
+    const medianCount = verifiedTime.value !== null ? verifiedTime.count : time.count;
+    const reviewedLanded = figures.outcomes.filter(
+      (item) => item.landedAt !== null && reviewsOf(item) !== null,
+    );
+    const askedForChangesCount = reviewedLanded.filter((item) => !isClean(reviewsOf(item))).length;
+    const askedForChangesShare =
+      clean.count > 0 && clean.value !== null ? Math.round((1 - clean.value) * 100) : null;
+    return {
+      hasDeliveries: true,
+      outcomeCount: figures.outcomes.length,
+      previous,
+      proofsStarted: Boolean(cost.proofsStarted),
+      verified,
+      landed,
+      proofOpen,
+      oldCount,
+      refused,
+      open,
+      allIn,
+      medianSeconds,
+      medianCount,
+      reviewedCount: clean.count,
+      askedForChangesCount,
+      askedForChangesShare,
+    };
+  }
+  const compact = DATA.overview ?? null;
+  if (!compact || !compact.hasDeliveries) return null;
+  const rawAllIn = compact.allIn;
+  return {
+    ...compact,
+    allIn:
+      rawAllIn === null
+        ? null
+        : {
+            valued: rawAllIn.valued,
+            method: rawAllIn.method,
+            min: rawAllIn.min === null ? null : BigInt(rawAllIn.min),
+            max: rawAllIn.max === null ? null : BigInt(rawAllIn.max),
+            sure: rawAllIn.sure,
+          },
+  };
+}
+
+function ovFiguresPanel() {
+  if (DATA.journal.state === 'loading' && !ovSummaryFromData()) {
+    return h(
+      'section',
+      { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+      h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+      h(
+        'dl',
+        { class: 'ui-figures' },
+        h(
+          'div',
+          { class: 'ui-figure ui-hero' },
+          h('dt', null, 'Cost per verified outcome'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'First collection running'),
+          h('dd', { class: 'ui-notes' }, 'Reading deliveries and sessions for the first time.'),
+        ),
+        h(
+          'div',
+          { class: 'ui-figure' },
+          h('dt', null, 'Verified outcomes'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Loading'),
+          h('dd', { class: 'ui-notes' }, 'Figures appear once the first collection finishes.'),
+        ),
+        h(
+          'div',
+          { class: 'ui-figure' },
+          h('dt', null, 'From start to merge'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Loading'),
+          h('dd', { class: 'ui-notes' }, 'Median appears once the first collection finishes.'),
+        ),
+        h(
+          'div',
+          { class: 'ui-figure' },
+          h('dt', null, 'Reviews that asked for changes'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Loading'),
+          h('dd', { class: 'ui-notes' }, 'Review outcomes appear once collected.'),
+        ),
+      ),
+    );
+  }
+
+  const summary = ovSummaryFromData();
+  if (!summary) {
+    if (DATA.journal.state === 'unreadable') {
+      const reason = DATA.journal.message || 'The delivery journal could not be read.';
+      return h(
+        'section',
+        { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+        h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+        h(
+          'dl',
+          { class: 'ui-figures' },
+          h(
+            'div',
+            { class: 'ui-figure ui-hero' },
+            h('dt', null, 'Cost per verified outcome'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h(
+              'dd',
+              { class: 'ui-notes' },
+              DATA.journal.code ? [code(DATA.journal.code), ' · '] : null,
+              reason,
+              ' ',
+              h('a', { href: '#/cost' }, 'Cost area'),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Verified outcomes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h('dd', { class: 'ui-notes' }, 'Could not read delivery records.'),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'From start to merge'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h(
+              'dd',
+              { class: 'ui-notes' },
+              'Could not read delivery times. ',
+              h('a', { href: '#/performance' }, 'Performance'),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Reviews that asked for changes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h('dd', { class: 'ui-notes' }, 'Could not read review records.'),
+          ),
+        ),
+      );
+    }
+    if (DATA.journal.state === 'not_set_up') {
+      const reason = DATA.journal.message || 'This repository is not set up with Temrax yet.';
+      return h(
+        'section',
+        { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+        h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+        h(
+          'dl',
+          { class: 'ui-figures' },
+          h(
+            'div',
+            { class: 'ui-figure ui-hero' },
+            h('dt', null, 'Cost per verified outcome'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h('dd', { class: 'ui-notes' }, reason, ' ', h('a', { href: '#/cost' }, 'Cost area')),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Verified outcomes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h('dd', { class: 'ui-notes' }, 'Run temrax init to start recording deliveries.'),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'From start to merge'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h(
+              'dd',
+              { class: 'ui-notes' },
+              'Delivery times appear after setup. ',
+              h('a', { href: '#/performance' }, 'Performance'),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Reviews that asked for changes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h('dd', { class: 'ui-notes' }, 'Review outcomes appear after setup.'),
+          ),
+        ),
+      );
+    }
+    return h(
+      'section',
+      { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+      h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+      h(
+        'dl',
+        { class: 'ui-figures' },
+        h(
+          'div',
+          { class: 'ui-figure ui-hero' },
+          h('dt', null, 'Cost per verified outcome'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'No deliveries yet'),
+          h(
+            'dd',
+            { class: 'ui-notes' },
+            'Run temrax deliver on a pull request, then refresh with temrax ui. ',
+            h('a', { href: '#/cost' }, 'Cost area'),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'ui-figure' },
+          h('dt', null, 'Verified outcomes'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'None recorded'),
+          h('dd', { class: 'ui-notes' }, 'Merged outcomes appear once recorded.'),
+        ),
+        h(
+          'div',
+          { class: 'ui-figure' },
+          h('dt', null, 'From start to merge'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'No deliveries yet'),
+          h(
+            'dd',
+            { class: 'ui-notes' },
+            'Median appears after deliveries land. ',
+            h('a', { href: '#/performance' }, 'Performance'),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'ui-figure' },
+          h('dt', null, 'Reviews that asked for changes'),
+          h('dd', { class: 'ui-value ui-ag-empty-val' }, 'No reviews yet'),
+          h('dd', { class: 'ui-notes' }, 'Review outcomes appear once recorded.'),
+        ),
+      ),
+    );
+  }
+
+  const {
+    outcomeCount,
+    verified,
+    landed,
+    open,
+    refused,
+    allIn,
+    medianSeconds,
+    medianCount,
+    reviewedCount,
+    askedForChangesCount,
+    askedForChangesShare,
+    previous,
+    proofsStarted,
+    proofOpen,
+    oldCount,
+  } = summary;
+  const heroLabel = previous ? 'Cost per change with passed checks' : 'Cost per verified outcome';
+  const unitLabel = previous ? 'change with passed checks' : 'verified outcome';
+  const unitPlural = previous ? 'changes with passed checks' : 'verified outcomes';
+  const costText = verified === 0 || allIn === null || allIn.valued === 0 ? null : money(allIn);
+  const costValue =
+    verified === 0
+      ? previous
+        ? 'None with passed checks'
+        : 'None verified yet'
+      : costText === null
+        ? 'Cost unknown'
+        : costText;
+  const costUnit = costText === null ? null : allIn.sure ? 'USD' : 'USD recorded';
+  const costNote =
+    verified === 0
+      ? `${plural(outcomeCount, 'recorded outcome')}, none ${previous ? 'with passed checks' : 'verified'} yet.`
+      : `${plural(verified, unitLabel, unitPlural)} of ${outcomeCount} recorded${previous && proofsStarted ? ' (earlier rule before 1.6.0)' : ''}.`;
+
+  const notChecked = landed - verified - proofOpen;
+  const deliveredLabel = previous ? 'Changes with passed checks' : 'Verified outcomes';
+  const deliveredValue = landed === 0 ? 'None landed' : `${verified} of ${landed} landed`;
+  const deliveredNote = [
+    proofOpen > 0 ? `${plural(proofOpen, 'change')} with checks passed, proof open` : null,
+    notChecked > 0 ? `${notChecked} landed without proof` : null,
+    !previous && oldCount > 0 ? `${oldCount} earlier before 1.6.0` : null,
+    refused > 0 ? `${refused} refused` : null,
+    open > 0 ? `${open} still open` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const timeValue =
+    medianSeconds !== null
+      ? lasted(medianSeconds)
+      : medianCount === 0
+        ? 'Not recorded'
+        : 'Too few yet';
+  const timeNote =
+    medianSeconds !== null
+      ? `median over ${plural(medianCount, 'outcome')}`
+      : medianCount === 0
+        ? 'No delivery durations recorded yet.'
+        : `Known for ${plural(medianCount, 'outcome')} (median needs ${MINIMUM}).`;
+
+  const reviewValue =
+    askedForChangesShare !== null
+      ? `${askedForChangesShare} %`
+      : reviewedCount === 0
+        ? 'No reviews yet'
+        : 'Too few';
+  const reviewNote =
+    askedForChangesShare !== null
+      ? `${askedForChangesCount} of ${plural(reviewedCount, 'reviewed outcome')}`
+      : reviewedCount === 0
+        ? 'No reviewed outcomes recorded yet.'
+        : `${askedForChangesCount} of ${plural(reviewedCount, 'reviewed outcome')} (needs ${MINIMUM} for a percentage).`;
+
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+    h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+    h(
+      'dl',
+      { class: 'ui-figures' },
+      h(
+        'div',
+        { class: 'ui-figure ui-hero' },
+        h('dt', null, heroLabel),
+        h(
+          'dd',
+          { class: 'ui-value' },
+          costValue,
+          costUnit !== null ? [' ', h('span', { class: 'ui-unit' }, costUnit)] : null,
+        ),
+        h(
+          'dd',
+          { class: 'ui-notes' },
+          costNote,
+          ' ',
+          h('a', { href: '#/cost' }, 'See cost details'),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'ui-figure' },
+        h('dt', null, deliveredLabel),
+        h('dd', { class: 'ui-value' }, deliveredValue),
+        h(
+          'dd',
+          { class: 'ui-notes' },
+          deliveredNote || 'All landed outcomes verified.',
+          ' ',
+          h('a', { href: '#/cost' }, 'Outcomes'),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'ui-figure' },
+        h('dt', null, 'From start to merge'),
+        h('dd', { class: 'ui-value' }, timeValue),
+        h(
+          'dd',
+          { class: 'ui-notes' },
+          timeNote,
+          ' ',
+          h('a', { href: '#/performance' }, 'Performance'),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'ui-figure' },
+        h('dt', null, 'Reviews that asked for changes'),
+        h('dd', { class: 'ui-value' }, reviewValue),
+        h(
+          'dd',
+          { class: 'ui-notes' },
+          reviewNote,
+          ' ',
+          h('a', { href: '#/performance' }, 'Performance'),
+        ),
+      ),
+    ),
+  );
+}
+
+function ovConnectionsPanel(agentsData) {
+  const computer = agentsData?.report?.computer;
+  const rows = AG_PROVIDERS.map(([id, label, client, program]) => {
+    const installed = Boolean(computer?.clients?.[program]);
+    const allowed = Boolean(computer?.subscriptions?.includes(id));
+    const keyState = agKeyStateFor(agentsData, id);
+    const keySource = agKeySourceFor(agentsData, id);
+    return h(
+      'tr',
+      null,
+      h('th', { scope: 'row' }, label),
+      h(
+        'td',
+        { 'data-label': 'Client' },
+        installed
+          ? agState('tx-ok', '✓', `${client} found`)
+          : agState('tx-muted', '–', `${client} not found`),
+      ),
+      h(
+        'td',
+        { 'data-label': 'Subscription' },
+        computer?.ci
+          ? agState('tx-muted', '–', 'Not allowed in CI')
+          : allowed
+            ? agState('tx-ok', '✓', 'Allowed here')
+            : agState('tx-muted', '–', 'Not allowed yet'),
+      ),
+      h('td', { 'data-label': 'API key' }, agKeyStatusBadge(keyState, keySource)),
+    );
+  });
+
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'ov-conn-title' },
+    h(
+      'div',
+      { class: 'tx-pad ui-head' },
+      h(
+        'div',
+        { class: 'ui-ag-bar' },
+        h('h2', { id: 'ov-conn-title' }, 'Connections'),
+        h('a', { class: 'tx-btn', href: '#/router' }, 'Set up the router'),
+      ),
+      muted('Clients, subscriptions and API keys on this computer.'),
+    ),
+    h(
+      'div',
+      { class: 'tx-scroll ui-whole' },
+      h(
+        'table',
+        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', { scope: 'col' }, 'Vendor'),
+            h('th', { scope: 'col' }, 'Client'),
+            h('th', { scope: 'col' }, 'Subscription'),
+            h('th', { scope: 'col' }, 'API key'),
+          ),
+        ),
+        h('tbody', null, rows),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'tx-pad ui-end' },
+      muted(
+        'Key values are never read into this page. Run ',
+        code('temrax keys'),
+        ' in a terminal to check or change keys. Whether a client is signed in is not checked.',
+      ),
+    ),
+  );
+}
+
+function ovInEffectCard(agentsData) {
+  const report = agentsData?.report;
+  const inEffect = report?.inEffect;
+  const working = report?.workingFolder;
+  const cfg = agentsData?.inEffectConfig ?? null;
+  const items = [];
+
+  if (!inEffect || inEffect.state !== 'read') {
+    const label = !inEffect
+      ? 'Not included'
+      : inEffect.state === 'missing'
+        ? 'No configuration on main'
+        : inEffect.state === 'refused'
+          ? `Refused (${inEffect.code})`
+          : 'Not read';
+    items.push(['Setup', agState('tx-warn', '!', label)]);
+    if (inEffect?.cause) items.push(['Detail', inEffect.cause]);
+  } else {
+    const matrix = inEffect.matrix;
+    const setupText = AG_SETUPS[matrix.setup] ?? matrix.setup;
+    items.push([
+      'Setup',
+      matrix.setup === 'verify'
+        ? agState('tx-muted', '–', setupText)
+        : agState('tx-ok', '✓', setupText),
+    ]);
+
+    const scope = cfg?.scope;
+    const hasWrittenBy =
+      (matrix.agents ?? []).some((entry) => entry.writtenBy !== null) ||
+      (matrix.pairings ?? []).some((pairing) => pairing.chosenBy !== null);
+    const reviewText =
+      matrix.setup === 'verify' || matrix.setup === 'qa'
+        ? 'off'
+        : scope === 'repository' || scope === null || scope === undefined
+          ? 'every change'
+          : plural(scope.length, 'path');
+    items.push(['Reviews', hasWrittenBy ? [reviewText, ' ', tag('by vendor')] : reviewText]);
+
+    const { agentCount, placeCount, reviewCount } = ovInEffectCounts(matrix);
+    items.push([
+      'Agents',
+      h(
+        'a',
+        { href: '#/agents' },
+        agentCount > 0
+          ? `${plural(agentCount, 'agent')} in ${plural(placeCount, 'place')}`
+          : reviewCount > 0
+            ? plural(reviewCount, 'review agent')
+            : 'None configured yet',
+      ),
+    ]);
+
+    const imageChecker = agImageCheckerOf(matrix);
+    items.push([
+      'Image checker',
+      imageChecker
+        ? [
+            setup({ model: imageChecker.model, effort: imageChecker.effort }),
+            ' ',
+            h('a', { href: '#/agents' }, 'Agents'),
+          ]
+        : h('span', { class: 'tx-muted' }, 'off'),
+    ]);
+
+    const route = cfg?.route ?? 'subscription-only';
+    items.push(['Paid by', route === 'api-first' ? 'API key first' : 'your subscriptions']);
+
+    const mode = cfg?.operationMode ?? cfg?.mode ?? 'single-user';
+    const merge = cfg?.merge ?? 'default';
+    items.push([
+      'Merge',
+      h(
+        'span',
+        { class: 'tx-row' },
+        mode === 'team'
+          ? 'Team merge rules'
+          : merge === 'owner'
+            ? 'You press merge'
+            : 'Temrax merges',
+        h('a', { href: '#/router' }, 'Change'),
+      ),
+    ]);
+
+    const collect = cfg?.collectAfterDelivery ?? true;
+    items.push([
+      'Collect after delivery',
+      h(
+        'span',
+        { class: 'tx-row' },
+        collect ? agState('tx-ok', '✓', 'On') : agState('tx-muted', '–', 'Off'),
+        h('a', { href: '#/router' }, 'Change'),
+      ),
+    ]);
+  }
+
+  items.push([
+    'Criteria rule',
+    h(
+      'span',
+      null,
+      'Verified requires every active criterion named on the branch to be proven by tests (or a new file line) on the delivered commit; open criteria land as Checks passed, proof open.',
+      cfg?.knowsCriteria ? ' AGENTS.md on this branch names criteria.' : null,
+    ),
+  ]);
+
+  if (working) {
+    if (working.state === 'missing') {
+      items.push(['Working folder', agState('tx-warn', '!', 'No temrax.config.json')]);
+    } else if (working.state === 'refused') {
+      items.push(['Working folder', agState('tx-error', '×', `Refused (${working.code})`)]);
+    } else if (working.differs === false) {
+      items.push(['Working folder', agState('tx-ok', '✓', 'same as main')]);
+    } else if (working.differs === true) {
+      items.push([
+        'Working folder',
+        h(
+          'span',
+          { class: 'tx-row' },
+          agState(
+            'tx-warn',
+            '!',
+            working.agentsDiffer ? 'agents differ from main' : 'differs from main',
+          ),
+          h('a', { href: '#/agents' }, 'Compare'),
+        ),
+      ]);
+    } else {
+      items.push(['Working folder', agState('tx-ok', '✓', 'read')]);
+    }
+  }
+
+  const branchLabel = inEffect?.branch ? `In effect on ${inEffect.branch}` : 'In effect on main';
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'ov-main-title' },
+    h('div', { class: 'tx-pad ui-head' }, h('h2', { id: 'ov-main-title' }, branchLabel)),
+    h(
+      'div',
+      { class: 'tx-pad' },
+      h(
+        'dl',
+        { class: 'ui-ag-kv' },
+        items.flatMap(([term, value]) => [h('dt', null, term), h('dd', null, value)]),
+      ),
+    ),
+  );
+}
+
+function ovNeedsYouCard(agentsData) {
+  const report = agentsData?.report;
+  const rawHints = [];
+  if (report) {
+    if (report.inEffect.state === 'refused') {
+      rawHints.push({
+        level: 'blocking',
+        code: report.inEffect.code,
+        cause: `Main branch configuration refused: ${report.inEffect.cause}`,
+        next: report.inEffect.next,
+      });
+    } else if (report.inEffect.state === 'read') {
+      rawHints.push(...report.inEffect.matrix.hints);
+    }
+    if (report.workingFolder.state === 'refused') {
+      rawHints.push({
+        level: 'blocking',
+        code: report.workingFolder.code,
+        cause: `Working folder configuration refused: ${report.workingFolder.cause}`,
+        next: report.workingFolder.next,
+      });
+    } else if (report.workingFolder.state === 'read' && report.workingFolder.differs !== false) {
+      for (const hint of report.workingFolder.matrix.hints) {
+        if (!rawHints.some((seen) => seen.code === hint.code && seen.cause === hint.cause))
+          rawHints.push(hint);
+      }
+    }
+  }
+
+  if (DATA.journal.state === 'stored' || DATA.journal.state === 'unreadable') {
+    rawHints.push({
+      level: 'blocking',
+      code: DATA.journal.code,
+      cause:
+        DATA.journal.code === 'busy'
+          ? 'Another collection is still running.'
+          : 'The figures could not be refreshed.',
+      next: DATA.journal.message || 'Run temrax ui again in some minutes.',
+    });
+  }
+  const grouped = agGroupHints(rawHints);
+  const body =
+    grouped.length === 0
+      ? h('div', { class: 'tx-pad' }, agState('tx-ok', '✓', 'Nothing needs you right now.'))
+      : h(
+          'div',
+          { class: 'tx-pad ui-rm-hints' },
+          grouped.map((group) => {
+            const cls =
+              group.level === 'blocking'
+                ? 'tx-note tx-error'
+                : group.level === 'warning'
+                  ? 'tx-note tx-warn'
+                  : 'tx-note ui-rm-info';
+            const badge =
+              group.level === 'blocking' ? 'STOPS' : group.level === 'warning' ? 'CHECK' : 'NOTE';
+            const link = agHintLink(group.code);
+            return h(
+              'div',
+              { class: cls },
+              h('strong', null, badge, group.code ? [' · ', code(group.code)] : null),
+              group.causes.map((cause) => h('p', null, cause)),
+              group.nexts.map((next) => h('p', { class: 'tx-muted' }, next)),
+              h('p', null, h('a', { href: link.href }, link.label)),
+            );
+          }),
+        );
+
+  return h(
+    'section',
+    { class: 'tx-panel', 'aria-labelledby': 'ov-needs-title' },
+    h('div', { class: 'tx-pad ui-head' }, h('h2', { id: 'ov-needs-title' }, 'Needs you')),
+    body,
+  );
+}
+
+function drawOverview() {
+  const head = h(
+    'div',
+    { class: 'tx-intro' },
+    h('h1', { id: 'title', tabindex: -1 }, 'Overview'),
+    standing(),
+    muted('What is connected on this computer, what is in effect and what needs you.'),
+  );
+  const agentsData = DATA.agents ?? null;
+  return [
+    head,
+    ovFiguresPanel(),
+    ovConnectionsPanel(agentsData),
+    h('div', { class: 'ui-ag-two' }, ovInEffectCard(agentsData), ovNeedsYouCard(agentsData)),
+  ];
+}
+
+if (typeof addArea === 'function') {
+  addArea({
+    id: 'overview',
+    title: 'Overview',
+    draw: drawOverview,
+  });
+}

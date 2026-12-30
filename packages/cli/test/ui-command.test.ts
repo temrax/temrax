@@ -211,9 +211,13 @@ test('a collection that fails leaves the journal on the page with the time of th
       [lastLine(world).journal, lastLine(world).code],
       [journal.state, journal.code],
     );
-    return { journal, outcomes: cost?.outcomes };
+    return { journal, outcomes: cost?.outcomes, at: dataOf(html).collectedAt };
   };
-  const good = await show('2030-02-01T00:00:00.000Z');
+  const saved = '2030-02-01T00:00:00.000Z';
+  const later = '2030-02-01T01:00:00.000Z';
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(saved) });
+  const good = await show(saved);
+  t.mock.timers.setTime(Date.parse(later));
   assert.equal(await run(['observe', ...SOURCES(project)], world.host), EXIT.passed);
   const { collectedAt } = lastLine(world).staleness;
   assert.deepEqual([good.journal.state, good.outcomes?.length], ['collected', 1]);
@@ -224,7 +228,10 @@ test('a collection that fails leaves the journal on the page with the time of th
   const busy = await show('2030-02-02T00:00:00.000Z').finally(() => held.lease.release());
   assert.deepEqual([busy.journal.state, busy.journal.code], ['stored', 'busy']);
   // The failed call wrote a report, too, and is not the last collection.
-  assert.equal(busy.journal.lastCollection, collectedAt);
+  assert.equal(good.at, saved);
+  assert.equal(collectedAt, later);
+  assert.equal(busy.journal.lastCollection, saved);
+  assert.equal(busy.at, saved);
   assert.deepEqual(busy.outcomes, good.outcomes);
 
   // The report cannot be written, which ends the collection with an error of the system.
@@ -579,13 +586,21 @@ test('the command names the file, with or without a browser', async (t) => {
     let started = 0;
     const showPage = async () => ++started > 0 && browser;
     world.output.stderr = '';
+    const before = world.lines.length;
     assert.equal(await typed(t, { ...world.host, showPage }, folder, ...args), EXIT.passed);
+    assert.equal(world.lines.length, before + 1);
     const { page, opened } = lastLine(world);
     assert.deepEqual([started, opened], [starts, starts === 1 && browser]);
     assert.ok(existsSync(page));
     // A browser that was started may show nothing, so the user learns the place then too.
     assert.ok(world.output.stderr.includes(page));
-    assert.equal(world.output.stderr.startsWith('Opened'), opened);
+    const first =
+      'No saved page for this version yet. This can take a while once, later pages open at once.';
+    const result = opened
+      ? `Opened in your browser. If you do not see the page, open this file: ${page}`
+      : `Open this file in your browser: ${page}`;
+    if (starts) assert.ok(world.output.stderr.startsWith(first + '\n'));
+    assert.ok(world.output.stderr.endsWith(result + '\n'));
   }
 });
 
@@ -936,6 +951,24 @@ echo "$n" >> '${record}'`;
     assert.equal(shown, join(readable, basename(page)));
     assert.equal(readFileSync(shown, 'utf8'), readFileSync(page, 'utf8'));
     assert.deepEqual(othersWithRights([readable, shown]), []);
+    // A desktop start by an agent uses the same path for the preview and the final page.
+    const commit = (date: string, subject: string) => {
+      git(folder, date, 'commit', '--quiet', '--no-gpg-sign', '--allow-empty', '-m', subject);
+      git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    };
+    writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":2}\n');
+    git(folder, null, 'add', '--', 'temrax.config.json');
+    commit('2030-01-01T00:00:00Z', 'Set up');
+    const initial = await seen('toy-browser_web.desktop');
+    assert.equal(dataOf(readFileSync(initial.page, 'utf8')).journal.state, 'collected');
+    commit('2030-01-02T00:00:00Z', 'TOY.2 Second (#12)');
+    const early = join(world.root, 'early.html');
+    const final = await type(`/bin/cp "$1" '${early}'`);
+    assert.ok('collectionStartedAt' in dataOf(readFileSync(early, 'utf8')));
+    assert.equal(final.page, initial.page);
+    assert.equal(readFileSync(initial.shown!, 'utf8'), readFileSync(final.page, 'utf8'));
+    assert.ok(!('collectionStartedAt' in dataOf(readFileSync(initial.shown!, 'utf8'))));
+
     // What the snap put there instead of the folder is not followed.
     const target = join(world.root, 'target');
     mkdirSync(target);

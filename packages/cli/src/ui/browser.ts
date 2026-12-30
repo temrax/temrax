@@ -7,7 +7,7 @@ import { basename, join, win32 } from 'node:path';
 import { programOnPath } from '@temrax/core/project-files';
 import { placesOf, realHome } from '../places.ts';
 import { writeStartFile } from './start-file.ts';
-import { claimPageFolder, replacePage } from './page-file.ts';
+import { claimPageFolder, replacePage, writingPage } from './page-file.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 type Program = readonly [file: string, argument: readonly string[]];
@@ -135,6 +135,22 @@ async function snapPageFolder(
   return folder;
 }
 
+/** Keep the private copy in sync without opening another tab. */
+export async function updateBrowserCopy(
+  file: string,
+  platform: NodeJS.Platform,
+  environment: Environment,
+  repository: string,
+): Promise<void> {
+  if (platform !== 'linux' || environment.WSL_DISTRO_NAME || isRemote(environment)) return;
+  if (!environment.DISPLAY && !environment.WAYLAND_DISPLAY) return;
+  const folder = await snapPageFolder(platform, environment, repository, askSystem, homedir());
+  if (folder)
+    await writingPage(folder, () =>
+      replacePage(folder, basename(file), readFileSync(file), platform),
+    );
+}
+
 /** An opener that ends with an error at once found no browser. One that still runs is the browser. */
 const OPENER_MS = 3000;
 
@@ -157,7 +173,11 @@ export async function showPage(
         ? await snapPageFolder(platform, environment, repository, ask, homedir())
         : null;
     const words = folder
-      ? [await replacePage(folder, basename(file), readFileSync(file, 'utf8'), platform)]
+      ? [
+          await writingPage(folder, () =>
+            replacePage(folder, basename(file), readFileSync(file), platform),
+          ),
+        ]
       : args;
     return await openBrowser(name, words, start);
   } catch {
