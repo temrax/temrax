@@ -46,7 +46,7 @@ test('the desktop receives only a private start file, removed on exchange or shu
   const check = (args: string[], address: string) => {
     assert.equal(args.length, 2);
     assert.ok(!args.join(' ').includes(new URL(address).hash.slice(6)));
-    const name = basename(args[1]);
+    const name = basename(args[1]!);
     assert.match(name, /^temrax-start-.+\.html$/u);
     const local = join(folder, name);
     assert.equal(args[1], snap ? join(home, 'snap', 'toy', 'common', 'temrax', name) : local);
@@ -57,7 +57,7 @@ test('the desktop receives only a private start file, removed on exchange or shu
     }
     return [local, args[1]];
   };
-  const active = check(starts[0], first.address);
+  const active = check(starts[0]!, first.address);
   const expired = join(folder, 'temrax-start-1-12345678-1234-1234-1234-123456789abc.html');
   const saved = join(folder, 'temrax-start-saved.html');
   writeFileSync(saved, 'saved');
@@ -66,7 +66,7 @@ test('the desktop receives only a private start file, removed on exchange or shu
   const second = await startLivePage(liveShell());
   t.after(() => second.stop());
   assert.equal(await open(second.address, second.consumed), true);
-  const pending = check(starts[1], second.address);
+  const pending = check(starts[1]!, second.address);
   assert.equal(existsSync(expired), false);
   assert.equal(readFileSync(saved, 'utf8'), 'saved');
   assert.ok(active.every((file) => existsSync(file)));

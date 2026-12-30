@@ -2225,7 +2225,8 @@ async function readProject(
   const newerRecord = () => {
     if (warned) return;
     warned = true;
-    host.output('stderr', Buffer.from(NEWER_RECORD + '\n'));
+    if (host.liveCollection) host.liveCollection.warn(NEWER_RECORD);
+    else host.output('stderr', Buffer.from(NEWER_RECORD + '\n'));
   };
   const observedAt = clock().toISOString();
   const {
@@ -3011,6 +3012,8 @@ async function collectProject(
       : { teamReportJson: fullReportPath(team.teamReportJson) }),
   });
   if (account === null) {
+    if (host.liveCollection?.deferReport)
+      return { exit: EXIT.domainBlocked, status: 'failed', line: {}, sentence: null, view: null };
     const result = expandTeamReport(
       await writeTeamReport(layout, scope, null, accounts!, [], true),
     );
@@ -3376,61 +3379,77 @@ async function collectProject(
   const proofs = deliveryProofs(view);
   const counts = { verified: 0, open: 0, earlier: 0 };
   for (const proof of proofs.values()) counts[proof.state]++;
-  const { written, report: writtenReport } = writeUniqueReport(
-    request.root,
-    local,
-    report,
-    levels,
-    proofs,
-  );
-  const reportAt = writtenReport.observedAt;
+  const saveReports = async () => {
+    const { written, report: writtenReport } = writeUniqueReport(
+      request.root,
+      local,
+      report,
+      levels,
+      proofs,
+    );
+    const reportAt = writtenReport.observedAt;
+    let companion;
+    if (account && accounts) {
+      const facts = teamFacts(account, stream, selected.lines, measurements, readEntry);
+      const sharedRefusals = emitted.refused - privateRefusals;
+      if (sharedRefusals)
+        facts.push(
+          teamRefusal(
+            account,
+            request.stream,
+            'inbox',
+            teamGap('source', 'invalid_record', sharedRefusals),
+          ),
+        );
+      const pending = readCollectionState(request.root, settings, request.stream).pendingInbox;
+      if (pending)
+        facts.push(
+          teamRefusal(
+            account,
+            request.stream,
+            'unbound',
+            teamGap('attribution', 'missing_source', pending),
+          ),
+        );
+      const incomplete =
+        !privateRead ||
+        !!(
+          privateRead.invalid ||
+          privateRead.outOfChain ||
+          selected.otherStream ||
+          emitted.failed ||
+          pending === null ||
+          collection.status !== 'collected'
+        );
+      // The shared facts hold no gate decision. The queue's own ones stand in the private journal.
+      const { events } = analysisEvents(selected.lines, undefined, undefined, readEntry);
+      companion = await writeTeamReport(
+        layout,
+        { ...scope, observedAt: reportAt, deliveries: withQueueDecisions(deliveries, events) },
+        account,
+        accounts,
+        incomplete ? [] : facts.map((event) => JSON.stringify(event)),
+        incomplete,
+      );
+    }
+    return { written, writtenReport, reportAt, companion };
+  };
+  // Automatic UI refreshes use the same reading. Keep just the last complete report for shutdown.
+  if (live?.deferReport) {
+    const ok = collection.status === 'collected';
+    if (ok) live.deferReport(saveReports);
+    return {
+      exit: ok ? EXIT.passed : EXIT.domainBlocked,
+      status: collection.status,
+      line: {},
+      sentence: null,
+      view,
+    };
+  }
+  const { written, writtenReport, reportAt, companion } = await saveReports();
   const finalCurrent =
     reportAt === current.observedAt ? current : { ...current, observedAt: reportAt };
   const finalView = finalCurrent === current ? view : { ...view, report: finalCurrent };
-  let companion;
-  if (account && accounts) {
-    const facts = teamFacts(account, stream, selected.lines, measurements, readEntry);
-    const sharedRefusals = emitted.refused - privateRefusals;
-    if (sharedRefusals)
-      facts.push(
-        teamRefusal(
-          account,
-          request.stream,
-          'inbox',
-          teamGap('source', 'invalid_record', sharedRefusals),
-        ),
-      );
-    const pending = readCollectionState(request.root, settings, request.stream).pendingInbox;
-    if (pending)
-      facts.push(
-        teamRefusal(
-          account,
-          request.stream,
-          'unbound',
-          teamGap('attribution', 'missing_source', pending),
-        ),
-      );
-    const incomplete =
-      !privateRead ||
-      !!(
-        privateRead.invalid ||
-        privateRead.outOfChain ||
-        selected.otherStream ||
-        emitted.failed ||
-        pending === null ||
-        collection.status !== 'collected'
-      );
-    // The shared facts hold no gate decision. The queue's own ones stand in the private journal.
-    const { events } = analysisEvents(selected.lines, undefined, undefined, readEntry);
-    companion = await writeTeamReport(
-      layout,
-      { ...scope, observedAt: reportAt, deliveries: withQueueDecisions(deliveries, events) },
-      account,
-      accounts,
-      incomplete ? [] : facts.map((event) => JSON.stringify(event)),
-      incomplete,
-    );
-  }
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).
   const staleness = {

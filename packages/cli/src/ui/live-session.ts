@@ -52,6 +52,9 @@ type ReaderNotice =
       readonly read?: ReadPosition;
     }
   | { readonly kind: 'released' }
+  | { readonly kind: 'warning'; readonly text: string }
+  | { readonly kind: 'deferred' }
+  | { readonly kind: 'finished'; readonly saved: boolean }
   | { readonly kind: 'failed' | 'done'; readonly result?: Result };
 
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
@@ -102,10 +105,13 @@ function watchPublications(
   page: LivePage,
   announce: (result: Result) => void,
   failed: (result?: Result) => void,
+  warn: (text: string) => void,
 ): () => Promise<void> {
   const module = import.meta.url.endsWith('.ts') ? './live-reader.ts' : './live-reader.js';
   const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const released = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<boolean>();
+  let deferred = false;
   const reader = new Worker(new URL(module, import.meta.url), {
     workerData: { argv, flag },
     stdout: true,
@@ -142,7 +148,19 @@ function watchPublications(
       released.resolve();
       return;
     }
+    if (message.kind === 'deferred') {
+      deferred = true;
+      return;
+    }
+    if (message.kind === 'finished') {
+      finished.resolve(message.saved);
+      return;
+    }
     if (stopped) return;
+    if (message.kind === 'warning') {
+      warn(message.text);
+      return;
+    }
     if (message.kind === 'snapshot') {
       if (message.read) {
         if (read?.folder !== message.read.folder) {
@@ -173,6 +191,7 @@ function watchPublications(
   });
   reader.once('exit', () => {
     released.resolve();
+    finished.resolve(false);
     if (!stopped) void page.stop();
   });
   refresh();
@@ -181,6 +200,10 @@ function watchPublications(
     clearTimeout(scheduled);
     watchers.close();
     if (stopRequested(flag)) await released.promise;
+    if (deferred) {
+      reader.postMessage('finish');
+      if (!(await finished.promise)) warn('Could not save the final observation report.');
+    }
     await reader.terminate();
   };
 }
@@ -207,6 +230,7 @@ export async function runLivePage(
   let finish: (() => Promise<void>) | undefined;
   let exit: number | undefined;
   const interrupt = (signal: NodeJS.Signals) => {
+    if (exit !== undefined) process.exit(exit);
     exit = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
     void page.stop();
   };
@@ -241,16 +265,26 @@ export async function runLivePage(
       void page.stop();
     };
     try {
-      finish = watchPublications(argv, repository, page, announce, failed);
+      finish = watchPublications(argv, repository, page, announce, failed, (text) =>
+        host.output('stderr', Buffer.from(text + '\n')),
+      );
     } catch {
       return 'unavailable';
     }
     host.output('stderr', Buffer.from('Live page open. Close the tab or press Ctrl+C to stop.\n'));
     await page.closed;
-    return announced ? 'live' : 'unavailable';
+    return 'live';
   } finally {
     await page.stop();
-    await finish?.();
+    const reminder = setTimeout(
+      () => host.output('stderr', Buffer.from('Stopping, one moment.\n')),
+      1_000,
+    );
+    try {
+      await finish?.();
+    } finally {
+      clearTimeout(reminder);
+    }
     for (const signal of signals) process.off(signal, interrupt);
     if (exit !== undefined) process.exit(exit);
   }

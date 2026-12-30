@@ -5,6 +5,8 @@ import { inboxFilePattern } from '@temrax/observer';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 
 export interface LiveCollection {
+  warn(text: string): void;
+  deferReport?(save: () => Promise<unknown>): void;
   enter(): void;
   working(): void;
   leave(): void;

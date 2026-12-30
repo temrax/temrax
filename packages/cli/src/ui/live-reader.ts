@@ -15,17 +15,37 @@ if (
 const host = processHost();
 const control = writer(workerData.flag, () => parent.postMessage({ kind: 'released' }));
 let published = false;
-parent.on('message', async () => {
+let initial = true;
+let lastReport: (() => Promise<unknown>) | undefined;
+parent.on('message', async (command) => {
+  if (command === 'finish') {
+    try {
+      await lastReport?.();
+      parent.postMessage({ kind: 'finished', saved: true });
+    } catch {
+      parent.postMessage({ kind: 'finished', saved: false });
+    }
+    return;
+  }
   try {
     let fresh = false;
     let read: ReadPosition | undefined;
     let line = '';
+    const deferReport = (save: () => Promise<unknown>) => {
+      control.working();
+      if (!lastReport) parent.postMessage({ kind: 'deferred' });
+      lastReport = save;
+    };
+    const automatic = !initial;
+    initial = false;
     await ui(
       [...workerData.argv, '--no-open'],
       {
         ...host,
         liveCollection: {
           ...control,
+          ...(automatic ? { deferReport } : {}),
+          warn: (text) => parent.postMessage({ kind: 'warning', text }),
           beforeRead(repository, folder, ref) {
             const store = { repository, folder, ref };
             read = { ...store, position: positionOf(store) };
@@ -36,11 +56,11 @@ parent.on('message', async () => {
         },
         output: () => {},
       },
-      (snapshot, phase) => {
+      ({ page, data }, phase) => {
         if (phase === 'prior' && published) return;
         fresh = phase === 'fresh';
         published = true;
-        parent.postMessage({ kind: 'snapshot', snapshot, phase, read });
+        parent.postMessage({ kind: 'snapshot', snapshot: { page, data }, phase, read });
       },
     );
     if (fresh) parent.postMessage({ kind: 'done' });

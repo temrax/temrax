@@ -139,7 +139,10 @@ export async function ui(
   const opened =
     !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;
-  if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
+  if (view?.deliveryHint) {
+    if (host.liveCollection) host.liveCollection.warn(view.deliveryHint);
+    else say(view.deliveryHint);
+  }
   host.write(
     JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),
   );
