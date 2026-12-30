@@ -1,6 +1,6 @@
 {
   "name": "@temrax/stack-node",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Node.js and TypeScript stack adapter for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -31,8 +31,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.0",
-    "@temrax/schema": "workspace:1.6.0"
+    "@temrax/core": "workspace:1.6.1",
+    "@temrax/schema": "workspace:1.6.1"
   },
   "publishConfig": {
     "access": "public",
