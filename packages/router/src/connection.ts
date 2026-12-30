@@ -227,10 +227,7 @@ export async function fetchVendorModels(
       const list = await response.json().catch(() => null);
       if (typeof list !== 'object' || list === null || Array.isArray(list))
         return { state: 'unconfirmed', host, status, models: null };
-      const rawEntries = field(list, listKey);
-      // Google omits `models` when a project/account returns an empty page beside no token.
-      const entries =
-        provider === 'google' && rawEntries === undefined && !('models' in list) ? [] : rawEntries;
+      const entries = field(list, listKey);
       if (!Array.isArray(entries)) return { state: 'unconfirmed', host, status, models: null };
 
       let lastIdInPage: string | null = null;
