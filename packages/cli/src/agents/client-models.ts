@@ -17,16 +17,16 @@ import type { Host } from '../host.ts';
 import { realHome } from '../places.ts';
 import {
   CLIENT_MODEL_SOURCES,
+  deleteModelSnapshot,
   isSnapshotStale,
   MODEL_LIST_STALE_MS,
   readModelSnapshot,
-  removeModelSnapshot,
   writeModelSnapshot,
 } from './model-store.ts';
 import type {
   ClientModelSource,
   ModelListSnapshot,
-  ProgramDescriptor,
+  QueriedProgram,
   StoredModel,
 } from './model-store.ts';
 
@@ -46,7 +46,7 @@ export type ClientLookupResult =
       readonly status: 'ok';
       readonly models: readonly ClientDiscoveredModel[];
       readonly version?: string | null;
-      readonly program?: ProgramDescriptor;
+      readonly program?: QueriedProgram;
     }
   | { readonly status: ClientLookupFailureReason; readonly detail?: string };
 
@@ -160,12 +160,13 @@ function buildProgramDescriptor(
   source: ClientModelSource,
   executable: string,
   version: string | null,
-): ProgramDescriptor {
+): QueriedProgram {
   const base = CLIENT_LABELS[source];
+  const path = abbreviateProgramLocation(home, executable);
   return {
     label: version ? `${base} ${version}` : base,
-    version,
-    location: abbreviateProgramLocation(home, executable),
+    ...(version ? { version } : {}),
+    path,
   };
 }
 
@@ -1155,7 +1156,7 @@ export async function ensureClientModels(
   // reopening the page falls back cleanly without leftover account data. Transient failures
   // (timeout, unavailable, malformed, partial_page) preserve the last complete snapshot.
   if (live.status === 'not_signed_in' || live.status === 'not_installed') {
-    removeModelSnapshot(host, source);
+    deleteModelSnapshot(host, source);
     return { state: 'unavailable', reason: live.status };
   }
 

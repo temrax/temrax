@@ -754,7 +754,7 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
   const filePath = join(modelsDir, 'codex.json');
   const beforeBytes = readFileSync(filePath, 'utf8');
   const fakeExe = join(home, 'fake-codex.exe');
-  writeFileSync(fakeExe, 'stub');
+  writeFileSync(fakeExe, 'stub', { mode: 0o755 });
 
   // Transient failure (timeout) preserves the previous snapshot byte-for-byte with keptPrevious: true.
   const timeoutRunner = makeRunner({
@@ -823,8 +823,8 @@ test('resolveClientExecutable refuses binaries inside repository checkout and fo
   mkdirSync(repo, { recursive: true });
   const insideRepoExe = join(repo, 'claude.exe');
   const outsideExe = join(root, 'claude.exe');
-  writeFileSync(insideRepoExe, 'stub');
-  writeFileSync(outsideExe, 'stub');
+  writeFileSync(insideRepoExe, 'stub', { mode: 0o755 });
+  writeFileSync(outsideExe, 'stub', { mode: 0o755 });
 
   const host = {
     home,
@@ -880,7 +880,7 @@ test('resolveClientExecutable refuses binaries inside repository checkout and fo
   assert.deepEqual(inHomeStored?.program, {
     label: 'Claude Code 2.1.348',
     version: '2.1.348',
-    location: '~/.local/bin/claude.exe',
+    path: '~/.local/bin/claude.exe',
   });
   const rawStored = readFileSync(join(placesOf(realHome(home)).models, 'claude-code.json'), 'utf8');
   assert.equal(rawStored.includes(home), false);

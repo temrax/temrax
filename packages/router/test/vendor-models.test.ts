@@ -255,3 +255,103 @@ test('fetchVendorModels refuses invalid keys and never returns a partial list on
   assert.equal(tooMany.state, 'unconfirmed');
   assert.equal(tooMany.models, null);
 });
+
+test('fetchVendorModels refuses malformed model names and malformed record fields on page 2 across all three vendors', async () => {
+  // 1. Two-page mock across all 3 vendors with 'broken name' on page 2 must fail closed.
+  const anthropicBroken = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async (url) =>
+    !url.includes('after_id=')
+      ? jsonResponse({ data: [{ id: 'claude-opus-5-6' }], has_more: true, last_id: 'p1' })
+      : jsonResponse({ data: [{ id: 'broken name' }], has_more: false }),
+  );
+  assert.equal(anthropicBroken.state, 'unconfirmed');
+  assert.equal(anthropicBroken.models, null);
+
+  const openaiBroken = await fetchVendorModels('openai', new Secret(FAKE_KEY), async (url) =>
+    !url.includes('after=')
+      ? jsonResponse({ data: [{ id: 'gpt-6.3-astra' }], has_more: true, last_id: 'p1' })
+      : jsonResponse({ data: [{ id: 'broken name' }], has_more: false }),
+  );
+  assert.equal(openaiBroken.state, 'unconfirmed');
+  assert.equal(openaiBroken.models, null);
+
+  const googleBroken = await fetchVendorModels('google', new Secret(FAKE_KEY), async (url) =>
+    !url.includes('pageToken=')
+      ? jsonResponse({
+          models: [
+            { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] },
+          ],
+          nextPageToken: 'p2',
+        })
+      : jsonResponse({
+          models: [{ name: 'models/broken name', supportedGenerationMethods: ['generateContent'] }],
+        }),
+  );
+  assert.equal(googleBroken.state, 'unconfirmed');
+  assert.equal(googleBroken.models, null);
+
+  // Leading/trailing whitespace is also refused rather than silently trimmed.
+  const padded = await fetchVendorModels('openai', new Secret(FAKE_KEY), async () =>
+    jsonResponse({ data: [{ id: ' gpt-6.3-astra ' }], has_more: false }),
+  );
+  assert.equal(padded.state, 'unconfirmed');
+  assert.equal(padded.models, null);
+
+  // 2. Google supportedGenerationMethods: 42 or [123] on page 2 must fail closed (never drop page 2 silently).
+  for (const badMethods of [42, ['generateContent', 123], 'generateContent']) {
+    const res = await fetchVendorModels('google', new Secret(FAKE_KEY), async (url) =>
+      !url.includes('pageToken=')
+        ? jsonResponse({
+            models: [
+              { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] },
+            ],
+            nextPageToken: 'p2',
+          })
+        : jsonResponse({
+            models: [{ name: 'models/gemini-4-carbon', supportedGenerationMethods: badMethods }],
+          }),
+    );
+    assert.equal(res.state, 'unconfirmed');
+    assert.equal(res.models, null);
+  }
+
+  // 3. Valid explicit non-text models on page 2 are still filtered cleanly while returning connected.
+  const googleFiltered = await fetchVendorModels('google', new Secret(FAKE_KEY), async (url) =>
+    !url.includes('pageToken=')
+      ? jsonResponse({
+          models: [
+            { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] },
+          ],
+          nextPageToken: 'p2',
+        })
+      : jsonResponse({
+          models: [
+            { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+          ],
+        }),
+  );
+  assert.equal(googleFiltered.state, 'connected');
+  assert.deepEqual(googleFiltered.models, [
+    { name: 'gemini-4-neon', efforts: null, effortBasis: 'unknown' },
+  ]);
+
+  // 4. Anthropic capability object `{ text: { supported: false } }` filters cleanly; malformed field fails closed.
+  const anthropicCapObj = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
+    jsonResponse({
+      data: [
+        { id: 'claude-text-ok', capabilities: { text: { supported: true } } },
+        { id: 'claude-img-only', capabilities: { text: { supported: false } } },
+      ],
+      has_more: false,
+    }),
+  );
+  assert.equal(anthropicCapObj.state, 'connected');
+  assert.deepEqual(anthropicCapObj.models, [
+    { name: 'claude-text-ok', efforts: null, effortBasis: 'unknown' },
+  ]);
+
+  const anthropicBadCap = await fetchVendorModels('anthropic', new Secret(FAKE_KEY), async () =>
+    jsonResponse({ data: [{ id: 'claude-bad', capabilities: { text: 42 } }], has_more: false }),
+  );
+  assert.equal(anthropicBadCap.state, 'unconfirmed');
+  assert.equal(anthropicBadCap.models, null);
+});
