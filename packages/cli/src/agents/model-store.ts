@@ -30,26 +30,25 @@ export type EffortBasis = 'source' | 'unknown';
 /** Lists older than seven days trigger a refresh on the next command that asks for them. */
 export const MODEL_LIST_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
-const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+/** Maximum serialized size accepted for one model snapshot file (enforced on write and read). */
+export const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 const MODEL_NAME = /^[^\s\p{Cc}]{1,200}$/u;
 const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,31}$/u;
+
+export interface QueriedProgram {
+  /** Safe display label without local host paths (safe for static HTML). */
+  readonly label: string;
+  /** Program version reported by the queried client, if known. */
+  readonly version?: string;
+  /** Local executable path actually queried (local CLI refusal text only; never emit into static HTML). */
+  readonly path?: string;
+}
 
 export interface StoredModel {
   readonly name: string;
   /** Confirmed supported effort levels (`[]` = confirmed none; `null` = unknown). */
   readonly efforts: readonly string[] | null;
   readonly effortBasis: EffortBasis;
-}
-
-/**
- * Identifies the exact client binary queried for a snapshot (not whatever happens to sit on PATH
- * later). `label` holds no host path and is safe for static HTML; `location` replaces the user's
- * home folder with `~` so CLI refusals can distinguish installations without embedding usernames.
- */
-export interface ProgramDescriptor {
-  readonly label: string;
-  readonly version: string | null;
-  readonly location: string;
 }
 
 export interface ModelListSnapshot {
@@ -59,8 +58,8 @@ export interface ModelListSnapshot {
   readonly fetchedAt: string;
   /** Deduplicated, sorted bare model entries. Empty array `[]` means a complete empty list. */
   readonly models: readonly StoredModel[];
-  /** Optional descriptor of the queried client binary (client snapshots only). */
-  readonly program?: ProgramDescriptor;
+  /** Optional descriptor of the exact local client binary that produced this list. */
+  readonly program?: QueriedProgram;
 }
 
 export interface SourceAvailability {
@@ -71,7 +70,7 @@ export interface SourceAvailability {
   readonly names: readonly string[];
   readonly efforts: Readonly<Record<string, readonly string[] | null>>;
   readonly effortBasis: Readonly<Record<string, EffortBasis>>;
-  readonly program?: ProgramDescriptor;
+  readonly program?: QueriedProgram;
 }
 
 export interface AvailableModelsResult {
@@ -86,38 +85,61 @@ function snapshotPath(host: StoreHost, source: ModelSourceKey): string {
   return join(placesOf(realHome(host.home)).models, `${source}.json`);
 }
 
-function sanitizeModels(models: readonly StoredModel[]): StoredModel[] {
-  const seen = new Map<string, StoredModel>();
-  for (const item of models) {
-    if (typeof item.name !== 'string' || !MODEL_NAME.test(item.name)) continue;
-    let efforts: readonly string[] | null = null;
-    let effortBasis: EffortBasis = 'unknown';
-    if (item.effortBasis === 'source' && Array.isArray(item.efforts)) {
-      const valid = item.efforts.filter((e) => typeof e === 'string' && EFFORT_NAME.test(e));
-      efforts = [...new Set(valid)];
-      effortBasis = 'source';
-    }
-    if (!seen.has(item.name)) seen.set(item.name, { name: item.name, efforts, effortBasis });
-  }
-  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+function parseTextField(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string' || value.length > maxLength || /[\p{Cc}]/u.test(value)) return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
 }
 
-function sanitizeProgram(raw: unknown): ProgramDescriptor | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+function parseProgram(raw: unknown): QueriedProgram | undefined | 'invalid' {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'invalid';
   const record = raw as Record<string, unknown>;
-  if (typeof record.label !== 'string' || typeof record.location !== 'string') return undefined;
-  const label = record.label.replace(/[\r\n\0]+/gu, ' ').trim();
-  const location = record.location.replace(/[\r\n\0]+/gu, ' ').trim();
-  if (label === '' || label.length > 160 || location === '' || location.length > 512)
-    return undefined;
-  let version: string | null = null;
-  if (typeof record.version === 'string') {
-    const cleanVersion = record.version.replace(/[\r\n\0]+/gu, ' ').trim();
-    if (cleanVersion !== '' && cleanVersion.length <= 64) version = cleanVersion;
-  } else if (record.version !== null && record.version !== undefined) {
-    return undefined;
+  const label = parseTextField(record.label, 200);
+  if (label === null) return 'invalid';
+  let version: string | undefined;
+  if (record.version !== undefined) {
+    const parsed = parseTextField(record.version, 100);
+    if (parsed === null) return 'invalid';
+    version = parsed;
   }
-  return { label, version, location };
+  let path: string | undefined;
+  if (record.path !== undefined) {
+    const parsed = parseTextField(record.path, 1024);
+    if (parsed === null) return 'invalid';
+    path = parsed;
+  }
+  return {
+    label,
+    ...(version !== undefined ? { version } : {}),
+    ...(path !== undefined ? { path } : {}),
+  };
+}
+
+function validateModels(models: readonly StoredModel[]): StoredModel[] {
+  const seen = new Map<string, StoredModel>();
+  for (const item of models) {
+    if (typeof item.name !== 'string' || !MODEL_NAME.test(item.name))
+      throw new Error('model snapshot contains an invalid model name');
+    let efforts: readonly string[] | null;
+    if (item.effortBasis === 'source') {
+      if (
+        !Array.isArray(item.efforts) ||
+        !item.efforts.every((e) => typeof e === 'string' && EFFORT_NAME.test(e))
+      )
+        throw new Error('model snapshot contains invalid effort levels');
+      efforts = [...new Set(item.efforts)];
+    } else if (item.effortBasis === 'unknown') {
+      if (item.efforts !== null)
+        throw new Error('model snapshot with unknown effort basis must use null efforts');
+      efforts = null;
+    } else {
+      throw new Error('model snapshot contains an invalid effort basis');
+    }
+    if (!seen.has(item.name))
+      seen.set(item.name, { name: item.name, efforts, effortBasis: item.effortBasis });
+  }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function parseSnapshot(raw: unknown, expectedSource: ModelSourceKey): ModelListSnapshot | null {
@@ -127,11 +149,6 @@ function parseSnapshot(raw: unknown, expectedSource: ModelSourceKey): ModelListS
   if (typeof record.fetchedAt !== 'string' || !Number.isFinite(Date.parse(record.fetchedAt)))
     return null;
   if (!Array.isArray(record.models)) return null;
-  let program: ProgramDescriptor | undefined;
-  if (record.program !== undefined) {
-    program = sanitizeProgram(record.program);
-    if (program === undefined) return null;
-  }
 
   const models: StoredModel[] = [];
   const seen = new Set<string>();
@@ -156,13 +173,16 @@ function parseSnapshot(raw: unknown, expectedSource: ModelSourceKey): ModelListS
       models.push({ name: item.name, efforts, effortBasis: item.effortBasis });
     }
   }
+  const program = parseProgram(record.program);
+  if (program === 'invalid') return null;
+
   models.sort((a, b) => a.name.localeCompare(b.name));
   return {
     schemaVersion: 1,
     source: expectedSource,
     fetchedAt: record.fetchedAt,
     models,
-    ...(program === undefined ? {} : { program }),
+    ...(program !== undefined ? { program } : {}),
   };
 }
 
@@ -182,20 +202,32 @@ export function readModelSnapshot(
   }
 }
 
-/** Writes one complete snapshot atomically to `<home>/.temrax/state/models/<source>.json`. */
+/**
+ * Writes one complete snapshot atomically to `<home>/.temrax/state/models/<source>.json`.
+ * Refuses invalid entries or payloads exceeding `MAX_SNAPSHOT_BYTES` before writing so an existing
+ * complete snapshot is never replaced by a partial or unreadable file.
+ */
 export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot): void {
-  const home = realHome(host.home);
-  const { root, models: folder } = placesOf(home);
-  createOwnFolder(root, folder, host.platform, host.environment);
-  const program = snapshot.program === undefined ? undefined : sanitizeProgram(snapshot.program);
+  if (!MODEL_SOURCES.includes(snapshot.source))
+    throw new Error('model snapshot has an invalid source');
+  if (!Number.isFinite(Date.parse(snapshot.fetchedAt)))
+    throw new Error('model snapshot has an invalid fetchedAt timestamp');
+  const program = parseProgram(snapshot.program);
+  if (program === 'invalid') throw new Error('model snapshot has an invalid program descriptor');
   const clean: ModelListSnapshot = {
     schemaVersion: 1,
     source: snapshot.source,
     fetchedAt: snapshot.fetchedAt,
-    models: sanitizeModels(snapshot.models),
-    ...(program === undefined ? {} : { program }),
+    models: validateModels(snapshot.models),
+    ...(program !== undefined ? { program } : {}),
   };
   const payload = `${JSON.stringify(clean, null, 2)}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > MAX_SNAPSHOT_BYTES)
+    throw new Error('model snapshot exceeds maximum allowed size');
+
+  const home = realHome(host.home);
+  const { root, models: folder } = placesOf(home);
+  createOwnFolder(root, folder, host.platform, host.environment);
   const target = join(folder, `${snapshot.source}.json`);
   const draft = join(folder, `.${snapshot.source}.${randomBytes(6).toString('hex')}.tmp`);
   try {
@@ -214,10 +246,12 @@ export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot)
 }
 
 /**
- * Removes a stored snapshot file safely (for example when a client is confirmed signed out or an
- * API key was removed). Refuses symlinks and returns `true` only if a regular snapshot was removed.
+ * Deletes one stored snapshot when its source is confirmed absent (`no_key` / `not_signed_in`),
+ * so reopening the page falls back cleanly without carrying stale account-specific lists.
+ * Never follows symlinks or throws when the file is already absent.
  */
-export function removeModelSnapshot(host: StoreHost, source: ModelSourceKey): boolean {
+export function deleteModelSnapshot(host: StoreHost, source: ModelSourceKey): boolean {
+  if (!MODEL_SOURCES.includes(source)) return false;
   const file = snapshotPath(host, source);
   const stats = lstatSync(file, { throwIfNoEntry: false });
   if (!stats || !stats.isFile()) return false;
@@ -275,7 +309,7 @@ export function availableModels(host: StoreHost, nowMs = Date.now()): AvailableM
       names,
       efforts,
       effortBasis,
-      ...(snap.program === undefined ? {} : { program: snap.program }),
+      ...(snap.program !== undefined ? { program: snap.program } : {}),
     };
   }
 

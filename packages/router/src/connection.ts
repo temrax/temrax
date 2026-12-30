@@ -80,58 +80,95 @@ export interface FetchVendorModelsOptions {
 }
 
 const DEFAULT_MAX_PAGES = 25;
+const MODEL_NAME = /^[^\s\p{Cc}]{1,200}$/u;
 const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,31}$/u;
 // Unambiguously non-text OpenAI model families (embeddings, speech, image, video, moderation, legacy completions).
 const OPENAI_NON_TEXT =
   /^(?:text-embedding|embedding|whisper|tts|dall-e|gpt-image|chatgpt-image|omni-moderation|text-moderation|sora|babbage|davinci|ft:babbage|ft:davinci)|(?:^|[-_])(?:audio|realtime|transcribe|tts|embedding|image|moderation)(?:[-_]|$)/iu;
 
-function stringEffortList(value: unknown): readonly string[] | null {
-  if (!Array.isArray(value)) return null;
+function parseEffortList(value: unknown): readonly string[] | null | 'invalid' {
+  if (value === undefined) return null;
+  if (!Array.isArray(value)) return 'invalid';
   const levels: string[] = [];
   for (const item of value) {
-    if (typeof item !== 'string' || !EFFORT_NAME.test(item)) return null;
+    if (typeof item !== 'string' || !EFFORT_NAME.test(item)) return 'invalid';
     if (!levels.includes(item)) levels.push(item);
   }
   return levels;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function anthropicEntry(entry: unknown): VendorModel | null | 'invalid' {
   const id = field(entry, 'id');
-  if (typeof id !== 'string' || id.trim() === '') return 'invalid';
-  if (field(entry, 'retired') === true) return null;
+  if (typeof id !== 'string' || !MODEL_NAME.test(id)) return 'invalid';
+  const retired = field(entry, 'retired');
+  if (retired !== undefined && typeof retired !== 'boolean') return 'invalid';
+  if (retired === true) return null;
   const capabilities = field(entry, 'capabilities');
-  if (field(capabilities, 'text') === false) return null;
-  const supported =
-    stringEffortList(field(field(capabilities, 'effort'), 'supported_levels')) ??
-    stringEffortList(field(entry, 'supported_effort_levels'));
-  if (supported !== null) return { name: id.trim(), efforts: supported, effortBasis: 'source' };
+  if (capabilities !== undefined && !isPlainObject(capabilities)) return 'invalid';
+  const textCap = field(capabilities, 'text');
+  if (textCap !== undefined) {
+    if (typeof textCap === 'boolean') {
+      if (!textCap) return null;
+    } else if (isPlainObject(textCap)) {
+      const textSupported = field(textCap, 'supported');
+      if (textSupported !== undefined && typeof textSupported !== 'boolean') return 'invalid';
+      if (textSupported === false) return null;
+    } else {
+      return 'invalid';
+    }
+  }
+  const effort = field(capabilities, 'effort');
+  if (effort !== undefined && !isPlainObject(effort)) return 'invalid';
+  const capLevels = parseEffortList(field(effort, 'supported_levels'));
+  if (capLevels === 'invalid') return 'invalid';
+  const topLevels = parseEffortList(field(entry, 'supported_effort_levels'));
+  if (topLevels === 'invalid') return 'invalid';
+  const supported = capLevels ?? topLevels;
+  if (supported !== null) return { name: id, efforts: supported, effortBasis: 'source' };
+  const effortSupported = field(effort, 'supported');
+  if (effortSupported !== undefined && typeof effortSupported !== 'boolean') return 'invalid';
+  if (effortSupported === false) return { name: id, efforts: [], effortBasis: 'source' };
   const thinking = field(capabilities, 'thinking');
-  if (field(thinking, 'supported') === false)
-    return { name: id.trim(), efforts: [], effortBasis: 'source' };
-  return { name: id.trim(), efforts: null, effortBasis: 'unknown' };
+  if (thinking !== undefined && !isPlainObject(thinking)) return 'invalid';
+  const thinkingSupported = field(thinking, 'supported');
+  if (thinkingSupported !== undefined && typeof thinkingSupported !== 'boolean') return 'invalid';
+  if (thinkingSupported === false) return { name: id, efforts: [], effortBasis: 'source' };
+  return { name: id, efforts: null, effortBasis: 'unknown' };
 }
 
 function openAiEntry(entry: unknown, nowMs: number): VendorModel | null | 'invalid' {
   const id = field(entry, 'id');
-  if (typeof id !== 'string' || id.trim() === '') return 'invalid';
-  const name = id.trim();
+  if (typeof id !== 'string' || !MODEL_NAME.test(id)) return 'invalid';
   const shutdown = field(entry, 'shutdown_date');
-  if (typeof shutdown === 'string') {
+  if (shutdown !== undefined && shutdown !== null && typeof shutdown !== 'string') return 'invalid';
+  if (typeof shutdown === 'string' && shutdown !== '') {
     const parsed = Date.parse(shutdown);
-    if (Number.isFinite(parsed) && parsed <= nowMs) return null;
+    if (!Number.isFinite(parsed)) return 'invalid';
+    if (parsed <= nowMs) return null;
   }
-  if (OPENAI_NON_TEXT.test(name)) return null;
-  return { name, efforts: null, effortBasis: 'unknown' };
+  if (OPENAI_NON_TEXT.test(id)) return null;
+  return { name: id, efforts: null, effortBasis: 'unknown' };
 }
 
 function googleEntry(entry: unknown): VendorModel | null | 'invalid' {
   const rawName = field(entry, 'name');
-  if (typeof rawName !== 'string' || rawName.trim() === '') return 'invalid';
-  const name = rawName.trim().replace(/^models\//u, '');
-  if (name === '') return 'invalid';
+  if (typeof rawName !== 'string' || rawName !== rawName.trim()) return 'invalid';
+  const name = rawName.replace(/^models\//u, '');
+  if (!MODEL_NAME.test(name)) return 'invalid';
   const methods = field(entry, 'supportedGenerationMethods');
+  if (
+    methods !== undefined &&
+    (!Array.isArray(methods) || !methods.every((item) => typeof item === 'string'))
+  )
+    return 'invalid';
   if (!Array.isArray(methods) || !methods.includes('generateContent')) return null;
-  if (field(entry, 'thinking') === false) return { name, efforts: [], effortBasis: 'source' };
+  const thinking = field(entry, 'thinking');
+  if (thinking !== undefined && typeof thinking !== 'boolean') return 'invalid';
+  if (thinking === false) return { name, efforts: [], effortBasis: 'source' };
   return { name, efforts: null, effortBasis: 'unknown' };
 }
 

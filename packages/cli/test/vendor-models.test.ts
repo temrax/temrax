@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -15,6 +16,8 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import {
   availableModels,
+  deleteModelSnapshot,
+  MAX_SNAPSHOT_BYTES,
   readModelSnapshot,
   writeModelSnapshot,
 } from '../src/agents/model-store.ts';
@@ -283,4 +286,284 @@ test('temrax keys set caches multi-page vendor models on connect without leaking
     ['gemini-4-carbon', 'gemini-4-neon'],
   );
   assertNoKeyTrace(readFileSync(join(placesOf(home).models, 'google.json'), 'utf8'), CANARY_KEY);
+});
+
+test('refreshVendorModels preserves previous snapshot and timestamp on malformed page-2 records across all three vendors', async (t) => {
+  const day0 = new Date('2026-12-20T00:00:00Z');
+  const day8 = new Date('2026-12-28T00:00:00Z');
+  let googleMode: 'broken-name' | 'bad-methods' | 'valid-non-text' = 'broken-name';
+
+  const { host } = testHost(t, {
+    environment: {
+      TEMRAX_ANTHROPIC_API_KEY: CANARY_KEY,
+      TEMRAX_OPENAI_API_KEY: CANARY_KEY,
+      TEMRAX_GOOGLE_API_KEY: CANARY_KEY,
+    },
+    transport: async (url) => {
+      if (url.startsWith('https://api.anthropic.com/')) {
+        return !url.includes('after_id=')
+          ? jsonResponse({ data: [{ id: 'claude-new-page1' }], has_more: true, last_id: 'p1' })
+          : jsonResponse({ data: [{ id: 'broken name' }], has_more: false });
+      }
+      if (url.startsWith('https://api.openai.com/')) {
+        return !url.includes('after=')
+          ? jsonResponse({ data: [{ id: 'gpt-new-page1' }], has_more: true, last_id: 'p1' })
+          : jsonResponse({ data: [{ id: 'broken name' }], has_more: false });
+      }
+      if (!url.includes('pageToken=')) {
+        return jsonResponse({
+          models: [
+            { name: 'models/gemini-new-page1', supportedGenerationMethods: ['generateContent'] },
+          ],
+          nextPageToken: 'p2',
+        });
+      }
+      if (googleMode === 'broken-name') {
+        return jsonResponse({
+          models: [{ name: 'models/broken name', supportedGenerationMethods: ['generateContent'] }],
+        });
+      }
+      if (googleMode === 'bad-methods') {
+        return jsonResponse({
+          models: [{ name: 'models/gemini-4-carbon', supportedGenerationMethods: 42 }],
+        });
+      }
+      return jsonResponse({
+        models: [
+          { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+        ],
+      });
+    },
+  });
+
+  // Seed prior complete snapshots at day0 for all three vendors.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'anthropic',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'claude-opus-5-6', efforts: null, effortBasis: 'unknown' }],
+  });
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' }],
+  });
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'google',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'gemini-4-neon', efforts: null, effortBasis: 'unknown' }],
+  });
+
+  // 1. Page-2 'broken name' on all 3 vendors must keep prior snapshots & original day0 timestamps.
+  const broken = await refreshVendorModels(host, null, { now: day8 });
+  for (const entry of broken) {
+    assert.equal(entry.status, 'unconfirmed', entry.source);
+    assert.equal(entry.keptPrevious, true, entry.source);
+    assert.equal(entry.fetchedAt, day0.toISOString(), entry.source);
+    assert.equal(entry.count, 1, entry.source);
+  }
+  assert.deepEqual(availableModels(host, day8.getTime()).bySource, {
+    anthropic: ['claude-opus-5-6'],
+    openai: ['gpt-6.3-astra'],
+    google: ['gemini-4-neon'],
+  });
+  assert.equal(readModelSnapshot(host, 'anthropic')?.fetchedAt, day0.toISOString());
+  assert.equal(readModelSnapshot(host, 'openai')?.fetchedAt, day0.toISOString());
+  assert.equal(readModelSnapshot(host, 'google')?.fetchedAt, day0.toISOString());
+
+  // 2. Google supportedGenerationMethods: 42 on page 2 must also preserve prior snapshot & day0 timestamp.
+  googleMode = 'bad-methods';
+  const badMethods = await refreshVendorModels(host, null, { vendors: ['google'], now: day8 });
+  assert.equal(badMethods[0]?.status, 'unconfirmed');
+  assert.equal(badMethods[0]?.keptPrevious, true);
+  assert.equal(badMethods[0]?.fetchedAt, day0.toISOString());
+  assert.deepEqual(availableModels(host, day8.getTime()).bySource.google, ['gemini-4-neon']);
+  assert.equal(readModelSnapshot(host, 'google')?.fetchedAt, day0.toISOString());
+
+  // 3. Valid explicit non-text model on Google page 2 still filters cleanly and updates the snapshot.
+  googleMode = 'valid-non-text';
+  const filtered = await refreshVendorModels(host, null, { vendors: ['google'], now: day8 });
+  assert.equal(filtered[0]?.status, 'updated');
+  assert.equal(filtered[0]?.count, 1);
+  assert.equal(filtered[0]?.fetchedAt, day8.toISOString());
+  assert.deepEqual(availableModels(host, day8.getTime()).bySource.google, ['gemini-new-page1']);
+});
+
+test('model-store refuses invalid names and payloads exceeding MAX_SNAPSHOT_BYTES before rename', async (t) => {
+  const day0 = new Date('2026-12-20T00:00:00Z');
+  const day8 = new Date('2026-12-28T00:00:00Z');
+  const pad = 'x'.repeat(180);
+  const oversizedModels = Array.from({ length: 9_000 }, (_, i) => ({
+    name: `m-${String(i).padStart(5, '0')}-${pad}`,
+    efforts: null as null,
+    effortBasis: 'unknown' as const,
+  }));
+  const payloadBytes = Buffer.byteLength(
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        source: 'openai',
+        fetchedAt: day8.toISOString(),
+        models: oversizedModels,
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  assert.ok(payloadBytes > MAX_SNAPSHOT_BYTES, 'fixture must exceed MAX_SNAPSHOT_BYTES');
+
+  const { home, host } = testHost(t, {
+    environment: { TEMRAX_OPENAI_API_KEY: CANARY_KEY },
+    transport: async () =>
+      jsonResponse({
+        data: oversizedModels.map(({ name }) => ({ id: name })),
+        has_more: false,
+      }),
+  });
+
+  // Seed prior complete snapshot at day0.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' }],
+  });
+
+  // 1. Direct write with invalid name throws before touching the prior snapshot.
+  assert.throws(() => {
+    writeModelSnapshot(host, {
+      schemaVersion: 1,
+      source: 'openai',
+      fetchedAt: day8.toISOString(),
+      models: [
+        { name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' },
+        { name: 'broken name', efforts: null, effortBasis: 'unknown' },
+      ],
+    });
+  }, /invalid model name/);
+  assert.equal(readModelSnapshot(host, 'openai')?.fetchedAt, day0.toISOString());
+
+  // 2. Direct write over MAX_SNAPSHOT_BYTES throws before creating a temp file or renaming.
+  assert.throws(() => {
+    writeModelSnapshot(host, {
+      schemaVersion: 1,
+      source: 'openai',
+      fetchedAt: day8.toISOString(),
+      models: oversizedModels,
+    });
+  }, /maximum allowed size/);
+  assert.deepEqual(readdirSync(placesOf(home).models), ['openai.json']);
+  assert.equal(readModelSnapshot(host, 'openai')?.fetchedAt, day0.toISOString());
+
+  // 3. refreshVendorModels fails closed on an oversized vendor response and preserves day0 snapshot.
+  const refreshed = await refreshVendorModels(host, null, { vendors: ['openai'], now: day8 });
+  assert.equal(refreshed[0]?.status, 'unconfirmed');
+  assert.equal(refreshed[0]?.keptPrevious, true);
+  assert.equal(refreshed[0]?.fetchedAt, day0.toISOString());
+  assert.equal(refreshed[0]?.count, 1);
+  assert.deepEqual(availableModels(host, day8.getTime()).bySource.openai, ['gpt-6.3-astra']);
+  assert.equal(readModelSnapshot(host, 'openai')?.fetchedAt, day0.toISOString());
+});
+
+test('model-store persists optional program descriptor and clears snapshots on confirmed no_key / keys remove', async (t) => {
+  const day0 = new Date('2026-12-20T00:00:00Z');
+  const day2 = new Date('2026-12-22T00:00:00Z');
+  const { home, host } = testHost(t, { now: day0 });
+
+  // 1. Optional QueriedProgram round-trips cleanly through readModelSnapshot and availableModels.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'claude-code',
+    fetchedAt: day0.toISOString(),
+    models: [
+      { name: 'claude-opus-5-5', efforts: ['low', 'medium', 'high'], effortBasis: 'source' },
+    ],
+    program: {
+      label: 'Claude Code',
+      version: '2.1.348',
+      path: '/usr/local/bin/claude',
+    },
+  });
+  const avail = availableModels(host, day2.getTime());
+  assert.deepEqual(avail.sources['claude-code']?.program, {
+    label: 'Claude Code',
+    version: '2.1.348',
+    path: '/usr/local/bin/claude',
+  });
+  assert.throws(() => {
+    writeModelSnapshot(host, {
+      schemaVersion: 1,
+      source: 'claude-code',
+      fetchedAt: day0.toISOString(),
+      models: [],
+      program: { label: 'bad\nlabel' },
+    });
+  }, /invalid program descriptor/);
+
+  // 2. deleteModelSnapshot deletes existing file and returns false when already absent.
+  assert.equal(deleteModelSnapshot(host, 'claude-code'), true);
+  assert.equal(deleteModelSnapshot(host, 'claude-code'), false);
+  assert.equal(readModelSnapshot(host, 'claude-code'), null);
+
+  // 3. Confirmed no_key removes even a fresh prior vendor snapshot so page falls back cleanly.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' }],
+  });
+  const noKey = await refreshVendorModels(host, null, { vendors: ['openai'], now: day2 });
+  assert.equal(noKey[0]?.status, 'no_key');
+  assert.equal(noKey[0]?.keptPrevious, false);
+  assert.equal(noKey[0]?.fetchedAt, null);
+  assert.equal(readModelSnapshot(host, 'openai'), null);
+  assert.equal(availableModels(host, day2.getTime()).bySource.openai, undefined);
+
+  // 4. Direct snapshot remains removable cleanly when key file is cleared and no env key exists.
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'anthropic',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'claude-opus-5-6', efforts: null, effortBasis: 'unknown' }],
+  });
+  assert.ok(existsSync(join(placesOf(home).models, 'anthropic.json')));
+  assert.equal(deleteModelSnapshot(host, 'anthropic'), true);
+  assert.equal(existsSync(join(placesOf(home).models, 'anthropic.json')), false);
+});
+
+test('temrax keys remove clears vendor snapshot unless an environment key still provides that vendor', async (t) => {
+  const now = new Date('2026-12-30T02:30:00Z');
+  const { host, lines } = testHost(t, {
+    now,
+    askHidden: CANARY_KEY,
+    transport: async () =>
+      jsonResponse({
+        data: [{ id: 'gpt-6.3-astra' }],
+        has_more: false,
+      }),
+  });
+
+  assert.equal(await keys(['set', 'openai'], host), EXIT.passed, lines.join('\n'));
+  assert.deepEqual(availableModels(host, now.getTime()).bySource.openai, ['gpt-6.3-astra']);
+
+  // Removing key with no env var clears the snapshot.
+  assert.equal(await keys(['remove', 'openai'], host), EXIT.passed, lines.join('\n'));
+  assert.equal(readModelSnapshot(host, 'openai'), null);
+
+  // If an env var still supplies the key, removing the key-file line keeps the snapshot.
+  const withEnv: Host = {
+    ...host,
+    environment: { ...host.environment, TEMRAX_OPENAI_API_KEY: CANARY_KEY },
+  };
+  writeModelSnapshot(withEnv, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: now.toISOString(),
+    models: [{ name: 'gpt-6.3-astra', efforts: null, effortBasis: 'unknown' }],
+  });
+  assert.equal(await keys(['remove', 'openai'], withEnv), EXIT.passed);
+  assert.deepEqual(availableModels(withEnv, now.getTime()).bySource.openai, ['gpt-6.3-astra']);
 });

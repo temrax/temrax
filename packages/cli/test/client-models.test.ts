@@ -880,7 +880,7 @@ test('resolveClientExecutable refuses binaries inside repository checkout and fo
   assert.deepEqual(inHomeStored?.program, {
     label: 'Claude Code 2.1.348',
     version: '2.1.348',
-    location: '~/.local/bin/claude.exe',
+    path: '~/.local/bin/claude.exe',
   });
   const rawStored = readFileSync(join(placesOf(realHome(home)).models, 'claude-code.json'), 'utf8');
   assert.equal(rawStored.includes(home), false);

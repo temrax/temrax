@@ -9,6 +9,7 @@ import type { Host } from '../host.ts';
 import { cliCredentials, usualKeyName } from '../keys.ts';
 import { placesOf, realHome } from '../places.ts';
 import {
+  deleteModelSnapshot,
   isSnapshotStale,
   readModelSnapshot,
   VENDOR_MODEL_SOURCES,
@@ -75,6 +76,19 @@ export async function refreshVendorModels(
 
   const results: VendorRefreshEntry[] = [];
   for (const vendor of vendors) {
+    const rawKey = credentials.read(keyNameFor(config, vendor))?.trim();
+    if (!rawKey) {
+      deleteModelSnapshot(host, vendor);
+      results.push({
+        source: vendor,
+        status: 'no_key',
+        fetchedAt: null,
+        keptPrevious: false,
+        count: null,
+      });
+      continue;
+    }
+
     const existing = readModelSnapshot(host, vendor);
     if (!force && existing !== null && !isSnapshotStale(existing, nowMs)) {
       results.push({
@@ -87,29 +101,28 @@ export async function refreshVendorModels(
       continue;
     }
 
-    const rawKey = credentials.read(keyNameFor(config, vendor))?.trim();
-    if (!rawKey) {
-      results.push({
-        source: vendor,
-        status: 'no_key',
-        fetchedAt: existing?.fetchedAt ?? null,
-        keptPrevious: existing !== null,
-        count: existing?.models.length ?? null,
-      });
-      continue;
-    }
-
     const answer = await fetchVendorModels(vendor, new Secret(rawKey), host.transport, { nowMs });
     if (answer.state === 'connected') {
-      saveVendorModels(host, vendor, answer.models, now);
-      results.push({
-        source: vendor,
-        status: 'updated',
-        fetchedAt: now.toISOString(),
-        keptPrevious: false,
-        count: answer.models.length,
-      });
-      continue;
+      try {
+        saveVendorModels(host, vendor, answer.models, now);
+        results.push({
+          source: vendor,
+          status: 'updated',
+          fetchedAt: now.toISOString(),
+          keptPrevious: false,
+          count: answer.models.length,
+        });
+        continue;
+      } catch {
+        results.push({
+          source: vendor,
+          status: 'unconfirmed',
+          fetchedAt: existing?.fetchedAt ?? null,
+          keptPrevious: existing !== null,
+          count: existing?.models.length ?? null,
+        });
+        continue;
+      }
     }
 
     results.push({
