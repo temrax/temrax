@@ -157,8 +157,7 @@ export async function ui(
       options.value('--git'),
     );
     const { view, journal, account } = await readJournalOf(project, async (current, first) => {
-      if (first && !desktop)
-        say('Reading the sessions of this project. The first time this can take some minutes.');
+      if (first && !desktop) say(FIRST);
       if (!quick && (desktop || onSnapshot))
         await preview({ ...project, account: async () => current });
       announce();
