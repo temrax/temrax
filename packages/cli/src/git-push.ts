@@ -23,6 +23,7 @@ import {
   isAncestor,
   type GitRepository,
 } from '@temrax/verify';
+import { temraxCommand } from './cli-name.ts';
 import type { Host } from './host.ts';
 import { waitForNetwork, type NetworkWaitHost } from './network-wait.ts';
 import { CliRefusal } from './outcome.ts';
@@ -725,7 +726,7 @@ export async function inspectRemoteBranches(
       origin.protocol === 'ssh'
         ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
         : undefined;
-    return waitForNetwork(host, origin.displayHost, TRANSPORT_TIMEOUT_MS / 1_000, () =>
+    return waitForNetwork(host, origin.host, TRANSPORT_TIMEOUT_MS / 1_000, () =>
       runner.run({
         args: pushTransportArgs(
           room,
@@ -740,15 +741,16 @@ export async function inspectRemoteBranches(
     );
   });
   if (result.exit !== 0) {
+    const deliver = temraxCommand('deliver');
     if (isAuthError(`${result.stdout}\n${result.stderr}`)) {
       throw new CliRefusal(
         'auth_required',
-        `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "temrax deliver" again.`,
+        `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "${deliver}" again.`,
       );
     }
     throw new CliRefusal(
       'remote_unavailable',
-      `Cannot reach ${origin.displayHost} over Git. Check your network connection and repository access, then run "temrax deliver" again.`,
+      `Cannot reach ${origin.displayHost} over Git. Check your network connection and repository access, then run "${deliver}" again.`,
     );
   }
   const parsed = parseLsRemoteBranchState(result.stdout, branch);
@@ -825,32 +827,28 @@ export async function pushConditionally(
       origin.protocol === 'ssh'
         ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
         : undefined;
-    const pushResult = await waitForNetwork(
-      host,
-      origin.displayHost,
-      TRANSPORT_TIMEOUT_MS / 1_000,
-      () =>
-        runner.run({
-          args: pushTransportArgs(
-            room,
-            origin.protocol,
-            [
-              'push',
-              '--porcelain',
-              '--no-verify',
-              '--no-follow-tags',
-              '--no-recurse-submodules',
-              `--force-with-lease=refs/heads/${update.target}:${update.base}`,
-              '--',
-              origin.url,
-              `${update.head}:refs/heads/${update.target}`,
-            ],
-            sshCommand,
-          ),
-          cwd: room,
-          env,
-          timeoutMs: TRANSPORT_TIMEOUT_MS,
-        }),
+    const pushResult = await waitForNetwork(host, origin.host, TRANSPORT_TIMEOUT_MS / 1_000, () =>
+      runner.run({
+        args: pushTransportArgs(
+          room,
+          origin.protocol,
+          [
+            'push',
+            '--porcelain',
+            '--no-verify',
+            '--no-follow-tags',
+            '--no-recurse-submodules',
+            `--force-with-lease=refs/heads/${update.target}:${update.base}`,
+            '--',
+            origin.url,
+            `${update.head}:refs/heads/${update.target}`,
+          ],
+          sshCommand,
+        ),
+        cwd: room,
+        env,
+        timeoutMs: TRANSPORT_TIMEOUT_MS,
+      }),
     );
     const combined = `${pushResult.stdout}\n${pushResult.stderr}`;
     const porcelain = parsePorcelainPushStatus(pushResult.stdout, update.target);
@@ -876,7 +874,7 @@ export async function pushConditionally(
     }
     const confirmResult = await waitForNetwork(
       host,
-      origin.displayHost,
+      origin.host,
       TRANSPORT_TIMEOUT_MS / 1_000,
       () =>
         runner.run({
@@ -920,7 +918,7 @@ async function targetTipMoved(
   env: NodeJS.ProcessEnv,
   sshCommand: string | undefined,
 ): Promise<boolean> {
-  const check = await waitForNetwork(host, origin.displayHost, TRANSPORT_TIMEOUT_MS / 1_000, () =>
+  const check = await waitForNetwork(host, origin.host, TRANSPORT_TIMEOUT_MS / 1_000, () =>
     runner.run({
       args: pushTransportArgs(
         room,

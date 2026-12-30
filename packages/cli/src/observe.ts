@@ -2274,11 +2274,8 @@ async function readProject(
         ? await nonGithubFetchOrigin(host, base.repository, programs.git)
         : null;
     if (nonGithub !== null) {
-      const fetched = await waitForNetwork(
-        host,
-        nonGithub.displayHost,
-        FETCH_TIMEOUT_MS / 1_000,
-        () => fetchGitHostMain(host, base.repository, base.main, programs.git, nonGithub),
+      const fetched = await waitForNetwork(host, nonGithub.host, FETCH_TIMEOUT_MS / 1_000, () =>
+        fetchGitHostMain(host, base.repository, base.main, programs.git, nonGithub),
       );
       if (!fetched) {
         const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');

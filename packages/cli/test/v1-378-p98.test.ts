@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { project } from '../src/deliver.ts';
+import { localMergeHint } from '../src/commands/deliver-main.ts';
+import { criteriaStop, cures } from '../src/cures.ts';
+import { deliverProject, project } from '../src/deliver.ts';
+import { staleBaseHint, updateUnconfirmedMergeMessage } from '../src/gate.ts';
+import { inspectRemoteBranches, parsePushOrigin } from '../src/git-push.ts';
 import { directCommitsSentence } from '../src/observe.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -263,4 +267,210 @@ test('P80 (V1.378 second addition #4): direct commits note does not claim withou
   );
   assert.doesNotMatch(one, /without Temrax/iu);
   assert.doesNotMatch(two, /without Temrax/iu);
+});
+
+test('R1.4: GitHub deliver with uncommitted edits stops with dirty_tree before looking at branch or PR; clean unpublished branch still refuses pull_refused', async (t) => {
+  const dir = realpathSync.native(tempDir(t, 'r1-4-gh-dirty-'));
+  const repoDir = join(dir, 'repo');
+  mkdirSync(repoDir);
+  initNodeRepo(repoDir);
+  git(repoDir, ['remote', 'add', 'origin', 'https://github.com/example-org/demo.git']);
+  const mainTip = git(repoDir, ['rev-parse', 'HEAD']).trim();
+  git(repoDir, ['switch', '--quiet', '-c', 'feat/unpublished']);
+  writeFileSync(join(repoDir, 'feature.txt'), 'committed\n');
+  git(repoDir, ['add', 'feature.txt']);
+  git(repoDir, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Feature commit',
+  ]);
+  const head = git(repoDir, ['rev-parse', 'HEAD']).trim();
+
+  const { host, lines } = makeHost(t);
+  const target = {
+    repo: { repository: repoDir, git: gitPath() },
+    gh: 'gh',
+    name: 'example-org/demo',
+    githubHost: 'github.com',
+    hostBranch: undefined,
+    branch: 'feat/unpublished',
+    head,
+  };
+  const noNetworkHost: Host = {
+    ...host,
+    github: () => assert.fail('must stop with dirty_tree before contacting GitHub'),
+  };
+
+  // Case 1: untracked file on unpublished GitHub branch -> dirty_tree before checkoutPull.
+  const untracked = join(repoDir, 'draft-note.txt');
+  writeFileSync(untracked, 'wip\n');
+  assert.equal(await deliverProject(noNetworkHost, target), EXIT.domainBlocked);
+  const untrackedAnswer = JSON.parse(lines.at(-1)!);
+  assert.equal(untrackedAnswer.outcome, 'blocked', JSON.stringify(untrackedAnswer));
+  assert.equal(untrackedAnswer.stage, 'admission', JSON.stringify(untrackedAnswer));
+  assert.equal(untrackedAnswer.reason, 'dirty_tree', JSON.stringify(untrackedAnswer));
+  assert.match(String(untrackedAnswer.hint ?? ''), /draft-note\.txt/u);
+
+  // Case 2: tracked modification on unpublished GitHub branch -> dirty_tree before checkoutPull.
+  rmSync(untracked);
+  writeFileSync(join(repoDir, 'feature.txt'), 'modified\n');
+  assert.equal(await deliverProject(noNetworkHost, target), EXIT.domainBlocked);
+  const trackedAnswer = JSON.parse(lines.at(-1)!);
+  assert.equal(trackedAnswer.outcome, 'blocked', JSON.stringify(trackedAnswer));
+  assert.equal(trackedAnswer.stage, 'admission', JSON.stringify(trackedAnswer));
+  assert.equal(trackedAnswer.reason, 'dirty_tree', JSON.stringify(trackedAnswer));
+  assert.match(String(trackedAnswer.hint ?? ''), /feature\.txt/u);
+
+  // Non-GitHub counterpart: dirty tree also stops before inspectRemoteBranches (zero gitPush calls).
+  const nonGh = await gitHostSetup(t, { origin: 'https://gitlab.example/team/app.git' });
+  writeFileSync(join(nonGh.world.work, 'local-wip.txt'), 'wip\n');
+  const nonGhDirty = await nonGh.invoke({
+    ...nonGh.world.host,
+    gitPush: () => assert.fail('must stop with dirty_tree before contacting remote'),
+  });
+  assert.equal(nonGhDirty.exit, EXIT.domainBlocked, JSON.stringify(nonGhDirty.answer));
+  assert.equal(nonGhDirty.answer.reason, 'dirty_tree', JSON.stringify(nonGhDirty.answer));
+
+  // Valid counterpart: clean unpublished GitHub branch checks PRs and refuses pull_refused.
+  git(repoDir, ['checkout', '--', 'feature.txt']);
+  let calls = 0;
+  const cleanHost: Host = {
+    ...host,
+    github: () => ({
+      async run() {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            exit: 0,
+            stdout: Buffer.from(
+              JSON.stringify({
+                data: {
+                  repository: {
+                    nameWithOwner: 'example-org/demo',
+                    defaultBranchRef: { name: 'main', target: { oid: mainTip } },
+                  },
+                },
+              }),
+              'utf8',
+            ),
+          };
+        }
+        return { exit: 0, stdout: Buffer.from('[]', 'utf8') };
+      },
+    }),
+  };
+  await assert.rejects(deliverProject(cleanHost, target), (error: unknown) => {
+    const refusal = error as { code?: string; message?: string };
+    assert.equal(refusal.code, 'pull_refused', JSON.stringify(refusal));
+    assert.match(refusal.message ?? '', /Push this branch and open one pull request/u);
+    return true;
+  });
+});
+
+test('R1.6: non-GitHub first-contact refusals and deliver helpers use active npx prefix under _npx', async (t) => {
+  const dir = realpathSync.native(tempDir(t, 'r1-6-npx-'));
+  const repoDir = join(dir, 'repo');
+  mkdirSync(repoDir);
+  initNodeRepo(repoDir);
+  const { host } = makeHost(t);
+  const parsed = parsePushOrigin('https://gitlab.example/team/app.git');
+  assert.equal(parsed.kind, 'push');
+  const repo = { repository: repoDir, git: gitPath() };
+
+  const originalArgv1 = process.argv[1];
+  t.after(() => {
+    process.argv[1] = originalArgv1!;
+  });
+  process.argv[1] = join(dir, '_npx', 'cache', 'node_modules', '.bin', 'temrax');
+
+  // Auth refusal from inspectRemoteBranches (git-push.ts:746)
+  await assert.rejects(
+    inspectRemoteBranches(
+      {
+        ...host,
+        gitPush: () => ({
+          async run() {
+            return {
+              exit: 128,
+              stdout: '',
+              stderr: 'fatal: Authentication failed for https://gitlab.example/',
+            };
+          },
+        }),
+      },
+      repo,
+      parsed.origin,
+      'feat/x',
+      'sha1',
+    ),
+    (error: unknown) => {
+      const refusal = error as { code?: string; message?: string };
+      assert.equal(refusal.code, 'auth_required');
+      assert.match(refusal.message ?? '', /"npx temrax@[^"]+ deliver"/u);
+      assert.doesNotMatch(refusal.message ?? '', /"temrax deliver"/u);
+      return true;
+    },
+  );
+
+  // Network refusal from inspectRemoteBranches (git-push.ts:751)
+  await assert.rejects(
+    inspectRemoteBranches(
+      {
+        ...host,
+        gitPush: () => ({
+          async run() {
+            return {
+              exit: 128,
+              stdout: '',
+              stderr: 'fatal: unable to access https://gitlab.example/',
+            };
+          },
+        }),
+      },
+      repo,
+      parsed.origin,
+      'feat/x',
+      'sha1',
+    ),
+    (error: unknown) => {
+      const refusal = error as { code?: string; message?: string };
+      assert.equal(refusal.code, 'remote_unavailable');
+      assert.match(refusal.message ?? '', /"npx temrax@[^"]+ deliver"/u);
+      assert.doesNotMatch(refusal.message ?? '', /"temrax deliver"/u);
+      return true;
+    },
+  );
+
+  // Shared deliver helper sentences must also follow the active npx prefix.
+  const sentences = [
+    typeof localMergeHint === 'function'
+      ? (localMergeHint as () => string)()
+      : String(localMergeHint),
+    cures.ownerMerge('main', 'a'.repeat(40), 'b'.repeat(40), 'Merge on GitHub.'),
+    cures.reviewMissing('reviewer'),
+    staleBaseHint('main'),
+    updateUnconfirmedMergeMessage('main'),
+    criteriaStop(
+      {
+        incomplete: true,
+        missing: false,
+        unreadable: [],
+        tests: [],
+        files: [],
+        later: false,
+      },
+      { adapter: 'node' },
+      false,
+      false,
+    ).next.join('\n'),
+  ];
+  for (const text of sentences) {
+    assert.match(text, /npx temrax@[^\s"]+ deliver/u, text);
+    assert.doesNotMatch(text, /(?:^|[\s"])temrax deliver\b/u, text);
+  }
 });
