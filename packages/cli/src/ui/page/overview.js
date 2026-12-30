@@ -338,12 +338,103 @@ function ovFiguresPanel() {
 
   const summary = ovSummaryFromData();
   if (!summary) {
-    const journalNote =
-      DATA.journal.state === 'not_set_up'
-        ? 'This repository is not set up with Temrax yet.'
-        : DATA.journal.state === 'unreadable'
-          ? 'No delivery journal could be read yet.'
-          : 'Run temrax deliver on a pull request, then refresh with temrax ui.';
+    if (DATA.journal.state === 'unreadable') {
+      const reason = DATA.journal.message || 'The delivery journal could not be read.';
+      return h(
+        'section',
+        { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+        h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+        h(
+          'dl',
+          { class: 'ui-figures' },
+          h(
+            'div',
+            { class: 'ui-figure ui-hero' },
+            h('dt', null, 'Cost per verified outcome'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h(
+              'dd',
+              { class: 'ui-notes' },
+              DATA.journal.code ? [code(DATA.journal.code), ' · '] : null,
+              reason,
+              ' ',
+              h('a', { href: '#/cost' }, 'Cost area'),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Verified outcomes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h('dd', { class: 'ui-notes' }, 'Could not read delivery records.'),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'From start to merge'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h(
+              'dd',
+              { class: 'ui-notes' },
+              'Could not read delivery times. ',
+              h('a', { href: '#/performance' }, 'Performance'),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Reviews that asked for changes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Unavailable'),
+            h('dd', { class: 'ui-notes' }, 'Could not read review records.'),
+          ),
+        ),
+      );
+    }
+    if (DATA.journal.state === 'not_set_up') {
+      const reason = DATA.journal.message || 'This repository is not set up with Temrax yet.';
+      return h(
+        'section',
+        { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
+        h('h2', { id: 'ov-figures-title', class: 'tx-sr' }, 'Key figures'),
+        h(
+          'dl',
+          { class: 'ui-figures' },
+          h(
+            'div',
+            { class: 'ui-figure ui-hero' },
+            h('dt', null, 'Cost per verified outcome'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h('dd', { class: 'ui-notes' }, reason, ' ', h('a', { href: '#/cost' }, 'Cost area')),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Verified outcomes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h('dd', { class: 'ui-notes' }, 'Run temrax init to start recording deliveries.'),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'From start to merge'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h(
+              'dd',
+              { class: 'ui-notes' },
+              'Delivery times appear after setup. ',
+              h('a', { href: '#/performance' }, 'Performance'),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'ui-figure' },
+            h('dt', null, 'Reviews that asked for changes'),
+            h('dd', { class: 'ui-value ui-ag-empty-val' }, 'Not set up'),
+            h('dd', { class: 'ui-notes' }, 'Review outcomes appear after setup.'),
+          ),
+        ),
+      );
+    }
     return h(
       'section',
       { class: 'tx-panel', 'aria-labelledby': 'ov-figures-title' },
@@ -356,7 +447,12 @@ function ovFiguresPanel() {
           { class: 'ui-figure ui-hero' },
           h('dt', null, 'Cost per verified outcome'),
           h('dd', { class: 'ui-value ui-ag-empty-val' }, 'No deliveries yet'),
-          h('dd', { class: 'ui-notes' }, journalNote, ' ', h('a', { href: '#/cost' }, 'Cost area')),
+          h(
+            'dd',
+            { class: 'ui-notes' },
+            'Run temrax deliver on a pull request, then refresh with temrax ui. ',
+            h('a', { href: '#/cost' }, 'Cost area'),
+          ),
         ),
         h(
           'div',
