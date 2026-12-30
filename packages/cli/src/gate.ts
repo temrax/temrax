@@ -113,6 +113,7 @@ import {
 } from './review-input.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { shellWord } from './shell-word.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import { readContract, verifyMerge } from './verify.ts';
 import { journalFolder } from './verify-marker.ts';
@@ -608,6 +609,25 @@ function staleBaseMergeMessage(main?: string): string {
   return 'GitHub\'s recorded pull request base is behind the default branch. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
 }
 
+/** Recovery sentence when GitHub did not confirm the direct branch update. */
+export function updateUnconfirmedMergeMessage(main?: string): string {
+  if (
+    main !== undefined &&
+    main.length > 0 &&
+    !main.startsWith('/') &&
+    !main.endsWith('/') &&
+    shellWord(`origin/${main}`) === `origin/${main}`
+  )
+    return `GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, run "git fetch origin", "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+  return 'GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, fetch the default branch, merge it into this branch, push the branch, and run "temrax deliver" again.';
+}
+
+function mergeRefusedMessage(reason: string, main?: string): string | undefined {
+  if (reason === 'stale_base') return staleBaseMergeMessage(main);
+  if (reason === 'update_unconfirmed') return updateUnconfirmedMergeMessage(main);
+  return undefined;
+}
+
 function writeMerge(
   out: GateOut,
   step: MergeRun,
@@ -616,9 +636,7 @@ function writeMerge(
   main?: string,
 ): ExitCode {
   const message =
-    step.outcome === 'merge_refused' && step.reason === 'stale_base'
-      ? staleBaseMergeMessage(main)
-      : undefined;
+    step.outcome === 'merge_refused' ? mergeRefusedMessage(step.reason, main) : undefined;
   return out(step.exit, {
     outcome: step.outcome,
     ...(step.outcome === 'verified' ? { landing: step.merge } : {}),

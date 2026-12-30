@@ -8,12 +8,16 @@ const isContainer = (value: unknown): value is Container =>
 const sameKind = (a: unknown, b: unknown): boolean =>
   isContainer(a) && isContainer(b) && Array.isArray(a) === Array.isArray(b);
 
-/** What an entry of a list is about: its id, role or provider, or the entry itself. */
+/** What an entry of a list is about: its id, agent/role (with client or author) or provider. */
 function nameOf(entry: unknown): string {
-  const { id, role, provider, family, model } = (entry ?? {}) as Readonly<Record<string, unknown>>;
+  const { id, agent, role, client, provider, family, model } = (entry ?? {}) as Readonly<
+    Record<string, unknown>
+  >;
+  if (typeof agent === 'string' && typeof client === 'string') return `${agent}@${client}`;
+  if (typeof role === 'string' && typeof client === 'string') return `${role}@${client}`;
   // A role has one list for each author.
   const author = family === undefined ? model && `model ${model}` : `family ${family}`;
-  const name = id ?? (role && author ? `${role}, ${author}` : (role ?? provider));
+  const name = id ?? agent ?? (role && author ? `${role}, ${author}` : (role ?? provider));
   return typeof name === 'string' ? name : JSON.stringify(entry);
 }
 
@@ -94,7 +98,7 @@ function editValue(
   const parts = partsOf(text);
   if (entries.length === 0 || parts.length === 0) return print(after, layout, depth);
   // What stands on one line stays on it.
-  const isOneLine = !text.includes('\n');
+  const isOneLine = !text.trim().includes('\n');
   const separator = isOneLine ? ', ' : `,${layout.newline}${layout.unit.repeat(depth + 1)}`;
   const edited = entries.map(([name, value], place) => {
     const index = parts.findIndex((part) => part.name === name);
@@ -110,15 +114,19 @@ function editValue(
   return text.slice(0, parts[0]!.start) + edited.join('') + text.slice(parts.at(-1)!.end);
 }
 
-/** The text of a JSON object with the values of `after`. Only a text on one line is laid out anew. */
-export function editJson(text: string, after: Readonly<Record<string, unknown>>): string {
+/** The text of a JSON object with the values of `after`. Only a text on one line is laid out anew unless `keepOneLine` is set. */
+export function editJson(
+  text: string,
+  after: Readonly<Record<string, unknown>>,
+  options: { readonly keepOneLine?: boolean } = {},
+): string {
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
   // The members of the file stand furthest left.
   const [unit] = [...text.matchAll(/^([ \t]+)"/gmu)]
     .map(([, indent]) => indent!)
     .sort((a, b) => a.length - b.length);
   const edited =
-    unit === undefined && !text.trim().includes('\n')
+    !options.keepOneLine && unit === undefined && !text.trim().includes('\n')
       ? print(after, { newline, unit: '  ' }, 0) + newline
       : editValue(text, JSON.parse(text), after, { newline, unit: unit ?? '' }, 0);
   if (!isDeepStrictEqual(JSON.parse(edited), after)) throw new Error('the edited text differs');

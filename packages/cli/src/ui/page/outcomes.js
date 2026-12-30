@@ -1,5 +1,5 @@
 // What the areas share: the words for codes, the filters and the table of outcomes.
-const COST = DATA.cost;
+let COST = DATA.cost;
 const RESULTS = {
   verified: ['tx-ok', '✓', 'Verified'],
   proof_open: ['tx-warn', '!', 'Checks passed, proof open'],
@@ -909,7 +909,7 @@ function figure({ count, value }, whole, show) {
 }
 /** Show the sample beside each time, even when every verified outcome was timed. */
 function verifiedMedian({ verifiedTime: { count, value }, verified }) {
-  if (!verified) return nothing();
+  if (!verified) return nothing('no verified outcomes');
   return [
     count === 0 ? unknown() : value === null ? tooFew() : lasted(value),
     sub(`${count} of ${verified} timed`),

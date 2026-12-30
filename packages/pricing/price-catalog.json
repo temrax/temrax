@@ -127,25 +127,46 @@
       "retrievedAt": "2026-11-08",
       "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate."
     },
-    "gpt-5.6-sol": {
+    "gpt-6-luna": {
       "provider": "openai",
-      "inputPerMillion": 4,
-      "outputPerMillion": 20,
-      "reasoningPerMillion": 20,
+      "inputPerMillion": 0.1,
+      "outputPerMillion": 0.5,
+      "reasoningPerMillion": 0.5,
       "containerSmallPerSession": 0.03,
-      "cachedInputPerMillion": 0.4,
-      "cacheWrite30mPerMillion": 5,
-      "cacheWrite12hPerMillion": 10,
+      "cachedInputPerMillion": 0.01,
+      "cacheWrite30mPerMillion": 0.125,
+      "cacheWrite12hPerMillion": 0.25,
       "longContext": {
         "thresholdInputTokens": 272000,
-        "inputPerMillion": 8,
-        "cachedInputPerMillion": 0.8,
-        "cacheWrite30mPerMillion": 10,
-        "cacheWrite12hPerMillion": 20,
-        "outputPerMillion": 30
+        "inputPerMillion": 0.2,
+        "cachedInputPerMillion": 0.02,
+        "cacheWrite30mPerMillion": 0.25,
+        "cacheWrite12hPerMillion": 0.5,
+        "outputPerMillion": 0.75
       },
       "source": "https://developers.openai.com/api/docs/pricing",
-      "retrievedAt": "2026-11-08",
+      "retrievedAt": "2026-12-30",
+      "notes": "Standard text rates; long context applies to the full request above 272,000 input tokens. Reasoning tokens are part of output_tokens and priced at the output rate. A small container is 1 GB ($0.03 per 20-minute session)."
+    },
+    "gpt-5.6-sol": {
+      "provider": "openai",
+      "inputPerMillion": 5,
+      "outputPerMillion": 30,
+      "reasoningPerMillion": 30,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.5,
+      "cacheWrite30mPerMillion": 6.25,
+      "cacheWrite12hPerMillion": 12.5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 10,
+        "cachedInputPerMillion": 1,
+        "cacheWrite30mPerMillion": 12.5,
+        "cacheWrite12hPerMillion": 25,
+        "outputPerMillion": 45
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-12-30",
       "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate."
     },
     "claude-fable-5-2": {
@@ -284,6 +305,22 @@
       "source": "https://aistudio.google.com/docs/pricing#gemini-helium",
       "retrievedAt": "2026-12-22",
       "notes": "Standard text rates ($1.50/$7.50) include thinking in output and apply across the unified 1M context window without a long-context surcharge. Cached input is $0.075 (95% discount); the bound uses the 1.25x cache write rate ($1.875) announced for 2027-01-12. Priority is 1.8x ($2.70/$13.50), flex and batch are 0.5x ($0.75/$3.75). Thinking levels match agy (`gemini-helium-low`..`xhigh`; API also supports minimal). The output limit is the review budget per response."
+    },
+    "gemini-4-hydrogen": {
+      "provider": "google",
+      "inputPerMillion": 1.5,
+      "outputPerMillion": 7.5,
+      "reasoningPerMillion": 7.5,
+      "cachedInputPerMillion": 0.075,
+      "cacheWritePerMillion": 1.875,
+      "priorityMultiplier": 1.8,
+      "flexMultiplier": 0.5,
+      "thinkingLevels": ["low", "medium", "high", "xhigh"],
+      "modelVersions": ["gemini-4-hydrogen"],
+      "maxOutputTokens": 32768,
+      "source": "https://aistudio.google.com/docs/pricing#gemini-4-hydrogen",
+      "retrievedAt": "2026-12-30",
+      "notes": "Standard text rates ($1.50/$7.50) include thinking in output and apply across the unified 1M context window without a long-context surcharge. Cached input is $0.075 (95% discount); the bound uses the 1.25x cache write rate ($1.875) announced for 2027-01-12. Priority is 1.8x ($2.70/$13.50), flex and batch are 0.5x ($0.75/$3.75). The output limit is the review budget per response."
     }
   }
 }
