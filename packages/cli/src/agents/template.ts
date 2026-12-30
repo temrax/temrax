@@ -512,17 +512,25 @@ function withoutReview(file: ConfigFile): ConfigFile {
   };
 }
 
+/** Preserve an existing job's implicit API route. New setups default to subscriptions. */
+export function routeAfter(file: ConfigFile, { setup, pay }: Pick<Choice, 'setup' | 'pay'>) {
+  const existing = setup === 'verify' ? file.router?.assignments : file.review?.required;
+  const route = pay
+    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[pay]
+    : (file.router?.route ?? (existing?.length ? undefined : 'subscription-only'));
+  return {
+    route,
+    payment: route === 'subscription-only' ? ('subscription' as const) : ('api' as const),
+  };
+}
+
 /** What these jobs need to start: who pays, the names of the keys, a budget and enough time. */
 function startOf(
   file: ConfigFile,
   jobs: readonly ModelProfile[],
-  pay: Choice['pay'],
-  hadJobs: boolean,
+  { route, payment }: ReturnType<typeof routeAfter>,
 ): Pick<ConfigFile, 'router' | 'credentials'> {
-  const route = pay
-    ? ({ subscription: 'subscription-only', api: 'api-first' } as const)[pay]
-    : (file.router?.route ?? (hadJobs ? undefined : 'subscription-only'));
-  const byKey = route !== 'subscription-only';
+  const byKey = payment === 'api';
   const limit = file.router?.timeoutMs;
   const tooShort =
     limit !== undefined &&
@@ -541,7 +549,11 @@ function startOf(
 }
 
 /** The image checker beside any setup. Pictures count as attachments, which a release names apart. */
-function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): ConfigFile {
+function withImage(
+  file: ConfigFile,
+  { image }: Choice,
+  route: ReturnType<typeof routeAfter>,
+): ConfigFile {
   if (image === undefined) return file;
   const writers = (file.models ?? [])
     .filter(({ id }) => AUTHOR_IDS.has(id))
@@ -593,12 +605,16 @@ function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): 
   }
   return {
     ...next,
-    ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), pay, hadJobs)),
+    ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), route)),
     security: { ...file.security, providerData: releases.length > 0 ? releases : undefined },
     review: { ...file.review, familyPolicy },
   };
 }
-function withReview(file: ConfigFile, choice: Choice): ConfigFile {
+function withReview(
+  file: ConfigFile,
+  choice: Choice,
+  route: ReturnType<typeof routeAfter>,
+): ConfigFile {
   const roles = { review: reviewRoleOf(file), qa: qaRoleOf(file) };
   const plans = choice.setup === 'review-and-qa';
   const isOn = (file.review?.required?.length ?? 0) > 0;
@@ -656,7 +672,7 @@ function withReview(file: ConfigFile, choice: Choice): ConfigFile {
     ...next,
     // Version 8 brought the QA plan.
     schemaVersion: plans ? Math.max(file.schemaVersion, 8) : file.schemaVersion,
-    ...startOf(next, jobs, choice.pay, isOn),
+    ...startOf(next, jobs, route),
     security: {
       ...file.security,
       providerData: releasesOf(
@@ -790,7 +806,7 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
   const jobs = reviewing.flatMap((role) => allProfilesOf(next, role));
   return tidy(file, {
     ...next,
-    ...startOf(next, jobs, undefined, true),
+    ...startOf(next, jobs, routeAfter(file, { setup: 'review' })),
     security: {
       ...file.security,
       providerData: releasesOf(file, next, { review: reviewing, qa: plannersOf(file) }),
@@ -800,7 +816,7 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
 
 /** The file with the chosen setup. The same input gives the same answer. */
 export function applyTemplate(file: ConfigFile, choice: Choice): ConfigFile {
-  const next = choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice);
-  const hadJobs = (file.router?.assignments?.length ?? 0) > 0;
-  return tidy(file, withImage(next, choice, hadJobs));
+  const route = routeAfter(file, choice);
+  const next = choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice, route);
+  return tidy(file, withImage(next, choice, route));
 }

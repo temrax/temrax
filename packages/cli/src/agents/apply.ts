@@ -48,6 +48,7 @@ import {
   OWN_FILE,
   qaRoleOf,
   reviewRoleOf,
+  routeAfter,
   sameUnit,
   secondRolesOf,
   SETUPS,
@@ -404,8 +405,7 @@ function choiceOf(
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
-  const route = file.router?.route ?? (isOn ? config.router.route : 'subscription-only');
-  const payment = pay ?? (route === 'api-first' ? 'api' : 'subscription');
+  const { payment } = routeAfter(file, { setup, pay });
   const checker = imageOf(image, config, payment);
   if (
     payment === 'api' &&
@@ -523,11 +523,28 @@ function checkSetup(
       ((active.includes(entry.agent) && !known.has(placeOf(entry))) ||
         named(entry).some((unit) => sameUnit(unit, entry))),
   );
+  // A single hint can stand for several authors. Check the requested author even
+  // when the explanation for the whole role has not changed.
+  const newlyWaiting = pairings.some(
+    ({ agent, author, code }) =>
+      agent === role &&
+      isAuthor(author, agent) &&
+      code === 'first_review_missing' &&
+      !before.pairings.some(
+        (old) =>
+          old.agent === agent &&
+          old.code === code &&
+          old.author.family === author.family &&
+          old.author.model === author.model,
+      ),
+  );
   const priorHints = option === '--by' ? before.hints : [];
   const stop =
     hints.find(
       (hint) =>
-        hint.level === 'blocking' && !priorHints.some((old) => isDeepStrictEqual(old, hint)),
+        hint.level === 'blocking' &&
+        ((newlyWaiting && hint.code === 'first_review_missing') ||
+          !priorHints.some((old) => isDeepStrictEqual(old, hint))),
     ) ??
     (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)
