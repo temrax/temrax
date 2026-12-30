@@ -6,7 +6,7 @@
 // locks are retired immediately, and live lock contention refuses with `busy` ("Try again").
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -15,6 +15,7 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { acquireLock } from '@temrax/observer';
@@ -451,18 +452,12 @@ test('P93: exclusive hold on temrax.config.json recovers when brief and refuses 
     /temrax\.config\.json is held by another program\. Close it and try again\. Nothing was written\./u;
 
   if (process.platform === 'win32') {
-    const startExclusiveHold = async (
-      readyFile: string,
-      stopFile: string,
-      autoReleaseMs?: number,
-    ) => {
+    const startExclusiveHold = async (readyFile: string, stopFile: string) => {
       const script = [
         '$fs = [System.IO.File]::Open($env:HOLD_FILE, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)',
         'try {',
         '  [System.IO.File]::WriteAllText($env:READY_FILE, "ready")',
-        autoReleaseMs !== undefined
-          ? `  Start-Sleep -Milliseconds ${autoReleaseMs}`
-          : '  while (-not (Test-Path -LiteralPath $env:STOP_FILE)) { Start-Sleep -Milliseconds 25 }',
+        '  while (-not [System.IO.File]::Exists($env:STOP_FILE)) { [System.Threading.Thread]::Sleep(25) }',
         '} finally { $fs.Dispose() }',
       ].join('\n');
       const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -481,26 +476,34 @@ test('P93: exclusive hold on temrax.config.json recovers when brief and refuses 
           writeFileSync(stopFile, 'stop', 'utf8');
           await exited;
         },
-        exited,
       };
     };
 
-    // 1. Brief 150 ms exclusive hold recovers cleanly during the short retry.
-    const brief = await startExclusiveHold(
-      join(project.root, 'brief.ready'),
-      join(project.root, 'brief.stop'),
-      150,
-    );
-    const briefRes = await project.run(
-      'agents',
-      'set',
-      '--budget',
-      '17',
-      '--repository',
-      project.folder,
-    );
-    await brief.exited;
-    assert.equal(briefRes.exit, EXIT.passed, briefRes.text);
+    // Fail the first config read only. A timed hold could end before the first read
+    // or outlast every retry on a busy runner.
+    const read = fs.readFileSync;
+    let attempts = 0;
+    const reads = t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
+      if (args[0] === cfgPath && ++attempts === 1)
+        throw Object.assign(new Error('File busy'), { code: 'EBUSY' });
+      return read(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const briefRes = await project.run(
+        'agents',
+        'set',
+        '--budget',
+        '17',
+        '--repository',
+        project.folder,
+      );
+      assert.equal(briefRes.exit, EXIT.passed, briefRes.text);
+      assert.ok(attempts >= 2, 'agents set must retry the busy config read');
+    } finally {
+      reads.mock.restore();
+      syncBuiltinESMExports();
+    }
     assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).router.maxBudgetUsd, 17);
 
     // 2. Persistent exclusive hold refuses cleanly with config_unwritable on CLI set and live Save.
