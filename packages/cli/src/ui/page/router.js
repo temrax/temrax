@@ -216,6 +216,7 @@ function rtKeysPanel(agentsData) {
     const keyName = agKeyNameFor(agentsData, id);
     const keyState = agKeyStateFor(agentsData, id);
     const keySource = agKeySourceFor(agentsData, id);
+    const keyNeeded = agKeyNeeded(agentsData, id);
     const isSet =
       keySource === 'environment' || keySource === 'key_file' || keySource === 'key_file_present';
     const open = RT_STATE.keyFor === id;
@@ -224,7 +225,7 @@ function rtKeysPanel(agentsData) {
       null,
       h('th', { scope: 'row' }, label),
       h('td', { 'data-label': 'Name' }, code(keyName)),
-      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource)),
+      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
       h('td', { 'data-label': 'Used by' }, rtUsedBy(agentsData, matrix, id)),
       h(
         'td',
@@ -232,7 +233,7 @@ function rtKeysPanel(agentsData) {
         h(
           'button',
           {
-            class: `tx-btn${isSet ? '' : ' tx-primary'}`,
+            class: `tx-btn${!isSet && keyNeeded ? ' tx-primary' : ''}`,
             type: 'button',
             'aria-expanded': String(open),
             onclick: () => {

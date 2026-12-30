@@ -135,17 +135,54 @@ function agKeySourceFor(agentsData, providerId) {
   return 'not_set';
 }
 
-function agKeyStatusBadge(state, source = null) {
+function agKeyNeeded(agentsData, providerId) {
+  const report = agentsData?.report;
+  const matrix = agActiveMatrix(report);
+  const cfg = agentsData?.workingConfig ?? agentsData?.inEffectConfig ?? null;
+  const route = cfg?.route ?? 'subscription-only';
+  const keyName = agKeyNameFor(agentsData, providerId);
+  const entries = (matrix?.agents ?? []).filter((entry) => entry.provider === providerId);
+  const keyUsers = agentsData?.keyUsers?.[keyName];
+  if (
+    (Array.isArray(keyUsers) && keyUsers.length > 0) ||
+    entries.some(
+      (entry) =>
+        entry.access?.payments?.includes('api') ||
+        entry.access?.keyName === keyName ||
+        entry.access?.code === 'key_missing',
+    )
+  )
+    return true;
+  if (entries.length === 0) return false;
+  if (route === 'api-first' && entries.some((entry) => entry.duty !== 'work')) return true;
+  return entries.some(
+    (entry) =>
+      !entry.access?.payments?.includes('subscription') ||
+      entry.access?.code === 'subscription_not_personal' ||
+      entry.access?.code === 'route_unsupported',
+  );
+}
+
+function agKeyStatusBadge(state, source = null, needed = true) {
   if (source === 'environment') return [agState('tx-ok', '✓', 'Set'), sub('in your shell')];
   if (source === 'key_file') return [agState('tx-ok', '✓', 'Set'), sub('in ~/.temrax/keys.env')];
   if (source === 'unreadable')
     return [agState('tx-warn', '!', 'Key file unreadable'), sub('run temrax keys')];
   if (source === 'key_file_present')
     return [agState('', '○', 'Key file present'), sub('check with temrax keys')];
-  if (source === 'not_set') return agState('tx-warn', '!', 'Not set');
+  if (source === 'not_set')
+    return needed
+      ? agState('tx-warn', '!', 'Not set')
+      : h('span', { class: 'tx-muted' }, 'Not set, not needed');
   if (state === 'set') return agState('tx-ok', '✓', 'Set');
   if (state === 'unknown') return agState('', '○', 'Key file present');
-  return agState('tx-warn', '!', 'Not set');
+  return needed
+    ? agState('tx-warn', '!', 'Not set')
+    : h('span', { class: 'tx-muted' }, 'Not set, not needed');
+}
+
+function agDefaultBranch(agentsData) {
+  return agentsData?.report?.inEffect?.branch || 'main';
 }
 
 function agActiveMatrix(report) {
@@ -633,6 +670,7 @@ function ovConnectionsPanel(agentsData) {
     const allowed = Boolean(computer?.subscriptions?.includes(id));
     const keyState = agKeyStateFor(agentsData, id);
     const keySource = agKeySourceFor(agentsData, id);
+    const keyNeeded = agKeyNeeded(agentsData, id);
     return h(
       'tr',
       null,
@@ -653,7 +691,7 @@ function ovConnectionsPanel(agentsData) {
             ? agState('tx-ok', '✓', 'Allowed here')
             : agState('tx-muted', '–', 'Not allowed yet'),
       ),
-      h('td', { 'data-label': 'API key' }, agKeyStatusBadge(keyState, keySource)),
+      h('td', { 'data-label': 'API key' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
     );
   });
 
@@ -810,13 +848,14 @@ function ovInEffectCard(agentsData) {
     ),
   ]);
 
+  const branch = agDefaultBranch(agentsData);
   if (working) {
     if (working.state === 'missing') {
       items.push(['Working folder', agState('tx-warn', '!', 'No temrax.config.json')]);
     } else if (working.state === 'refused') {
       items.push(['Working folder', agState('tx-error', '×', `Refused (${working.code})`)]);
     } else if (working.differs === false) {
-      items.push(['Working folder', agState('tx-ok', '✓', 'same as main')]);
+      items.push(['Working folder', agState('tx-ok', '✓', `same as ${branch}`)]);
     } else if (working.differs === true) {
       items.push([
         'Working folder',
@@ -826,9 +865,27 @@ function ovInEffectCard(agentsData) {
           agState(
             'tx-warn',
             '!',
-            working.agentsDiffer ? 'agents differ from main' : 'differs from main',
+            working.agentsDiffer
+              ? h(
+                  'span',
+                  null,
+                  'Your agents differ from ',
+                  code(branch),
+                  '. Land ',
+                  code('temrax.config.json'),
+                  ' to make them count.',
+                )
+              : h(
+                  'span',
+                  null,
+                  'Differs from ',
+                  code(branch),
+                  '. Land ',
+                  code('temrax.config.json'),
+                  ' to make changes count.',
+                ),
           ),
-          h('a', { href: '#/agents' }, 'Compare'),
+          h('a', { href: working.agentsDiffer ? '#/agents' : '#/router' }, 'Compare'),
         ),
       ]);
     } else {
@@ -836,7 +893,7 @@ function ovInEffectCard(agentsData) {
     }
   }
 
-  const branchLabel = inEffect?.branch ? `In effect on ${inEffect.branch}` : 'In effect on main';
+  const branchLabel = `In effect on ${branch}`;
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'ov-main-title' },

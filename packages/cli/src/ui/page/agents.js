@@ -1109,6 +1109,7 @@ function agMatrixPanel(agentsData) {
   const compare =
     mainMatrix !== null && workingMatrix !== null && report.workingFolder.agentsDiffer === true;
   const editable = workingMatrix !== null && !AG_STATE.stale;
+  const branch = agDefaultBranch(agentsData);
 
   const dutyByAgent = new Map();
   for (const source of [mainMatrix, workingMatrix]) {
@@ -1183,7 +1184,7 @@ function agMatrixPanel(agentsData) {
             h(
               'div',
               { class: 'ui-rm-diff-part' },
-              h('span', { class: 'ui-rm-diff-label' }, 'In effect on main'),
+              h('span', { class: 'ui-rm-diff-label' }, `In effect on ${branch}`),
               agRenderChoice(mainChoice),
             ),
             h(
@@ -1328,7 +1329,11 @@ function agMatrixPanel(agentsData) {
       h('div', { class: 'ui-ag-bar' }, h('h2', { id: 'ag-matrix-title' }, 'Agents'), headActions),
       muted(
         compare
-          ? 'Ordered choices, first in bold. Highlighted cells differ between main and your working folder.'
+          ? [
+              'Ordered choices, first in bold. Highlighted cells are only in your working folder. They count once they are on ',
+              code(branch),
+              '.',
+            ]
           : 'Choices in the order set in your project. The first is in bold.',
       ),
       orderedAgents.length > 0 && !hasClientAgents
