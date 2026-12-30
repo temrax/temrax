@@ -230,10 +230,13 @@ Jest, Mocha, Playwright), Python (`uv`, Poetry, Hatch, Conda, pip/venv, and `uni
 Poetry via `.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gradle), .NET
 (SDK-style C#, F# and Visual Basic projects), Go, Rust, C and C++, PHP, Ruby (Bundler with RSpec
 `rspec-json` or Rails Minitest `minitest-junit`), Scala (sbt) and Swift (Swift Package Manager)
-automatically with no flags (up to 64 commands). Dart/Flutter and Elixir have no automatic setup
-preset: setup names omitted Dart, Flutter and Elixir tests under `notRun` when it can configure the
-other suites. If nothing would run, setup stops. It shows a command to copy when it can, or
-explains what to supply. For any other stack or build layout, name the command and its reports:
+automatically with no flags (up to 64 commands). Swift packages can use XCTest or Swift Testing
+on Linux and XCTest on macOS.
+
+Dart/Flutter and Elixir have no automatic setup preset. Setup names omitted Dart, Flutter and
+Elixir tests under `notRun` when it can configure the other suites. If nothing would run, setup
+stops. It shows a command to copy when it can, or explains what to supply. For any other stack
+or build layout, name the command and its reports:
 
 ```sh
 temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
