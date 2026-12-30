@@ -642,20 +642,16 @@ function hasSuiteFilter(args: readonly string[]): boolean {
 function executionOptionWidth(args: readonly string[], index: number): number {
   const [flag, inline] = splitFlag(args[index]!);
   const next = args[index + 1];
-  if (/^--(?:threads|no-threads|browser\.headless)$/u.test(flag)) {
+  if (/^--(?:threads|no-threads|browser\.headless|coverage\.clean)$/u.test(flag)) {
     if (inline !== undefined) return /^(?:true|false)$/u.test(inline) ? 1 : 0;
     return next === 'true' || next === 'false' ? 2 : 1;
   }
-  if (/^--coverage\.[\w.-]+$/u.test(flag)) {
-    if (inline !== undefined) return 1;
-    if (
-      !/^--coverage\.(?:reporter|reportsDirectory|provider|include|exclude|extension|customProviderModule|watermarks(?:\.\w+)?|thresholds\.(?:lines|functions|branches|statements))$/u.test(
-        flag,
-      )
-    ) {
-      return next === 'true' || next === 'false' ? 2 : 1;
-    }
-  } else if (!/^--(?:maxWorkers|workers|pool|reporters?|outputFile(?:\.[\w-]+)?)$/u.test(flag)) {
+  // Other coverage options can select files, enable checks or set failure thresholds.
+  if (
+    !/^--(?:maxWorkers|workers|pool|reporters?|outputFile(?:\.[\w-]+)?|coverage\.(?:reporter|reportsDirectory|provider))$/u.test(
+      flag,
+    )
+  ) {
     return 0;
   }
   const value = inline ?? next;

@@ -14,7 +14,7 @@ import type { PresetProject } from './types.ts';
 const MAX_WRAPPER_BYTES = 32_768;
 
 const NODE_VALUE_FLAG =
-  /^-(?:r|C)$|^--(?:import|require|loader|conditions|test-(?:global-setup|name-pattern|skip-pattern|concurrency|timeout|shard|isolation|reporter|reporter-destination))$/u;
+  /^-(?:r|C)$|^--(?:import|require|(?:experimental-)?loader|conditions|env-file(?:-if-exists)?|experimental-test-isolation|test-(?:global-setup|name-pattern|skip-pattern|concurrency|timeout|shard|isolation|reporter(?:-destination)?|coverage-(?:branches|functions|lines|include|exclude)))$/u;
 
 const BUILTIN_NODE_TEST_REPORTERS = new Set(['spec', 'dot', 'tap', 'lcov', 'junit', 'default']);
 
@@ -43,6 +43,17 @@ function hasWrapperConflict(runner: TestRunner, args: readonly string[]): boolea
 export interface ForwardedLauncher {
   readonly runner: TestRunner;
   readonly addRun: boolean;
+}
+
+// Node stops reading options at the script path. Later flags belong to the script.
+export function runsNodeTests(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--test') return true;
+    if (arg === '--' || arg === '-' || !arg.startsWith('-')) return false;
+    if (NODE_VALUE_FLAG.test(arg)) index += 1;
+  }
+  return false;
 }
 
 export function nodePositionalArgs(args: readonly string[]): string[] {

@@ -11,6 +11,7 @@ import {
   nodePositionalArgs,
   parseDirectNodeModulesRunner,
   resolveWorkspaceGraphFilter,
+  runsNodeTests,
   stripBuiltinNodeTestReporter,
 } from './javascript-dispatch.ts';
 import {
@@ -179,7 +180,7 @@ function isDirectOrEnvRunner(tokens: readonly string[]): boolean {
     tool === 'playwright' ||
     (tool === 'vp' && current[1] === 'test') ||
     (tool === 'bun' && current[1] === 'test') ||
-    (tool === 'node' && current.includes('--test'))
+    (tool === 'node' && runsNodeTests(current.slice(1)))
   );
 }
 
@@ -903,7 +904,7 @@ export function inspectScriptLink(link: string) {
         wrapped: true,
       };
     }
-    if (!args.includes('--test')) {
+    if (!runsNodeTests(args)) {
       const check = inspectCheckCommand(rest);
       return check
         ? { kind: 'check' as const, label: check.label, pure: check.pure }
@@ -1215,7 +1216,7 @@ export function isOwnLauncherCommand(
     const arg = inner[1] ?? '';
     if (
       head === 'node' &&
-      !inner.includes('--test') &&
+      !runsNodeTests(inner.slice(1)) &&
       !inner.includes('--run') &&
       Boolean(arg) &&
       (arg === '-e' || arg === '--eval' || /\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/'))

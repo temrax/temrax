@@ -92,7 +92,8 @@ for (const [runner, option] of [
   ['vitest', '--outputFile.junit=out.xml'],
   ['vitest', '--coverage.reporter html'],
   ['vitest', '--coverage.reportsDirectory=out'],
-  ['vitest', '--coverage.enabled'],
+  ['vitest', '--coverage.provider v8'],
+  ['vitest', '--coverage.clean=false'],
   ['vitest', '--browser.headless=true'],
   ['vitest', '--browser.headless false'],
   ['vitest', '--exclude slow/**'],
@@ -105,6 +106,50 @@ for (const [runner, option] of [
     ]);
   });
 }
+
+test('an inline Vitest threshold keeps the command that can fail the build', () => {
+  assert.deepEqual(
+    plan({
+      test: 'vitest run',
+      'test:coverage': 'vitest run --coverage --coverage.thresholds.lines=80',
+    }),
+    ['test', 'test:coverage'],
+  );
+});
+
+test('enabling coverage keeps configured Vitest thresholds active', () => {
+  assert.deepEqual(
+    plan(
+      { test: 'vitest run', 'test:coverage': 'vitest run --coverage.enabled' },
+      {
+        'vitest.config.ts': 'export default { test: { coverage: { thresholds: { lines: 80 } } } }',
+      },
+    ),
+    ['test', 'test:coverage'],
+  );
+});
+
+test('coverage switches, file filters and unknown coverage options stay distinct', () => {
+  for (const option of [
+    '--coverage.enabled',
+    '--coverage.enabled --shard=2/3',
+    '--coverage.enabled=true',
+    '--coverage.thresholds.functions 90',
+    '--coverage.include src/**',
+    '--coverage.exclude=vendor/**',
+    '--coverage.unknown',
+  ]) {
+    assert.deepEqual(
+      plan({ test: 'vitest', 'test:extra': 'vitest ' + option }),
+      ['test', 'test:extra'],
+      option,
+    );
+  }
+  assert.deepEqual(
+    plan({ test: 'jest', 'test:extra': 'jest --coverage --coverageThreshold=limits' }),
+    ['test', 'test:extra'],
+  );
+});
 
 test('Vitest exclusions only narrow the same unrestricted configuration', () => {
   const exclude = '--exclude=slow/**';
