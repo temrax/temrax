@@ -131,11 +131,15 @@ export function branchProtectedMessage(target: string, host: string, head: strin
 }
 
 /** Refusal when the current commit is not yet pushed to the user's remote branch. */
-export function pushBranchFirstMessage(branch: string): string {
+export function pushBranchFirstMessage(branch: string, first: 'commit' | 'push' = 'push'): string {
   const word = shellWord(branch);
+  const step =
+    first === 'commit'
+      ? 'Nothing to deliver yet. Commit your changes, then push your branch'
+      : 'Push your branch first';
   return word !== null
-    ? `Push your branch first: git push -u origin ${word}. Then run "${temraxCommand('deliver')}" again.`
-    : `Push your branch first to origin so your Git hooks and server rules run, then run "${temraxCommand('deliver')}" again.`;
+    ? `${step}: git push -u origin ${word}. Then run "${temraxCommand('deliver')}" again.`
+    : `${step} to origin so your Git hooks and server rules run, then run "${temraxCommand('deliver')}" again.`;
 }
 
 /** Two-step refusal when the remote default branch moved (no rebase, no automatic retry). */

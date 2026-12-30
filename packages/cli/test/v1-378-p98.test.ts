@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { defaultBranchAnswer, platform } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import { localMergeHint } from '../src/commands/deliver-main.ts';
 import { criteriaStop, cures } from '../src/cures.ts';
@@ -269,7 +270,61 @@ test('P80 (V1.378 second addition #4): direct commits note does not claim withou
   assert.doesNotMatch(two, /without Temrax/iu);
 });
 
-test('R1.4: GitHub deliver with uncommitted edits stops with dirty_tree before looking at branch or PR; clean unpublished branch still refuses pull_refused', async (t) => {
+const noExecution = {
+  execution: () => assert.fail('unexpected test run'),
+  wslExecution: () => assert.fail('unexpected WSL test run'),
+};
+
+function noPullRequest(host: Host, name: string, tip: string): Host {
+  const { runner } = platform({
+    defaultBranch: () => ({ exit: 0, stdout: defaultBranchAnswer('main', tip, name) }),
+    read: () => assert.fail('unexpected pull request read'),
+  });
+  return {
+    ...host,
+    ...noExecution,
+    gitPush: () => assert.fail('unexpected push'),
+    github: () => ({
+      async run(args, input, limit) {
+        if (args.includes('graphql')) return runner.run(args, input, limit);
+        assert.deepEqual(args.slice(0, 3), ['api', '--hostname', 'github.com']);
+        assert.match(args[3] ?? '', /\/pulls\?state=(open|closed)&/u);
+        assert.deepEqual(args.slice(4, -1), ['--include', '--jq']);
+        assert.equal(input, null);
+        return { exit: 0, stdout: Buffer.from('[]') };
+      },
+    }),
+  };
+}
+
+function unpublishedHost(setup: Awaited<ReturnType<typeof gitHostSetup>>): Host {
+  const remote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: setup.world.base,
+    branchName: setup.branch,
+    branchTip: null,
+  });
+  return {
+    ...setup.world.host,
+    ...noExecution,
+    github: () => assert.fail('unexpected GitHub call'),
+    gitPush: () => ({
+      run(invocation) {
+        assert.equal(invocation.args[invocation.args.indexOf('-C') + 2], 'ls-remote');
+        return remote.runner.run(invocation);
+      },
+    }),
+  };
+}
+
+function noBranchAdvice(answer: { hint?: string; message?: string }) {
+  assert.doesNotMatch(
+    [answer.hint, answer.message].join(' '),
+    /\bpush\b|pull request|resolve.*conflict|git merge/iu,
+  );
+}
+
+test('R1.4: dirty work stops branch advice on both hosts and a clean branch still needs a pull request', async (t) => {
   const dir = realpathSync.native(tempDir(t, 'r1-4-gh-dirty-'));
   const repoDir = join(dir, 'repo');
   mkdirSync(repoDir);
@@ -301,70 +356,41 @@ test('R1.4: GitHub deliver with uncommitted edits stops with dirty_tree before l
     branch: 'feat/unpublished',
     head,
   };
-  const noNetworkHost: Host = {
-    ...host,
-    github: () => assert.fail('must stop with dirty_tree before contacting GitHub'),
-  };
+  const unpublished = noPullRequest(host, target.name, mainTip);
 
-  // Case 1: untracked file on unpublished GitHub branch -> dirty_tree before checkoutPull.
+  // Untracked file on an unpublished GitHub branch.
   const untracked = join(repoDir, 'draft-note.txt');
   writeFileSync(untracked, 'wip\n');
-  assert.equal(await deliverProject(noNetworkHost, target), EXIT.domainBlocked);
+  assert.equal(await deliverProject(unpublished, target), EXIT.domainBlocked);
   const untrackedAnswer = JSON.parse(lines.at(-1)!);
+  noBranchAdvice(untrackedAnswer);
   assert.equal(untrackedAnswer.outcome, 'blocked', JSON.stringify(untrackedAnswer));
   assert.equal(untrackedAnswer.stage, 'admission', JSON.stringify(untrackedAnswer));
   assert.equal(untrackedAnswer.reason, 'dirty_tree', JSON.stringify(untrackedAnswer));
   assert.match(String(untrackedAnswer.hint ?? ''), /draft-note\.txt/u);
 
-  // Case 2: tracked modification on unpublished GitHub branch -> dirty_tree before checkoutPull.
+  // A tracked edit stops the same advice.
   rmSync(untracked);
   writeFileSync(join(repoDir, 'feature.txt'), 'modified\n');
-  assert.equal(await deliverProject(noNetworkHost, target), EXIT.domainBlocked);
+  assert.equal(await deliverProject(unpublished, target), EXIT.domainBlocked);
   const trackedAnswer = JSON.parse(lines.at(-1)!);
+  noBranchAdvice(trackedAnswer);
   assert.equal(trackedAnswer.outcome, 'blocked', JSON.stringify(trackedAnswer));
   assert.equal(trackedAnswer.stage, 'admission', JSON.stringify(trackedAnswer));
   assert.equal(trackedAnswer.reason, 'dirty_tree', JSON.stringify(trackedAnswer));
   assert.match(String(trackedAnswer.hint ?? ''), /feature\.txt/u);
 
-  // Non-GitHub counterpart: dirty tree also stops before inspectRemoteBranches (zero gitPush calls).
+  // A different host may inspect the branch but never push.
   const nonGh = await gitHostSetup(t, { origin: 'https://gitlab.example/team/app.git' });
   writeFileSync(join(nonGh.world.work, 'local-wip.txt'), 'wip\n');
-  const nonGhDirty = await nonGh.invoke({
-    ...nonGh.world.host,
-    gitPush: () => assert.fail('must stop with dirty_tree before contacting remote'),
-  });
+  const nonGhDirty = await nonGh.invoke(unpublishedHost(nonGh));
   assert.equal(nonGhDirty.exit, EXIT.domainBlocked, JSON.stringify(nonGhDirty.answer));
+  noBranchAdvice(nonGhDirty.answer);
   assert.equal(nonGhDirty.answer.reason, 'dirty_tree', JSON.stringify(nonGhDirty.answer));
 
   // Valid counterpart: clean unpublished GitHub branch checks PRs and refuses pull_refused.
   git(repoDir, ['checkout', '--', 'feature.txt']);
-  let calls = 0;
-  const cleanHost: Host = {
-    ...host,
-    github: () => ({
-      async run() {
-        calls += 1;
-        if (calls === 1) {
-          return {
-            exit: 0,
-            stdout: Buffer.from(
-              JSON.stringify({
-                data: {
-                  repository: {
-                    nameWithOwner: 'example-org/demo',
-                    defaultBranchRef: { name: 'main', target: { oid: mainTip } },
-                  },
-                },
-              }),
-              'utf8',
-            ),
-          };
-        }
-        return { exit: 0, stdout: Buffer.from('[]', 'utf8') };
-      },
-    }),
-  };
-  await assert.rejects(deliverProject(cleanHost, target), (error: unknown) => {
+  await assert.rejects(deliverProject(unpublished, target), (error: unknown) => {
     const refusal = error as { code?: string; message?: string };
     assert.equal(refusal.code, 'pull_refused', JSON.stringify(refusal));
     assert.match(refusal.message ?? '', /Push this branch and open one pull request/u);
@@ -509,6 +535,7 @@ test('R1.4 EOL: line-ending-only checkout difference stops with dirty_tree_line_
     '-m',
     'Feature LF commit',
   ]);
+  const mainTip = git(ghRepo, ['rev-parse', 'main']).trim();
   const ghHead = git(ghRepo, ['rev-parse', 'HEAD']).trim();
 
   // Overwrite only line endings (LF -> CRLF).
@@ -525,15 +552,13 @@ test('R1.4 EOL: line-ending-only checkout difference stops with dirty_tree_line_
     head: ghHead,
   };
   assert.equal(
-    await deliverProject(
-      { ...host, github: () => assert.fail('must stop before contacting GitHub') },
-      ghTarget,
-    ),
+    await deliverProject(noPullRequest(host, ghTarget.name, mainTip), ghTarget),
     EXIT.domainBlocked,
   );
   const ghAnswer = JSON.parse(lines.at(-1)!);
   const expectedEolHint =
     'Line endings differ from the committed bytes and the Git checkout rules. Check git ls-files --eol, the committed text and eol attributes, core.autocrlf and core.eol.';
+  noBranchAdvice(ghAnswer);
   assert.equal(ghAnswer.outcome, 'blocked', JSON.stringify(ghAnswer));
   assert.equal(ghAnswer.stage, 'admission', JSON.stringify(ghAnswer));
   assert.equal(ghAnswer.reason, 'dirty_tree_line_endings', JSON.stringify(ghAnswer));
@@ -556,11 +581,9 @@ test('R1.4 EOL: line-ending-only checkout difference stops with dirty_tree_line_
     'Add LF notes',
   ]);
   writeFileSync(nonGhFile, 'first line\r\nsecond line\r\n');
-  const nonGhEol = await nonGh.invoke({
-    ...nonGh.world.host,
-    gitPush: () => assert.fail('must stop before contacting non-GitHub remote'),
-  });
+  const nonGhEol = await nonGh.invoke(unpublishedHost(nonGh));
   assert.equal(nonGhEol.exit, EXIT.domainBlocked, JSON.stringify(nonGhEol.answer));
+  noBranchAdvice(nonGhEol.answer);
   assert.equal(nonGhEol.answer.stage, 'admission', JSON.stringify(nonGhEol.answer));
   assert.equal(nonGhEol.answer.reason, 'dirty_tree_line_endings', JSON.stringify(nonGhEol.answer));
   assert.equal(nonGhEol.answer.hint, expectedEolHint);
@@ -568,13 +591,11 @@ test('R1.4 EOL: line-ending-only checkout difference stops with dirty_tree_line_
   // Counter-case: actual content change still reports dirty_tree with git status hint.
   writeFileSync(join(ghRepo, 'notes.txt'), 'first line\r\nmodified\r\nthird line\r\n');
   assert.equal(
-    await deliverProject(
-      { ...host, github: () => assert.fail('must stop before contacting GitHub') },
-      ghTarget,
-    ),
+    await deliverProject(noPullRequest(host, ghTarget.name, mainTip), ghTarget),
     EXIT.domainBlocked,
   );
   const contentAnswer = JSON.parse(lines.at(-1)!);
+  noBranchAdvice(contentAnswer);
   assert.equal(contentAnswer.reason, 'dirty_tree', JSON.stringify(contentAnswer));
   assert.match(String(contentAnswer.hint ?? ''), /Run "git status"/u);
 });

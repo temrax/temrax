@@ -6,6 +6,7 @@ import { checkoutPull, deliverProject, project } from '../src/deliver.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 import { gitPath } from './support/world.ts';
 
 test('a conflict names at most five files and leaves the work and the decision alone', async (t) => {
@@ -84,4 +85,31 @@ test('a branch without a first commit gets a first-commit step', async (t) => {
     code: 'checkout_refused',
     message: /first commit/iu,
   });
+});
+
+test('an unpublished branch on another Git host needs its own commit before a push', async (t) => {
+  const { world, branch, invoke } = await gitHostSetup(t);
+  const later = world.commitOn(world.head, { 'more.txt': 'new\n' }, 'Advance main');
+  git(world.work, ['switch', branch]);
+  for (const targetTip of [world.head, later, world.base]) {
+    const remote = makeFakeRemote({
+      defaultBranch: 'main',
+      targetTip,
+      branchName: branch,
+      branchTip: null,
+    });
+    const { exit, answer } = await invoke({ ...world.host, gitPush: () => remote.runner });
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.refusal, 'branch_unpushed');
+    assert.equal(remote.pushInvocations.length, 0);
+    assert.ok(answer.message.includes(`git push -u origin ${branch}`));
+    if (targetTip === world.base) {
+      assert.match(answer.message, /^Push your branch first/u);
+    } else {
+      assert.match(
+        answer.message,
+        /^Nothing to deliver yet\. Commit your changes.*push.*temrax deliver/u,
+      );
+    }
+  }
 });

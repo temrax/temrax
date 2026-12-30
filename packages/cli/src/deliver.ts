@@ -564,13 +564,20 @@ function isSameRepo(row: { readonly source?: unknown; readonly target?: unknown 
   );
 }
 
+// Only advice to change or publish the branch can be superseded by a dirty checkout.
+class BranchAdvice extends CliRefusal {}
+
 function genericPullRefusal(purpose: 'deliver' | 'qa' | 'review', main: string) {
-  return new CliRefusal(
+  return new BranchAdvice(
     'pull_refused',
     purpose === 'deliver'
       ? `Push this branch and make exactly one same-repository pull request to ${main} ready.`
       : `Push this branch and open one pull request to ${main} in the same repository.`,
   );
+}
+
+async function hasNoOwnCommit(repo: GitRepository, head: string, tip: string) {
+  return head === tip || (await isAncestor(repo, head, tip).catch(() => false));
 }
 
 export async function checkoutPull(
@@ -689,31 +696,28 @@ export async function checkoutPull(
     const mergedElsewhere = mergedRows[0];
     if (mergedElsewhere) {
       const other = safeBranch(mergedElsewhere.ref);
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'pull_refused',
         `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
       );
     }
-    if (
-      purpose === 'deliver' &&
-      (head === tip || (await isAncestor(target.repo, head, tip).catch(() => false)))
-    ) {
+    if (purpose === 'deliver' && (await hasNoOwnCommit(target.repo, head, tip))) {
       const start =
         branch === main
           ? ' Create a branch for your change first with "git switch -c <name>".'
           : '';
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'pull_refused',
         `Nothing to deliver yet.${start} Commit your changes and run "${temraxCommand('deliver')}" again.`,
       );
     }
     if (branch === main) {
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'pull_refused',
         `This checkout is on the default branch ${main}. Create a branch for your change, push it, and open a pull request to ${main} in the same repository.`,
       );
     }
-    throw new CliRefusal(
+    throw new BranchAdvice(
       'pull_refused',
       `No open pull request found for ${branchLabel} to ${main}. Push this branch and open one pull request to ${main} in the same repository.`,
     );
@@ -759,13 +763,14 @@ export async function checkoutPull(
     throw genericPullRefusal(purpose, main);
   // Only the post-push confirmation may observe the previous head. Return the
   // actual value so that it cannot be mistaken for the verified head.
-  if (typeof pull.head !== 'string' || (pull.head !== head && pull.head !== previousHead))
-    throw new CliRefusal(
-      'pull_refused',
+  if (typeof pull.head !== 'string' || (pull.head !== head && pull.head !== previousHead)) {
+    const advice =
       typeof pull.head === 'string' && COMMIT_ID.test(pull.head)
         ? await otherHead(target.repo, head, pull.head)
-        : cures.aheadOfGithub,
-    );
+        : cures.aheadOfGithub;
+    if (advice === cures.behindGithub) throw new CliRefusal('pull_refused', advice);
+    throw new BranchAdvice('pull_refused', advice);
+  }
   if (purpose === 'deliver' && (pull.base === head || tip === head))
     throw genericPullRefusal(purpose, main);
   return { number: pull.number, base: tip, pullBase: pull.base, head: pull.head, main };
@@ -1017,9 +1022,9 @@ function missingBaseMessage(repo: GitRepository, target: string, host: string) {
   return targetBranchMovedMessage(target, host);
 }
 
-/** Blocks delivery before any branch or pull-request check when the checkout differs from HEAD. */
+/** Refine an existing stop only. A failed lookup must leave the original refusal intact. */
 async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
-  const difference = await workingTreeDifference(repo, head);
+  const difference = await workingTreeDifference(repo, head).catch(() => null);
   if (difference === null) return false;
   let hint: string;
   if (difference === 'dirty_tree_line_endings') {
@@ -1103,18 +1108,21 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `This branch has no commits yet. Commit your changes, push your branch, and run "${deliver}" again.`,
     );
 
-  if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
-
   const objectFormat = head.length === 64 ? 'sha256' : 'sha1';
   const remote = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
-  if (branch === remote.target)
+  if (branch === remote.target) {
+    if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
     throw new CliRefusal(
       'pull_refused',
       `This checkout is on the default branch ${remote.target}. Create a branch for your change, push it, and run "${deliver}" again.`,
     );
+  }
   // The isolated push runs no local hooks, so require that the user already pushed this exact commit.
-  if (remote.branchTip !== head)
-    throw new CliRefusal('branch_unpushed', pushBranchFirstMessage(branch));
+  if (remote.branchTip !== head) {
+    if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
+    const first = (await hasNoOwnCommit(repo, head, remote.targetTip)) ? 'commit' : 'push';
+    throw new CliRefusal('branch_unpushed', pushBranchFirstMessage(branch, first));
+  }
 
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${remote.target}`);
 
@@ -1180,11 +1188,13 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `Required reviews, QA plans, approvals, and merge queues are not supported on ${origin.displayHost} yet.`,
     );
 
-  if (remote.targetTip === head)
+  if (remote.targetTip === head) {
+    if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
     throw new CliRefusal(
       'base_changed',
       `This branch has no commits ahead of ${remote.target}. Commit your changes, push your branch, and run "${deliver}" again.`,
     );
+  }
   if (!(await isAncestor(repo, remote.targetTip, head)))
     throw new CliRefusal(
       'base_changed',
@@ -1441,8 +1451,11 @@ async function decide(
   configured: (config: EffectiveConfig, pullRequest: number, main: string) => void,
 ) {
   const { repo, head } = target;
-  if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
-  const pull = await checkoutPull(host, target, 'deliver');
+  const pull = await checkoutPull(host, target, 'deliver').catch(async (error: unknown) => {
+    if (error instanceof BranchAdvice && (await blockDirtyTree(host, repo, head))) return null;
+    throw error;
+  });
+  if (pull === null) return EXIT.domainBlocked;
   await fetchMovedMain(target, pull);
   let unusable: string | null = null;
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
@@ -1465,11 +1478,13 @@ async function decide(
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base)
     throw new CliRefusal('base_changed', unusable ?? staleBaseHint(pull.main));
-  if (base === head)
+  if (base === head) {
+    if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
     throw new CliRefusal(
       'base_changed',
       `This branch has no commits ahead of ${pull.main}. Commit your changes and run "${temraxCommand('deliver')}" again.`,
     );
+  }
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||
     configuration.settings.verify.effectLevel !== 'required' ||
@@ -1497,6 +1512,7 @@ async function decide(
   let moved: readonly string[] = [];
   if (base !== pull.base) {
     if ('conflict' in merged) {
+      if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
       host.write(
         JSON.stringify({
           command: 'deliver',
