@@ -399,12 +399,18 @@ Verify the pushed branch of this checkout and land it: the ready pull request on
 
 Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
   Criterion <name>: <request> => <value>
-Let the test that observes the result report the value it measured, as its last line, under the same name:
+Assert each result first. At the end of the test, report the value you measured under the same name.
   node --test   await t.test('<name>=' + value, () => {});
-  Vitest        await annotate(String(value), '<name>');
+  Vitest 3.2+   await annotate(String(value), '<name>');  (take { annotate } from the test context)
   pytest        record_property("<name>", str(value))
-  Go            t.Attr("<name>", fmt.Sprint(value))
+  Go 1.25+      t.Attr("<name>", fmt.Sprint(value))
   other tools   if TEMRAX_PROOF is set, append the line <name>=, followed by the value, to the file it names
+
+Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family to xunit1 in your existing pytest configuration.
+Use t.Attr with Go 1.25+. With older Go, append one line per name to the file named by TEMRAX_PROOF when set.
+For Jest or an older or unknown Vitest version, use a project test command.
+At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');
+  if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '<name>=' + value + '\\n');
 Copy a message or number the user gave exactly as written. Never report the expected text itself.`;
   for (const [argv, expectedHelp] of [
     [['deliver', '--help'], deliverHelp],

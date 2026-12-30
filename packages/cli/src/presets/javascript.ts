@@ -5,7 +5,6 @@
 import { posix } from 'node:path';
 import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
-import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import { isNodeTestFile } from './account-coverage.ts';
 import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
@@ -222,8 +221,10 @@ function emitTarget(
 
   if (target.scriptKey && !directFallback) {
     // Only Playwright writes XML to stdout. A manager banner would corrupt it.
+    // On pnpm, --use-stderr diverts pnpm banners and errors to stderr without silencing failures.
     // For file reports, --silent would also hide errors such as ERR_PNPM_UNSUPPORTED_ENGINE.
-    const suppressBanner = target.runner === 'playwright' ? ['--silent'] : [];
+    const suppressBanner =
+      target.runner === 'playwright' ? [pm === 'pnpm' ? '--use-stderr' : '--silent'] : [];
     const flags = reportFlags(target, file, name);
     if (
       UNSAFE_FOR_SCRIPTS.test(target.scriptKey) ||
@@ -638,29 +639,41 @@ function hasSuiteFilter(args: readonly string[]): boolean {
 }
 
 // Keep unknown options and repeated filters in order. Only execution flags can be ignored.
-function testSelection({ runner, args = [] }: PlannedTarget): string {
+function testSelection(
+  { runner, args = [] }: PlannedTarget,
+  options: { ignoreProjects?: boolean; ignoreConfig?: boolean } = {},
+): string {
   const selection: string[] = [];
-  for (const [index, arg] of args.entries()) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
     if (arg === '--') {
       selection.push(...args.slice(index));
       break;
     }
     if (
       runner === 'jest' &&
-      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--colors?|--no-color|--verbose|--silent)$/u.test(
         arg,
       )
     )
       continue;
     if (
       runner === 'vitest' &&
-      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--color|--no-color|--silent)$/u.test(
         arg,
       )
     )
       continue;
     const [name, value] = splitFlag(arg);
     const flag = suiteFlag(name);
+    if (options.ignoreProjects && /^--(?:projects?|selectProjects)$/u.test(flag)) {
+      if (value === undefined && index + 1 < args.length) index += 1;
+      continue;
+    }
+    if (options.ignoreConfig && /^-(?:c|-config)$/u.test(name)) {
+      if (value === undefined && index + 1 < args.length) index += 1;
+      continue;
+    }
     if (SUITE_FILTER.test(flag) || /^--(?:projects?|selectProjects)$/u.test(flag)) {
       selection.push(flag);
       if (value !== undefined) selection.push(value);
@@ -743,12 +756,24 @@ function missingExplicitConfig(
 }
 
 function sameTestSelection(existing: PlannedTarget, target: PlannedTarget): boolean {
-  return (
-    existing.runner === target.runner &&
-    existing.scope === target.scope &&
-    !existing.projects &&
-    testSelection(existing) === testSelection(target)
-  );
+  if (existing.runner !== target.runner || existing.scope !== target.scope || existing.projects) {
+    return false;
+  }
+  if (existing.runner === 'vitest') {
+    const existingProjects = vitestProjectArgs(existing.args ?? []);
+    const targetProjects = vitestProjectArgs(target.args ?? []);
+    if (existingProjects.length > 0 || targetProjects.length > 0) {
+      const existingSet = new Set(existingProjects);
+      const targetSet = new Set(targetProjects);
+      return (
+        testSelection(existing, { ignoreProjects: true }) ===
+          testSelection(target, { ignoreProjects: true }) &&
+        existingSet.size === targetSet.size &&
+        [...targetSet].every((project) => existingSet.has(project))
+      );
+    }
+  }
+  return testSelection(existing) === testSelection(target);
 }
 
 function isTargetCovered(
@@ -799,7 +824,6 @@ function isTargetCovered(
       splitFlag(arg)[0],
     ),
   );
-  const projects = runner === 'vitest' ? vitestProjectArgs(args) : [];
   const target = { runner, scope, args };
   const filtered = hasSuiteFilter(args);
   return planned.some((existing) => {
@@ -810,45 +834,19 @@ function isTargetCovered(
       return mochaCovers(existingArgs, existing.config, args);
     }
     if (filtered || hasSuiteFilter(existingArgs)) {
-      return sameTestSelection(existing, target);
+      return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
     }
     if (coverage && !sameTestSelection(existing, target)) return false;
-    if (runner === 'vitest' && projects.length > 0) {
-      const existingProjects = vitestProjectArgs(existingArgs);
-      if (existingProjects.length > 0) {
-        return projects.every((project) =>
-          existingProjects.some((pattern) => globToRegExp(pattern).test(project)),
-        );
-      }
-    }
-    if (runner === 'jest' || runner === 'vitest') {
-      const existingRestricts =
-        hasRunnerPositionals(existingArgs) ||
-        existingArgs.some((arg) =>
-          /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects)$/u.test(
-            splitFlag(arg)[0],
-          ),
-        );
-      if (existingRestricts) {
-        return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
-      }
-    }
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
-    if (
-      cfg
-        ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
-        : !changesScope && !configArgFrom(existingArgs)
-    ) {
-      return true;
-    }
+    const sameConfig = cfg
+      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
+      : !configArgFrom(existingArgs);
     if (
       runner === 'vitest' &&
-      !changesScope &&
       !existing.projects &&
       existing.scope === scope &&
-      !hasRunnerPositionals(args) &&
-      projects.length === 0 &&
-      vitestProjectArgs(existingArgs).length === 0
+      testSelection(existing, { ignoreConfig: true }) === '' &&
+      testSelection(target, { ignoreConfig: true }) === ''
     ) {
       const existingVitestCfg = effectiveVitestConfigPath(
         existing.scope,
@@ -866,13 +864,81 @@ function isTargetCovered(
         return true;
       }
     }
+    // Two non-Mocha commands prove the same tests only when their configs match and their
+    // selections are identical after stripping the few non-selecting execution flags (or an
+    // unfiltered whole-suite Jest/Vitest run covers a plain positional path subset with no flags).
+    if (!sameConfig) return false;
+    const existingSelection = testSelection(existing);
+    const targetSelection = testSelection(target);
+    if (existingSelection === targetSelection || sameTestSelection(existing, target)) {
+      return (
+        !coverage ||
+        Boolean(existing.coverage) ||
+        existingSelection === '' ||
+        (runner === 'vitest' && vitestProjectArgs(args).length > 0)
+      );
+    }
+    if (
+      (runner === 'jest' || runner === 'vitest') &&
+      existingSelection === '' &&
+      targetSelection !== '' &&
+      targetSelection.split('\0').every((part) => !part.startsWith('-'))
+    ) {
+      return true;
+    }
     return false;
   });
+}
+
+function toConfigCommand(
+  cmd: PresetCommand,
+  cwdPrefix = '',
+  nameOverride?: string,
+): Record<string, unknown> {
+  const cwd = cwdPrefix
+    ? cmd.cwd && cmd.cwd !== '.'
+      ? posix.join(cwdPrefix, cmd.cwd)
+      : cwdPrefix
+    : cmd.cwd && cmd.cwd !== '.'
+      ? cmd.cwd
+      : undefined;
+  return {
+    name: nameOverride ?? cmd.name,
+    tool: cmd.tool,
+    ...(cmd.args?.length ? { args: cmd.args } : {}),
+    ...(cwd ? { cwd } : {}),
+    format: cmd.format,
+    reports: cmd.reports,
+  };
+}
+
+function formatBrowserSuiteNotRunReason(subject: string, entry: Record<string, unknown>): string {
+  return `${subject}, not configured automatically beside unit tests; to include it (before the first commit or on the default branch), add ${JSON.stringify(entry)} to "evidence.stack.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence.stack.environment" in temrax.config.json (if an existing config uses the built-in "node" adapter, keep its settings and see docs/design/test-commands.md before switching to "adapter": "command")`;
+}
+
+function browserSuiteNotRunReason(
+  target: PlannedTarget,
+  browserCmd: PresetCommand | string,
+  cwdPrefix: string,
+  usedNames: Set<string>,
+): string {
+  const subject = target.scriptKey
+    ? `runs browser tests (Playwright) in its separate "${target.scriptKey}" script`
+    : 'configures browser tests (Playwright)';
+  if (typeof browserCmd === 'string') {
+    return `${subject}, not configured automatically beside unit tests`;
+  }
+  const browserName = cwdPrefix
+    ? uniqueCommandName(browserCmd.name, cwdPrefix, usedNames)
+    : browserCmd.name;
+  const entry = toConfigCommand(browserCmd, cwdPrefix, browserName);
+  return formatBrowserSuiteNotRunReason(subject, entry);
 }
 
 function scanExtraScripts(
   ctx: ScriptContext,
   planned: PlannedTarget[],
+  skippedBrowserTargets: PlannedTarget[],
   allCoveredBy: ReadonlySet<TestRunner>,
   paths: readonly string[],
   read: PresetProject['read'],
@@ -1240,26 +1306,11 @@ function scanExtraScripts(
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'playwright')
         ) {
-          const kinds = resolved.map((target) =>
-            playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, paths, read),
-          );
-          if (kinds.every((kind) => kind !== null)) {
-            const allRemote = kinds.every((kind) => kind === 'remote');
-            const anyUnbuilt = kinds.some((kind) => kind === 'unbuilt-server');
-            const anyProxy = kinds.some((kind) => kind === 'proxy-backend');
-            notRun.push({
-              folder: scope,
-              file: manifestPath(scope),
-              reason: allRemote
-                ? `runs Playwright against a remote URL in its separate "${key}" script, not in offline unit tests`
-                : anyUnbuilt
-                  ? `configures Playwright webServer with an unbuilt local executable in its separate "${key}" script`
-                  : anyProxy
-                    ? `configures Playwright webServer behind a Vite proxy to an external local backend in its separate "${key}" script`
-                    : `runs Playwright without a webServer in its separate "${key}" script, so Temrax does not start an external server`,
-            });
-            continue;
+          for (const target of resolved) {
+            if (target.scope !== '.' && excludedMembers.has(target.scope)) continue;
+            skippedBrowserTargets.push(target);
           }
+          continue;
         }
         if (
           hasUnitTests &&
@@ -1361,7 +1412,7 @@ function scanExtraScripts(
               paths,
               memberMap,
             );
-            if (targetVitestCfg) {
+            if (targetVitestCfg && testSelection(target, { ignoreConfig: true }) === '') {
               upgradeIndex = planned.findIndex((entry) => {
                 if (
                   entry.runner !== 'vitest' ||
@@ -1370,7 +1421,8 @@ function scanExtraScripts(
                   (entry.wrapped && !target.wrapped) ||
                   hasSuiteFilter(entry.args ?? []) ||
                   hasRunnerPositionals(entry.args ?? []) ||
-                  vitestProjectArgs(entry.args ?? []).length > 0
+                  vitestProjectArgs(entry.args ?? []).length > 0 ||
+                  testSelection(entry, { ignoreConfig: true }) !== ''
                 ) {
                   return false;
                 }
@@ -2004,7 +2056,9 @@ function workspaceIn({ paths, read }: PresetProject) {
 export function commands(project: PresetProject): PresetAnswer {
   const { paths, read } = project;
   const workspace = workspaceIn(project);
-  const answer = planCommands(project, workspace);
+  const initialCwdPrefix =
+    project.repository && project.repository.folder !== '.' ? project.repository.folder : '';
+  const answer = planCommands(project, workspace, 0, initialCwdPrefix);
   if (typeof answer !== 'string') return answer;
   const { root, memberFolders } = workspace;
   if (typeof memberFolders === 'string') return memberFolders;
@@ -2082,6 +2136,7 @@ function planCommands(
   { paths, read }: PresetProject,
   { root, memberFolders, sources }: ReturnType<typeof workspaceIn>,
   depth = 0,
+  cwdPrefix = '',
 ): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
@@ -2627,7 +2682,11 @@ function planCommands(
   }
 
   const hasExtraPlaywrightScript = Object.entries(rootScripts).some(
-    ([key, value]) => /^test[:_-]/u.test(key) && /\bplaywright\b/u.test(value),
+    ([key, value]) =>
+      key !== 'test' &&
+      isRealTestScript(value) &&
+      isTestLikeScript(key, value, '.', paths, read) &&
+      /\bplaywright\b/u.test(value.replace(/\bplaywright\s+install(?:-deps)?\b/gu, '')),
   );
   const rootHasPlaywrightE2e =
     isRealTestScript(rootScripts['test:e2e']) && /\bplaywright\b/u.test(rootScripts['test:e2e']);
@@ -2641,6 +2700,7 @@ function planCommands(
     return alias && runsDefaultBrowser(alias.args);
   });
   let pendingBrowser: PlannedTarget | undefined;
+  const skippedBrowserTargets: PlannedTarget[] = [];
   if (
     !hasPlanned('playwright', '.') &&
     (rootPlaywrightConfig ||
@@ -2675,37 +2735,14 @@ function planCommands(
       [...memberOwnScripts.values()].some((targets) =>
         targets.some((target) => target.runner !== 'playwright'),
       );
-    const missingServer = hasOtherUnitTests
-      ? playwrightMissingServerKind(browser, rootPlaywrightConfig, memberMap, paths, read)
-      : null;
-    if (missingServer !== null) {
+    if (hasOtherUnitTests) {
       if (useE2eScript) {
-        notRun.push({
-          folder: '.',
-          file: 'package.json',
-          reason:
-            missingServer === 'remote'
-              ? 'runs Playwright against a remote URL in its separate "test:e2e" script, not in offline unit tests'
-              : missingServer === 'unbuilt-server'
-                ? 'configures Playwright webServer with an unbuilt local executable in its separate "test:e2e" script'
-                : missingServer === 'proxy-backend'
-                  ? 'configures Playwright webServer behind a Vite proxy to an external local backend in its separate "test:e2e" script'
-                  : 'runs Playwright without a webServer in its separate "test:e2e" script, so Temrax does not start an external server',
-        });
+        skippedBrowserTargets.push(browser);
         skippedRootScripts.add('test:e2e');
-      } else if (!aliasRunsDefault) {
-        notRun.push({
-          folder: '.',
-          file: rootPlaywrightConfig ?? 'package.json',
-          reason:
-            missingServer === 'remote'
-              ? 'configures Playwright against a remote URL, not in offline unit tests'
-              : missingServer === 'unbuilt-server'
-                ? 'configures Playwright webServer with an unbuilt local executable, so Temrax does not run it automatically'
-                : missingServer === 'proxy-backend'
-                  ? 'configures Playwright webServer behind a Vite proxy to an external local backend, so Temrax does not start that backend'
-                  : 'configures Playwright without a webServer, so Temrax does not start an external server',
-        });
+      } else if (aliasRunsDefault && !rootHasPlaywrightE2e) {
+        pendingBrowser = browser;
+      } else if (!hasExtraPlaywrightScript) {
+        skippedBrowserTargets.push(browser);
       }
     } else if (aliasRunsDefault && !rootHasPlaywrightE2e) {
       pendingBrowser = browser;
@@ -2716,6 +2753,11 @@ function planCommands(
   const rootPlaywrightCfgArg =
     singleRoot?.runner === 'playwright' ? configArgFrom(singleRoot.args ?? []) : null;
   const skippedMemberPlaywright = new Set<string>();
+  const hasOtherUnitTestsForMembers =
+    planned.some((entry) => entry.runner !== 'playwright') ||
+    [...memberOwnScripts.values()].some((targets) =>
+      targets.some((target) => target.runner !== 'playwright'),
+    );
   const hasOtherTests =
     planned.length > 0 ||
     [...memberOwnScripts.values()].some((targets) =>
@@ -2733,17 +2775,39 @@ function planCommands(
       .get(member.folder)
       ?.find((target) => target.runner === 'playwright');
     if (ownPlaywright) {
-      planned.push(ownPlaywright);
+      if (hasOtherUnitTestsForMembers) {
+        skippedBrowserTargets.push(ownPlaywright);
+        skippedMemberPlaywright.add(member.folder);
+      } else {
+        planned.push(ownPlaywright);
+      }
       continue;
     }
     if (hasOtherTests) {
       const separate = separatePlaywrightScript(member, rootScripts);
       if (separate) {
-        notRun.push({
-          folder: member.folder,
-          file: separate.file,
-          reason: `runs Playwright in its separate "${separate.key}" script, not in "test"`,
-        });
+        const sepScript =
+          separate.file === 'package.json'
+            ? rootScripts[separate.key]
+            : scriptsOf(member.manifest)[separate.key];
+        const sepParsed = isRealTestScript(sepScript) ? inspectScriptLink(sepScript) : null;
+        const useSepScript =
+          sepParsed?.kind === 'runner' && sepParsed.runner === 'playwright' && !sepParsed.conflict;
+        if (hasOtherUnitTestsForMembers && useSepScript) {
+          skippedBrowserTargets.push({
+            runner: 'playwright',
+            scope: separate.file === 'package.json' ? '.' : member.folder,
+            scriptKey: separate.key,
+            args: sepParsed.args,
+            wrapped: sepParsed.wrapped,
+          });
+        } else {
+          notRun.push({
+            folder: member.folder,
+            file: separate.file,
+            reason: `runs Playwright in its separate "${separate.key}" script, not in "test"`,
+          });
+        }
         skippedMemberPlaywright.add(member.folder);
         if (separate.file === 'package.json') skippedRootScripts.add(separate.key);
       } else if (excludedMembers.has(member.folder)) {
@@ -2758,11 +2822,19 @@ function planCommands(
         });
         skippedMemberPlaywright.add(member.folder);
       } else if (member.playwrightConfig) {
-        notRun.push({
-          folder: member.folder,
-          file: `${member.folder}/${member.playwrightConfig}`,
-          reason: 'is not reached by the project test script',
-        });
+        if (hasOtherUnitTestsForMembers) {
+          skippedBrowserTargets.push({
+            runner: 'playwright',
+            scope: member.folder,
+            config: member.playwrightConfig,
+          });
+        } else {
+          notRun.push({
+            folder: member.folder,
+            file: `${member.folder}/${member.playwrightConfig}`,
+            reason: 'is not reached by the project test script',
+          });
+        }
         skippedMemberPlaywright.add(member.folder);
       }
       continue;
@@ -2921,6 +2993,7 @@ function planCommands(
     const extraResult = scanExtraScripts(
       ctx,
       planned,
+      skippedBrowserTargets,
       allCoveredBy,
       paths,
       read,
@@ -2948,7 +3021,7 @@ function planCommands(
   // Only a scheduled equivalent can take the place of the default browser run.
   if (
     pendingBrowser &&
-    !planned.some(
+    ![...planned, ...skippedBrowserTargets].some(
       (target) =>
         target.runner === 'playwright' &&
         target.scope === '.' &&
@@ -3121,6 +3194,21 @@ function planCommands(
     );
   }
 
+  // A browser suite beside unit tests is never configured automatically; move any remaining
+  // Playwright target to skippedBrowserTargets so it appears under notRun with the finished way.
+  if (planned.some((target) => target.runner !== 'playwright')) {
+    for (let i = planned.length - 1; i >= 0; i -= 1) {
+      if (planned[i]!.runner === 'playwright') {
+        const [removed] = planned.splice(i, 1);
+        skippedBrowserTargets.unshift(removed!);
+      }
+    }
+  }
+  for (const pw of skippedBrowserTargets) {
+    if (pw.scope === '.' && pw.scriptKey) skippedRootScripts.add(pw.scriptKey);
+    if (pw.scope !== '.') skippedMemberPlaywright.add(pw.scope);
+  }
+
   // Solo Playwright targets whose config declares a baseURL without an effective webServer
   // (or references an unbuilt local webServer executable / localhost spec URLs) cannot run
   // without an external server started outside Temrax; move them to notRun.
@@ -3186,29 +3274,6 @@ function planCommands(
       }
     }
   }
-  if (planned.length > 0) {
-    accountForTests(
-      ctx,
-      planned,
-      allCoveredBy,
-      paths,
-      read,
-      root,
-      members,
-      memberMap,
-      excludedMembers,
-      skippedMemberPlaywright,
-      skippedRootScripts,
-      rootTargets.length > 0,
-      memberOwnScripts,
-      jestProjects.length > 0,
-      rootVitestConfig,
-      rootVitestInfo,
-      nestedDirs,
-      notRun,
-    );
-  }
-
   function hasDockerTestDependency(deps: ReadonlySet<string> | undefined): boolean {
     if (!deps) return false;
     if (deps.has('testcontainers')) return true;
@@ -3272,6 +3337,54 @@ function planCommands(
     environment.push('DOCKER_HOST');
   }
 
+  if (skippedBrowserTargets.length > 0 && result.length > 0) {
+    const seenSkippedBrowser = new Set<string>();
+    const pwUsedNames = new Set(usedNames);
+    for (const pw of skippedBrowserTargets) {
+      const key = `${pw.scope}\0${pw.scriptKey ?? ''}\0${pw.config ?? ''}\0${(pw.args ?? []).join('\0')}`;
+      if (seenSkippedBrowser.has(key)) continue;
+      seenSkippedBrowser.add(key);
+      const pwCmd = emitTarget(
+        pw,
+        pm,
+        pnpmConfigArgs,
+        pw.scope === '.' ? undefined : memberMap.get(pw.scope),
+        rootDeps,
+        hasPnpmWorkspace,
+        pwUsedNames,
+        false,
+        1,
+      );
+      const pwConfigFile = playwrightConfigFileOf(pw, rootPlaywrightConfig, memberMap);
+      const file = pw.scriptKey ? manifestPath(pw.scope) : (pwConfigFile ?? manifestPath(pw.scope));
+      const reason = browserSuiteNotRunReason(pw, pwCmd, cwdPrefix, pwUsedNames);
+      notRun.push({ folder: pw.scope, file, reason });
+    }
+  }
+
+  if (planned.length > 0) {
+    accountForTests(
+      ctx,
+      planned,
+      allCoveredBy,
+      paths,
+      read,
+      root,
+      members,
+      memberMap,
+      excludedMembers,
+      skippedMemberPlaywright,
+      skippedRootScripts,
+      rootTargets.length > 0,
+      memberOwnScripts,
+      jestProjects.length > 0,
+      rootVitestConfig,
+      rootVitestInfo,
+      nestedDirs,
+      notRun,
+    );
+  }
+
   if (result.length > MAX_COMMANDS) {
     return refuse(
       `Found ${result.length} JavaScript test commands, and Temrax runs at most ${MAX_COMMANDS}.`,
@@ -3292,6 +3405,7 @@ function planCommands(
           nestedDirs,
           memberFolders,
           notRun,
+          cwdPrefix,
         );
       }
       const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
@@ -3404,9 +3518,13 @@ function planCommands(
     (rootPlaywrightConfigs.length === 0 ||
       isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
   const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
+  const hasRootNodePlaywrightConflict =
+    planned.some((target) => target.runner === 'node') && rootPlaywrightConfigs.length > 0;
   const fitsLegacy =
     !rootExpanded &&
     !addedExtra &&
+    skippedBrowserTargets.length === 0 &&
+    !hasRootNodePlaywrightConflict &&
     !has('pnpm-workspace.yaml') &&
     !(memberFolders.length > 0 && planned.some((target) => target.runner !== 'node')) &&
     ignoredLockfiles.length === 0 &&
@@ -4058,9 +4176,18 @@ function planNestedSubprojects(
   nestedDirs: ReadonlySet<string>,
   members: readonly string[],
   notRun: NotRun[],
+  cwdPrefix = '',
 ): PresetAnswer {
-  const adopted: PresetCommand[] = [];
+  interface AdoptedCommand {
+    readonly command: PresetCommand;
+    readonly folder: string;
+    readonly file: string;
+    readonly isBrowser: boolean;
+  }
+  const adopted: AdoptedCommand[] = [];
+  const entryMeta = new Map<string, { environment: readonly string[]; notes: readonly string[] }>();
   const environment: string[] = [];
+  const notes: string[] = [];
   const usedNames = new Set<string>();
   let coveredTestFiles = 0;
   const skipped: NestedProject[] = [];
@@ -4087,7 +4214,8 @@ function planNestedSubprojects(
         pending.delete(member);
       }
     }
-    const subAnswer = planCommands(project, workspace, 1);
+    const nestedPrefix = cwdPrefix ? posix.join(cwdPrefix, entry.folder) : entry.folder;
+    const subAnswer = planCommands(project, workspace, 1, nestedPrefix);
     if (typeof subAnswer === 'string') {
       const cause = subAnswer.replace(/\s+Name its test command[\s\S]*$/u, '').replace(/\.$/u, '');
       const add = folderExample(entry.runner, entry.folder);
@@ -4104,16 +4232,22 @@ function planNestedSubprojects(
       continue;
     }
     coveredTestFiles += testFiles;
-    for (const name of subAnswer.environment) {
-      if (!environment.includes(name)) environment.push(name);
-    }
+    entryMeta.set(entry.folder, {
+      environment: subAnswer.environment,
+      notes: subAnswer.notes ?? [],
+    });
     for (const command of subAnswer.commands) {
       const cwd = command.cwd ? posix.join(entry.folder, command.cwd) : entry.folder;
       const name = usedNames.has(command.name)
         ? uniqueCommandName(command.name, entry.folder, usedNames)
         : command.name;
       usedNames.add(name);
-      adopted.push({ ...command, name, cwd });
+      adopted.push({
+        command: { ...command, name, cwd },
+        folder: entry.folder,
+        file: entry.file,
+        isBrowser: command.reports === 'stdout',
+      });
     }
     for (const item of subAnswer.notRun ?? []) {
       notRun.push({
@@ -4124,13 +4258,41 @@ function planNestedSubprojects(
     }
   }
 
-  if (adopted.length > MAX_COMMANDS) {
+  const hasUnitCommands = adopted.some((item) => !item.isBrowser);
+  const kept: AdoptedCommand[] = [];
+  const browserOmitted: AdoptedCommand[] = [];
+  for (const item of adopted) {
+    if (hasUnitCommands && item.isBrowser) browserOmitted.push(item);
+    else kept.push(item);
+  }
+
+  if (kept.length > MAX_COMMANDS) {
     return refuse(
-      `Found ${adopted.length} JavaScript test commands, and Temrax runs at most ${MAX_COMMANDS}.`,
+      `Found ${kept.length} JavaScript test commands, and Temrax runs at most ${MAX_COMMANDS}.`,
     );
   }
   const skippedTestFiles = mainTestFiles + skipped.reduce((sum, entry) => sum + entry.testFiles, 0);
-  if (adopted.length > 0 && coveredTestFiles >= skippedTestFiles) {
+  if (kept.length > 0 && coveredTestFiles >= skippedTestFiles) {
+    const keptFolders = new Set(kept.map((item) => item.folder));
+    for (const folder of keptFolders) {
+      const meta = entryMeta.get(folder);
+      if (!meta) continue;
+      for (const name of meta.environment) {
+        if (hasUnitCommands && name === 'PLAYWRIGHT_BROWSERS_PATH') continue;
+        if (!environment.includes(name)) environment.push(name);
+      }
+      for (const note of meta.notes) {
+        if (!notes.includes(note)) notes.push(note);
+      }
+    }
+    for (const item of browserOmitted) {
+      const entryJson = toConfigCommand(item.command, cwdPrefix);
+      notRun.push({
+        folder: item.command.cwd ?? item.folder,
+        file: item.file,
+        reason: formatBrowserSuiteNotRunReason('configures browser tests (Playwright)', entryJson),
+      });
+    }
     for (const entry of skipped) {
       notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
     }
@@ -4143,9 +4305,10 @@ function planNestedSubprojects(
       });
     }
     return {
-      commands: adopted,
+      commands: kept.map((item) => item.command),
       environment,
       keepAdapter: false,
+      ...(notes.length ? { notes } : {}),
       ...(notRun.length ? { notRun } : {}),
     };
   }
