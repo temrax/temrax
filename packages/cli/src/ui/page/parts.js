@@ -1,6 +1,6 @@
 // Shared pieces of the page. Every value becomes a text node or an attribute, never markup.
 const DATA = JSON.parse(
-  (document.getElementById('opening') ?? document.getElementById('data')).textContent,
+  document.getElementById('opening')?.textContent || document.getElementById('data').textContent,
 );
 /** The areas that exist, in the order of the navigation. Each file of an area adds its own. */
 const AREAS = [];
