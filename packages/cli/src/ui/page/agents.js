@@ -2527,7 +2527,7 @@ function agModelLists(data) {
       ? 'No list. Price list and custom names are not checked.'
       : (list.names.length ? plural(list.names.length, 'model') : 'Empty list') +
         ' · ' +
-        list.fetchedAt;
+        `${utc(list.fetchedAt)} UTC`;
     return h('li', null, h('strong', null, list?.label ?? title), ' · ', description);
   });
   return h(
