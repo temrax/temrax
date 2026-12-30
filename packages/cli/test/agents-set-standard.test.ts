@@ -82,7 +82,11 @@ test('temrax agents set --standard writes exact client cells for all 8 installed
         (err: unknown) =>
           typeof err === 'object' &&
           err !== null &&
-          (err as { code?: string }).code === 'client_missing',
+          (err as { code?: string }).code === 'client_missing' &&
+          err instanceof Error &&
+          /Claude Code.*Codex.*Antigravity.*Install.*temrax agents set --agent .* --client .* --models /u.test(
+            err.message,
+          ),
       );
       assert.equal(textOf(project), before, '0 clients must write nothing');
       continue;

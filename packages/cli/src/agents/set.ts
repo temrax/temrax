@@ -1127,7 +1127,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     if (!claude && !codex && !agy)
       throw new CliRefusal(
         'client_missing',
-        'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Nothing was written.',
+        'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Install one of them or choose a model manually (temrax agents set --agent … --client … --models …). Nothing was written.',
       );
     const template = {
       foundClients: detected.clients,

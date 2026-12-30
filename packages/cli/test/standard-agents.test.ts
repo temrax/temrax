@@ -119,3 +119,35 @@ test('the prompts change a model or effort in the same client when the project o
     assert.doesNotMatch(example[1], /router-only/u);
   }
 });
+
+test('the optional table has a visible name with and without the standard choices', () => {
+  const script = ['overview', 'agents']
+    .map((name) => readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'))
+    .join('\n');
+  for (const missingClients of [[], ['codex']]) {
+    const titles: string[] = [];
+    let label: string | undefined;
+    const standard = {
+      hasMatrix: true,
+      edits: [],
+      missingClients,
+      optional: [{ agent: 'qa-engineer', guide: 'See the guide.' }],
+    };
+    runInNewContext(
+      script +
+        '; agStandardPanel({standard, report:{workingFolder:{state:"read",fingerprint:"abc"}}})',
+      {
+        standard,
+        muted: String,
+        code: String,
+        h(tag: string, props: Record<string, string> | null, text: unknown) {
+          if ((tag === 'h3' || tag === 'summary') && text === 'Optional router agents' && props?.id)
+            titles.push(props.id);
+          if (tag === 'table') label = props?.['aria-labelledby'];
+        },
+      },
+    );
+    assert.ok(label);
+    assert.deepEqual(titles, [label]);
+  }
+});

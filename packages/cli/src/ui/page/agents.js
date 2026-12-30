@@ -2257,10 +2257,9 @@ function agStandardChoices(offer, fingerprint) {
 
 function agOptionalAgents(offer, fingerprint) {
   if (!offer.optional.length) return null;
+  const showHeading = !offer.hasMatrix || offer.edits.length || offer.missingClients.length;
   return [
-    offer.edits.length || offer.missingClients.length
-      ? h('h3', null, 'Optional router agents')
-      : null,
+    showHeading ? h('h3', { id: 'ag-optional-title' }, 'Optional router agents') : null,
     muted(
       'Check the data permissions for each agent before you choose. Adding a route alone does not require a review.',
     ),
@@ -2269,7 +2268,10 @@ function agOptionalAgents(offer, fingerprint) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked ui-ag-optional' },
+        {
+          class: 'tx-table ui-stacked ui-ag-stacked ui-ag-optional',
+          'aria-labelledby': showHeading ? 'ag-optional-title' : 'ag-standard-title',
+        },
         h(
           'thead',
           null,
@@ -2347,7 +2349,7 @@ function agStandardPanel(data) {
         if (currentTarget.isConnected) AG_STATE.standardOpen = currentTarget.open;
       },
     },
-    h('summary', { class: 'tx-pad' }, title),
+    h('summary', { class: 'tx-pad', id: 'ag-standard-title' }, title),
     h(
       'div',
       { class: 'tx-pad ui-rm-setup-cmd' },
