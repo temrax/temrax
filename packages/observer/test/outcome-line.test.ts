@@ -254,3 +254,153 @@ test('non-GitHub deliveries from Temrax 1.2.0 explain why they are not counted i
     /^Cost per verified outcome: 0\.25 USD over 1 change checked by tests \(estimate at API list prices\)\.$/u,
   );
 });
+
+test('an unknown lower bound stays unknown instead of counting as zero, and averages round outward', () => {
+  const row = (
+    delivery: string,
+    state: 'checked' | 'not_checked',
+    [minUsd, maxUsd, method]: Amount,
+    {
+      valued = 1,
+      gaps = {},
+    }: { readonly valued?: number; readonly gaps?: Record<string, number> } = {},
+  ) => ({
+    delivery,
+    state,
+    reasons: [],
+    cost: { valued, gaps, minUsd, maxUsd, method },
+    coverage: { sources: {}, gapEvents: {}, sessionGapEvents: {} },
+    costByPart: { worker: { valued }, architect: null },
+  });
+  const reportOf = (deliveries: readonly unknown[]) =>
+    ({
+      figures: { unattributed: { valued: 0 } },
+      deliveries,
+    }) as unknown as ObservationReport;
+
+  // Q56 10-delivery history: 5 exact/interval + 2 reviewed upper-bound verified changes + 1 unknown
+  // verified change + 1 open + 1 refused + 1 earlier change.
+  const q56Report = reportOf([
+    row('1', 'checked', ['0.300000000', '0.300000000', 'exact']),
+    row('2', 'checked', ['0.600000000', '0.600000000', 'exact']),
+    row('3', 'checked', ['0.800000000', '1.100000000', 'interval']),
+    row('4', 'checked', ['0.400000000', '0.400000000', 'exact']),
+    row('5', 'checked', [null, '0.800001000', 'upper']),
+    row('6', 'checked', [null, '1.000000500', 'upper']),
+    row('7', 'checked', [null, null, null as unknown as string], { valued: 0 }),
+    row('8', 'checked', ['0.200000000', '0.200000000', 'exact']),
+    row('9', 'checked', ['0.500000000', '0.500000000', 'exact']),
+    row('10', 'checked', ['0.300000000', '0.300000000', 'exact'], {
+      gaps: { model_not_in_catalog: 1 },
+    }),
+    row('11', 'not_checked', ['0.150000000', '0.150000000', 'exact']),
+  ]);
+  const q56Proofs = new Map<string, OutcomeProof>([
+    ['1', { state: 'earlier', check: 'tests' }],
+    ['2', verified(false)],
+    ['3', verified(false)],
+    ['4', verified(false)],
+    ['5', verified(true)],
+    ['6', verified(true)],
+    ['7', verified(false)],
+    ['8', { state: 'open', reason: 'criteria_open', record: null }],
+    ['9', verified(false)],
+    ['10', verified(false)],
+  ]);
+  assert.equal(
+    outcomeLine(q56Report, q56Proofs),
+    'Cost per verified outcome: up to 0.68 USD over 7 changes (5 checked by tests, 2 by tests and a second model) (estimate at API list prices; the cost of 1 more verified change is unknown; part of the usage has no known price or no token counts). 0.35 USD more went into 2 changes that did not land verified. 1 earlier change is not in this figure.',
+  );
+
+  // Mixing one exact delivery with one upper-bound reviewed delivery keeps the lower bound open
+  // for both verified deliveries and unverified spend.
+  const mixedReport = reportOf([
+    row('1', 'checked', ['1.000000000', '1.000000000', 'exact']),
+    row('2', 'checked', [null, '1.200000500', 'upper']),
+    row('3', 'not_checked', ['0.200000000', '0.200000000', 'exact']),
+    row('4', 'not_checked', [null, '0.600000500', 'upper']),
+  ]);
+  assert.equal(
+    outcomeLine(
+      mixedReport,
+      new Map([
+        ['1', verified(false)],
+        ['2', verified(true)],
+      ]),
+    ),
+    'Cost per verified outcome: up to 1.11 USD over 2 changes (1 checked by tests, 1 by tests and a second model) (estimate at API list prices). Up to 0.81 USD more went into 2 changes that did not land verified.',
+  );
+
+  // Matching valid counterpart: when all lower bounds are known, the range is preserved.
+  const boundedReport = reportOf([
+    row('1', 'checked', ['0.400000000', '0.600000000', 'interval']),
+    row('2', 'checked', ['0.600000000', '0.800000000', 'interval']),
+  ]);
+  assert.equal(
+    outcomeLine(
+      boundedReport,
+      new Map([
+        ['1', verified(false)],
+        ['2', verified(false)],
+      ]),
+    ),
+    'Cost per verified outcome: 0.50 to 0.70 USD over 2 changes checked by tests (estimate at API list prices).',
+  );
+
+  // Exact BigInt division rounds outward on cent boundaries (floor for min, ceil for max).
+  const minEdge = reportOf([
+    row('1', 'checked', ['0.010000000', '0.020000000', 'interval']),
+    row('2', 'checked', ['0.009999999', '0.020000000', 'interval']),
+  ]);
+  assert.equal(
+    outcomeLine(
+      minEdge,
+      new Map([
+        ['1', verified(false)],
+        ['2', verified(false)],
+      ]),
+    ),
+    'Cost per verified outcome: up to 0.02 USD over 2 changes checked by tests (estimate at API list prices).',
+  );
+  const maxEdge = reportOf([
+    row('1', 'checked', ['0.005000000', '0.010000000', 'interval']),
+    row('2', 'checked', ['0.005000000', '0.010000001', 'interval']),
+  ]);
+  assert.equal(
+    outcomeLine(
+      maxEdge,
+      new Map([
+        ['1', verified(false)],
+        ['2', verified(false)],
+      ]),
+    ),
+    'Cost per verified outcome: up to 0.02 USD over 2 changes checked by tests (estimate at API list prices).',
+  );
+
+  // Combining an upper-bound delivery with a lower-bound delivery keeps the known lower bound
+  // (matching sumValuations and the UI's totalOf, where lower takes precedence over upper),
+  // both for verified deliveries and for unverified spend.
+  const mixedLowerUpper = reportOf([
+    row('1', 'checked', [null, '0.200000000', 'upper']),
+    row('2', 'checked', ['1.000000000', null, 'lower'], { gaps: { missing_usage: 1 } }),
+  ]);
+  assert.equal(
+    outcomeLine(
+      mixedLowerUpper,
+      new Map([
+        ['1', verified(true)],
+        ['2', verified(false)],
+      ]),
+    ),
+    'Cost per verified outcome: at least 0.50 USD over 2 changes (1 checked by tests, 1 by tests and a second model) (estimate at API list prices; part of the usage has no known price or no token counts).',
+  );
+  const lostLowerUpper = reportOf([
+    row('1', 'checked', ['0.500000000', '0.500000000', 'exact']),
+    row('2', 'not_checked', ['1.000000000', null, 'lower'], { gaps: { missing_usage: 1 } }),
+    row('3', 'not_checked', [null, '0.200000000', 'upper']),
+  ]);
+  assert.equal(
+    outcomeLine(lostLowerUpper, new Map([['1', verified(false)]])),
+    'Cost per verified outcome: 0.50 USD over 1 change checked by tests (estimate at API list prices). At least 1.00 USD more went into 2 changes that did not land verified.',
+  );
+});
