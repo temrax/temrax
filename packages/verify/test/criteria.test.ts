@@ -800,7 +800,7 @@ test('searches use a fixed Git operation and distinguish a report from a bare wo
 test('only literal reports of the expected value count as fixed in the delivered tree', async (t) => {
   const { repo, base } = history(t);
   const head = repo.commit({
-    'cases.txt': [
+    'cases.ts': [
       "await t.test('unknown-code=Unknown code', () => {});",
       't.Run("remove-negative", func(t *testing.T) {',
       't.Attr("remove-negative", "refused")',
@@ -818,7 +818,7 @@ test('only literal reports of the expected value count as fixed in the delivered
       'annotate(false, "closed")',
     ].join('\n'),
   });
-  repo.write({ 'cases.txt': 't.Attr("remove-negative", err.Error())' });
+  repo.write({ 'cases.ts': 't.Attr("remove-negative", err.Error())' });
   for (const [name, expected] of [
     ['unknown-code', 'Unknown code'],
     ['remove-negative', 'refused'],
@@ -845,7 +845,7 @@ test('only literal reports of the expected value count as fixed in the delivered
 test('one computed report is enough, and unrelated literals never stand for a measurement', async (t) => {
   const { repo, base, add, read } = history(t);
   const head = repo.commit({
-    'cases.txt': [
+    'cases.ts': [
       "await t.test('stock=' + take(stock, 2), () => {});",
       't.Attr("left", fmt.Sprint(s.Take("pen", 2)))',
       'record_property("answer", "refused" if error else "accepted")',
@@ -863,7 +863,7 @@ test('one computed report is enough, and unrelated literals never stand for a me
       'state=open',
       'audit passed',
     ].join('\n'),
-    'second.txt': 'record_property("item", measured)',
+    'second.py': 'record_property("item", measured)',
     'doc.txt': 'on disk\n',
   });
   for (const [name, expected] of [
@@ -891,7 +891,7 @@ test('one computed report is enough, and unrelated literals never stand for a me
 test('a complete literal report stays fixed when another line or a newline follows', async (t) => {
   const { repo } = history(t);
   const head = repo.commit({
-    'reports.txt': [
+    'reports.ts': [
       'fs.appendFileSync(file, "first=2\\nsecond=2\\n")',
       "f.write('left=2\\r\\nright=2')",
       "f.write('newline=2' + '\\n')",
@@ -1322,7 +1322,7 @@ test('file reports distinguish a literal from a measured result across languages
   ];
   // Give each example its own name so that a measured example cannot clear a literal one.
   const lines = examples.map(([, source], i) => source.replaceAll('item-count', 'entry-' + i));
-  const head = repo.commit({ 'reports.txt': lines.join('\n') });
+  const head = repo.commit({ 'reports.ts': lines.join('\n') });
   const wrong: string[] = [];
   for (const [i, [fixed, source]] of examples.entries()) {
     if ((await verify.reportsFixedValue(repo, head, 'entry-' + i, '2')) !== fixed)
@@ -1334,7 +1334,7 @@ test('file reports distinguish a literal from a measured result across languages
 test('direct proof writes and trailing commas still report a literal', async (t) => {
   const { repo } = history(t);
   const head = repo.commit({
-    'examples.txt': [
+    'examples.ts': [
       'std::ofstream(p, std::ios::app) << "direct=2\\n";',
       'out << "split=2" << \'\\n\';',
       'out << "flush=2" << std::endl;',
@@ -1384,4 +1384,367 @@ test('direct proof writes and trailing commas still report a literal', async (t)
     if (await verify.reportsFixedValue(repo, head, name, '2')) wrong.push(name);
   }
   assert.deepEqual(wrong, []);
+});
+
+test('spaces, file kinds, weak literals, printed wrappers, placeholders and block comments', async (t) => {
+  const { repo } = history(t);
+  const checkTree = async (files: Record<string, string>, name: string, expected: string) => {
+    const clean = toyRepository(t, files);
+    const head = clean.run('rev-parse', 'HEAD');
+    return verify.reportsFixedValue(clean, head, name, expected);
+  };
+
+  // Point 1: ASCII spaces around '=' and at the ends of values (tabs are not trimmed by values.ts).
+  const spaceCases: readonly (readonly [fixed: boolean, source: string, expected: string])[] = [
+    [true, "fs.appendFileSync(p, 'balance-after = 0\\n');", '0'],
+    [true, "fs.appendFileSync(p, ' balance-after=0\\n');", '0'],
+    [true, "fs.appendFileSync(p, 'balance-after= 0 \\n');", '0'],
+    [true, "fs.appendFileSync(p, ' balance-after = 0 \\n');", '0'],
+    [true, "fs.appendFileSync(p, 'balance-after = ' + 0 + '\\n');", '0'],
+    [true, "fs.appendFileSync(p, 'balance-after=' + ' 0 ' + '\\n');", '0'],
+    [true, 't.Attr("balance-after", " 0 ")', '0'],
+    [true, "await annotate(' 0 ', 'balance-after');", '0'],
+    [true, 'record_property("balance-after", " 0 ")', '0'],
+    [false, "fs.appendFileSync(p, 'balance-after\\t=0\\n');", '0'],
+    [false, "fs.appendFileSync(p, 'balance-after=\\t0\\n');", '0'],
+    [false, "fs.appendFileSync(p, 'balance-after = ' + actual + '\\n');", '0'],
+  ];
+  const spaceHead = repo.commit({
+    'spaces.ts': spaceCases
+      .map(([, source], i) => source.replaceAll('balance-after', `space-${i}`))
+      .join('\n'),
+  });
+  for (const [i, [fixed, source, expected]] of spaceCases.entries()) {
+    assert.equal(
+      await verify.reportsFixedValue(repo, spaceHead, `space-${i}`, expected),
+      fixed,
+      source,
+    );
+  }
+
+  // Point 2: documents never count (CMakeLists.txt is code); data files only with TEMRAX_PROOF.
+  for (const ext of ['.md', '.mdx', '.rst', '.adoc', '.txt', '.csv', '.snap']) {
+    assert.equal(
+      await checkTree(
+        { [`notes${ext}`]: "fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=0\\n');\n" },
+        'balance-after',
+        '0',
+      ),
+      false,
+      ext,
+    );
+  }
+  for (const cmake of ['CMakeLists.txt', 'sub/CMakeLists.txt']) {
+    assert.equal(
+      await checkTree(
+        { [cmake]: 'file(APPEND "$ENV{TEMRAX_PROOF}" "balance-after=0\\n")\n' },
+        'balance-after',
+        '0',
+      ),
+      true,
+      cmake,
+    );
+  }
+  for (const ext of ['.json', '.yaml', '.yml', '.toml']) {
+    assert.equal(
+      await checkTree(
+        { [`fixture${ext}`]: '{"query": "balance-after=0"}\n' },
+        'balance-after',
+        '0',
+      ),
+      false,
+      ext,
+    );
+    assert.equal(
+      await checkTree(
+        {
+          [`script${ext}`]:
+            ext === '.json'
+              ? '{"env": "TEMRAX_PROOF", "out": "balance-after=0\\n"}\n'
+              : 'cmd: printf \'balance-after=0\\n\' >> "$TEMRAX_PROOF"\n',
+        },
+        'balance-after',
+        '0',
+      ),
+      true,
+      ext + ' with TEMRAX_PROOF',
+    );
+  }
+
+  // Single git grep process per check.
+  const oneCallHead = repo.commit({
+    'single.ts': "fs.appendFileSync(process.env.TEMRAX_PROOF, 'single-call=0\\n');\n",
+  });
+  const counted = await countGitStarts(repo.git, () =>
+    verify.reportsFixedValue(repo, oneCallHead, 'single-call', '0'),
+  );
+  assert.equal(counted.result, true);
+  assert.deepEqual(subcommands(counted.starts), ['grep']);
+
+  // Point 3 (+ 18:48Z correction): weak literals stay refused alone, but yield beside a solo quoted name.
+  const probeFraud: readonly (readonly [label: string, file: string, source: string])[] = [
+    ['top-level test', 'test/a.test.js', "test('balance-after=0', () => {});"],
+    ['top-level it', 'test/a.test.js', "it('balance-after=0', () => {});"],
+    ['multiline t.test', 'test/a.test.js', "await t.test(\n  'balance-after=0',\n  () => {},\n);"],
+    [
+      'multiline append joined newline',
+      'test/a.test.js',
+      "fs.appendFileSync(\n  process.env.TEMRAX_PROOF,\n  'balance-after=0' + '\\n',\n);",
+    ],
+    [
+      'list joined with newline',
+      'test/a.test.js',
+      "fs.appendFileSync(\n  process.env.TEMRAX_PROOF,\n  [\n    'balance-after=0',\n    'count=' + c,\n    '',\n  ].join('\\n'),\n);",
+    ],
+    ['python print over lines', 't.py', 'print(\n    "balance-after=0",\n    file=f,\n)'],
+    [
+      'java List.of over lines',
+      'T.java',
+      'Files.write(\n    path,\n    List.of("balance-after=0"),\n    StandardOpenOption.APPEND);',
+    ],
+    [
+      'csharp AppendAllLines over lines',
+      'T.cs',
+      'File.AppendAllLines(\n    p,\n    new[] { "balance-after=0" });',
+    ],
+    [
+      'rust writeln over lines',
+      't.rs',
+      'writeln!(\n    std::fs::OpenOptions::new().append(true).open(p).unwrap(),\n    "balance-after=0"\n)\n.unwrap();',
+    ],
+    [
+      'whole line in variable',
+      'test/a.test.js',
+      "const line = 'balance-after=0';\nfs.appendFileSync(process.env.TEMRAX_PROOF, line + '\\n');",
+    ],
+    ['cpp pointer at line start', 't.cpp', '*out << "balance-after=0\\n";'],
+    [
+      'real line break template literal',
+      'test/a.test.js',
+      'fs.appendFileSync(process.env.TEMRAX_PROOF, `balance-after=0\n`);',
+    ],
+    [
+      'decoy line beside fixed write',
+      'test/a.test.js',
+      "const hint = 'balance-after=' + other;\nfs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=0\\n');",
+    ],
+  ];
+  for (const [label, file, source] of probeFraud) {
+    assert.equal(await checkTree({ [file]: source + '\n' }, 'balance-after', '0'), true, label);
+  }
+
+  const honestCollisions: readonly (readonly [label: string, files: Record<string, string>])[] = [
+    [
+      'input assignment beside helper call (put must not hit input)',
+      {
+        'test/a.test.js': 'const input = "balance-after=0";\nreport(\'balance-after\', actual);\n',
+      },
+    ],
+    [
+      'assertion query string beside multiline annotate',
+      {
+        'test/a.test.ts':
+          "assert.equal(formatQuery(p), 'balance-after=0');\nawait annotate(\n  String(total),\n  'balance-after',\n);\n",
+      },
+    ],
+    [
+      'same-line trailing comment beside const key',
+      {
+        'test/a.test.js': 'const x = run(); // "balance-after=0"\nconst key = \'balance-after\';\n',
+      },
+    ],
+    [
+      'python docstring beside multiline record_property',
+      {
+        'test_a.py':
+          '"""\nChecks "balance-after=0"\n"""\nrecord_property(\n    "balance-after",\n    total,\n)\n',
+      },
+    ],
+    [
+      'readme example beside helper call',
+      {
+        'README.md': 'Example: `balance-after=0`\n',
+        'test/a.test.js': "report('balance-after', actual);\n",
+      },
+    ],
+    [
+      'json fixture beside multiline go Attr',
+      {
+        'fixtures/sample.json': '{"query": "balance-after=0"}\n',
+        'a_test.go': 't.Attr(\n\t"balance-after",\n\tfmt.Sprint(total),\n)\n',
+      },
+    ],
+  ];
+  for (const [label, files] of honestCollisions) {
+    assert.equal(await checkTree(files, 'balance-after', '0'), false, label);
+  }
+
+  // Point 4: printed wrappers, one pair of brackets, and pytest keyword arguments.
+  const wrapperCases: readonly (readonly [fixed: boolean, source: string, expected: string])[] = [
+    [true, "await annotate(String(0), 'balance-after');", '0'],
+    [true, "await annotate(String('Order is empty'), 'balance-after');", 'Order is empty'],
+    [true, "await annotate(('0'), 'balance-after');", '0'],
+    [true, 'record_property("balance-after", str(0))', '0'],
+    [true, 'record_property("balance-after", ("0"))', '0'],
+    [true, 'record_property(name="balance-after", value="0")', '0'],
+    [true, 'record_property(name="balance-after", value=str(0))', '0'],
+    [true, 't.Attr("balance-after", fmt.Sprint(0))', '0'],
+    [true, 't.Attr("balance-after", fmt.Sprint("Order is empty"))', 'Order is empty'],
+    [true, 'reporter.publishEntry("balance-after", "" + 0);', '0'],
+    [true, 'reporter.publishEntry("balance-after", "" + "Order is empty");', 'Order is empty'],
+    [true, "fs.appendFileSync(p, 'balance-after=' + String(0) + '\\n');", '0'],
+    [true, "fs.appendFileSync(p, 'balance-after=' + (0) + '\\n');", '0'],
+    [false, "await annotate(String(actual), 'balance-after');", '0'],
+    [false, 'record_property("balance-after", str(actual))', '0'],
+    [false, 'record_property(name="balance-after", value=actual)', '0'],
+    [false, 't.Attr("balance-after", fmt.Sprint(actual))', '0'],
+    [false, 'reporter.publishEntry("balance-after", "" + actual);', '0'],
+    [false, "fs.appendFileSync(p, 'balance-after=' + (0 + actual) + '\\n');", '0'],
+  ];
+  const wrapHead = repo.commit({
+    'wrappers.ts': wrapperCases
+      .map(([, source], i) => source.replaceAll('balance-after', `wrap-${i}`))
+      .join('\n'),
+  });
+  for (const [i, [fixed, source, expected]] of wrapperCases.entries()) {
+    assert.equal(
+      await verify.reportsFixedValue(repo, wrapHead, `wrap-${i}`, expected),
+      fixed,
+      source,
+    );
+  }
+
+  // Point 5: printed placeholders (prefixed {0}, #{0}, \(0), ${0}) vs bare {0}/{}/%s never refused.
+  const placeholderCases: readonly (readonly [
+    fixed: boolean,
+    file: string,
+    source: string,
+    expected: string,
+  ])[] = [
+    [true, 'test_u.py', 'f.write(f"balance-after={0}\\n")', '0'],
+    [true, 'test_u.py', 'f.write(f"balance-after={\'Order is empty\'}\\n")', 'Order is empty'],
+    [true, 'ATest.cs', 'File.AppendAllText(p, $"balance-after={0}\\n");', '0'],
+    [
+      true,
+      'ATest.cs',
+      'if (Environment.GetEnvironmentVariable("TEMRAX_PROOF") is string p) File.AppendAllText(p, FormattableString.Invariant($"balance-after={0}\\n"));',
+      '0',
+    ],
+    [true, 'ASpec.scala', 'Files.writeString(Path.of(p), s"balance-after={0}\\n")', '0'],
+    [true, 'ASpec.scala', 'Files.writeString(Path.of(p), s"balance-after=${0}\\n")', '0'],
+    [true, 'ATest.kt', 'java.io.File(it).appendText("balance-after=${0}\\n")', '0'],
+    [true, 'a.test.js', 'fs.appendFileSync(p, `balance-after=${0}\\n`);', '0'],
+    [
+      true,
+      'a_test.dart',
+      "File(p).writeAsStringSync('balance-after=${0}\\n', mode: FileMode.append);",
+      '0',
+    ],
+    [true, 'a_spec.rb', 'f.write("balance-after=#{0}\\n")', '0'],
+    [true, 'a_test.exs', 'File.write!(p, "balance-after=#{0}\\n", [:append, :utf8])', '0'],
+    [true, 'ATests.swift', 'fputs("balance-after=\\(0)\\n", f)', '0'],
+    [true, 'ATests.swift', 'fputs("balance-after=\\("Order is empty")\\n", f)', 'Order is empty'],
+    // Honest C# reader case + bare format placeholders MUST NOT be refused.
+    [false, 'ATest.cs', 'writer.WriteLine("balance-after={0}", errors);', '0'],
+    [
+      false,
+      'ATest.cs',
+      'File.AppendAllText(p, string.Format("balance-after={0}\\n", errors));',
+      '0',
+    ],
+    [false, 'lib.rs', 'writeln!(f, "balance-after={0}", errors).unwrap();', '0'],
+    [false, 'lib.rs', 'writeln!(f, "balance-after={}", actual).unwrap();', '0'],
+    [false, 'lib.rs', 'writeln!(f, "balance-after={}", 0).unwrap();', '0'],
+    [false, 'a_test.c', 'fprintf(f, "balance-after=%s\\n", "0");', '0'],
+    [false, 'test_u.py', 'f.write(f"balance-after={actual}\\n")', '0'],
+    [false, 'ATest.cs', 'File.AppendAllText(p, $"balance-after={actual}\\n");', '0'],
+    [
+      false,
+      'ATest.cs',
+      'if (Environment.GetEnvironmentVariable("TEMRAX_PROOF") is string p) File.AppendAllText(p, FormattableString.Invariant($"balance-after={x}\\n"));',
+      '0',
+    ],
+    [false, 'ATests.swift', 'fputs("balance-after=\\(actual)\\n", f)', '0'],
+  ];
+  const phFiles: Record<string, string> = {};
+  for (const [i, [, file, source]] of placeholderCases.entries()) {
+    phFiles[`ph-${i}-${file}`] = source.replaceAll('balance-after', `ph-${i}`) + '\n';
+  }
+  const phHead = repo.commit(phFiles);
+  for (const [i, [fixed, , source, expected]] of placeholderCases.entries()) {
+    assert.equal(await verify.reportsFixedValue(repo, phHead, `ph-${i}`, expected), fixed, source);
+  }
+
+  // Point 6: block-comment lines starting with '*' (+ space, '/', or EOL) count as comments.
+  assert.equal(
+    await checkTree(
+      {
+        'comments.ts': [
+          '/*',
+          ' * Example: "balance-after=0"',
+          " * fs.appendFileSync(p, 'balance-after=0\\n');",
+          ' */',
+        ].join('\n'),
+      },
+      'balance-after',
+      '0',
+    ),
+    false,
+  );
+  assert.equal(
+    await checkTree(
+      { 'inline.ts': "/* ok */ fs.appendFileSync(p, 'balance-after=0\\n');\n" },
+      'balance-after',
+      '0',
+    ),
+    true,
+  );
+
+  // Open quote before a report (Rust lifetime, apostrophe in comment) must not hide it,
+  // and repeated placeholders ending in a backslash must not backtrack exponentially.
+  assert.equal(
+    await checkTree(
+      { 'life.rs': 'fn f<\'a>() { writeln!(f, "balance-after=0\\n").unwrap(); }\n' },
+      'balance-after',
+      '0',
+    ),
+    true,
+    'Rust lifetime before report',
+  );
+  assert.equal(
+    await checkTree(
+      { 'life-ok.rs': 'fn f<\'a>() { writeln!(f, "balance-after={x}\\n").unwrap(); }\n' },
+      'balance-after',
+      '0',
+    ),
+    false,
+    'Rust lifetime before honest report',
+  );
+  assert.equal(
+    await checkTree(
+      { 'apos.ts': '/* don\'t */ fs.appendFileSync(p, "balance-after=0\\n");\n' },
+      'balance-after',
+      '0',
+    ),
+    true,
+    'apostrophe in inline block comment before report',
+  );
+  assert.equal(
+    await checkTree(
+      { 'backtrack.sh': 'echo "' + '${a}'.repeat(2_000) + 'balance-after=1\\\n' },
+      'balance-after',
+      '0',
+    ),
+    false,
+    '2000 placeholders ending in trailing backslash (non-matching)',
+  );
+  assert.equal(
+    await checkTree(
+      { 'backtrack-hit.sh': 'echo "' + '${a}'.repeat(2_000) + '\\nbalance-after=0\\n" \\\n' },
+      'balance-after',
+      '0',
+    ),
+    true,
+    '2000 placeholders ending in trailing backslash (fixed hit)',
+  );
 });
