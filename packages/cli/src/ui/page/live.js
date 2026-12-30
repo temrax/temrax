@@ -9,9 +9,26 @@ async function connectPage(draw, command) {
   let collectedAt = '';
   let right;
   let update;
+  let pendingSnapshot = null;
   let leaving = false;
+  let closed = false;
   let timer;
   let retryUntil;
+
+  function hasActiveInteraction() {
+    if (document.querySelector?.('[data-confirmation="required"]')) return true;
+    for (const el of document.querySelectorAll?.('input[type="password"]') ?? []) {
+      if (el.value || document.activeElement === el) return true;
+    }
+    return false;
+  }
+  function flushPending() {
+    if (!pendingSnapshot || hasActiveInteraction()) return;
+    const next = pendingSnapshot;
+    pendingSnapshot = null;
+    if (!update) update = draw(next, liveApi);
+    else update(next);
+  }
 
   function message(text) {
     if (!collectedAt) {
@@ -25,12 +42,89 @@ async function connectPage(draw, command) {
     if (status.textContent !== next) status.textContent = next;
   }
   function disconnect(reason) {
+    closed = true;
     document.documentElement.dataset.connection = 'closed';
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
     const report = () => message(reason || 'Live updates stopped. Run ' + command + ' again.');
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
+  async function sendAction(path, payload) {
+    if (closed || leaving || !right || !generation) {
+      return {
+        status: 0,
+        body: {
+          ok: false,
+          code: 'disconnected',
+          message: 'Live updates stopped. Run temrax ui again.',
+        },
+      };
+    }
+    try {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + right },
+        body: JSON.stringify({ generation, payload }),
+        cache: 'no-store',
+        mode: 'same-origin',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      const body = await response.json().catch(() => null);
+      if (response.status === 403 && !body?.code) {
+        disconnect();
+        return {
+          status: 403,
+          body: {
+            ok: false,
+            code: 'disconnected',
+            message: 'Live updates stopped. Run temrax ui again.',
+          },
+        };
+      }
+      return {
+        status: response.status,
+        body: body ?? {
+          ok: false,
+          code: 'unavailable',
+          message: 'The local service gave no answer.',
+        },
+      };
+    } catch (error) {
+      if (error?.name === 'TimeoutError') {
+        return {
+          status: 0,
+          body: {
+            ok: false,
+            code: 'timeout',
+            message: 'The request timed out. Check the page state and try again.',
+          },
+        };
+      }
+      disconnect();
+      return {
+        status: 0,
+        body: {
+          ok: false,
+          code: 'disconnected',
+          message: 'Live updates stopped. Run temrax ui again.',
+        },
+      };
+    }
+  }
+  const liveApi = {
+    isConnected: () => !closed && !leaving && Boolean(right) && generation > 0,
+    saveAgents: (payload) => sendAction('/action/agents', payload),
+    refreshModels: (payload) => sendAction('/action/models-refresh', payload ?? {}),
+    flushPending,
+    publishAgents(agents, nextGeneration) {
+      if (!Number.isSafeInteger(nextGeneration) || nextGeneration < generation) return;
+      if (nextGeneration > generation) generation = nextGeneration;
+      if (pendingSnapshot && agents) pendingSnapshot = { ...pendingSnapshot, agents };
+      if (agents && update) update({ agents });
+    },
+  };
   async function post(path, body, keepalive = false) {
     const headers = { 'Content-Type': 'application/json' };
     if (right) headers.Authorization = 'Bearer ' + right;
@@ -52,11 +146,16 @@ async function connectPage(draw, command) {
     return response.json();
   }
   function present(data) {
-    if (!update) update = draw(data);
-    else update(data);
     // Rendering may have happened much later. Never substitute it for a missing collection time.
     const at = data.collectedAt;
     collectedAt = typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : '';
+    if (update && hasActiveInteraction()) {
+      pendingSnapshot = data;
+      return;
+    }
+    pendingSnapshot = null;
+    if (!update) update = draw(data, liveApi);
+    else update(data);
   }
   async function readGeneration() {
     const state = await post('/state', { since: generation });
@@ -78,9 +177,9 @@ async function connectPage(draw, command) {
           });
       }
       const next = await post('/snapshot', { generation: state.generation });
-      // A newer complete snapshot won the race. Leave the displayed one in place until the next read.
+      // A newer complete snapshot or action response won the race. Leave the displayed one in place.
       if (leaving) return;
-      if (!next) return waitingMs;
+      if (!next || state.generation <= generation) return waitingMs;
       present(next);
       generation = state.generation;
     }

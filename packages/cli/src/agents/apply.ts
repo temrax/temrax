@@ -2,8 +2,7 @@
 // It changes nothing in Git, writes only what the reader of Temrax accepts, and only when every named writer
 // has a reviewer of another family.
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
@@ -40,6 +39,7 @@ import {
   readFile,
   readMain,
 } from './read.ts';
+import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
 import {
   applyTemplate,
   exceedsSetups,
@@ -53,8 +53,8 @@ import {
   writersIn,
 } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
-import { appliedText } from './text.ts';
-import type { Applied, Notice } from './text.ts';
+import { appliedText, deliveryLines } from './text.ts';
+import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
 
 /** The options of a command that writes the file. */
 export const WRITE_OPTIONS = {
@@ -436,21 +436,6 @@ function choiceOf(
   };
 }
 
-function readOwnFile(file: string): string {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat)
-    throw new CliRefusal('config_refused', `There is no ${OWN_FILE}. Run temrax init first.`);
-  // A link would lead the new file somewhere else.
-  if (!stat.isFile() || stat.nlink !== 1)
-    throw new CliRefusal('config_refused', `${OWN_FILE} is a link or no file.`);
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    throw new CliRefusal('config_refused', `${OWN_FILE} is not in UTF-8. Nothing was written.`);
-  }
-}
-
 function accepted(text: string, otherwise: string): EffectiveConfig {
   try {
     return resolveConfig({ project: text });
@@ -683,45 +668,25 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
   ];
 }
 
-/** In one step: a reader sees the old file or the new one, never a part. */
-function replaceFile(root: string, previous: string, text: string) {
-  const file = join(root, OWN_FILE);
-  const temporary = join(root, `.${OWN_FILE}.${randomBytes(6).toString('hex')}.tmp`);
-  try {
-    const { mode } = lstatSync(file);
-    writeFileSync(temporary, text, { flag: 'wx', mode, flush: true });
-    if (readOwnFile(file) !== previous) throw changedMeanwhile();
-    renameSync(temporary, file);
-  } catch (error) {
-    if (error instanceof CliRefusal) throw error;
-    throw new CliRefusal('config_unwritable', `${OWN_FILE} could not be written. It is unchanged.`);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
-}
-const changedMeanwhile = () =>
-  new CliRefusal(
-    'config_changed',
-    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
-  );
-
 /**
  * Changes the file in the working folder as planned. It is written once and only when the reader of
- * Temrax accepts it, every author has a reviewer and nobody else changed it.
+ * Temrax accepts it, every author has a reviewer and nobody else changed it. When `policy.confirmed`
+ * is `false`, any warning notice stops before writing so the caller can ask for explicit confirmation.
  */
-export async function changeAgents(
+export async function executeChangeAgents(
   options: ParsedOptions,
   host: Host,
   planFor: (file: ConfigFile, config: EffectiveConfig, root: string) => Plan,
-): Promise<ExitCode> {
+  policy: AgentWritePolicy = {},
+): Promise<AgentWriteOutcome> {
   const expected = options.value('--expect');
   if (expected !== undefined && !/^[0-9a-f]{12}$/u.test(expected))
     throw invalid('--expect', 'the fingerprint that temrax agents shows');
   const root = checkout(host, options);
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
-  const text = readOwnFile(join(root, OWN_FILE));
-  if (expected !== undefined && expected !== fingerprintOf(text)) throw changedMeanwhile();
+  const text = readOwnConfigFile(join(root, OWN_FILE));
+  if (expected !== undefined && expected !== fingerprintOf(text)) throw configChangedRefusal();
 
   const config = accepted(
     text,
@@ -768,54 +733,93 @@ export async function changeAgents(
     notices: deliveryNotices,
   } = await deliveryPlanFor(root, git, host, commands, { edited, edit });
 
-  if (changes.length > 0) replaceFile(root, text, edited);
-  host.write(
-    appliedText({
-      changes,
-      notices: [
-        ...(plan.notices?.(after.matrix) ?? []),
-        ...noticesOf(before, after, unknown),
-        ...deliveryNotices,
-      ],
-      matrix: after.matrix,
-      fingerprint: fingerprintOf(edited),
-      main: main.branch,
-      inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
-      next,
-    }),
-  );
+  const notices: Notice[] = [
+    ...(plan.notices?.(after.matrix) ?? []),
+    ...noticesOf(before, after, unknown),
+    ...deliveryNotices,
+  ];
+  const warnings = notices.filter(({ check }) => check).map(({ text: line }) => line);
+  if (policy.confirmed === false && changes.length > 0 && warnings.length > 0)
+    return { status: 'confirmation_required', warnings };
+
+  if (changes.length > 0) await replaceOwnConfig(host, root, text, edited);
+  const fingerprint = fingerprintOf(edited);
+  const inEffect = main.file.state === 'read' && main.file.fingerprint === fingerprint;
+  const applied: Applied = {
+    changes,
+    notices,
+    matrix: after.matrix,
+    fingerprint,
+    main: main.branch,
+    inEffect,
+    next,
+  };
+  return {
+    status: 'saved',
+    changed: changes.length > 0,
+    fingerprint,
+    changes,
+    notices,
+    inEffect,
+    delivery: deliveryLines(applied),
+    output: appliedText(applied),
+  };
+}
+
+export async function changeAgents(
+  options: ParsedOptions,
+  host: Host,
+  planFor: (file: ConfigFile, config: EffectiveConfig, root: string) => Plan,
+): Promise<ExitCode> {
+  const outcome = await executeChangeAgents(options, host, planFor, { confirmed: true });
+  if (outcome.status === 'saved') host.write(outcome.output);
   return EXIT.passed;
 }
 
-export async function applyAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function executeApplyAgents(
+  argv: readonly string[],
+  host: Host,
+  policy: AgentWritePolicy = {},
+): Promise<AgentWriteOutcome> {
   const options = parseOptions(argv, APPLY_OPTIONS);
-  return changeAgents(options, host, (file, config, root) => {
-    if (exceedsSetups(file))
-      throw new CliRefusal(
-        'agents_unsupported',
-        'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
-      );
-    const choice = choiceOf(options, file, config, root);
-    const plans = choice.setup === 'review-and-qa' || (file.qa?.required.length ?? 0) > 0;
-    if (choice.setup !== 'verify' && plans && reviewRoleOf(file) === qaRoleOf(file))
-      throw new CliRefusal(
-        'agents_unsupported',
-        `The agent ${reviewRoleOf(file)} would review and write the QA plans. Give one of the two another name by hand. Nothing was written.`,
-      );
-    return {
-      next: applyTemplate(file, choice),
-      isAuthor: ({ family }, agent) =>
-        agent === reviewRoleOf(file) && choice.writers.includes(family),
-      option: '--reviewers',
-      named: ({ agent, writtenBy }) =>
-        writtenBy !== null
-          ? []
-          : agent === reviewRoleOf(file)
-            ? (choice.reviewers ?? [])
-            : agent === qaRoleOf(file) && choice.qa
-              ? [choice.qa]
-              : [],
-      scope: choice.scope,
-    };
-  });
+  return executeChangeAgents(
+    options,
+    host,
+    (file, config, root) => {
+      if (exceedsSetups(file))
+        throw new CliRefusal(
+          'agents_unsupported',
+          'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
+        );
+      const choice = choiceOf(options, file, config, root);
+      const plans = choice.setup === 'review-and-qa' || (file.qa?.required.length ?? 0) > 0;
+      if (choice.setup !== 'verify' && plans && reviewRoleOf(file) === qaRoleOf(file))
+        throw new CliRefusal(
+          'agents_unsupported',
+          `The agent ${reviewRoleOf(file)} would review and write the QA plans. Give one of the two another name by hand. Nothing was written.`,
+        );
+      return {
+        next: applyTemplate(file, choice),
+        isAuthor: ({ family }, agent) =>
+          agent === reviewRoleOf(file) && choice.writers.includes(family),
+        option: '--reviewers',
+        named: ({ agent, writtenBy }) =>
+          writtenBy !== null
+            ? []
+            : agent === reviewRoleOf(file)
+              ? (choice.reviewers ?? [])
+              : agent === qaRoleOf(file) && choice.qa
+                ? [choice.qa]
+                : [],
+        scope: choice.scope,
+      };
+    },
+    policy,
+  );
+}
+
+export async function applyAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const outcome = await executeApplyAgents(argv, host, { confirmed: true });
+  if (outcome.status === 'saved') host.write(outcome.output);
+  return EXIT.passed;
 }

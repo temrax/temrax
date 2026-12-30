@@ -378,7 +378,7 @@ const setup = (
   return [...commit, 'git push'];
 };
 
-function deliveryLines({ main, inEffect, next }: Applied): string[] {
+export function deliveryLines({ main, inEffect, next }: Applied): string[] {
   const place =
     main ?? (next.kind === 'setup' && next.firstPush ? next.firstPush.branch : 'the main branch');
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
@@ -428,6 +428,28 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
 }
 
 const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`;
+
+export interface AgentWritePolicy {
+  readonly confirmed?: boolean;
+  readonly localModelsOnly?: boolean;
+  readonly writePreNotice?: boolean;
+}
+
+export type AgentWriteOutcome =
+  | {
+      readonly status: 'confirmation_required';
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly status: 'saved';
+      readonly changed: boolean;
+      readonly fingerprint: string;
+      readonly changes: readonly string[];
+      readonly notices: readonly Notice[];
+      readonly inEffect: boolean;
+      readonly delivery: readonly string[];
+      readonly output: string;
+    };
 
 export function appliedText(raw: Applied): string {
   const applied = plain(raw);

@@ -9,11 +9,24 @@ const START_MS = 30_000;
 const RELOAD_MS = 15_000;
 const ABSENT_MS = 90_000;
 const MAX_REQUEST = 512;
+const MAX_ACTION_REQUEST = 32_768;
 const randomRight = () => randomBytes(32).toString('base64url');
 
 export interface Shell {
   readonly html: string;
   readonly policy: string;
+}
+
+export interface LiveActionOutcome {
+  readonly status: 200 | 400 | 403 | 409 | 422;
+  readonly body: Record<string, unknown>;
+  /** Fresh agents slice merged onto the live snapshot after the action settles (never rolls back cost/overview). */
+  readonly nextAgents?: PageData['agents'];
+}
+
+export interface LiveActions {
+  readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
+  readonly refreshModels?: (payload: unknown) => Promise<LiveActionOutcome>;
 }
 
 export interface LivePage {
@@ -43,9 +56,12 @@ function refuse(response: ServerResponse): void {
 }
 
 /** The live page sends one small JSON object, never a form, stream, path or command. */
-async function bodyOf(request: IncomingMessage): Promise<Record<string, unknown> | null> {
+async function bodyOf(
+  request: IncomingMessage,
+  maxBytes = MAX_REQUEST,
+): Promise<Record<string, unknown> | null> {
   const length = Number(header(request, 'content-length'));
-  if (!Number.isInteger(length) || length < 2 || length > MAX_REQUEST) return null;
+  if (!Number.isInteger(length) || length < 2 || length > maxBytes) return null;
   const pieces: Buffer[] = [];
   let size = 0;
   for await (const piece of request) {
@@ -63,25 +79,31 @@ async function bodyOf(request: IncomingMessage): Promise<Record<string, unknown>
 
 interface Publication {
   readonly generation: number;
+  readonly data: PageData;
   readonly overview: Omit<PageData, 'cost'> & {
     readonly cost: null;
     readonly outcomeCount?: number;
   };
   readonly full: Buffer;
+  /** True when `full` holds the full observation JSON while `data` holds only the compact overview. */
+  readonly encodedFull: boolean;
 }
 
 /** Only a complete publication advances the generation. A failed read leaves the old one intact. */
 function publication(data: PageData, generation: number, encoded?: Buffer): Publication {
   return {
     generation,
+    data,
     overview: data.cost ? openingOf(data) : { ...data, cost: null },
     full: encoded ?? Buffer.from(JSON.stringify(data)),
+    encodedFull: encoded !== undefined,
   };
 }
 
 export async function startLivePage(
   shell: Shell,
   clock = () => performance.now(),
+  actions?: LiveActions,
 ): Promise<LivePage> {
   const server = createServer({
     maxHeaderSize: 8192,
@@ -113,8 +135,27 @@ export async function startLivePage(
   let exchanged = false;
   let connected = false;
   let stopping = false;
+  let actionQueue: Promise<void> = Promise.resolve();
   let lastTick = clock();
   let deadline = lastTick + START_MS;
+
+  function publish(data: PageData, encoded?: Buffer): number {
+    if (stopping) return current?.generation ?? 0;
+    current = publication(data, (current?.generation ?? 0) + 1, encoded);
+    stale = false;
+    problem = undefined;
+    refreshing = false;
+    return current.generation;
+  }
+
+  function serializeAction<T>(work: () => Promise<T>): Promise<T> {
+    const run = actionQueue.then(work, work);
+    actionQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   function stop(): Promise<void> {
     if (!stopping) {
@@ -167,12 +208,15 @@ export async function startLivePage(
     const opening = route === '/open';
     if (!opening && (!exchanged || !matches(header(request, 'authorization'), 'Bearer ' + right)))
       return refuse(response);
-    const body = await bodyOf(request);
+    const isAgentsAction = route === '/action/agents' && Boolean(actions?.saveAgents);
+    const isModelsRefreshAction =
+      route === '/action/models-refresh' && Boolean(actions?.refreshModels);
+    const body = await bodyOf(request, isAgentsAction ? MAX_ACTION_REQUEST : MAX_REQUEST);
     const now = contactTime();
     if (!body || stopping || now >= deadline) return refuse(response);
     const fields = Object.keys(body);
-    const json = (value: object) => {
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    const json = (value: object, status = 200) => {
+      response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
     };
     if (opening) {
       if (exchanged || fields.length !== 1 || !matches(body.code, code)) return refuse(response);
@@ -212,6 +256,42 @@ export async function startLivePage(
         return;
       }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(current.full);
+    } else if (
+      (isAgentsAction || isModelsRefreshAction) &&
+      connected &&
+      fields.length === 2 &&
+      Number.isSafeInteger(body.generation) &&
+      Object.hasOwn(body, 'payload')
+    ) {
+      const requestedGeneration = body.generation as number;
+      const payload = body.payload;
+      const handler = isAgentsAction ? actions!.saveAgents! : actions!.refreshModels!;
+      deadline = now + ABSENT_MS;
+      await serializeAction(async () => {
+        if (stopping || !current) return refuse(response);
+        if (requestedGeneration !== current.generation) {
+          json(
+            {
+              ok: false,
+              code: 'stale_generation',
+              message: 'The page updated. Review the current settings and try again.',
+            },
+            409,
+          );
+          return;
+        }
+        const outcome = await handler(payload);
+        deadline = Math.max(deadline, contactTime() + ABSENT_MS);
+        if (stopping || !current) return refuse(response);
+        const baseData: PageData = current.encodedFull
+          ? (JSON.parse(current.full.toString('utf8')) as PageData)
+          : current.data;
+        const nextGeneration =
+          outcome.nextAgents !== undefined
+            ? publish({ ...baseData, agents: outcome.nextAgents })
+            : current.generation;
+        json({ ...outcome.body, generation: nextGeneration }, outcome.status);
+      });
     } else {
       refuse(response);
     }
@@ -228,11 +308,7 @@ export async function startLivePage(
     claimed: claimed.promise,
     closed: closed.promise,
     publish(data, encoded) {
-      if (stopping) return;
-      current = publication(data, (current?.generation ?? 0) + 1, encoded);
-      stale = false;
-      problem = undefined;
-      refreshing = false;
+      publish(data, encoded);
     },
     refreshing() {
       refreshing = true;

@@ -78,13 +78,14 @@ function documentHead(live: boolean) {
     ? [
         "'use strict';",
         text('live.js'),
-        'void connectPage(first => {',
+        'void connectPage((first, live) => {',
+        'const LIVE = live;',
         "document.getElementById('data').textContent = JSON.stringify(first);",
         application,
         'return next => applyGeneration(next);',
         `}, ${JSON.stringify(temraxCommand('ui')).replaceAll('<', '\\u003c')});`,
       ].join('\n')
-    : `'use strict';\n${application}`;
+    : `'use strict';\nconst LIVE = null;\n${application}`;
   const policy = [
     "default-src 'none'",
     `style-src ${hash(style)}`,
