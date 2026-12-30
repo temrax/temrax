@@ -3,7 +3,7 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
-## Known limits of 1.6.0
+## Known limits of 1.6.1
 
 - **Git hosts.** One user can deliver directly on other supported HTTPS or SSH Git hosts.
   The GitHub integration supports `github.com` and, for one user, `*.ghe.com` and
@@ -75,7 +75,7 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   with `--request-file`—do not run on GitLab, Bitbucket, Gitea, or other non-GitHub hosts (on
   GitHub, single-user review supports `github.com` and a configured GitHub Enterprise
   `githubHost`, the latter verified against recorded answers rather than a live Enterprise server).
-  Update any GitHub merge-queue workflow to Temrax 1.6.0 before sending criteria-bound approvals,
+  Update any GitHub merge-queue workflow to Temrax 1.6.1 before sending criteria-bound approvals,
   or the older workflow refuses them as `record_stale`.
 - **Test values that never reach Temrax.** For tools without a built-in report hook,
   Temrax passes the report file path in `TEMRAX_PROOF`. If a runner drops the variable or a
@@ -200,7 +200,7 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
   covers setup via `temrax init --team` and live verification via `temrax doctor` `team.check`.
-  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.6.0;
+  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.6.1;
   `temrax init --team` can emit repository ID `0` if repository metadata is unreadable and does not
   preserve custom hand-formatting of `temrax.config.json`; `temrax doctor` `team.check` reports
   `unreadable` for non-admin members who cannot view bypass actors, flags an exception on any
