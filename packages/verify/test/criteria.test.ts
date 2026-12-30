@@ -800,7 +800,7 @@ test('searches use a fixed Git operation and distinguish a report from a bare wo
 test('only literal reports of the expected value count as fixed in the delivered tree', async (t) => {
   const { repo, base } = history(t);
   const head = repo.commit({
-    'cases.txt': [
+    'cases.ts': [
       "await t.test('unknown-code=Unknown code', () => {});",
       't.Run("remove-negative", func(t *testing.T) {',
       't.Attr("remove-negative", "refused")',
@@ -818,7 +818,7 @@ test('only literal reports of the expected value count as fixed in the delivered
       'annotate(false, "closed")',
     ].join('\n'),
   });
-  repo.write({ 'cases.txt': 't.Attr("remove-negative", err.Error())' });
+  repo.write({ 'cases.ts': 't.Attr("remove-negative", err.Error())' });
   for (const [name, expected] of [
     ['unknown-code', 'Unknown code'],
     ['remove-negative', 'refused'],
@@ -845,7 +845,7 @@ test('only literal reports of the expected value count as fixed in the delivered
 test('one computed report is enough, and unrelated literals never stand for a measurement', async (t) => {
   const { repo, base, add, read } = history(t);
   const head = repo.commit({
-    'cases.txt': [
+    'cases.ts': [
       "await t.test('stock=' + take(stock, 2), () => {});",
       't.Attr("left", fmt.Sprint(s.Take("pen", 2)))',
       'record_property("answer", "refused" if error else "accepted")',
@@ -863,7 +863,7 @@ test('one computed report is enough, and unrelated literals never stand for a me
       'state=open',
       'audit passed',
     ].join('\n'),
-    'second.txt': 'record_property("item", measured)',
+    'second.py': 'record_property("item", measured)',
     'doc.txt': 'on disk\n',
   });
   for (const [name, expected] of [
@@ -891,7 +891,7 @@ test('one computed report is enough, and unrelated literals never stand for a me
 test('a complete literal report stays fixed when another line or a newline follows', async (t) => {
   const { repo } = history(t);
   const head = repo.commit({
-    'reports.txt': [
+    'reports.ts': [
       'fs.appendFileSync(file, "first=2\\nsecond=2\\n")',
       "f.write('left=2\\r\\nright=2')",
       "f.write('newline=2' + '\\n')",
@@ -1322,7 +1322,7 @@ test('file reports distinguish a literal from a measured result across languages
   ];
   // Give each example its own name so that a measured example cannot clear a literal one.
   const lines = examples.map(([, source], i) => source.replaceAll('item-count', 'entry-' + i));
-  const head = repo.commit({ 'reports.txt': lines.join('\n') });
+  const head = repo.commit({ 'reports.ts': lines.join('\n') });
   const wrong: string[] = [];
   for (const [i, [fixed, source]] of examples.entries()) {
     if ((await verify.reportsFixedValue(repo, head, 'entry-' + i, '2')) !== fixed)
@@ -1334,7 +1334,7 @@ test('file reports distinguish a literal from a measured result across languages
 test('direct proof writes and trailing commas still report a literal', async (t) => {
   const { repo } = history(t);
   const head = repo.commit({
-    'examples.txt': [
+    'examples.ts': [
       'std::ofstream(p, std::ios::app) << "direct=2\\n";',
       'out << "split=2" << \'\\n\';',
       'out << "flush=2" << std::endl;',
@@ -1354,6 +1354,7 @@ test('direct proof writes and trailing commas still report a literal', async (t)
       'f.write "amount=2" + suffix',
       '// t.Attr("comment", "2")',
       "test('title=2 after removal', t => { t.test('title=2', () => {}); });",
+      "test('title-honest=2 after removal', t => { t.test('title-honest=' + actual, () => {}); });",
     ].join('\n'),
   });
   const wrong: string[] = [];
@@ -1369,6 +1370,7 @@ test('direct proof writes and trailing commas still report a literal', async (t)
     'go',
     'entry',
     'units',
+    'title',
   ]) {
     if (!(await verify.reportsFixedValue(repo, head, name, '2'))) wrong.push(name);
   }
@@ -1379,7 +1381,7 @@ test('direct proof writes and trailing commas still report a literal', async (t)
     'quantity',
     'amount',
     'comment',
-    'title',
+    'title-honest',
   ]) {
     if (await verify.reportsFixedValue(repo, head, name, '2')) wrong.push(name);
   }
