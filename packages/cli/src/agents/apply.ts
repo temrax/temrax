@@ -404,7 +404,7 @@ function choiceOf(
   if (
     payment === 'api' &&
     file.router?.maxBudgetUsd === 0 &&
-    (setup !== 'verify' || checker !== undefined)
+    (setup !== 'verify' || checksPictures)
   )
     throw new CliRefusal(
       'budget_exceeded',
