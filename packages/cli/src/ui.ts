@@ -1,5 +1,4 @@
-// `temrax ui`: one local HTML file with what this computer recorded about the project, opened in the
-// browser. No server, no port and no request. The page never writes.
+// The file remains available when the local live page is off or cannot start.
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { observedSite } from './project-identity.ts';
@@ -15,11 +14,18 @@ import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 import { claimPageFolder, replacePage } from './ui/page-file.ts';
+import { displayFor, runLivePage, type PublishedPage } from './ui/live-session.ts';
 import { planChanges } from './ui/plan-changes.ts';
 
-const UI_OPTIONS = { ...SOURCE_OPTIONS, '--gh': 'value', '--no-open': 'flag' } as const;
+const UI_OPTIONS = {
+  ...SOURCE_OPTIONS,
+  '--gh': 'value',
+  '--no-open': 'flag',
+  '--file': 'flag',
+} as const;
 
 interface Reading {
+  readonly streamFolder?: () => string;
   readonly view: JournalView | null;
   readonly journal: PageData['journal'];
 }
@@ -48,7 +54,8 @@ async function readJournalOf(
   try {
     const collected = await opened.collect();
     view = collected.view;
-    if (collected.status === 'collected') return { view, journal: { ...none, state: 'collected' } };
+    if (collected.status === 'collected')
+      return { view, streamFolder: opened.streamFolder, journal: { ...none, state: 'collected' } };
     code = collected.status;
   } catch (error) {
     if (error instanceof CliRefusal) code = error.code;
@@ -82,37 +89,50 @@ async function writePage(host: Host, name: string, html: string): Promise<string
   return await replacePage(folder, `${name}.html`, html, host.platform);
 }
 
-export async function ui(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function ui(
+  argv: readonly string[],
+  host: Host,
+  publish?: (snapshot: PublishedPage, phase: 'prior' | 'fresh', streamFolder?: string) => void,
+): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
+  if (options.flag('--file')) argv = argv.filter((arg) => arg !== '--file');
   const project = await observedProject(host, options);
   // A wrong option is refused. Whatever goes wrong after this gives a page with the reason.
   await project.check();
+  if (!options.flag('--no-open') && !options.flag('--file')) {
+    const choice = displayFor(host, project.repository);
+    if ('reason' in choice) {
+      host.output('stderr', Buffer.from(choice.reason + '\n'));
+    } else {
+      if (await runLivePage(host, argv, project.repository, choice.open)) return EXIT.passed;
+      host.output('stderr', Buffer.from('The live page could not start. Open the file instead.\n'));
+      host = { ...host, showPage: async () => false, terminal: () => null };
+    }
+  }
   const { name: github, host: githubHost } = await observedSite(
     project.repository,
     options.value('--git'),
   );
   const say = (words: string) => host.output('stderr', Buffer.from(`${words}\n`));
-  const { view, journal } = await readJournalOf(project, say);
+  const { view, journal, streamFolder } = await readJournalOf(project, say);
   // Settings named on the command line say nothing about what the project had earlier.
   const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
   const history = await configHistory(project.repository, bases);
   const plans = view === null ? undefined : await planChanges(project.repository, view);
-  const page = await writePage(
-    host,
-    project.folder,
-    renderPage({
-      format: 'temrax-ui/1',
-      generatedAt: (host.now?.() ?? new Date()).toISOString(),
-      project: {
-        name: github ?? project.name,
-        github,
-        ...(githubHost === publicHost ? {} : { githubHost }),
-      },
-      journal,
-      cost: view === null ? null : costModel(view, history, plans),
-    }),
-  );
+  const data: PageData = {
+    format: 'temrax-ui/1',
+    generatedAt: (host.now?.() ?? new Date()).toISOString(),
+    project: {
+      name: github ?? project.name,
+      github,
+      ...(githubHost === publicHost ? {} : { githubHost }),
+    },
+    journal,
+    cost: view === null ? null : costModel(view, history, plans),
+  };
+  const page = await writePage(host, project.folder, renderPage(data));
+  if (journal.state === 'collected') publish?.({ page, data }, 'fresh', streamFolder?.());
   const opened =
     !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;

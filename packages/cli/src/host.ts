@@ -11,7 +11,7 @@ import type { GitHubRunner } from '@temrax/vcs-github';
 import type { GitPushRunner } from './git-push.ts';
 import { hiddenAnswer } from './hidden-answer.ts';
 import type { NativeSlotSeams } from './native-slot.ts';
-import { showPage } from './ui/browser.ts';
+import { liveBrowser, showPage } from './ui/browser.ts';
 import type { DenyLookups } from './job-run.ts';
 
 // Where a shell runs inside a WSL distribution.
@@ -90,6 +90,7 @@ export interface Host {
   readonly gitPush?: (git: string) => GitPushRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
+  readonly liveBrowser?: (repository: string) => ((address: string) => Promise<boolean>) | null;
   readonly showPage?: (file: string, repository: string) => Promise<boolean>;
 }
 
@@ -267,6 +268,7 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
+    liveBrowser: (repository) => liveBrowser(process.platform, process.env, repository),
     showPage: (file, repository) => showPage(file, process.platform, process.env, repository),
     background: startAlone(MAIN),
   };

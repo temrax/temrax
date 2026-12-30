@@ -128,11 +128,40 @@ export async function showPage(
     const program = browserFor(file, platform, environment, ask, repository);
     if (program === null) return false;
     const [name, args] = program;
-    const explorer = win32.basename(name) === 'explorer.exe';
     const words =
       basename(name) === 'xdg-open'
         ? [await readableCopy(file, platform, environment, repository)]
         : args;
+    return await openBrowser(name, words, start);
+  } catch {
+    return false;
+  }
+}
+
+/** Check desktop availability before binding. A WSL address may refer to a different host. */
+export function liveBrowser(
+  platform: NodeJS.Platform,
+  environment: Environment,
+  repository: string,
+  ask: Ask = askSystem,
+): ((address: string) => Promise<boolean>) | null {
+  if (environment.WSL_DISTRO_NAME) return null;
+  try {
+    const program = browserFor('', platform, environment, ask, repository);
+    if (!program) return null;
+    return (address) => openBrowser(program[0], [address], spawn);
+  } catch {
+    return null;
+  }
+}
+
+async function openBrowser(
+  name: string,
+  words: readonly string[],
+  start: (name: string, words: readonly string[], options: SpawnOptions) => ChildProcess,
+): Promise<boolean> {
+  const explorer = win32.basename(name) === 'explorer.exe';
+  try {
     return await new Promise((resolve) => {
       // Not hidden: a browser that is not running yet would start hidden as well.
       const child = start(name, words, { detached: true, stdio: 'ignore' });

@@ -1,5 +1,4 @@
-// The page of `temrax ui` as one HTML text: style, script, fonts, logos and data are inside it, and
-// its content policy forbids every request. Data goes in as JSON and is drawn as text.
+// The static file carries its own data. The live shell loads it from its own origin only.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { CostModel } from './cost-model.ts';
@@ -42,12 +41,33 @@ const SCRIPTS = [
 ];
 
 export function renderPage(data: PageData): string {
+  return pageDocument(data).html;
+}
+
+/** No project bytes or right are present in the unauthenticated shell. */
+export function liveShell(): { html: string; policy: string } {
+  return pageDocument(null);
+}
+
+function pageDocument(data: PageData | null): { html: string; policy: string } {
   const fonts = text('brand/fonts.css').replace(
     /url\("(fonts\/[A-Za-z-]+\.woff2)"\)/gu,
     (_, name: string) => `url("${dataUrl('font/woff2', `brand/${name}`)}")`,
   );
   const style = [fonts, ...STYLES.map(text)].join('\n');
-  const script = `'use strict';\n${SCRIPTS.map(text).join('\n')}`;
+  const application = SCRIPTS.map(text).join('\n');
+  const script =
+    data === null
+      ? [
+          "'use strict';",
+          text('live.js'),
+          'void connectPage(first => {',
+          "document.getElementById('data').textContent = JSON.stringify(first);",
+          application,
+          'return next => applyGeneration(next);',
+          '});',
+        ].join('\n')
+      : `'use strict';\n${application}`;
   const policy = [
     "default-src 'none'",
     `style-src ${hash(style)}`,
@@ -56,10 +76,20 @@ export function renderPage(data: PageData): string {
     'img-src data:',
     "base-uri 'none'",
     "form-action 'none'",
+    ...(data === null ? ["connect-src 'self'"] : []),
   ].join('; ');
   // `<` never stands in the data, so no value can end the block or start a tag.
   const json = JSON.stringify(data).replaceAll('<', '\\u003c');
-  return `<!doctype html>
+  const status =
+    data === null
+      ? '<div class="tx-wrap tx-muted" id="live-status" role="status">Connecting to the local service…</div>\n'
+      : '';
+  const offline = data === null ? '' : ' It loads nothing from the network.';
+  const footer =
+    data === null
+      ? 'This page connects only to the local Temrax command. Close the tab or press Ctrl+C in the terminal to stop it.'
+      : 'This page is a file on your computer. It sends nothing and stores nothing in the browser.';
+  const html = `<!doctype html>
 <html lang="en" class="tx" data-theme="dark">
 <head>
 <meta charset="utf-8">
@@ -83,11 +113,12 @@ export function renderPage(data: PageData): string {
 <button class="tx-btn tx-screen" id="theme" type="button"></button>
 </div>
 </header>
-<main class="tx-wrap tx-stack" id="main" tabindex="-1"><noscript>This page needs JavaScript to draw its figures. It loads nothing from the network.</noscript></main>
-<footer class="ui-foot tx-wrap tx-muted">This page is a file on your computer. It sends nothing and stores nothing in the browser.</footer>
+${status}<main class="tx-wrap tx-stack" id="main" tabindex="-1"><noscript>This page needs JavaScript to draw its figures.${offline}</noscript></main>
+<footer class="ui-foot tx-wrap tx-muted">${footer}</footer>
 <script type="application/json" id="data">${json}</script>
 <script>${script}</script>
 </body>
 </html>
 `;
+  return { html, policy: policy + "; frame-ancestors 'none'" };
 }

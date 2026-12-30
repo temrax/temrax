@@ -2760,6 +2760,10 @@ export async function observedProject(host: Host, options: ParsedOptions) {
         /** `null`: the journal belongs to one member of a team, and nothing says to whom. */
         account,
         collect: () => collectProject(host, options, project),
+        streamFolder() {
+          const layout = streamLayout(request.root, settings, request.stream);
+          return join(layout.root, ...layout.streamLevels);
+        },
         async stored(): Promise<JournalView | null> {
           if (account === null) return null;
           const layout = {

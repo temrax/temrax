@@ -1,0 +1,152 @@
+// The service is started only by the local command. All figures belong to disposable projects.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Server } from 'node:net';
+import test from 'node:test';
+import { run } from '../src/cli.ts';
+import { liveShell, type PageData } from '../src/ui/page.ts';
+import { startLivePage } from '../src/ui/live-service.ts';
+import { displayFor } from '../src/ui/live-session.ts';
+import { MAIN, observed, PATTERN } from './support/observed.ts';
+import { dataOf } from './support/page.ts';
+import { makeWorld } from './support/world.ts';
+
+const terminal = () => ({ show: () => {}, ask: async () => null });
+
+test('only a local interactive start with a browser offers a live page', (t) => {
+  const { host, root } = makeWorld(t);
+  const open = async () => true;
+  const local = { ...host, terminal, liveBrowser: () => open };
+  assert.deepEqual(displayFor(local, root), { open });
+  assert.ok('reason' in displayFor({ ...local, terminal: () => null }, root));
+  assert.ok('reason' in displayFor({ ...local, liveBrowser: () => null }, root));
+  for (const setting of [
+    { CI: 'true' },
+    { SSH_CONNECTION: 'remote' },
+    { CLAUDECODE: '1' },
+    { TEMRAX_UI: 'file' },
+  ]) {
+    const environment = { ...host.environment, ...setting };
+    assert.ok('reason' in displayFor({ ...local, environment }, root));
+  }
+});
+
+test('file and no-open avoid a listener even with a local terminal and browser', async (t) => {
+  const world = makeWorld(t);
+  const { repository, store } = observed(world, { schemaVersion: 2 });
+  const args = [
+    'ui',
+    '--repository',
+    repository,
+    '--root',
+    store,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+  ];
+  const listen = t.mock.method(Server.prototype, 'listen');
+  const shown: string[] = [];
+  const host = {
+    ...world.host,
+    terminal,
+    liveBrowser: () => assert.fail('unexpected live start'),
+    showPage: async (file: string) => shown.push(file) > 0,
+  };
+  for (const option of ['--file', '--no-open']) {
+    assert.equal(await run([...args, option], host), 0);
+    const { page, opened } = JSON.parse(world.lines.at(-1)!);
+    assert.equal(opened, option === '--file');
+    assert.deepEqual(shown, [page]);
+    const html = readFileSync(page, 'utf8');
+    assert.equal(dataOf(html).journal.state, 'collected');
+    assert.doesNotMatch(html, /connectPage\(|connect-src 'self'|#open=/u);
+  }
+  assert.equal(listen.mock.callCount(), 0);
+});
+
+const first: PageData = {
+  format: 'temrax-ui/1',
+  generatedAt: '2030-01-01T00:00:00.000Z',
+  project: { name: 'local-only-example-project', github: null },
+  journal: { state: 'collected', code: null, message: null, lastCollection: null },
+  cost: null,
+};
+
+test('one launch admits one tab and only its own origin can read the complete figures', async (t) => {
+  const page = await startLivePage(liveShell());
+  t.after(() => page.stop());
+  const { hostname, port, origin, hash } = new URL(page.address);
+  assert.equal(hostname, '127.0.0.1');
+  assert.ok(Number(port) > 0);
+  const code = hash.slice('#open='.length);
+  assert.equal(Buffer.from(code, 'base64url').length, 32);
+  const headers = { origin, 'content-type': 'application/json' };
+  const post = (path: string, body: object, extra: Record<string, string> = {}) =>
+    fetch(origin + path, {
+      method: 'POST',
+      headers: { ...headers, ...extra },
+      body: JSON.stringify(body),
+    });
+  async function refused(request: Promise<Response>) {
+    const response = await request;
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get('access-control-allow-origin'), null);
+    assert.equal((await response.text()).length, 0);
+  }
+  page.publish(first);
+  const shell = await fetch(origin);
+  assert.equal(shell.status, 200);
+  assert.equal(shell.headers.get('cache-control'), 'no-store');
+  const policy = shell.headers.get('content-security-policy')!;
+  assert.match(policy, /default-src 'none'/u);
+  assert.match(policy, /connect-src 'self'/u);
+  assert.match(policy, /frame-ancestors 'none'/u);
+  const html = await shell.text();
+  assert.ok(!html.includes(first.project.name) && !html.includes(code));
+  const other = {
+    origin: 'http://127.0.0.1:' + (Number(port) === 65535 ? 65534 : Number(port) + 1),
+  };
+  await refused(post('/open', { code }, other));
+  const opened = await post('/open', { code });
+  assert.equal(opened.status, 200);
+  assert.equal(opened.headers.get('set-cookie'), null);
+  const { right } = await opened.json();
+  assert.equal(Buffer.from(right, 'base64url').length, 32);
+  assert.ok(right !== code && !html.includes(right));
+  const auth = { authorization: 'Bearer ' + right };
+  await refused(post('/open', { code }));
+  await refused(post('/state', { since: 0 }));
+  await refused(post('/snapshot', { generation: 1 }, { ...auth, ...other }));
+  await refused(post('/snapshot', { generation: 1, path: 'example' }, auth));
+  await refused(post('/collect', {}, auth));
+  const state = (since: number) => post('/state', { since }, auth).then((res) => res.json());
+  const snapshot = (generation: number) => post('/snapshot', { generation }, auth);
+  assert.deepEqual(await state(0), {
+    generation: 1,
+    stale: false,
+    refreshing: false,
+    overview: first,
+  });
+  assert.equal(await page.claimed, true);
+  assert.deepEqual(await (await snapshot(1)).json(), first);
+  page.refreshing();
+  assert.deepEqual(await state(1), { generation: 1, stale: false, refreshing: true });
+  page.stale();
+  assert.deepEqual(await state(1), { generation: 1, stale: true, refreshing: false });
+  assert.deepEqual(await (await snapshot(1)).json(), first);
+  const second = { ...first, generatedAt: '2030-01-01T01:00:00.000Z' };
+  page.publish(second);
+  assert.equal((await snapshot(1)).status, 409);
+  assert.deepEqual(await state(1), {
+    generation: 2,
+    stale: false,
+    refreshing: false,
+    overview: second,
+  });
+  assert.deepEqual(await (await snapshot(2)).json(), second);
+  assert.equal((await post('/close', {}, auth)).status, 200);
+  assert.deepEqual(await state(2), { generation: 2, stale: false, refreshing: false });
+  await page.stop();
+  await page.closed;
+});
