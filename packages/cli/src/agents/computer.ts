@@ -32,6 +32,10 @@ export const PROVIDERS = {
     program: 'agy',
   },
 } as const;
+/** Providers whose models can write a QA plan (`temrax qa`). */
+export const QA_PLAN_PROVIDERS: readonly (keyof typeof PROVIDERS)[] = ['anthropic'];
+export const isQaPlanProvider = (provider: string): boolean =>
+  (QA_PLAN_PROVIDERS as readonly string[]).includes(provider);
 type Program = (typeof PROVIDERS)[keyof typeof PROVIDERS]['program'];
 
 const WRITERS = { 'claude-code': 'claude', codex: 'codex', antigravity: 'antigravity' } as const;

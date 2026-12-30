@@ -15,7 +15,12 @@ import type { Reading } from './text.ts';
 
 type NotRead = Exclude<Reading, { readonly state: 'read' }>;
 export type FileRead =
-  | { readonly state: 'read'; readonly config: EffectiveConfig; readonly fingerprint: string }
+  | {
+      readonly state: 'read';
+      readonly config: EffectiveConfig;
+      readonly fingerprint: string;
+      readonly budgetInFile: boolean;
+    }
   | NotRead;
 
 export function checkout(host: Host, options: ParsedOptions): string {
@@ -48,7 +53,14 @@ export async function readFile(
   const read = async (from: ConfigSource) => (text = await readConfigSource(from));
   try {
     const config = await loadConfig({ source }, { read });
-    return { state: 'read', config, fingerprint: fingerprintOf(text) };
+    const raw = JSON.parse(text) as { router?: unknown } | null;
+    const budgetInFile =
+      raw !== null &&
+      typeof raw === 'object' &&
+      raw.router !== null &&
+      typeof raw.router === 'object' &&
+      Object.hasOwn(raw.router, 'maxBudgetUsd');
+    return { state: 'read', config, fingerprint: fingerprintOf(text), budgetInFile };
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     const { code } = error;

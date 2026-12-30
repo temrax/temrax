@@ -22,7 +22,7 @@ import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agen
 import { localLists, sourceLabel } from '../agents/selection.ts';
 import type { Lists } from '../agents/selection.ts';
 import { MODEL_SOURCES } from '../agents/model-store.ts';
-import { PROVIDERS, providerOf } from '../agents/computer.ts';
+import { PROVIDERS, providerOf, QA_PLAN_PROVIDERS } from '../agents/computer.ts';
 import { effortsOf } from '../agents/matrix.ts';
 import { keyStates, type KeyState } from '../keys-command.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -46,6 +46,8 @@ export interface ConfigSummary {
   readonly merge: 'owner' | 'default';
   readonly collectAfterDelivery: boolean;
   readonly firstReviews: readonly string[];
+  readonly qaRequired: readonly string[];
+  readonly budgetInFile?: boolean;
   readonly knowsCriteria?: boolean;
   readonly hasWrittenBy: boolean;
   readonly imageChecker: {
@@ -85,6 +87,7 @@ export interface AgentsPageData {
     readonly retrievedAt: string | null;
     readonly models: readonly CatalogModel[];
   };
+  readonly qaProviders: readonly string[];
   readonly providerEfforts: Readonly<
     Record<
       string,
@@ -115,6 +118,7 @@ function baseSummary(config: EffectiveConfig): ConfigSummary {
     merge: ownerMerges(config) ? 'owner' : 'default',
     collectAfterDelivery: collectsAfterDelivery(config),
     firstReviews: required.map(({ role }) => role),
+    qaRequired: qaRequired.map(({ role }) => role),
     hasWrittenBy: writtenByEntries(config).length > 0,
     reviewRoleCount: required.length,
     imageChecker: image
@@ -263,6 +267,7 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
       main.state === 'read'
         ? {
             ...baseSummary(main.config),
+            budgetInFile: main.budgetInFile,
             knowsCriteria: await baseKnowsCriteria(
               repository.repository,
               report.inEffect.commit,
@@ -270,8 +275,12 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
             ),
           }
         : null,
-    workingConfig: folder.state === 'read' ? workingSummary(folder.config, report) : null,
+    workingConfig:
+      folder.state === 'read'
+        ? { ...workingSummary(folder.config, report), budgetInFile: folder.budgetInFile }
+        : null,
     catalog: catalogModels(),
+    qaProviders: QA_PLAN_PROVIDERS,
     providerEfforts: {
       anthropic: { subscription: CLAUDE_EFFORTS, api: CLAUDE_EFFORTS },
       openai: { subscription: CODEX_EFFORTS, api: OPENAI_EFFORTS },

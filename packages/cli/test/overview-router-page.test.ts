@@ -1586,7 +1586,7 @@ test('UTC labels appear on setup dates, pre-setup detail note, and performance c
   const setupText = textOf(renderInVm(withSetup, 'setupDay()').result);
   assert.equal(
     setupText,
-    'Temrax was set up on 2026-12-29 UTC. Sessions last used before 2026-12-28 UTC are not read.',
+    'Temrax was set up on 2026-12-29 UTC. Sessions last used before 2026-12-28 23:30 UTC are not read.',
   );
 
   const json = dataOf(renderPage(withSetup));
@@ -1597,7 +1597,14 @@ test('UTC labels appear on setup dates, pre-setup detail note, and performance c
     createElement: (tag: string) => makeNode(tag),
     createElementNS: (_ns: string, tag: string) => makeNode(tag),
   };
-  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'detail.js', 'performance.js']
+  const scripts = [
+    'parts.js',
+    'figures.js',
+    'outcomes.js',
+    'detail.js',
+    'cost.js',
+    'performance.js',
+  ]
     .map(readPage)
     .join('\n');
   const perfNames = runInNewContext(
@@ -1627,7 +1634,7 @@ test('UTC labels appear on setup dates, pre-setup detail note, and performance c
   assert.equal(perfNames.group, '2026-12-30 02:27 UTC · agent rules');
   assert.match(
     perfNames.detailSource,
-    /What ended before \$\{day\(COST\.setup\.since\)\} UTC is not part of its cost\./u,
+    /What ended before \$\{utc\(COST\.setup\.since\)\} UTC is not part of its cost\./u,
   );
 });
 
@@ -1683,4 +1690,651 @@ test('printed page commands double-quote commas, spaces, and @ for PowerShell an
     quoted.applySingle,
     'temrax agents apply --setup review --writers claude --reviewers gpt-6.1-sol:xhigh --pay subscription --expect abcdef012345',
   );
+});
+
+test('Router shows editable 10 USD default budget and emits --budget 10 when switching to API key first without a budget', () => {
+  const base = makeAgentsData();
+  const noBudget = {
+    ...base,
+    inEffectConfig: { ...base.inEffectConfig, route: 'subscription-only' },
+    workingConfig: { ...base.workingConfig, route: 'subscription-only' },
+    report: {
+      ...base.report,
+      inEffect: {
+        ...base.report.inEffect,
+        matrix: {
+          ...base.report.inEffect.matrix,
+          limits: { ...base.report.inEffect.matrix.limits, maxBudgetUsd: 0 },
+        },
+      },
+      workingFolder: {
+        ...base.report.workingFolder,
+        matrix: {
+          ...base.report.workingFolder.matrix,
+          limits: { ...base.report.workingFolder.matrix.limits, maxBudgetUsd: 0 },
+        },
+      },
+    },
+  };
+  const state = renderInVm(
+    { ...BASE_FACTS, agents: noBudget as unknown as PageData['agents'] },
+    `(() => {
+      rtSetField(DATA.agents, 'pay', 'api');
+      const afterApi = {
+        current: rtCurrent(DATA.agents),
+        cmd: rtBuildCommand(rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)), '111111111111'),
+      };
+      rtSetField(DATA.agents, 'budget', 25);
+      const afterEdit = {
+        current: rtCurrent(DATA.agents),
+        cmd: rtBuildCommand(rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)), '111111111111'),
+      };
+      rtSetField(DATA.agents, 'pay', 'subscription');
+      const afterBackWithCustomBudget = rtCurrent(DATA.agents).budget;
+      RT_STATE.draft = null;
+      RT_STATE.autoBudget = false;
+      rtSetField(DATA.agents, 'pay', 'api');
+      rtSetField(DATA.agents, 'pay', 'subscription');
+      return { afterApi, afterEdit, afterBackWithCustomBudget, revertedDraft: RT_STATE.draft };
+    })()`,
+  ).result as {
+    afterApi: { current: { budget: number; pay: string }; cmd: string };
+    afterEdit: { current: { budget: number }; cmd: string };
+    afterBackWithCustomBudget: number;
+    revertedDraft: unknown;
+  };
+  assert.equal(state.afterApi.current.pay, 'api');
+  assert.equal(state.afterApi.current.budget, 10);
+  assert.equal(state.afterApi.cmd, 'temrax agents set --pay api --budget 10 --expect 111111111111');
+  assert.equal(state.afterEdit.current.budget, 25);
+  assert.equal(
+    state.afterEdit.cmd,
+    'temrax agents set --pay api --budget 25 --expect 111111111111',
+  );
+  assert.equal(state.afterBackWithCustomBudget, 25);
+  assert.equal(state.revertedDraft, null);
+
+  // Existing 5 USD stays 5 USD when switching to API key first.
+  const fiveBudget = {
+    ...noBudget,
+    inEffectConfig: { ...noBudget.inEffectConfig, budgetInFile: true },
+    workingConfig: { ...noBudget.workingConfig, budgetInFile: true },
+    report: {
+      ...noBudget.report,
+      workingFolder: {
+        ...noBudget.report.workingFolder,
+        matrix: {
+          ...noBudget.report.workingFolder.matrix,
+          limits: { ...noBudget.report.workingFolder.matrix.limits, maxBudgetUsd: 5 },
+        },
+      },
+    },
+  };
+  const fiveState = renderInVm(
+    { ...BASE_FACTS, agents: fiveBudget as unknown as PageData['agents'] },
+    `(() => {
+      rtSetField(DATA.agents, 'pay', 'api');
+      return {
+        budget: rtCurrent(DATA.agents).budget,
+        cmd: rtBuildCommand(rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)), '111111111111'),
+      };
+    })()`,
+  ).result as { budget: number; cmd: string };
+  assert.equal(fiveState.budget, 5);
+  assert.equal(fiveState.cmd, 'temrax agents set --pay api --expect 111111111111');
+
+  // Explicit 0 USD in the file never turns into 10 silently; page warns and blocks copying until raised.
+  const explicitZero = {
+    ...noBudget,
+    inEffectConfig: { ...noBudget.inEffectConfig, budgetInFile: true },
+    workingConfig: { ...noBudget.workingConfig, budgetInFile: true },
+  };
+  const zeroState = renderInVm(
+    { ...BASE_FACTS, agents: explicitZero as unknown as PageData['agents'] },
+    `(() => {
+      rtSetField(DATA.agents, 'pay', 'api');
+      const blockedBudget = rtCurrent(DATA.agents).budget;
+      const blockedNodes = drawRouter().flat(Infinity).filter(Boolean);
+      const blockedText = blockedNodes.map((n) => n.textContent).join('\\n');
+      const hasCopyAtZero = blockedText.includes('temrax agents set --pay api');
+      rtSetField(DATA.agents, 'budget', 10);
+      const raisedCmd = rtBuildCommand(
+        rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
+        '111111111111',
+      );
+      return { blockedBudget, blockedText, hasCopyAtZero, raisedCmd };
+    })()`,
+  ).result as {
+    blockedBudget: number;
+    blockedText: string;
+    hasCopyAtZero: boolean;
+    raisedCmd: string;
+  };
+  assert.equal(zeroState.blockedBudget, 0);
+  assert.match(zeroState.blockedText, /no paid job starts over an API key/u);
+  assert.equal(zeroState.hasCopyAtZero, false);
+  assert.equal(
+    zeroState.raisedCmd,
+    'temrax agents set --pay api --budget 10 --expect 111111111111',
+  );
+});
+
+test('Router preserves candidate-only release, shows sub-minute timeout as seconds, forwards --repository to keys commands, and marks unreadable config unavailable', () => {
+  const base = makeAgentsData();
+  const special = {
+    ...base,
+    report: {
+      ...base.report,
+      workingFolder: {
+        ...base.report.workingFolder,
+        matrix: {
+          ...base.report.workingFolder.matrix,
+          limits: { ...base.report.workingFolder.matrix.limits, timeoutMs: 90_000 },
+          shares: [
+            {
+              provider: 'openai',
+              operations: ['review'],
+              sides: ['candidate'],
+              attachments: false,
+              withheld: [],
+            },
+          ],
+        },
+      },
+    },
+  };
+  const routerCheck = renderInVm(
+    {
+      ...BASE_FACTS,
+      project: { ...BASE_FACTS.project, repository: '../other repo' },
+      agents: special as unknown as PageData['agents'],
+    },
+    `(() => {
+      RT_STATE.keyFor = 'openai';
+      const nodes = drawRouter().flat(Infinity).filter(Boolean);
+      const beforeToggle = rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents));
+      rtSetField(DATA.agents, 'share:openai', {
+        operations: ['review'],
+        sides: ['candidate'],
+        attachments: true,
+      });
+      const afterToggleCmd = rtBuildCommand(
+        rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
+        '111111111111',
+      );
+      return { nodes, beforeToggle, afterToggleCmd };
+    })()`,
+  ).result as { nodes: FakeNode[]; beforeToggle: unknown[]; afterToggleCmd: string };
+  const routerText = textOf(routerCheck.nodes);
+  assert.match(routerText, /90 s/u);
+  assert.doesNotMatch(routerText, /2 minutes/u);
+  assert.match(routerText, /candidate only/u);
+  assert.match(routerText, /temrax keys set openai --repository "\.\.\/other repo"/u);
+  assert.equal(routerCheck.beforeToggle.length, 0);
+  assert.match(routerCheck.afterToggleCmd, /--share openai:review:candidate:attachments/u);
+  assert.doesNotMatch(routerCheck.afterToggleCmd, /--timeout/u);
+
+  // Unreadable or missing config shows "not available" and never invents default numbers.
+  const noAgentsText = textOf(renderInVm({ ...BASE_FACTS, agents: null }, 'drawRouter()').result);
+  assert.match(noAgentsText, /not available/iu);
+  assert.doesNotMatch(noAgentsText, /Subscription only|30 minutes|10\.00 USD/u);
+
+  const refusedRouter = {
+    ...base,
+    inEffectConfig: null,
+    workingConfig: null,
+    report: {
+      ...base.report,
+      inEffect: {
+        state: 'refused',
+        branch: 'origin/main',
+        commit: null,
+        code: 'config_refused',
+        cause: 'Config cannot be read.',
+        next: 'Fix temrax.config.json.',
+      },
+      workingFolder: {
+        state: 'refused',
+        code: 'config_refused',
+        cause: 'Config cannot be read.',
+        next: 'Fix temrax.config.json.',
+      },
+    },
+  };
+  const refusedText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: refusedRouter as unknown as PageData['agents'] },
+      'drawRouter()',
+    ).result,
+  );
+  assert.match(refusedText, /Router settings not available/u);
+  assert.doesNotMatch(refusedText, /Subscription only|30 minutes/u);
+});
+
+test('Agents prefixes duplicate-vendor model names, limits QA/work router replacements without dropping existing ones, shows client code-review, and refuses non-Anthropic first QA model', () => {
+  const base = makeAgentsData();
+  const cmdWithDup = renderInVm(
+    BASE_FACTS,
+    `agBuildSetCommand(
+      [{ agent: 'implementer', starter: 'codex', remove: false, callerModel: false, models: [{ provider: 'google', model: 'shared-model', effort: 'high' }] }],
+      '111111111111',
+      [
+        { provider: 'openai', model: 'shared-model' },
+        { provider: 'google', model: 'shared-model' },
+      ],
+      [],
+    )`,
+  ).result as string;
+  assert.equal(
+    cmdWithDup,
+    'temrax agents set --agent implementer --client codex --models google/shared-model:high --expect 111111111111',
+  );
+
+  // QA agent named by qa.required (not hardcoded qa-engineer) with two existing models
+  // (non-Anthropic first), plus a client agent named code-review.
+  const qaAndReview = {
+    ...base,
+    qaProviders: ['anthropic'],
+    workingConfig: {
+      ...base.workingConfig,
+      qaRequired: ['custom-plan-gate'],
+    },
+    report: {
+      ...base.report,
+      workingFolder: {
+        ...base.report.workingFolder,
+        matrix: {
+          ...base.report.workingFolder.matrix,
+          matrix: [
+            {
+              agent: 'custom-plan-gate',
+              set: {
+                temrax: {
+                  callerModel: false,
+                  profiles: [
+                    {
+                      id: 'openai-qa',
+                      provider: 'openai',
+                      family: 'gpt',
+                      model: 'gpt-6.1-sol',
+                      effort: 'high',
+                    },
+                    {
+                      id: 'claude-qa',
+                      provider: 'anthropic',
+                      family: 'claude',
+                      model: 'claude-opus-5-6',
+                      effort: 'high',
+                    },
+                  ],
+                },
+              },
+            },
+            {
+              agent: 'qa-engineer',
+              set: {
+                temrax: {
+                  callerModel: false,
+                  profiles: [
+                    {
+                      id: 'openai-unrequired',
+                      provider: 'openai',
+                      family: 'gpt',
+                      model: 'gpt-6.1-sol',
+                      effort: 'high',
+                    },
+                  ],
+                },
+              },
+            },
+            {
+              agent: 'code-review',
+              set: {
+                'claude-code': {
+                  callerModel: false,
+                  profiles: [
+                    {
+                      id: 'cr-1',
+                      provider: 'anthropic',
+                      family: 'claude',
+                      model: 'claude-opus-5-6',
+                      effort: 'high',
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+          agents: [
+            {
+              id: 'openai-qa',
+              provider: 'openai',
+              family: 'gpt',
+              model: 'gpt-6.1-sol',
+              effort: 'high',
+              agent: 'custom-plan-gate',
+              duty: 'qa',
+              writtenBy: null,
+              place: 1,
+              required: 'repository',
+              risks: [],
+              access: {
+                payments: ['api'],
+                keyName: 'TEMRAX_OPENAI_API_KEY',
+                ready: true,
+                check: null,
+                code: null,
+              },
+              priced: true,
+              effortAccepted: true,
+              refusal: null,
+            },
+          ],
+        },
+      },
+    },
+  };
+  const checked = renderInVm(
+    { ...BASE_FACTS, agents: qaAndReview as unknown as PageData['agents'] },
+    `(() => {
+      AG_STATE.edit = true;
+      const matrixNodes = drawAgents().flat(Infinity).filter(Boolean);
+      const matrixText = matrixNodes.map((n) => n.textContent).join('\\n');
+      const findBtn = (nodes, text) =>
+        nodes.flatMap((r) =>
+          (function walk(n) {
+            const out = n.tag === 'button' && n.textContent === text ? [n] : [];
+            for (const c of n.children || []) if (typeof c !== 'string') out.push(...walk(c));
+            return out;
+          })(r),
+        )[0];
+      const findKeep = (nodes, key) =>
+        nodes.flatMap((r) =>
+          (function walk(n) {
+            const out = n.attrs?.['data-keep'] === key ? [n] : [];
+            for (const c of n.children || []) if (typeof c !== 'string') out.push(...walk(c));
+            return out;
+          })(r),
+        )[0];
+      const findAlert = (nodes) =>
+        nodes.flatMap((r) =>
+          (function walk(n) {
+            const out = n.attrs?.role === 'alert' ? [n] : [];
+            for (const c of n.children || []) if (typeof c !== 'string') out.push(...walk(c));
+            return out;
+          })(r),
+        )[0];
+      const qaChoice = DATA.agents.report.workingFolder.matrix.matrix[0].set.temrax;
+      agOpenEditor(DATA.agents, 'cell', 'custom-plan-gate', 'temrax', qaChoice, 'ag-cell:custom-plan-gate:temrax');
+      const editorNodes = drawAgents().flat(Infinity).filter(Boolean);
+      const editorText = editorNodes.map((n) => n.textContent).join('\\n');
+      const hasAddReplacement = editorText.includes('+ Add replacement');
+      // 1. Direct non-Anthropic first model -> refused with role="alert".
+      findBtn(editorNodes, 'Keep change').listeners.click[0]({});
+      const alertText = findAlert(drawAgents().flat(Infinity).filter(Boolean))?.textContent ?? null;
+      // 2. Valid counterpart: Anthropic first with foreign replacement behind -> allowed and preserves replacement.
+      findKeep(drawAgents().flat(Infinity).filter(Boolean), 'ag-ed-up:1').listeners.click[0]({});
+      findBtn(drawAgents().flat(Infinity).filter(Boolean), 'Keep change').listeners.click[0]({});
+      const stagedQa = AG_STATE.staged.get(agCellKey('custom-plan-gate', 'temrax'));
+      // 3. Removing first Anthropic model so foreign replacement becomes first -> refused.
+      agOpenEditor(DATA.agents, 'cell', 'custom-plan-gate', 'temrax', agEditToChoice(stagedQa), 'ag-cell:custom-plan-gate:temrax');
+      findKeep(drawAgents().flat(Infinity).filter(Boolean), 'ag-ed-remove:0').listeners.click[0]({});
+      findBtn(drawAgents().flat(Infinity).filter(Boolean), 'Keep change').listeners.click[0]({});
+      const removeAlert = findAlert(drawAgents().flat(Infinity).filter(Boolean))?.textContent ?? null;
+      agCloseEditor();
+      // 4. Non-required qa-engineer accepts OpenAI first model cleanly.
+      const unreqChoice = DATA.agents.report.workingFolder.matrix.matrix[1].set.temrax;
+      agOpenEditor(DATA.agents, 'cell', 'qa-engineer', 'temrax', unreqChoice, 'ag-cell:qa-engineer:temrax');
+      findBtn(drawAgents().flat(Infinity).filter(Boolean), 'Keep change').listeners.click[0]({});
+      const unreqError = AG_STATE.editor?.error ?? null;
+      // 5. Other edits (code-review) stay possible while broken QA file is loaded.
+      AG_STATE.staged.clear();
+      const crChoice = DATA.agents.report.workingFolder.matrix.matrix[2].set['claude-code'];
+      agOpenEditor(DATA.agents, 'cell', 'code-review', 'claude-code', crChoice, 'ag-cell:code-review:claude-code');
+      AG_STATE.editor.models[0].effort = 'low';
+      findBtn(drawAgents().flat(Infinity).filter(Boolean), 'Keep change').listeners.click[0]({});
+      const otherProblem = agChangesProblem(
+        DATA.agents,
+        [...AG_STATE.staged.values()],
+        'set',
+        DATA.agents.report.workingFolder.matrix,
+      );
+      return {
+        matrixText,
+        editorText,
+        hasAddReplacement,
+        alertText,
+        removeAlert,
+        unreqError,
+        otherProblem,
+        stagedModels: stagedQa?.models?.map((m) => m.provider) ?? [],
+      };
+    })()`,
+  ).result as {
+    matrixText: string;
+    editorText: string;
+    hasAddReplacement: boolean;
+    alertText: string | null;
+    removeAlert: string | null;
+    unreqError: string | null;
+    otherProblem: string | null;
+    stagedModels: string[];
+  };
+  assert.match(checked.matrixText, /code-review/u);
+  assert.match(checked.matrixText, /Edit code-review in Claude Code|claude-opus-5-6/u);
+  assert.match(checked.matrixText, /Only the first model runs\./u);
+  assert.match(checked.matrixText, /must be from Anthropic/u);
+  assert.equal(checked.hasAddReplacement, false);
+  assert.match(checked.editorText, /Only the first model runs for a QA plan/u);
+  assert.match(checked.alertText ?? '', /must be from Anthropic/u);
+  assert.match(checked.removeAlert ?? '', /must be from Anthropic/u);
+  assert.equal(checked.unreqError, null);
+  assert.equal(checked.otherProblem, null);
+  assert.deepEqual(checked.stagedModels, ['anthropic', 'openai']);
+});
+
+test('Cost, Detail, and Performance render cleanly without Map.groupBy', () => {
+  const outcomes = [makeOutcome({ id: 'O1' }), makeOutcome({ id: 'O2', state: 'proof_open' })];
+  const cost = makeCostModel(outcomes, true);
+  const data: PageData = { ...BASE_FACTS, cost, overview: overviewSummary(cost) };
+  const json = dataOf(renderPage(data));
+  const dataEl = makeNode('script');
+  dataEl.textContent = JSON.stringify(json);
+  const fakeDocument = {
+    getElementById: (id: string) => (id === 'data' ? dataEl : makeNode('div')),
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+  };
+  const FakeMap = class extends Map {};
+  Object.defineProperty(FakeMap, 'groupBy', { value: undefined });
+  const scripts = [
+    'parts.js',
+    'figures.js',
+    'outcomes.js',
+    'detail.js',
+    'cost.js',
+    'performance.js',
+  ]
+    .map(readPage)
+    .join('\n');
+  const rendered = runInNewContext(
+    `${scripts}
+    function showAreas() {}
+    ({
+      setups: setupsOf(COST.outcomes).length,
+      phases: phasesOf(COST.outcomes).length,
+      roles: rolesOf(COST.outcomes).length,
+      choices: setupChoices('implementer').length,
+      reason: reasonList([{ name: 'Cost', why: 'no price' }]) !== null,
+      compare: COMPARISONS.setup.sides(COST, {}) !== undefined,
+    })`,
+    {
+      document: fakeDocument,
+      Map: FakeMap,
+      Intl,
+      Date,
+      Math,
+      Object,
+      Array,
+      Set,
+      JSON,
+      String,
+      Number,
+      BigInt,
+      URLSearchParams,
+    },
+  ) as Record<string, unknown>;
+  assert.equal(typeof rendered.setups, 'number');
+  assert.equal(rendered.reason, true);
+});
+
+test('Agents redraw helper preserves keyboard focus across editor and undo actions and detail copy announces success', async () => {
+  // 1. Successful copy in detail.js announces "Copied." in live status region.
+  const fullId = 'abcdef0123456789abcdef0123456789abcdef01';
+  const dataEl = makeNode('script');
+  dataEl.textContent = JSON.stringify(dataOf(renderPage(BASE_FACTS)));
+  const copyDoc = {
+    getElementById: (id: string) => (id === 'data' ? dataEl : makeNode('div')),
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+  };
+  const copyScripts = ['parts.js', 'figures.js', 'outcomes.js', 'detail.js']
+    .map(readPage)
+    .join('\n');
+  const idNode = runInNewContext(
+    `${copyScripts}\nidentifier(${JSON.stringify(fullId)}, 'the commit')`,
+    {
+      document: copyDoc,
+      navigator: { clipboard: { writeText: () => Promise.resolve() } },
+      Intl,
+      Date,
+      Math,
+      Object,
+      Array,
+      Set,
+      Map,
+      JSON,
+      String,
+      Number,
+      BigInt,
+      URLSearchParams,
+    },
+  ) as FakeNode;
+  const copyBtn = findAll(idNode, (n) => n.tag === 'button')[0]!;
+  await (copyBtn.listeners.click?.[0] as unknown as () => Promise<void>)();
+  const statusNode = findAll(idNode, (n) => n.attrs.role === 'status')[0]!;
+  assert.equal(statusNode.textContent, 'Copied.');
+
+  // 2. Focus preserved across Add replacement, Move up/down, Remove, and refused Keep change.
+  const h2Base = makeAgentsData();
+  const h2Data: PageData = {
+    ...BASE_FACTS,
+    agents: {
+      ...h2Base,
+      report: {
+        ...h2Base.report,
+        workingFolder: {
+          ...h2Base.report.workingFolder,
+          matrix: {
+            ...h2Base.report.workingFolder.matrix,
+            matrix: h2Base.report.inEffect.matrix.matrix,
+          },
+        },
+      },
+    } as unknown as PageData['agents'],
+  };
+  const agDataEl = makeNode('script');
+  agDataEl.textContent = JSON.stringify(dataOf(renderPage(h2Data)));
+  let renderedMain = makeNode('main');
+  const focusState: { current: FakeNode | null } = { current: null };
+  const attach = (node: FakeNode) => {
+    const ext = node as FakeNode & {
+      focus: () => void;
+      getAttribute: (k: string) => string | null;
+      disabled: boolean;
+    };
+    ext.focus = () => {
+      focusState.current = node;
+    };
+    ext.getAttribute = (k: string) => node.attrs[k] ?? null;
+    Object.defineProperty(ext, 'disabled', {
+      get: () => Object.hasOwn(node.attrs, 'disabled'),
+    });
+    return node;
+  };
+  const agDoc = {
+    get activeElement() {
+      return focusState.current;
+    },
+    getElementById: (id: string) => (id === 'data' ? agDataEl : makeNode('div')),
+    createElement: (tag: string) => attach(makeNode(tag)),
+    createElementNS: (_ns: string, tag: string) => attach(makeNode(tag)),
+    querySelector: (selector: string) => {
+      const editor = findAll(renderedMain, (n) => n.attrs['aria-label'] === 'Edit agent cell')[0];
+      if (!editor) return null;
+      if (selector.includes('input') || selector.includes('select'))
+        return findAll(editor, (n) => n.tag === 'input' || n.tag === 'select')[0] ?? null;
+      return findAll(editor, (n) => n.tag === 'button')[0] ?? null;
+    },
+    querySelectorAll: (selector: string) =>
+      selector === '[data-keep]'
+        ? findAll(renderedMain, (n) => Object.hasOwn(n.attrs, 'data-keep'))
+        : [],
+  };
+  const agScripts = [
+    'parts.js',
+    'figures.js',
+    'outcomes.js',
+    'detail.js',
+    'overview.js',
+    'agents.js',
+  ]
+    .map(readPage)
+    .join('\n');
+  runInNewContext(
+    `${agScripts}\nfunction show() { __setMain(drawAgents().flat(Infinity)); }\nAG_STATE.edit = true;\nshow();`,
+    {
+      document: agDoc,
+      __setMain: (nodes: FakeNode[]) => {
+        renderedMain = makeNode('main');
+        renderedMain.append(...nodes.filter(Boolean));
+      },
+      Intl,
+      Date,
+      Math,
+      Object,
+      Array,
+      Set,
+      Map,
+      JSON,
+      String,
+      Number,
+      BigInt,
+      URLSearchParams,
+    },
+  );
+  const firstCell = findAll(renderedMain, (n) =>
+    (n.attrs['data-keep'] ?? '').startsWith('ag-cell:'),
+  )[0]!;
+  firstCell.listeners.click?.[0]?.({});
+  const addBtn = findAll(renderedMain, (n) => n.attrs['data-keep'] === 'ag-ed-add')[0]!;
+  addBtn.listeners.click?.[0]?.({});
+  assert.equal(focusState.current?.attrs['data-keep'], 'ag-ed-model:1');
+
+  const moveUp = findAll(renderedMain, (n) => n.attrs['data-keep'] === 'ag-ed-up:1')[0]!;
+  moveUp.listeners.click?.[0]?.({});
+  // Index 0's Move up is disabled, so focus lands cleanly on ag-ed-down:0.
+  assert.equal(focusState.current?.attrs['data-keep'], 'ag-ed-down:0');
+
+  const remove1 = findAll(renderedMain, (n) => n.attrs['data-keep'] === 'ag-ed-remove:1')[0]!;
+  remove1.listeners.click?.[0]?.({});
+  assert.equal(focusState.current?.attrs['data-keep'], 'ag-ed-model:0');
+
+  // Refused Keep change (duplicate model+effort after adding another identical row) keeps focus on Keep change and renders role="alert".
+  findAll(renderedMain, (n) => n.attrs['data-keep'] === 'ag-ed-add')[0]!.listeners.click?.[0]?.({});
+  const keepBtn = findAll(renderedMain, (n) => n.attrs['data-keep'] === 'ag-ed-keep')[0]!;
+  keepBtn.listeners.click?.[0]?.({});
+  assert.equal(focusState.current?.attrs['data-keep'], 'ag-ed-keep');
+  const alertEl = findAll(renderedMain, (n) => n.attrs.role === 'alert')[0];
+  assert.ok(alertEl && alertEl.textContent.length > 0);
 });
