@@ -1198,7 +1198,7 @@ function agMatrixPanel(agentsData) {
         }
 
         const editButton =
-          editable && AG_STATE.edit && agent !== 'image-checker'
+          editable && AG_STATE.edit && (agent !== 'image-checker' || starter !== 'temrax')
             ? h(
                 'span',
                 { class: 'ui-ag-edit-slot' },
@@ -1310,6 +1310,15 @@ function agMatrixPanel(agentsData) {
       )
     : null;
 
+  const hasClientAgents = orderedAgents.some((agent) => {
+    const mainRow = mainMatrix?.matrix.find((row) => row.agent === agent);
+    const workingRow = workingMatrix?.matrix.find((row) => row.agent === agent);
+    const row = workingMatrix ? workingRow : mainRow;
+    return ['claude-code', 'codex', 'antigravity'].some(
+      (client) => Boolean(row?.set?.[client]) || AG_STATE.staged.has(agCellKey(agent, client)),
+    );
+  });
+
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'ag-matrix-title' },
@@ -1322,6 +1331,15 @@ function agMatrixPanel(agentsData) {
           ? 'Ordered choices, first in bold. Highlighted cells differ between main and your working folder.'
           : 'Choices in the order set in your project. The first is in bold.',
       ),
+      orderedAgents.length > 0 && !hasClientAgents
+        ? muted(
+            editable
+              ? 'This project configures only Smart API Router agents so far. Click Edit agents or run '
+              : 'This project configures only Smart API Router agents so far. Run ',
+            code('temrax agents set --agent <name> --client <client> --models <model>:<effort>'),
+            ' to add agents that work in Claude Code, Codex or Antigravity.',
+          )
+        : null,
     ),
     h(
       'div',
@@ -1689,6 +1707,12 @@ function agReviewEditor(data, mode, matrix) {
 
 function agImageEditor(data, matrix) {
   if (!AG_STATE.edit || !matrix) return null;
+  const imageRow = matrix.matrix.find((row) => row.agent === 'image-checker');
+  if (
+    imageRow &&
+    ['claude-code', 'codex', 'antigravity'].some((client) => Boolean(imageRow.set[client]))
+  )
+    return null;
   const checker = data.workingConfig.imageChecker;
   const options = agModelOptions(data).filter((item) => item.provider === 'openai');
   const selected = AG_STATE.staged.get(agCellKey('image-checker', 'temrax'));

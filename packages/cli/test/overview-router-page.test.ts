@@ -939,3 +939,45 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
   assert.doesNotMatch(state.afterText, /--expect fedcba987654/u);
   assert.match(state.afterText, /changed on disk since you started editing/u);
 });
+
+test('Agents in the Matrix explains how to add client agents only when every configured agent runs via the Smart API Router', () => {
+  const routerOnly = makeAgentsData();
+  routerOnly.report.inEffect.matrix.matrix = [
+    {
+      agent: 'qa-engineer',
+      set: {
+        temrax: {
+          callerModel: false,
+          profiles: [
+            {
+              id: 'claude-qa',
+              provider: 'anthropic',
+              family: 'claude',
+              model: 'claude-fable-5-2',
+              effort: 'high',
+            },
+          ],
+        },
+      },
+    },
+  ];
+  routerOnly.report.workingFolder.matrix.matrix = routerOnly.report.inEffect.matrix.matrix;
+  const routerOnlyText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: routerOnly as unknown as PageData['agents'] },
+      'drawAgents()',
+    ).result,
+  );
+  assert.match(routerOnlyText, /configures only Smart API Router agents so far/u);
+  assert.match(routerOnlyText, /temrax agents set --agent <name> --client <client>/u);
+
+  const withClient = makeAgentsData();
+  withClient.report.workingFolder.matrix.matrix = withClient.report.inEffect.matrix.matrix;
+  const withClientText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: withClient as unknown as PageData['agents'] },
+      'drawAgents()',
+    ).result,
+  );
+  assert.doesNotMatch(withClientText, /configures only Smart API Router agents so far/u);
+});
