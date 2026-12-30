@@ -1483,6 +1483,12 @@ function agPendingPanel(agentsData, workingMatrix) {
   );
 }
 
+function agSharedDuties(entry) {
+  if (!entry?.reviewPaths) return null;
+  const paths = (scope) => (scope === 'repository' ? 'every change' : scope.join(', '));
+  return sub(`QA on ${paths(entry.required)} · Review on ${paths(entry.reviewPaths)}`);
+}
+
 function agMatrixPanel(agentsData) {
   const { report } = agentsData;
   const mainMatrix = report.inEffect.state === 'read' ? report.inEffect.matrix : null;
@@ -1680,7 +1686,12 @@ function agMatrixPanel(agentsData) {
         h(
           'tr',
           { class: 'ui-row ui-ag-agent-row', onclick: rowClicked },
-          h('th', { scope: 'row' }, toggleBtn),
+          h(
+            'th',
+            { scope: 'row' },
+            toggleBtn,
+            agSharedDuties(active?.agents?.find((entry) => entry.agent === agent)),
+          ),
           cells,
         ),
       );
