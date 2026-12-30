@@ -27,9 +27,17 @@ import {
 
 const registry = 'https://registry.npmjs.org/';
 const fields = ['dependencies', 'optionalDependencies'] as const;
-type Read = (url: string, method?: 'HEAD') => Promise<Response>;
-const request: Read = (url, method) =>
-  fetch(url, { method: method ?? 'GET', redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+const REQUEST_MS = 15_000;
+const PROPAGATION_MINUTES = 20;
+// One initial attempt, three short waits (10, 20, 40 s), then at most one retry per minute.
+const MAX_ROUNDS = 4 + PROPAGATION_MINUTES;
+type Read = (url: string, method?: 'HEAD', timeoutMs?: number) => Promise<Response>;
+const request: Read = (url, method, timeoutMs = REQUEST_MS) =>
+  fetch(url, {
+    method: method ?? 'GET',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
 interface Version extends Manifest {
   stub?: boolean;
   dist: {
@@ -329,17 +337,18 @@ async function available(read: Read, pkg: Identity) {
 
 export async function reconcile(
   packages: readonly Identity[],
-  until: number,
+  until = Date.now() + PROPAGATION_MINUTES * 60_000,
   read: Read = request,
   wait: (ms: number) => Promise<unknown> = sleep,
 ) {
   const bounded: Read = (url, method) => {
-    if (Date.now() >= until) throw new Delayed('registry deadline');
-    return read(url, method);
+    const remaining = until - Date.now();
+    if (remaining <= 0) throw new Delayed('registry deadline');
+    return read(url, method, Math.min(REQUEST_MS, remaining));
   };
   const manual: string[] = [];
   let pending = [...packages];
-  for (let round = 0; pending.length && round < 14; round++) {
+  for (let round = 0; pending.length; round++) {
     let retryAt = 0;
     const delayed: Identity[] = [];
     for (const pkg of pending) {
@@ -349,6 +358,7 @@ export async function reconcile(
       }
       try {
         const first = await available(bounded, pkg);
+        if (Date.now() >= until) throw new Delayed('registry deadline');
         if (first) manual.push(first);
       } catch (error) {
         if (!(error instanceof Delayed)) throw error;
@@ -358,7 +368,7 @@ export async function reconcile(
     }
     pending = delayed;
     const pause = Math.max(retryAt - Date.now(), Math.min(60_000, 10_000 * 2 ** round));
-    if (!pending.length || Date.now() + pause >= until || round === 13) break;
+    if (!pending.length || Date.now() + pause >= until || round + 1 >= MAX_ROUNDS) break;
     await wait(pause);
   }
   assert(
@@ -487,7 +497,10 @@ if (import.meta.main) {
       packages.map((p) => [p.name, 'v' + p.version]),
       set.map(({ manifest }) => [manifest.name, process.env.GITHUB_REF_NAME]),
     );
-    const manual = await reconcile(packages, Date.now() + 10 * 60_000);
+    const started = Date.now();
+    const manual = await reconcile(packages).finally(() => {
+      console.log(`npm propagation check took ${Date.now() - started} ms`);
+    });
     for (const name of manual) console.log(name + ' first publication without provenance');
     console.log(
       packages.length +
