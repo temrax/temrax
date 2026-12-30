@@ -28,19 +28,19 @@ export async function roleResultTipOf(repo: GitRepository): Promise<string> {
 function imageSetupNext(config: EffectiveConfig): string | null {
   const workRoles = workSettings(config).roles;
   if (workRoles.includes(IMAGE_ROLE))
-    return 'Assign an OpenAI image-checker role on the base branch (for example with temrax agents apply --image on).';
+    return 'Assign an OpenAI image-checker role on the base branch (for example with temrax agents set --image on).';
   const assignment = config.router.assignments.find((entry) => entry.role === IMAGE_ROLE);
   if (!assignment)
-    return 'Assign an OpenAI image-checker role on the base branch (for example with temrax agents apply --image on).';
+    return 'Assign an OpenAI image-checker role on the base branch (for example with temrax agents set --image on).';
   const profiles = assignment.profiles.map((id) => config.models.find((model) => model.id === id));
   if (profiles.some((profile) => !profile || profile.provider !== 'openai'))
-    return 'Assign an OpenAI profile to image-checker on the base branch (for example with temrax agents apply --image on).';
+    return 'Assign an OpenAI profile to image-checker on the base branch (for example with temrax agents set --image on).';
   const releases = providerDataOf(config.security);
   if (!releases)
     return 'Add a security.providerData release for OpenAI review with attachments on the base branch.';
   const release = releaseFor(releases, 'openai', 'review');
   if (!release.released || !release.release.attachments)
-    return 'Release review with attachments to OpenAI in temrax.config.json on the base branch (for example with temrax agents apply --image on).';
+    return 'Release review with attachments to OpenAI in temrax.config.json on the base branch (for example with temrax agents set --image on).';
   return null;
 }
 

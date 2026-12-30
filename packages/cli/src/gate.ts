@@ -826,7 +826,7 @@ function refuseUnderRequiredQueueGate(config: EffectiveConfig): void {
   if (stageAtBase(config) === 'required')
     throw new CliRefusal(
       'queue_gate_selected',
-      'the queue gate is required at the base, so only its run decides: run temrax gate --preliminary',
+      'the queue gate is required at the base, so only its run decides: run temrax gate --preliminary --repository <dir> --repository-name <owner/name> --pull-request <n> (with the same contract and VCS options, without --green or --checkout)',
     );
 }
 

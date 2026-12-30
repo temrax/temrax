@@ -136,10 +136,10 @@ function readJobs(text: string): Map<string, Job> {
   return jobs;
 }
 
-test('CI test parts allow 15 minutes on Linux and 25 on Windows', () => {
+test('CI test parts allow 25 minutes on Linux and Windows', () => {
   const jobs = readJobs(CI);
   for (const [id, minutes] of [
-    ['test-part', 15],
+    ['test-part', 25],
     ['windows-test-part', 25],
   ] as const) {
     const block = jobs.get(id)!.block;

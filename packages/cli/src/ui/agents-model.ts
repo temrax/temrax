@@ -13,12 +13,13 @@ import {
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { bundledCatalog } from '@temrax/pricing';
-import { CLAUDE_EFFORTS, CODEX_EFFORTS, OPENAI_EFFORTS } from '@temrax/router';
+import { CLAUDE_EFFORTS, CODEX_EFFORTS, OPENAI_EFFORTS, providerDataOf } from '@temrax/router';
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
 import { workingDeliverySteps } from '../agents/apply.ts';
 import { IMAGE_ROLE, QA_PROVIDER } from '../agents/hints.ts';
+import { REVIEW_ROUNDS } from '../agents/template.ts';
 import { agentsState } from '../agents.ts';
 import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agents/standard.ts';
 import { localLists, sourceLabel } from '../agents/selection.ts';
@@ -68,6 +69,10 @@ export interface ConfigSummary {
 }
 
 export interface WorkingConfigSummary extends ConfigSummary {
+  readonly routeInFile?: boolean;
+  readonly reviewRounds?: number;
+  readonly qaScope: 'repository' | readonly string[];
+  readonly usesProviderData: boolean;
   readonly exceedsSetups: boolean;
   readonly writers: readonly string[];
   readonly existingModels: readonly {
@@ -172,6 +177,17 @@ function workingSummary(config: EffectiveConfig, report: AgentsReport): WorkingC
   return {
     ...summary,
     scope: summary.scope ?? 'repository',
+    qaScope:
+      (fromVersion8(config) ? config.qa?.required[0]?.paths : null) ??
+      summary.scope ??
+      'repository',
+    // Manual assignments alone do not start a provider data list in agents set.
+    usesProviderData:
+      providerDataOf(config.security) !== null ||
+      summary.reviewRoleCount > 0 ||
+      summary.qaRequired.length > 0 ||
+      reviewSettings(config).familyPolicy.length > 0 ||
+      summary.imageChecker !== null,
     exceedsSetups:
       summary.firstReviews.length > 1 ||
       (fromVersion8(config) && (config.qa?.required.length ?? 0) > 1) ||
@@ -296,7 +312,12 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
         : null,
     workingConfig:
       folder.state === 'read'
-        ? { ...workingSummary(folder.config, report), budgetInFile: folder.budgetInFile }
+        ? {
+            ...workingSummary(folder.config, report),
+            budgetInFile: folder.budgetInFile,
+            routeInFile: folder.routeInFile,
+            reviewRounds: folder.reviewRounds ?? REVIEW_ROUNDS,
+          }
         : null,
     catalog: catalogModels(),
     qaProviders: [QA_PROVIDER],

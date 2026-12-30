@@ -16,6 +16,7 @@ import { changeKeyFile, checkKeyFile, KEY_FILE, readKeyFile } from './key-file.t
 import { keyConfig, namesOf, VENDORS } from './key-names.ts';
 import { cliCredentials } from './keys.ts';
 import { checkoutOf } from './observe-root.ts';
+import { waitForNetwork } from './network-wait.ts';
 import { hostPath, parseOptions } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -38,6 +39,13 @@ export const KEYS_WORDS: ReadonlySet<string> = new Set([
   ...Object.keys({ ...LIST_OPTIONS, ...SET_OPTIONS }),
 ]);
 
+/** Fixed vendor API hostnames matching `packages/router/src/connection.ts`. */
+const VENDOR_HOSTS: Readonly<Record<Vendor, string>> = {
+  anthropic: 'api.anthropic.com',
+  google: 'generativelanguage.googleapis.com',
+  openai: 'api.openai.com',
+};
+const KEY_CHECK_WAIT_SECONDS = 15;
 /** The characters of a key that a header and a line of the key file carry unchanged. */
 const KEY_FORM = /^[A-Za-z0-9._~+/=:-]{1,4096}$/u;
 
@@ -160,9 +168,11 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   let fetchedModels: readonly VendorModel[] | null = null;
   if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
   else {
-    const answer = await fetchVendorModels(vendor, key, host.transport, {
-      nowMs: (host.now?.() ?? new Date()).getTime(),
-    });
+    const answer = await waitForNetwork(host, VENDOR_HOSTS[vendor], KEY_CHECK_WAIT_SECONDS, () =>
+      fetchVendorModels(vendor, key, host.transport, {
+        nowMs: (host.now?.() ?? new Date()).getTime(),
+      }),
+    );
     const { state, host: address, status } = answer;
     if (state === 'refused') {
       host.write(
@@ -317,7 +327,10 @@ export async function keys(argv: readonly string[], host: Host): Promise<ExitCod
   if (argv[0] === 'set') return set(argv.slice(1), host);
   if (argv[0] === 'remove') return remove(argv.slice(1), host);
   if (argv[0] !== undefined && !argv[0].startsWith('--'))
-    throw new CliRefusal('unknown_command', `temrax keys takes set or remove. ${TYPED_KEY}`);
+    throw new CliRefusal(
+      'unknown_command',
+      `temrax keys takes set or remove, or no subcommand to list keys. ${TYPED_KEY}`,
+    );
   const options = optionsOf(argv, LIST_OPTIONS);
   const states = await statesOf(await keyConfig(folderOf(options, host)), host);
   host.write(

@@ -154,9 +154,16 @@ import { parsePushOrigin, resolveSshConfigHost, type PushOrigin } from './git-pu
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { cures, NEWER_RECORD } from './cures.ts';
+import { diagnoseMissingOrigin, missingOriginNextStep } from './origin-default.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchGitHostMain, fetchMain, readSingleOriginUrl } from './collection.ts';
+import {
+  FETCH_TIMEOUT_MS,
+  fetchGitHostMain,
+  fetchMain,
+  readSingleOriginUrl,
+} from './collection.ts';
+import { waitForNetwork } from './network-wait.ts';
 import { temraxCommand } from './cli-name.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
@@ -249,11 +256,36 @@ const MAIN_REF = /^refs\/(?:heads|remotes\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._/-]{1,2
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 // Without a record of the default branch of `origin`.
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
-const unresolvedMain = (Refusal = CliRefusal) =>
-  new Refusal(
-    'repository_unreadable',
-    'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
-  );
+const unresolvedMain = (
+  repository: string,
+  git: string,
+  explicitMain: boolean,
+  Refusal = CliRefusal,
+  fetchFailed = false,
+) => {
+  if (explicitMain)
+    return new Refusal(
+      'repository_unreadable',
+      'Git could not resolve the main branch. Check the ref passed to --main, or omit --main to use the default branch.',
+    );
+  const diagnosis = diagnoseMissingOrigin(repository, git);
+  if (diagnosis.kind === 'unknown_default_branch')
+    return new Refusal(
+      'repository_unreadable',
+      'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
+    );
+  if (fetchFailed && diagnosis.kind === 'unfetched_origin')
+    return new Refusal(
+      'repository_unreadable',
+      'Git has not fetched "origin" yet. Run "git remote set-head origin --auto" after fetching if the default branch is still unknown. Or name the ref with --main.',
+    );
+  const { cause, next } = missingOriginNextStep(diagnosis, temraxCommand('init'));
+  const message =
+    diagnosis.kind === 'no_commits'
+      ? `${cause} ${next}`
+      : `${cause} ${next} Or name the ref with --main.`;
+  return new Refusal('repository_unreadable', message);
+};
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
@@ -688,11 +720,19 @@ async function settingsSource(
   host: Host,
   options: ParsedOptions,
   base: Awaited<ReturnType<typeof observeBase>>,
+  fetchFailed = false,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
-  if (!commit) throw unresolvedMain(NotSetUp);
+  if (!commit)
+    throw unresolvedMain(
+      base.repository,
+      git,
+      options.value('--main') !== undefined,
+      NotSetUp,
+      fetchFailed,
+    );
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -702,6 +742,7 @@ async function observeSettings(
   host: Host,
   options: ParsedOptions,
   base: Awaited<ReturnType<typeof observeBase>>,
+  fetchFailed = false,
 ): Promise<{
   readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
@@ -710,7 +751,7 @@ async function observeSettings(
 }> {
   try {
     const config = await loadConfig({
-      source: await settingsSource(host, options, base),
+      source: await settingsSource(host, options, base, fetchFailed),
     });
     return {
       config,
@@ -719,7 +760,14 @@ async function observeSettings(
       allowRequestedLine: measurementLineEnabled(config, 'local'),
     };
   } catch (error) {
-    if (error instanceof VerifyRefusal) throw unresolvedMain();
+    if (error instanceof VerifyRefusal)
+      throw unresolvedMain(
+        base.repository,
+        observationGit(host, options, base.repository),
+        options.value('--main') !== undefined,
+        CliRefusal,
+        fetchFailed,
+      );
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
       const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;
@@ -2227,12 +2275,11 @@ async function readProject(
         ? await nonGithubFetchOrigin(host, base.repository, programs.git)
         : null;
     if (nonGithub !== null) {
-      const fetched = await fetchGitHostMain(
+      const fetched = await waitForNetwork(
         host,
-        base.repository,
-        base.main,
-        programs.git,
-        nonGithub,
+        nonGithub.displayHost,
+        FETCH_TIMEOUT_MS / 1_000,
+        () => fetchGitHostMain(host, base.repository, base.main, programs.git, nonGithub),
       );
       if (!fetched) {
         const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');
@@ -2240,12 +2287,21 @@ async function readProject(
       }
     } else {
       const site = await githubSite(repo, explicitGithub ? 'api' : 'checkout');
-      await fetchMain(base.repository, base.main, programs, site.name, site.host);
+      const fetched =
+        site.name !== null
+          ? await waitForNetwork(host, site.host, FETCH_TIMEOUT_MS / 1_000, () =>
+              fetchMain(base.repository, base.main, programs, site.name, site.host),
+            )
+          : await fetchMain(base.repository, base.main, programs, site.name, site.host);
+      if (!fetched && site.name !== null && /^refs\/remotes\/origin\//u.test(base.main)) {
+        const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');
+        fetchNote = `Could not fetch ${branch} from ${site.host}. Run "git fetch origin" and then "${temraxCommand('observe')}" instead.`;
+      }
     }
   }
   let settingsBundle;
   try {
-    settingsBundle = await observeSettings(host, options, base);
+    settingsBundle = await observeSettings(host, options, base, fetchNote !== null);
   } catch (error) {
     if (
       fetchNote !== null &&
@@ -2488,7 +2544,7 @@ export function directCommitsSinceFirstDelivery(
 }
 
 export const directCommitsSentence = (count: number): string =>
-  `At least ${count} ${count === 1 ? 'commit' : 'commits'} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+  `At least ${count} ${count === 1 ? 'commit' : 'commits'} on the main branch ${count === 1 ? 'has' : 'have'} no matching delivery record in this clone since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
 
 /** The timeline reader checked repository, pull and merge commit together. No extra GitHub calls. */
 function proofFacts(

@@ -521,7 +521,7 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   const { SystemRoot } = process.env;
   let timersEnabled = false;
   let fetchSettled = false;
-  let fetched: Promise<void> | undefined;
+  let fetched: Promise<boolean> | undefined;
   try {
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
     const { port } = server.address() as AddressInfo;
@@ -653,7 +653,7 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
   });
   let timersEnabled = false;
   let fetchSettled = false;
-  let fetched: Promise<void> | undefined;
+  let fetched: Promise<boolean> | undefined;
   const pidFile = join(world.root, 'helper.pid');
   try {
     await new Promise<void>((done) => helperSignal.listen(0, '127.0.0.1', done));

@@ -194,7 +194,9 @@ function planFault(matrix: Omit<AgentMatrix, 'hints'>, agent: string): Omit<Hint
   if (!planner || !canRunQaProvider(planner.provider))
     return {
       code: 'role_unassigned',
-      cause: `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`,
+      cause: planner
+        ? `The first model of the agent ${agent} must be one of Anthropic. Only those write a QA plan.`
+        : `No model is assigned to the QA agent ${agent}.`,
       next: `Put a profile of the provider ${QA_PROVIDER} first in the agent ${agent}.`,
     };
   const share = matrix.shares.find(({ provider }) => provider === planner.provider);

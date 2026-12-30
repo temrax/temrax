@@ -1,7 +1,7 @@
 // One foreground UI, one IPv4 loopback listener. The public shell is independent of the project.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { openingOf, type PageData } from './page.ts';
 
 const ADDRESS = '127.0.0.1';
@@ -101,6 +101,31 @@ function publication(data: PageData, generation: number, encoded?: Buffer): Publ
   };
 }
 
+// Some systems assign ephemeral ports inside the Fetch Standard's port blocking table.
+// https://fetch.spec.whatwg.org/#port-blocking
+const BLOCKED_PORTS = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6679, 6697, 10080,
+]);
+
+async function listenForBrowser(server: Server): Promise<number> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    server.listen({ host: ADDRESS, port: 0, exclusive: true });
+    await once(server, 'listening');
+    const bound = server.address();
+    if (!bound || typeof bound === 'string' || bound.address !== ADDRESS) {
+      server.close();
+      break;
+    }
+    if (bound.port >= 1024 && !BLOCKED_PORTS.has(bound.port)) return bound.port;
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  }
+  throw new Error('No local UI address');
+}
+
 export async function startLivePage(
   shell: Shell,
   clock = () => performance.now(),
@@ -114,14 +139,7 @@ export async function startLivePage(
     connectionsCheckingInterval: 1_000,
   });
   server.maxConnections = 16;
-  server.listen({ host: ADDRESS, port: 0, exclusive: true });
-  await once(server, 'listening');
-  const bound = server.address();
-  if (!bound || typeof bound === 'string' || bound.address !== ADDRESS) {
-    server.close();
-    throw new Error('No local UI address');
-  }
-  const host = ADDRESS + ':' + bound.port;
+  const host = ADDRESS + ':' + (await listenForBrowser(server));
   const origin = 'http://' + host;
   const code = randomRight();
   const right = randomRight();

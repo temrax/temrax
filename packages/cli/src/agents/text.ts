@@ -320,7 +320,12 @@ export interface Applied {
           readonly committedSetup?: 'direct' | 'needs-pr';
         };
       }
-    | { readonly kind: 'wait'; readonly reason: Exclude<Reading['state'], 'read'> }
+    | {
+        readonly kind: 'wait';
+        readonly reason: Exclude<Reading['state'], 'read'>;
+        readonly cause?: string;
+        readonly next?: string;
+      }
     | {
         readonly kind: 'pr';
         readonly branch: string;
@@ -437,6 +442,7 @@ function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
       return [prose(`Bring the setup commit with temrax.config.json to ${place} first.`)];
     if (next.reason === 'refused')
       return [prose(`Correct the invalid temrax.config.json on ${place} first.`)];
+    if (next.cause && next.next) return [prose(`Not in effect yet. ${next.cause} ${next.next}`)];
     return [
       prose(
         "Not in effect yet. Git cannot identify origin's main branch. In the top folder of the project, run:",

@@ -116,7 +116,7 @@ export function startCollection(host: Host, delivered: Delivered): void {
 // `git fetch` would, so the outcome is there without another command.
 const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,255})$/u;
 /** Together with the questions to GitHub (`observe-github.ts`) the network gets less than a minute. */
-const FETCH_TIMEOUT_MS = 35_000;
+export const FETCH_TIMEOUT_MS = 35_000;
 /** Bounded wait for the OS kill helper and child exit once a fetch times out. */
 const STOP_GRACE_MS = 5_000;
 // A hooks folder that never exists: its parent is this module's own file.
@@ -219,16 +219,16 @@ export async function fetchMain(
   programs: Programs,
   github: string | null,
   host: string,
-): Promise<void> {
+): Promise<boolean> {
   const project = { repository, git: programs.git };
   try {
-    if ((await untrustedConfigurationKeys(project)).length > 0) return;
+    if ((await untrustedConfigurationKeys(project)).length > 0) return false;
     // Git would move the branch that a symbolic ref names.
-    if ((await refTips(project, [main])).some((tip) => tip.split('\0')[2] !== '')) return;
+    if ((await refTips(project, [main])).some((tip) => tip.split('\0')[2] !== '')) return false;
   } catch {
-    return;
+    return false;
   }
-  await fetchBranch(repository, main, programs, github, host);
+  return fetchBranch(repository, main, programs, github, host);
 }
 
 /** Reads the single `remote.origin.url` of `repository` without following repo config includes. */
@@ -359,10 +359,10 @@ export async function fetchBranch(
   programs: Programs,
   github: string | null,
   host: string,
-): Promise<void> {
+): Promise<boolean> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
-  if (branch === undefined) return;
-  await fetchOne(repository, `+refs/heads/${branch}:${main}`, programs, github, host);
+  if (branch === undefined) return false;
+  return fetchOne(repository, `+refs/heads/${branch}:${main}`, programs, github, host);
 }
 
 /** Fetch the selected GitHub commit with the same sign-in as delivery. No ref moves. */

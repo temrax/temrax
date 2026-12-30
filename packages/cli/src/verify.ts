@@ -19,7 +19,8 @@ import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { githubSite, singleUserOnly } from './github-site.ts';
 import { checkoutOf } from '@temrax/core/project-files';
-import { originDefault } from './origin-default.ts';
+import { diagnoseMissingOrigin, missingOriginNextStep, originDefault } from './origin-default.ts';
+import { temraxCommand } from './cli-name.ts';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
@@ -663,7 +664,7 @@ export function hasDispatchedAttempt(run: Verification['execution']): boolean {
   );
 }
 
-function dirtyTreeHint(status: DirtyTreeStatus): string {
+export function dirtyTreeHint(status: DirtyTreeStatus): string {
   const paths = [...status.trackedOrStaged, ...status.untracked];
   if (paths.length === 0)
     return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run the same command again.';
@@ -845,11 +846,17 @@ async function defaultVerification(host: Host, operation: 'plan' | 'run'): Promi
     if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
     throw error;
   }
-  if (target === null)
-    throw new CliRefusal(
-      'base_unresolved',
-      `Git cannot resolve origin/HEAD here. Set the default branch with "git remote set-head origin --auto" or use "${explicit}".`,
-    );
+  if (target === null) {
+    const diagnosis = diagnoseMissingOrigin(repository, git);
+    const detail =
+      diagnosis.kind === 'unknown_default_branch'
+        ? `Set the default branch with "git remote set-head origin --auto" or use "${explicit}".`
+        : (() => {
+            const { cause, next } = missingOriginNextStep(diagnosis, temraxCommand('init'));
+            return `${cause} ${next} Or use "${explicit}".`;
+          })();
+    throw new CliRefusal('base_unresolved', `Git cannot resolve origin/HEAD here. ${detail}`);
+  }
   return ['--repository', repository, '--base', target.commit, '--git', git];
 }
 
