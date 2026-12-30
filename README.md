@@ -39,20 +39,20 @@ Install Git 2.38 or later (2.41 on Windows). On GitHub, also install GitHub CLI 
 location and sign in with `gh auth login`; [other Git hosts](docs/delivery/other-hosts.md) do not need `gh`.
 If you approve software for a company, read [What Temrax needs and what it does](docs/delivery/needs.md).
 
-Run [Temrax 1.6.0][release] directly from npm to see the options without starting a delivery.
+Run [Temrax 1.6.1][release] directly from npm to see the options without starting a delivery.
 If PowerShell refuses `npx`, type `npx.cmd`.
 
 ```sh
-npx temrax@1.6.0 deliver --help
+npx temrax@1.6.1 deliver --help
 ```
 
 If npm asks whether it may install Temrax, answer `y`.
-Using npx? Replace a leading `temrax` in short commands with `npx temrax@1.6.0`.
+Using npx? Replace a leading `temrax` in short commands with `npx temrax@1.6.1`.
 
 Check that Temrax can work on this computer. This starts no delivery and changes no project.
 
 ```sh
-npx temrax@1.6.0 doctor
+npx temrax@1.6.1 doctor
 ```
 
 `"exit":0` means that no check failed.
@@ -79,7 +79,7 @@ Run the command below or give your agent this prompt. [When the first check stop
 > Set up Temrax in this project using https://github.com/temrax/temrax: read the page for our technology and "When the first check stops" first. Run `temrax init` (with our real test command if setup stops) and never alter or skip tests to make them pass. Prove the setup on a temporary branch without asking first by committing the setup as `--base` and a small test-triggering change above it for `temrax verify run`, then delete that branch. Keep the setup files uncommitted on the default branch for my review, show me what each file does, ask before pushing or adding any tool or reporter, and end by asking me: may I commit this to the default branch?
 
 ```sh
-npx temrax@1.6.0 init
+npx temrax@1.6.1 init
 ```
 
 Review the changes listed by `init`, including any edits to `.gitignore`.
@@ -104,7 +104,7 @@ It runs `deliver` at the root of a clean checkout of the pushed branch.
 **This command can merge the pull request.**
 
 ```sh
-npx temrax@1.6.0 deliver
+npx temrax@1.6.1 deliver
 ```
 
 To run only the tests, see [the full command with both options](packages/cli/README.md#temrax-verify).
@@ -114,7 +114,7 @@ it pushes a verified fast-forward branch directly. Only `"outcome":"merged"` in 
 confirms a merge. `enqueued` means the queue will merge if its checks pass. `"outcome":"verified"`
 means the checks passed and nothing has merged yet. On success you get the commits, merge tree and verification record ID (`green`).
 
-A merged change is called **Verified** when at least one result was named for it and every named result was proven for exactly that change. If your project requires a review, the reviewer must have read your own words too. A dropped result stands next to the word. Otherwise the change is called **Checks passed, proof open** and Temrax says why. A project set up before 1.6.0 gets this once you run `temrax init` again. See [the guide](docs/delivery/criteria.md).
+A merged change is called **Verified** when at least one result was named for it and every named result was proven for exactly that change. If your project requires a review, the reviewer must have read your own words too. A dropped result stands next to the word. Otherwise the change is called **Checks passed, proof open** and Temrax says why. A project set up before 1.6.1 gets this once you run `temrax init` again. See [the guide](docs/delivery/criteria.md).
 
 If you see `update_unconfirmed`, check the remote default branch before retrying. The update may
 already have landed. See the [delivery guide](packages/cli/README.md#temrax-deliver) and [diagnostics](packages/cli/README.md#temrax-doctor).
@@ -198,6 +198,6 @@ Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
 **TEMRAX · Engineered to deliver.**
 
-[release]: CHANGELOG.md#160
+[release]: CHANGELOG.md#161
 [cli]: packages/cli/README.md
 [guarantees]: docs/delivery/guarantees.md
