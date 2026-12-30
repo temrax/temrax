@@ -1,5 +1,6 @@
 // Show complete local project figures in the browser, or write a self-contained snapshot.
-import { observerProgram } from '@temrax/observer';
+import { getSystemErrorMessage } from 'node:util';
+import { ObservationPathError, observerProgram } from '@temrax/observer';
 import { isCiEnvironment } from '@temrax/router';
 import { observedSite } from './project-identity.ts';
 import { publicHost } from './github-site.ts';
@@ -17,7 +18,13 @@ import type { ExitCode } from './outcome.ts';
 import { agentsModel } from './ui/agents-model.ts';
 import { displayFor, runLivePage } from './ui/live-session.ts';
 import { temraxCommand } from './cli-name.ts';
-import { browserFor, remoteFileHint, updateBrowserCopy, whereToOpen } from './ui/browser.ts';
+import {
+  browserFor,
+  hasContainerDisplay,
+  remoteFileHint,
+  updateBrowserCopy,
+  whereToOpen,
+} from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { overviewSummary } from './ui/overview-model.ts';
@@ -41,23 +48,57 @@ interface Reading {
 const FIRST =
   'No saved page for this version yet. This can take a while once, later pages open at once.';
 
+function collectionAdvice(code: string): string | null {
+  switch (code) {
+    case 'journal_broken':
+      return 'The journal contains unreadable entries. Restore the last intact journal from backup before collecting again.';
+    case 'lock_unreadable':
+      return 'The collection lock cannot be read. Check access to the observation folder, then run temrax ui again.';
+    case 'lock_lost':
+      return 'This call lost its collection lock. Wait for the other collector to finish, then run temrax ui again.';
+    case 'not_a_directory':
+      return 'A file blocks an observation folder. Restore the folder, then run temrax ui again.';
+    case 'failed':
+      return 'Collection failed. Check free disk space and write access to the observation folder, then run temrax ui again.';
+    default:
+      return null;
+  }
+}
+
+export function failureOf(error: unknown) {
+  if (error instanceof CliRefusal) return error;
+  if (error instanceof ObservationPathError)
+    return {
+      code: 'failed',
+      message:
+        collectionAdvice(error.code) ?? 'Check the observation folder and run temrax ui again.',
+    };
+  // Preserve the system's reason without copying paths from a local error into the page.
+  const errno = (error as NodeJS.ErrnoException | null)?.errno;
+  if (typeof errno === 'number' && Number.isSafeInteger(errno) && errno < 0)
+    return {
+      code: 'failed',
+      message: `${getSystemErrorMessage(errno)}. Check disk space and folder permissions, then run temrax ui again.`,
+    };
+  return { code: 'failed', message: collectionAdvice('failed') };
+}
+
 async function readJournalOf(
   project: Awaited<ReturnType<typeof observedProject>>,
-  beforeCollection: (account: string | undefined) => Promise<void>,
+  beforeCollection: (account: string | undefined, first: boolean) => Promise<void>,
 ): Promise<Reading> {
   const none = { code: null, message: null, lastCollection: null };
   let opened;
-  let lastCollection;
+  let first;
   try {
     opened = await project.open();
-    lastCollection = opened.state().lastReport;
+    first = opened.state().lastReport === null;
   } catch (error) {
     const state = error instanceof NotSetUp ? 'not_set_up' : 'unreadable';
-    const reason = error instanceof CliRefusal ? error : { code: 'failed', message: null };
-    const { code, message } = reason;
+    const { code, message } = failureOf(error);
     return { view: null, journal: { ...none, state, code, message } };
   }
-  if (opened.account !== null) await beforeCollection(opened.account);
+  if (opened.account !== null) await beforeCollection(opened.account, first);
   let code = 'failed';
   let view: JournalView | null = null;
   let message: string | null = null;
@@ -71,11 +112,9 @@ async function readJournalOf(
         journal: { ...none, state: 'collected' },
       };
     code = collected.status;
+    message = collectionAdvice(code);
   } catch (error) {
-    if (error instanceof CliRefusal) {
-      code = error.code;
-      message = error.message;
-    }
+    ({ code, message } = failureOf(error));
   }
   if (opened.account === null) {
     const message =
@@ -87,6 +126,7 @@ async function readJournalOf(
   }
   // The collection stopped. The journal still holds what earlier ones stored.
   view ??= await opened.stored().catch(() => null);
+  const lastCollection = view === null ? null : opened.lastSuccess();
   const state = view === null ? 'unreadable' : 'stored';
   return { account: opened.account, view, journal: { state, code, message, lastCollection } };
 }
@@ -152,7 +192,10 @@ export async function ui(
   }
   const { environment } = host;
   const mayOpen =
-    !options.flag('--no-open') && !remote && !fallback && !isCiEnvironment(environment);
+    !options.flag('--no-open') &&
+    (!remote || (options.flag('--file') && hasContainerDisplay(environment))) &&
+    !fallback &&
+    !isCiEnvironment(environment);
   const desktop = mayOpen ? host.showPage : undefined;
   let early: boolean | undefined;
   let previous: Awaited<ReturnType<typeof lastPage>> = null;
@@ -188,11 +231,14 @@ export async function ui(
   try {
     const project = checked ?? (await observedProject(host, options));
     if (!checked) await project.check();
+    // Remember what was on disk before this call, even when it opens no browser.
+    if (!quick) previous = await lastPage(host, project, argv);
     const { name: github, host: githubHost } = await observedSite(
       project.repository,
       options.value('--git'),
     );
-    const { view, journal, account } = await readJournalOf(project, async (current) => {
+    const { view, journal, account } = await readJournalOf(project, async (current, first) => {
+      if (first && !desktop) say(FIRST);
       if (!quick && (desktop || onSnapshot))
         await preview({ ...project, account: async () => current });
       announce();
@@ -205,16 +251,15 @@ export async function ui(
     const cost = view === null ? null : costModel(view, history, plans);
     const overview = overviewSummary(cost);
     const agents = await readAgentsOf(project.repository, options.value('--git'), host);
-    if (journal.state !== 'collected' && !previous && journal.code !== 'account_unknown') {
-      const associated =
-        account === undefined ? project : { ...project, account: async () => account };
-      previous = await lastPage(host, associated, argv);
-    }
+    const selected =
+      journal.state !== 'collected' && account === undefined && previous?.account !== undefined
+        ? await project.account().catch(() => null)
+        : account;
     const snapshot = await publishPage(
       host,
       project,
       argv,
-      account ?? previous?.account,
+      selected ?? undefined,
       {
         format: 'temrax-ui/1',
         generatedAt: (host.now?.() ?? new Date()).toISOString(),
@@ -239,12 +284,12 @@ export async function ui(
     if (state === 'collected') onSnapshot?.(snapshot, 'fresh');
     const opened = early ?? (await desktop?.(page, project.repository)) ?? false;
     let copyFailed = false;
-    if (early) {
+    const sameTab = early && page === previous?.page;
+    if (sameTab) {
       try {
         await updateBrowserCopy(page, host.platform, host.environment, project.repository);
       } catch {
         copyFailed = true;
-        say(`Could not update the browser copy. Open this file instead: ${page}`);
       }
     }
     if (journal.message) host.liveCollection?.problem?.(journal.message);
@@ -255,7 +300,9 @@ export async function ui(
     host.write(
       JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),
     );
-    if (state !== 'collected') {
+    if (snapshot.newer) {
+      say('Another call has written newer figures. The page has been kept.');
+    } else if (state !== 'collected') {
       say(
         code === 'busy'
           ? 'Another collection is still running. Run temrax ui again in some minutes.'
@@ -263,16 +310,19 @@ export async function ui(
       );
     }
     if (fileReason) say(fileReason);
-    if (copyFailed) return EXIT.passed;
-    if (early) {
+    if (copyFailed) {
+      say(`Could not update the browser copy. Open this file instead: ${page}`);
+      return EXIT.passed;
+    }
+    if (sameTab) {
       say(
-        state === 'collected'
-          ? 'Updated. Reload the page in your browser.'
-          : 'Reload the page for details.',
+        state === 'collected' || snapshot.newer
+          ? `Updated. Reload the page in your browser, or open this file: ${page}`
+          : `Reload the page for details, or open this file: ${page}`,
       );
     } else {
       say(
-        opened
+        opened && !early
           ? `Opened in your browser. If you do not see the page, open this file: ${page}`
           : whereToOpen(page, host.environment, undefined, remote),
       );

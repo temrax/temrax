@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { processHost } from '../host.ts';
-import { ui } from '../ui.ts';
+import { failureOf, ui } from '../ui.ts';
 import { writer, positionOf, type ReadPosition } from './live-inputs.ts';
 
 const parent = parentPort;
@@ -15,7 +15,7 @@ if (
 const host = processHost();
 const control = writer(workerData.flag, () => parent.postMessage({ kind: 'released' }));
 let published = workerData.published === true;
-let initial = true;
+let collected = false;
 let lastReport: (() => Promise<unknown>) | undefined;
 parent.on('message', async (command) => {
   if (command === 'finish') {
@@ -37,15 +37,14 @@ parent.on('message', async (command) => {
       if (!lastReport) parent.postMessage({ kind: 'deferred' });
       lastReport = save;
     };
-    const automatic = !initial;
-    initial = false;
     await ui(
       [...workerData.argv, '--no-open'],
       {
         ...host,
         liveCollection: {
           ...control,
-          ...(automatic ? { deferReport } : {}),
+          ...(collected ? { deferReport } : {}),
+          watchStream: (folder) => parent.postMessage({ kind: 'stream', folder }),
           problem: (text) => {
             message = text;
           },
@@ -67,13 +66,16 @@ parent.on('message', async (command) => {
         parent.postMessage({ kind: 'snapshot', snapshot: { page, data }, phase, read });
       },
     );
-    if (fresh) parent.postMessage({ kind: 'done' });
-    else {
+    if (fresh) {
+      collected = true;
+      parent.postMessage({ kind: 'done' });
+    } else {
       const { page, journal, code } = JSON.parse(line);
       parent.postMessage({ kind: 'failed', result: { page, journal, code, message } });
     }
-  } catch {
-    // Refusals must never disclose diagnostics or discard the last complete publication.
-    parent.postMessage({ kind: 'failed' });
+  } catch (error) {
+    // Use the same path-free system diagnostic as the file. Never forward a raw exception.
+    const { message } = failureOf(error);
+    parent.postMessage({ kind: 'failed', message });
   }
 });

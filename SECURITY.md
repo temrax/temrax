@@ -8,6 +8,8 @@ Only a person running `temrax ui` in a local terminal can start a temporary serv
 listener on any address other than `127.0.0.1`, another page receiving project data, or a listener
 that stays open after the [shutdown period](docs/delivery/needs.md#network) or Ctrl+C.
 `--file`, `--no-open` and `TEMRAX_UI=file` must open no port.
+The service cannot protect against another program running under the same user account.
+Such a program can already read that user's files.
 
 Include the affected version, the behavior you observed and its impact. Keep vulnerability details out of public issues and pull requests. Remove credentials and personal information from any examples.
 

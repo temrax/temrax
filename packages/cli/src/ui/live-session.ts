@@ -54,9 +54,10 @@ function problemFor(result?: Result): string {
   if (result?.code === 'busy') return 'Another collection is still running. Wait for it to finish.';
   if (result?.journal === 'not_set_up')
     return 'This project is not set up. Run ' + temraxCommand('init') + ' in the project.';
-  if (result?.code === 'account_unknown' && result.message) return result.message;
-  const reason = result?.message || result?.code || 'Collection failed';
-  return reason + ' Check the project configuration and run ' + temraxCommand('ui') + ' again.';
+  return (
+    result?.message ||
+    'Collection failed. Check the repository and run ' + temraxCommand('ui') + ' again.'
+  );
 }
 
 type ReaderNotice =
@@ -66,11 +67,13 @@ type ReaderNotice =
       readonly phase: 'prior' | 'fresh';
       readonly read?: ReadPosition;
     }
+  | { readonly kind: 'stream'; readonly folder: string }
   | { readonly kind: 'released' }
   | { readonly kind: 'warning'; readonly text: string }
   | { readonly kind: 'deferred' }
   | { readonly kind: 'finished'; readonly saved: boolean }
-  | { readonly kind: 'failed' | 'done'; readonly result?: Result };
+  | { readonly kind: 'done' }
+  | { readonly kind: 'failed'; readonly result?: Result; readonly message?: string };
 
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
 function watchProject(repository: string, changed: (store: boolean) => void) {
@@ -119,7 +122,8 @@ function watchPublications(
   repository: string,
   page: LivePage,
   announce: (result: Result) => void,
-  failed: (result?: Result) => void,
+  failed: (result?: Result, message?: string) => void,
+  readerStopped: () => void,
   published: boolean,
   warn: (text: string) => void,
 ): () => Promise<void> {
@@ -138,7 +142,9 @@ function watchPublications(
   let running = false;
   let pending = false;
   let projectChanged = true;
-  let retry = true;
+  const retries = [2_000, 5_000, 10_000];
+  let failures = 0;
+  let stream: string | undefined;
   let read: ReadPosition | undefined;
   let stopped = false;
   let scheduled: NodeJS.Timeout | undefined;
@@ -153,10 +159,7 @@ function watchPublications(
   }
   function changed(store: boolean) {
     if (stopped) return;
-    if (!store) {
-      projectChanged = true;
-      retry = true;
-    }
+    if (!store) projectChanged = true;
     pending = true;
     if (running) return;
     clearTimeout(scheduled);
@@ -177,6 +180,13 @@ function watchPublications(
       return;
     }
     if (stopped) return;
+    if (message.kind === 'stream') {
+      if (stream !== message.folder) {
+        stream = message.folder;
+        watchers.stream(stream);
+      }
+      return;
+    }
     if (message.kind === 'warning') {
       warn(message.text);
       return;
@@ -184,6 +194,7 @@ function watchPublications(
     if (message.kind === 'snapshot') {
       if (message.read) {
         if (read?.folder !== message.read.folder) {
+          // The first attempt may have created the folder and its subdirectories.
           watchers.stream(message.read.folder);
           // Another collector can consume a pending event before we attach. Check once even if
           // the inbox is now empty. Only a known, matching position proves the read caught up.
@@ -203,22 +214,20 @@ function watchPublications(
     }
     running = false;
     if (message.kind === 'failed') {
-      failed(message.result);
-      if (retry) {
-        // Even a change to a Git ref with no new journal entry still needs this read.
-        retry = false;
-        projectChanged = true;
-        scheduled = setTimeout(refresh, 2_000);
-        return;
-      }
-    } else retry = true;
+      failed(message.result, message.message);
+      // A failed attempt never proves we caught up, even if the journal did not move.
+      projectChanged = true;
+      scheduled = setTimeout(refresh, retries[failures++] ?? 30_000);
+      return;
+    }
+    failures = 0;
     if (pending) changed(true);
   });
   // The tab keeps its last figures and tells the user to restart when the reader dies.
   function lostReader() {
     if (stopped) return;
-    failed();
-    void page.stop();
+    stopped = true;
+    readerStopped();
   }
   reader.on('error', lostReader);
   reader.once('exit', () => {
@@ -240,7 +249,7 @@ function watchPublications(
   };
 }
 
-/** Closed configuration save action bound to the fixed repository of this live `temrax ui` run. */
+/** Closed configuration save and model-refresh actions bound to the fixed repository of this live `temrax ui` run. */
 export function liveActionsFor(host: Host, repository: string, gitOption?: string): LiveActions {
   return {
     async saveAgents(payload) {
@@ -337,14 +346,10 @@ export async function runLivePage(
       );
     const preview = prior().catch(() => null);
     if (!(await Promise.race([page.claimed, launched]))) return 'unavailable';
-    let announced = false;
-    const announce = ({ page: file, journal, code }: Result) => {
-      if (announced) return;
-      announced = true;
+    let result: Result | undefined;
+    const announce = (next: Result) => {
+      if (!result || next.journal === 'collected') result = next;
       firstResult.resolve();
-      host.write(
-        JSON.stringify({ command: 'ui', exit: 0, page: file, opened: true, journal, code }),
-      );
     };
     const previous = await preview;
     if (previous) {
@@ -353,39 +358,47 @@ export async function runLivePage(
       page.refreshing();
       announce({ page: previous.page, journal: 'stored', code: overview.journal.code });
     }
-    let missingResult = false;
-    const failed = (result?: Result) => {
-      page.stale(problemFor(result));
-      if (result) announce(result);
+    const warn = (text: string) => host.output('stderr', Buffer.from(text + '\n'));
+    let missing: string | undefined;
+    let lost = false;
+    const failed = (attempt?: Result, message?: string) => {
+      const reason = message || problemFor(attempt);
+      const at = (host.now?.() ?? new Date()).toISOString().slice(0, 16).replace('T', ' ');
+      const notice = 'Attempted ' + at + ' UTC. ' + reason;
+      page.stale(notice);
+      warn(notice);
+      if (attempt) announce(attempt);
       else {
-        missingResult = true;
+        missing = reason;
         firstResult.resolve();
       }
     };
-    function readerError(): never {
-      host.output(
-        'stderr',
-        Buffer.from(
-          'The reader stopped before a file was ready. Run ' +
-            temraxCommand('ui --file') +
-            ' again.\n',
-        ),
-      );
-      throw new Error('UI reader stopped');
-    }
+    const readerStopped = () => {
+      lost = true;
+      const reason =
+        'The collection reader stopped unexpectedly. Run ' + temraxCommand('ui --file') + ' again.';
+      warn(reason);
+      page.readerStopped(reason);
+      firstResult.resolve();
+    };
     try {
-      finish = watchPublications(argv, repository, page, announce, failed, !!previous, (text) =>
-        host.output('stderr', Buffer.from(text + '\n')),
+      finish = watchPublications(
+        argv,
+        repository,
+        page,
+        announce,
+        failed,
+        readerStopped,
+        !!previous,
+        warn,
       );
+      warn('Live page open. Close the tab or press Ctrl+C to stop.');
     } catch {
-      if (!announced) readerError();
-      return 'live';
+      readerStopped();
     }
-    host.output('stderr', Buffer.from('Live page open. Close the tab or press Ctrl+C to stop.\n'));
     await page.closed;
     // A closed tab has no remaining access. Only the first file can still need its result.
-    if (!announced && exit === undefined) {
-      if (missingResult) readerError();
+    if (!result && !lost && !missing && exit === undefined) {
       host.output(
         'stderr',
         Buffer.from(
@@ -393,8 +406,15 @@ export async function runLivePage(
         ),
       );
       await firstResult.promise;
-      if (!announced && exit === undefined) readerError();
     }
+    // A dead reader is a CLI failure, even if an earlier generation was already visible.
+    // Emit just one terminal result, once the outcome of the command is known.
+    if (lost) throw new Error('UI reader stopped');
+    if (!result) {
+      throw new Error('UI file unavailable');
+    }
+    const { page: file, journal, code } = result;
+    host.write(JSON.stringify({ command: 'ui', exit: 0, page: file, opened: true, journal, code }));
     return 'live';
   } finally {
     await page.stop();

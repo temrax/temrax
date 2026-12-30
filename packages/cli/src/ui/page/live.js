@@ -41,11 +41,11 @@ async function connectPage(draw, command) {
       text + ' Collected ' + collectedAt.slice(0, 16).replace('T', ' ') + ' UTC · ' + age;
     if (status.textContent !== next) status.textContent = next;
   }
-  function disconnect() {
+  function disconnect(reason) {
     closed = true;
     document.documentElement.dataset.connection = 'closed';
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
-    const report = () => message('Live updates stopped. Run ' + command + ' again.');
+    const report = () => message(reason || 'Live updates stopped. Run ' + command + ' again.');
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
@@ -160,6 +160,11 @@ async function connectPage(draw, command) {
   async function readGeneration() {
     const state = await post('/state', { since: generation });
     if (leaving) return;
+    if (state.stopped) {
+      leaving = true;
+      disconnect(state.stopped);
+      return;
+    }
     if (state.generation > generation) {
       // On the first visit show the small overview without waiting for the details.
       if (!update && state.overview?.overview && !location.hash) {

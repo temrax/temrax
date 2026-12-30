@@ -99,7 +99,8 @@ function standing() {
       ]
     : muted(
         DATA.cost ? `${time} ` : '',
-        `Generated ${utc(DATA.generatedAt)} UTC · run `,
+        state === 'collected' || state === 'loading' ? 'Generated ' : 'Attempted ',
+        `${utc(DATA.generatedAt)} UTC · run `,
         code('temrax ui'),
         ' to refresh',
       );

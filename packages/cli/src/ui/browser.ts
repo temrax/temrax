@@ -34,18 +34,32 @@ function hasDesktop(tasklist: string, task: string, ask: Ask): boolean {
 const isRemote = (environment: Environment) =>
   Boolean(environment.SSH_CLIENT || environment.SSH_CONNECTION || environment.SSH_TTY);
 
-export const inContainer = () =>
-  process.platform === 'linux' && (existsSync('/.dockerenv') || existsSync('/run/.containerenv'));
+export function hasContainerDisplay(environment: Environment) {
+  return (
+    !isRemote(environment) &&
+    environment.CODESPACES !== 'true' &&
+    Boolean(environment.DISPLAY || environment.WAYLAND_DISPLAY)
+  );
+}
+
+export function inContainer(): boolean | 'podman' {
+  if (process.platform !== 'linux') return false;
+  if (existsSync('/run/.containerenv')) return 'podman';
+  return existsSync('/.dockerenv');
+}
 
 /** A Codespace also looks like a container or a remote shell. Name only the relevant transfer. */
 export function remoteFileHint(
   environment: Environment,
-  container?: () => boolean,
+  container?: typeof inContainer,
 ): string | undefined {
   if (environment.CODESPACES === 'true')
     return 'Copy this file from your Codespace to your computer with gh codespace cp.';
-  if (environment.REMOTE_CONTAINERS || environment.DEVCONTAINER || container?.())
-    return 'Copy this file from the container to your computer with docker cp.';
+  const runtime = container?.();
+  if (environment.REMOTE_CONTAINERS || environment.DEVCONTAINER || runtime) {
+    const copy = runtime === 'podman' ? 'podman cp' : 'docker cp';
+    return 'Copy this file from the container to your computer with ' + copy + '.';
+  }
   if (isRemote(environment))
     return 'This is a remote shell. Copy the file to your own computer first, for example with scp.';
   return undefined;

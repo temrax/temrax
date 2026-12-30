@@ -51,6 +51,7 @@ const SCRIPTS = [
 export const encodePage = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
 
 export interface FilePage extends PageData {
+  readonly statusFor?: string | undefined;
   readonly saved?: { readonly team: boolean; readonly digest: string };
 }
 

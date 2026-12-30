@@ -2,7 +2,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { PageData } from './page.ts';
+import { openingOf, type PageData } from './page.ts';
 
 const ADDRESS = '127.0.0.1';
 const START_MS = 30_000;
@@ -37,6 +37,7 @@ export interface LivePage {
   publish(data: PageData, encoded?: Buffer): void;
   refreshing(): void;
   stale(problem?: string): void;
+  readerStopped(reason: string): void;
   stop(): Promise<void>;
 }
 
@@ -79,7 +80,10 @@ async function bodyOf(
 interface Publication {
   readonly generation: number;
   readonly data: PageData;
-  readonly overview: Omit<PageData, 'cost'> & { readonly cost: null };
+  readonly overview: Omit<PageData, 'cost'> & {
+    readonly cost: null;
+    readonly outcomeCount?: number;
+  };
   readonly full: Buffer;
   /** True when `full` holds the full observation JSON while `data` holds only the compact overview. */
   readonly encodedFull: boolean;
@@ -90,7 +94,7 @@ function publication(data: PageData, generation: number, encoded?: Buffer): Publ
   return {
     generation,
     data,
-    overview: { ...data, cost: null },
+    overview: data.cost ? openingOf(data) : { ...data, cost: null },
     full: encoded ?? Buffer.from(JSON.stringify(data)),
     encodedFull: encoded !== undefined,
   };
@@ -127,6 +131,7 @@ export async function startLivePage(
   let stale = false;
   let problem: string | undefined;
   let refreshing = true;
+  let terminalProblem: string | undefined;
   let exchanged = false;
   let connected = false;
   let stopping = false;
@@ -225,6 +230,11 @@ export async function startLivePage(
       // A tab unable to save the right cannot resume. Require its first authenticated read.
       connected = true;
       claimed.resolve(true);
+      if (terminalProblem) {
+        response.once('finish', () => void stop());
+        json({ stopped: terminalProblem });
+        return;
+      }
       deadline = now + ABSENT_MS;
       const generation = current?.generation ?? 0;
       json({
@@ -307,6 +317,11 @@ export async function startLivePage(
       stale = true;
       problem = reason;
       refreshing = false;
+    },
+    readerStopped(reason) {
+      terminalProblem = reason;
+      // Give the authenticated tab one poll to learn the cause, even without a first snapshot.
+      deadline = Math.min(deadline, clock() + RELOAD_MS);
     },
     stop,
   };

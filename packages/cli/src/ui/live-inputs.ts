@@ -11,6 +11,7 @@ export interface LiveCollection {
   enter(): void;
   working(): void;
   leave(): void;
+  watchStream?(folder: string): void;
   beforeRead(repository: string, folder: string, ref: string | null): void;
 }
 

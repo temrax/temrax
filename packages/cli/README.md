@@ -2045,7 +2045,7 @@ experimental.
   the tab has 15 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish
   writing. A second Ctrl+C ends the command immediately. If you close the tab before there is
   a saved page, Temrax finishes the first collection and prints the file path.
-- **Reports.** The first collection writes its usual report. Automatic updates change the page
+- **Reports.** The first successful collection writes its usual report. Automatic updates change the page
   without creating a report for each update. On normal shutdown Temrax saves the last successful
   update, if there was one.
 - **File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it and prints

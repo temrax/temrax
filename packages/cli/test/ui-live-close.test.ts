@@ -1,9 +1,20 @@
 // Close the real listener as soon as the first worker starts. The browser cannot start another one.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { Worker } from 'node:worker_threads';
+import { acquireLock } from '@temrax/observer';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
 import { ui } from '../src/ui.ts';
 import { lastPage } from '../src/ui/last-page.ts';
 import { startLivePage, type LivePage } from '../src/ui/live-service.ts';
@@ -19,32 +30,37 @@ const resources = () =>
     .filter((name) => /^(?:MessagePort|FSEventWrap|TCPServerWrap|Timeout|ProcessWrap)$/u.test(name))
     .sort();
 
+function readerProject(t: TestContext) {
+  const world = makeWorld(t);
+  const { repository, store } = observed(world, { schemaVersion: 2 });
+  const args = [
+    '--repository',
+    repository,
+    '--root',
+    store,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+  ];
+  const variable = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const previous = process.env[variable];
+  process.env[variable] = world.home;
+  t.after(() => {
+    if (previous === undefined) delete process.env[variable];
+    else process.env[variable] = previous;
+  });
+  return { world, args, repository, store };
+}
+
 for (const saved of [true, false]) {
   test(
     saved
       ? 'closing the live tab uses the complete file without a second collection'
       : 'closing the live tab finishes the first collection once without reopening',
     async (t) => {
-      const world = makeWorld(t);
+      const { world, args, repository, store } = readerProject(t);
       const { host, home, lines } = world;
-      const { repository, store } = observed(world, { schemaVersion: 2 });
-      const args = [
-        '--repository',
-        repository,
-        '--root',
-        store,
-        '--main',
-        MAIN,
-        '--delivery-pattern',
-        PATTERN,
-      ];
-      const variable = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
-      const previous = process.env[variable];
-      process.env[variable] = home;
-      t.after(() => {
-        if (previous === undefined) delete process.env[variable];
-        else process.env[variable] = previous;
-      });
       let prior = null;
       if (saved) {
         assert.equal(await ui([...args, '--no-open'], host), 0);
@@ -126,3 +142,120 @@ for (const saved of [true, false]) {
     },
   );
 }
+
+test('a busy first collection keeps retrying and the first success writes its report immediately', async (t) => {
+  const { world, args, repository, store } = readerProject(t);
+  const folder = join(store, '.temrax', 'observation', 'operational');
+  const retired = join(folder, 'retired-locks');
+  mkdirSync(retired, { recursive: true });
+  const lock = acquireLock(folder, { retired });
+  assert.equal(lock.status, 'acquired');
+  const reports = () => {
+    const path = join(folder, 'reports');
+    return existsSync(path) ? readdirSync(path).filter((name) => name.endsWith('.json')) : [];
+  };
+  const closed = Promise.withResolvers<void>();
+  const delays = [2_000, 5_000, 10_000, 30_000, 30_000];
+  const attempts: string[] = [];
+  let starts = 0;
+  let written = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page: LivePage = {
+    address: '',
+    consumed: new AbortController().signal,
+    claimed: Promise.resolve(true),
+    closed: closed.promise,
+    refreshing() {
+      starts++;
+    },
+    stale(reason) {
+      attempts.push(reason!);
+      const delay = delays.shift();
+      assert.ok(delay);
+      assert.deepEqual(reports(), []);
+      assert.match(reason!, /Attempted .* UTC\./u);
+      const broken = join(folder, 'collector.lock');
+      if (delays.length) {
+        assert.match(reason!, /Another collection is still running/u);
+        assert.doesNotMatch(reason!, /run temrax/iu);
+        if (delays.length === 1) {
+          lock.lease.release();
+          mkdirSync(broken);
+          writeFileSync(join(broken, 'owner.json'), 'not an owner');
+        }
+      } else {
+        assert.match(
+          reason!,
+          /The collection lock cannot be read\. Check access to the observation folder/u,
+        );
+        renameSync(broken, join(folder, 'damaged-lock'));
+      }
+      queueMicrotask(() => {
+        t.mock.timers.tick(delay - 1);
+        assert.equal(starts, attempts.length);
+        t.mock.timers.tick(1);
+        assert.equal(starts, attempts.length + 1);
+      });
+    },
+    publish(data) {
+      assert.equal(data.journal.state, 'collected');
+      written = reports().length;
+      closed.resolve();
+    },
+    readerStopped: assert.fail,
+    async stop() {
+      closed.resolve();
+    },
+  };
+  await runLivePage(
+    world.host,
+    args,
+    repository,
+    async () => true,
+    async () => null,
+    async () => page,
+  );
+  assert.equal(attempts.length, 5);
+  assert.ok(world.output.stderr.includes(attempts.at(-1)!));
+  assert.equal(written, 1);
+  assert.equal(reports().length, 1);
+  assert.equal(JSON.parse(world.lines[0]!).journal, 'collected');
+});
+
+test('a reader that exits unexpectedly tells the tab and terminal and returns one failure', async (t) => {
+  const { world, args } = readerProject(t);
+  const lost = Promise.withResolvers<void>();
+  t.mock.method(Worker.prototype, 'postMessage', function (this: Worker) {
+    this.once('exit', () => lost.resolve());
+    void this.terminate();
+  });
+  const notice = Promise.withResolvers<string>();
+  const exit = await run(['ui', ...args], {
+    ...world.host,
+    terminal: () => ({ show() {}, ask: async () => null }),
+    liveBrowser: () => async (address) => {
+      const { origin, hash } = new URL(address);
+      const headers: Record<string, string> = { origin, 'content-type': 'application/json' };
+      const post = async (route: string, body: object) => {
+        const response = await fetch(origin + route, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        return response.json();
+      };
+      const { right } = await post('/open', { code: hash.slice(6) });
+      headers.authorization = 'Bearer ' + right;
+      await post('/state', { since: 0 });
+      await lost.promise;
+      notice.resolve((await post('/state', { since: 0 })).stopped);
+      return true;
+    },
+  });
+  assert.equal(exit, EXIT.failed);
+  assert.equal(world.lines.length, 1);
+  assert.equal(JSON.parse(world.lines[0]!).exit, EXIT.failed);
+  const reason = await notice.promise;
+  assert.match(reason, /reader stopped unexpectedly.*ui --file/u);
+  assert.ok(world.output.stderr.includes(reason));
+});

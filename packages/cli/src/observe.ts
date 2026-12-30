@@ -51,6 +51,7 @@ import {
   DECISION_STORE,
   measurementLine,
   originDefault,
+  lastSuccessfulCollection,
   readCollectionState,
   readCommitDeliveries,
   checkKnownCommits,
@@ -2871,6 +2872,7 @@ export async function observedProject(host: Host, options: ParsedOptions) {
           );
         },
         state: () => readCollectionState(request.root, settings, request.stream),
+        lastSuccess: () => lastSuccessfulCollection(request.root, settings, request.stream),
       };
     },
   };
@@ -2982,6 +2984,8 @@ async function collectProject(
     ...streamLayout(request.root, local, request.stream),
     repository: request.repository,
   };
+  const streamFolder = join(layout.root, ...layout.streamLevels);
+  host.liveCollection?.watchStream?.(streamFolder);
   const destination = openDestination(layout, settings.destination);
   const seen = new Map<string, JournalEntry>();
   const verifyHints =
@@ -3061,7 +3065,7 @@ async function collectProject(
       : { teamReportJson: fullReportPath(team.teamReportJson) }),
   });
   if (account === null) {
-    if (host.liveCollection?.deferReport)
+    if (host.liveCollection)
       return { exit: EXIT.domainBlocked, status: 'failed', line: {}, sentence: null, view: null };
     const result = expandTeamReport(
       await writeTeamReport(layout, scope, null, accounts!, [], true),
@@ -3350,7 +3354,7 @@ async function collectProject(
   // Take the position before, never after, the final read. Later changes still need another read.
   live?.beforeRead(
     request.repository,
-    join(layout.root, ...layout.streamLevels),
+    streamFolder,
     settings.destination === 'git-ref' ? layout.ref : null,
   );
   const { privateRead, selected, readEntry } = await readStored(
@@ -3484,9 +3488,9 @@ async function collectProject(
     return { written, writtenReport, reportAt, companion };
   };
   // Automatic UI refreshes use the same reading. Keep just the last complete report for shutdown.
-  if (live?.deferReport) {
+  if (live && (live.deferReport || collection.status !== 'collected')) {
     const ok = collection.status === 'collected';
-    if (ok) live.deferReport(saveReports);
+    if (ok) live.deferReport?.(saveReports);
     return {
       exit: ok ? EXIT.passed : EXIT.domainBlocked,
       status: collection.status,
