@@ -6,21 +6,21 @@ async function connectPage(draw) {
   const waitingMs = 150;
   const fastUntil = performance.now() + 2_000;
   let generation = 0;
-  let generatedAt = '';
+  let collectedAt = '';
   let right;
   let update;
   let leaving = false;
   let timer;
 
   function message(text) {
-    if (!generatedAt) {
+    if (!collectedAt) {
       status.textContent = update ? text + ' Collection time unknown.' : text;
       return;
     }
-    const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(generatedAt)) / 60_000));
+    const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(collectedAt)) / 60_000));
     const age = minutes + (minutes === 1 ? ' minute ago' : ' minutes ago');
     const next =
-      text + ' Collected ' + generatedAt.slice(0, 16).replace('T', ' ') + ' UTC · ' + age;
+      text + ' Collected ' + collectedAt.slice(0, 16).replace('T', ' ') + ' UTC · ' + age;
     if (status.textContent !== next) status.textContent = next;
   }
   function disconnect() {
@@ -28,7 +28,7 @@ async function connectPage(draw) {
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
     const report = () => message('Live updates stopped. Run temrax ui again.');
     report();
-    if (generatedAt) setInterval(report, 30_000);
+    if (collectedAt) setInterval(report, 30_000);
   }
   async function post(path, body, keepalive = false) {
     const headers = { 'Content-Type': 'application/json' };
@@ -51,8 +51,9 @@ async function connectPage(draw) {
   function present(data) {
     if (!update) update = draw(data);
     else update(data);
-    const at = data.journal.state === 'stored' ? data.journal.lastCollection : data.generatedAt;
-    generatedAt = Number.isFinite(Date.parse(at)) ? at : '';
+    // Rendering may have happened much later. Never substitute it for a missing collection time.
+    const at = data.collectedAt;
+    collectedAt = typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : '';
   }
   async function readGeneration() {
     const state = await post('/state', { since: generation });

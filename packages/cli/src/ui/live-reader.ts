@@ -28,7 +28,11 @@ parent.on('message', async () => {
         parent.postMessage({ kind: 'snapshot', snapshot, phase, streamFolder });
       },
     );
-    parent.postMessage(fresh ? { kind: 'done' } : { kind: 'failed', line });
+    if (fresh) parent.postMessage({ kind: 'done' });
+    else {
+      const { page, journal, code } = JSON.parse(line);
+      parent.postMessage({ kind: 'failed', result: { page, journal, code } });
+    }
   } catch {
     // Refusals must never disclose diagnostics or discard the last complete publication.
     parent.postMessage({ kind: 'failed' });
