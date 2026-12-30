@@ -162,8 +162,12 @@ A custom provider gateway is not supported yet.
 **Live page.** Only `temrax ui` started by a person in a local interactive terminal can listen on
 a network port. The page can contact only its own service on `127.0.0.1`. Other pages cannot read
 the report. Closing the tab gives you 15 seconds to reload it. After 90 seconds without contact
-the service stops. When the computer wakes, the tab has 15 seconds to reconnect. Press Ctrl+C to
-stop the service immediately.
+the service stops. When the computer wakes, the tab has 15 seconds to reconnect. Ctrl+C closes
+the listener and lets a pending write finish. A second Ctrl+C ends the command immediately.
+
+The browser opens a private start file with a one-time code. Only the file name goes to the
+browser as a program argument. Temrax removes the start file when the code is exchanged, after
+30 seconds or when the command ends. A new start clears files left by stopped commands.
 
 **File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it without opening
 it. Set `TEMRAX_UI=file` in your user environment to keep using files. Agents, CI, SSH and
@@ -224,7 +228,7 @@ client that Temrax starts does not get the proxy and certificate variables today
 | `~/.temrax/state/verify/` | The records of verification runs, among them the test reports of the project and the output of failed test commands. They can hold data of the project | No; see [Before you approve](#before-you-approve) |
 | `~/.temrax/state/router/`; with the routed worker also `~/.temrax/codex-native/` and `temrax/work/v1` in the Git folder | The result and the job record of every review; with the routed worker its whole answer and its work state | No |
 | `~/.temrax/state/observation/<project>/` | The journal and the reports of the cost figures | No |
-| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the last complete snapshot of `temrax ui`. The file contains no access code. In file mode a Linux browser installed as a snap can open a private copy in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
+| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the last complete snapshot of `temrax ui`. The saved snapshot contains no access code. The separate start file is temporary. A Linux browser installed as a snap can open a private copy in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
 | `~/.temrax/state/host/personal-host.json`; on Windows `%LOCALAPPDATA%\Temrax\host\personal-host.json` | The mark "this computer is personal" | With `temrax host unmark` |
 | In the repository, only by `temrax init` | `temrax.config.json`; a section in `AGENTS.md`; a line in `CLAUDE.md` and, where Gemini CLI is used, in `GEMINI.md`; twelve read restrictions in `.claude/settings.json`; three commands under `.claude/skills/` and `.agents/skills/` (including each skill's `agents/openai.yaml` metadata under `.agents/skills/`); missing `.gitignore` lines for self-hiding tool and local agent files (`**/.claude/settings.local.json`, `.husky/_/`, `.pytest_cache/`, `.hypothesis/`, `.ruff_cache/`, `.mypy_cache/`, `.venv/`, `.kotlin/`, `.quarkus/`, local Meson build folders, and `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/`, and `*.egg-info/` when present); plus stack helper files where used (`.config/nextest.toml` for Rust, `.cmake/temrax-ctest.cmake` for C/C++). `init` creates and extends files and replaces only what it wrote itself, and uses temporary `temrax-init-*` folders in the system temp directory to test `.gitignore` rules before removing them | No. They are files of the project |
 | In the Git folder of the clone | Refs under `refs/temrax/*`: verification records, verdicts, decisions and review reports | No. For one user they are never pushed |
@@ -263,7 +267,8 @@ process can fetch the landed state
 (`git fetch`, 35 seconds at most), ask GitHub for the times of this pull request, read the
 figures and exit. `"observation": { "collectAfterDelivery": false }` turns off only this run.
 `temrax observe` and `temrax ui` read the session files when called. The live command also refreshes
-the figures while the tab is open. `verify run`, `review run`, `qa` and `deliver` note which session
+the figures after a commit, a delivery or a collection. The first report and the report of the
+last successful update on shutdown are kept. `verify run`, `review run`, `qa` and `deliver` note which session
 called them.
 
 ## Required workflow check (`temrax init --team`)

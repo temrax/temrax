@@ -33,7 +33,8 @@ For host prerequisites, common first-hour stops, and removal, see
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
-- `ui` shows the last complete figures in your browser and updates the live page as you work.
+- `ui` shows the last complete figures in your browser. The live page updates after a commit,
+  a delivery or a collection.
   Use `ui --file` for a snapshot.
 - `team checkout` and `team check` run the required GitHub Actions workflow configured by `teamCheck`.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
@@ -1975,7 +1976,7 @@ temrax ui [--file] [--no-open]
 
 Run `temrax ui` yourself in a local terminal in the project folder. Leave the terminal open.
 The browser shows the last complete figures and their collection time while Temrax collects
-new ones. The live page updates in the same tab. You can also open a snapshot from
+new ones. After a commit, a delivery or a collection the same tab updates. You can open a snapshot from
 `<home>/.temrax/state/ui/`.
 
 Two areas show what a delivery took.
@@ -2016,10 +2017,16 @@ experimental.
   earlier figures and their time. A missing cost stays unknown.
 - **Live page.** Only `temrax ui` started by a person in a local interactive terminal can start
   a temporary service on `127.0.0.1` at a port chosen by the system. The page can talk only to
-  that service. It shows commands to copy. It changes nothing in the project.
+  that service. It shows commands to copy. It changes nothing in the project. The browser opens
+  a private start file. Its one-time code stays out of program arguments and command output.
+  Temrax removes the file when the browser connects, after 30 seconds or when the command ends.
 - **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds
-  for a reload. Ctrl+C stops the service immediately. After 90 seconds without contact the service
-  stops. When the computer wakes, the tab has 15 seconds to reconnect.
+  for a reload. After 90 seconds without contact the service stops. When the computer wakes,
+  the tab has 15 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish
+  writing. A second Ctrl+C ends the command immediately.
+- **Reports.** The first collection writes its usual report. Automatic updates change the page
+  without creating a report for each update. On normal shutdown Temrax saves the last successful
+  update, if there was one.
 - **File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it and prints
   its path without opening a browser. To use files on future calls, set `TEMRAX_UI=file` in your
   user environment. Neither file mode opens a port. The file contains its styles, fonts and data.
@@ -2040,8 +2047,9 @@ experimental.
   names its amount.
 - **If a collection fails**, the last complete figures and their time stay visible with the
   reason. If the live connection ends, the tab tells you to run `temrax ui` again.
-- **Where the page is.** The command always names the file. Agents, CI, SSH and sessions without
-  a terminal or a usable desktop get the file and a message explaining how to open the live page.
+- **Where the page is.** The command names the saved file. Agents, CI, SSH, WSL and sessions
+  without a terminal or a usable desktop get a file. In a Codespace, container or remote shell,
+  use the suggested copy command on your own computer.
   If the service or browser cannot start, or the tab does not connect within 30 seconds, Temrax
   closes any listener and names the file. A successful file result exits with 0 even without a
   browser. You can copy the file to your computer with `scp` from a remote shell or `docker cp`
