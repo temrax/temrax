@@ -1480,3 +1480,47 @@ test('V1.376 point 1 (S6): --pay api defaults missing budget to 10 with notice, 
   await runSet(zeroProject, '--pay', 'api', '--budget', '10');
   assert.equal(fileOf(zeroProject).router.maxBudgetUsd, 10);
 });
+
+test('V1.376 point 8 (P78 line 6): non-GitHub remotes omit gh pr create and tell the user to open a PR at their Git host', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const setOrigin = (url: string) =>
+    execFileSync(gitPath(), ['-C', project.folder, 'remote', 'set-url', 'origin', url], {
+      stdio: 'pipe',
+    });
+
+  for (const url of [
+    'https://gitlab.example/team/service.git',
+    'git@bitbucket.org:team/service.git',
+    'https://git.example.invalid/example/storefront.git',
+  ]) {
+    setOrigin(url);
+    const setOut = await runSet(project, '--budget', '15');
+    assert.doesNotMatch(setOut, /\bgh pr create\b/u, `${url}\n${setOut}`);
+    assert.match(setOut, /  Open a pull request for this branch at your Git host\.\n/u, url);
+
+    const applyOut = await project.run(
+      'agents',
+      'apply',
+      '--repository',
+      project.folder,
+      '--setup',
+      'review',
+      '--writers',
+      'claude',
+    );
+    assert.equal(applyOut.exit, EXIT.passed, applyOut.text);
+    assert.doesNotMatch(applyOut.text, /\bgh pr create\b/u, `${url}\n${applyOut.text}`);
+    assert.match(applyOut.text, /  Open a pull request for this branch at your Git host\.\n/u, url);
+  }
+
+  // Counterpart: GitHub HTTPS and SSH remotes still print `gh pr create --fill`.
+  for (const url of [
+    'https://github.com/example/service.git',
+    'git@github.com:example/service.git',
+  ]) {
+    setOrigin(url);
+    const setOut = await runSet(project, '--budget', '18');
+    assert.match(setOut, /  gh pr create --fill\n/u, `${url}\n${setOut}`);
+    assert.doesNotMatch(setOut, /Open a pull request for this branch at your Git host\./u, url);
+  }
+});

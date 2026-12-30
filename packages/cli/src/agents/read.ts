@@ -4,6 +4,7 @@ import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
 import {
@@ -14,6 +15,9 @@ import {
   isAncestor,
   resolveCommit,
 } from '@temrax/verify';
+import { readSingleOriginUrl } from '../collection.ts';
+import { parsePushOrigin, resolveSshConfigHost } from '../git-push.ts';
+import { pinnedGithubHost } from '../github-site.ts';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
@@ -184,4 +188,20 @@ export function isUnpushedOrigin(repository: string, git: string): boolean {
     { cwd: repository, env: gitEnvironment(), windowsHide: true },
   );
   return refs.status === 0 && isUtf8(refs.stdout) && refs.stdout.toString('utf8').trim() === '';
+}
+
+/** Whether `origin` points to a non-GitHub remote host (never true for github.com, GHE, or local fixture paths). */
+export async function isNonGithubOrigin(
+  repository: string,
+  git: string,
+  home: string,
+): Promise<boolean> {
+  const address = readSingleOriginUrl(repository, git);
+  if (address === null) return false;
+  if (isAbsolute(address) || /^[a-z]:[\\/]/iu.test(address) || address.startsWith('.'))
+    return false;
+  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(home, alias));
+  if (parsed.kind === 'github') return false;
+  if ((await pinnedGithubHost({ repository, git })) !== null) return false;
+  return true;
 }

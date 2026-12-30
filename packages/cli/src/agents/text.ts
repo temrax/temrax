@@ -323,6 +323,7 @@ export interface Applied {
         readonly isReviewed: boolean;
         readonly needsQa: boolean;
         readonly knowsCriteria?: boolean;
+        readonly github?: boolean;
       };
 }
 
@@ -330,12 +331,12 @@ const CRITERION_NONE = ' -m "Criterion none: only Temrax settings"';
 
 // The commands work in PowerShell, cmd and a POSIX shell alike. A commit names its files, so what somebody
 // has staged beside them stays out.
-const delivery = (branch: string, needsQa: boolean, knowsCriteria: boolean) => [
+const delivery = (branch: string, needsQa: boolean, knowsCriteria: boolean, github = true) => [
   `git switch -c ${branch}`,
   'git add temrax.config.json',
   `git commit -m "Set who reviews changes"${knowsCriteria ? CRITERION_NONE : ''} temrax.config.json`,
   `git push -u origin ${branch}`,
-  'gh pr create --fill',
+  ...(github ? ['gh pr create --fill'] : ['Open a pull request for this branch at your Git host.']),
   ...(needsQa ? ['temrax qa'] : []),
   'temrax deliver',
 ];
@@ -389,7 +390,7 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
       : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
     ...(next.kind === 'setup'
       ? setup(next.files, next.knowsCriteria ?? false, next.firstPush)
-      : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false)
+      : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false, next.github ?? true)
     ).map((line) => `  ${line}`),
     ...(next.kind === 'pr' && next.isReviewed
       ? [

@@ -34,6 +34,7 @@ import {
   freeBranch,
   headInBase,
   isCommitted,
+  isNonGithubOrigin,
   isUnpushedOrigin,
   readMain,
 } from './read.ts';
@@ -179,6 +180,7 @@ export async function deliveryPlanFor(
       isReviewed: assignments.some(({ qa }) => qa !== 'only'),
       needsQa: assignments.some(({ qa }) => qa !== undefined),
       knowsCriteria: settingsOnlyCriteria,
+      github: !(await isNonGithubOrigin(root, git, host.home)),
     };
   }
   const notices: Notice[] = [
