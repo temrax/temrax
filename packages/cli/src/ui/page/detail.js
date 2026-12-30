@@ -151,7 +151,7 @@ const whyMissing = (reasons) => {
   return list && block('Measurement', list);
 };
 
-const MATRIX = COST?.matrix ?? [];
+let MATRIX = COST?.matrix ?? [];
 /** The small label of a line: its key, or who called it. One QA role needs no key beside its name. */
 function smallLabel({ role, name, entry }) {
   if (entry?.caller) return sub(`called by the ${small(roleName(entry.caller))}`);

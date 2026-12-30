@@ -1,6 +1,6 @@
 // Compact headline summary for the Overview area (`#/overview`). Derived once from `CostModel`
 // with the exact same selection, completeness and minimum-sample rules as `figures.js`, holding
-// zero per-outcome detail arrays so `temrax ui` can render Overview immediately (V1.370).
+// zero per-outcome detail arrays so `temrax ui` can render Overview immediately.
 import type { Amount, CostModel, Outcome } from './cost-model.ts';
 
 export interface OverviewAmount {
@@ -47,7 +47,9 @@ function openRoles(outcome: Outcome): readonly string[] {
       (role === 'implementer' ? implementer !== 'unused' : absence[role] !== 'unused'),
   );
   const open = work
-    .filter((entry) => entry.cost === null || (entry.priced > 0 && entry.priced < (entry.runs ?? 0)))
+    .filter(
+      (entry) => entry.cost === null || (entry.priced > 0 && entry.priced < (entry.runs ?? 0)),
+    )
     .map(roleOf);
   const more = mayLackReviews(outcome) ? ['review'] : [];
   return [...new Set([...open, ...without, ...more, ...demanded.map(roleOf)])];
@@ -107,8 +109,7 @@ function medianOf(values: readonly (number | null)[]): {
   const known = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
   if (known.length < MINIMUM) return { count: known.length, value: null };
   const middle = known.length >> 1;
-  const value =
-    known.length % 2 === 1 ? known[middle]! : (known[middle - 1]! + known[middle]!) / 2;
+  const value = known.length % 2 === 1 ? known[middle]! : (known[middle - 1]! + known[middle]!) / 2;
   return { count: known.length, value };
 }
 

@@ -1,5 +1,5 @@
 // What the areas share: the words for codes, the filters and the table of outcomes.
-const COST = DATA.cost;
+let COST = DATA.cost;
 const RESULTS = {
   verified: ['tx-ok', '✓', 'Verified'],
   proof_open: ['tx-warn', '!', 'Checks passed, proof open'],

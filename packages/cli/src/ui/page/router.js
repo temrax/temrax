@@ -895,7 +895,11 @@ function rtPendingPanel(agentsData, base, current, changes) {
         : null,
       agActionBar({
         commandText: cmd,
-        lead: ['Run this command in your project folder to write ', code('temrax.config.json'), ':'],
+        lead: [
+          'Run this command in your project folder to write ',
+          code('temrax.config.json'),
+          ':',
+        ],
       }),
       agDeliveryBox(isFirstSetup),
     ),

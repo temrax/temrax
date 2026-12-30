@@ -83,7 +83,8 @@ function ovInEffectCounts(matrix) {
 function agImageCheckerOf(matrix) {
   return (
     (matrix?.agents ?? []).find(
-      (entry) => entry.agent === 'image-checker' && (entry.place === 1 || entry.place === undefined),
+      (entry) =>
+        entry.agent === 'image-checker' && (entry.place === 1 || entry.place === undefined),
     ) ?? null
   );
 }
@@ -202,17 +203,16 @@ function agHintLink(code) {
 function agActionBar({ commandText, lead, saveAction = null }) {
   return h(
     'div',
-    { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': saveAction ? 'save' : 'copy' },
+    {
+      class: 'ui-rm-setup-cmd ui-ag-action-slot',
+      'data-action-mode': saveAction ? 'save' : 'copy',
+    },
     lead ? h('p', null, lead) : null,
     saveAction
       ? h(
           'div',
           { class: 'tx-row' },
-          h(
-            'button',
-            { class: 'tx-btn tx-primary', type: 'button', onclick: saveAction },
-            'Save',
-          ),
+          h('button', { class: 'tx-btn tx-primary', type: 'button', onclick: saveAction }, 'Save'),
         )
       : command(commandText),
   );
@@ -405,9 +405,7 @@ function ovFiguresPanel() {
     proofOpen,
     oldCount,
   } = summary;
-  const heroLabel = previous
-    ? 'Cost per change with passed checks'
-    : 'Cost per verified outcome';
+  const heroLabel = previous ? 'Cost per change with passed checks' : 'Cost per verified outcome';
   const unitLabel = previous ? 'change with passed checks' : 'verified outcome';
   const unitPlural = previous ? 'changes with passed checks' : 'verified outcomes';
   const costText = verified === 0 || allIn === null || allIn.valued === 0 ? null : money(allIn);
@@ -647,10 +645,7 @@ function ovInEffectCard(agentsData) {
         : scope === 'repository' || scope === null || scope === undefined
           ? 'every change'
           : plural(scope.length, 'path');
-    items.push([
-      'Reviews',
-      hasWrittenBy ? [reviewText, ' ', tag('by vendor')] : reviewText,
-    ]);
+    items.push(['Reviews', hasWrittenBy ? [reviewText, ' ', tag('by vendor')] : reviewText]);
 
     const { agentCount, placeCount, reviewCount } = ovInEffectCounts(matrix);
     items.push([
@@ -670,7 +665,11 @@ function ovInEffectCard(agentsData) {
     items.push([
       'Image checker',
       imageChecker
-        ? [setup({ model: imageChecker.model, effort: imageChecker.effort }), ' ', h('a', { href: '#/agents' }, 'Agents')]
+        ? [
+            setup({ model: imageChecker.model, effort: imageChecker.effort }),
+            ' ',
+            h('a', { href: '#/agents' }, 'Agents'),
+          ]
         : h('span', { class: 'tx-muted' }, 'off'),
     ]);
 
