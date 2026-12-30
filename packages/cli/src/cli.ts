@@ -13,7 +13,7 @@ import { hostCommand } from './host-mark.ts';
 import { init } from './init.ts';
 import { keys, KEYS_WORDS } from './keys-command.ts';
 import { observe } from './observe.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, heldCode } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
@@ -207,9 +207,6 @@ export const USAGE = [
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');
 
-/** What Windows answers while another program holds a file or folder. */
-const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
-
 const PROGRESS_INTERVAL_MS = 55_000;
 
 // Only the outer command owns progress, including while delivery invokes verification.
@@ -344,13 +341,13 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.
-    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const code = heldCode(error);
     host.write(
       JSON.stringify({
         command: name,
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
-        ...(typeof code === 'string' && HELD_CODES.includes(code) ? { code } : {}),
+        ...(code ? { code } : {}),
       }),
     );
     return EXIT.failed;

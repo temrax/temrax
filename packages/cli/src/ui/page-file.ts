@@ -4,6 +4,8 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { acquireLock } from '@temrax/observer';
+import { temraxCommand } from '../cli-name.ts';
+import { CliRefusal, heldCode } from '../outcome.ts';
 import { createOwnFolder, takeBack } from '../places.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -61,7 +63,15 @@ export async function replacePage(
   const draft = join(folder, `${name}.${randomUUID()}.tmp`);
   try {
     await insisting(platform, () => writeFileSync(draft, html, { flag: 'wx', mode: 0o600 }));
-    await insisting(platform, () => renameSync(draft, file));
+    try {
+      await insisting(platform, () => renameSync(draft, file));
+    } catch (error) {
+      if (!heldCode(error)) throw error;
+      throw new CliRefusal(
+        'page_unwritable',
+        `Could not replace the saved page "${name}". Another program may be holding it open. Close that program, check write access and run ${temraxCommand('ui')} again.`,
+      );
+    }
   } finally {
     rmSync(draft, { force: true });
   }
