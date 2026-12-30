@@ -7,7 +7,7 @@ import type { Host } from '../host.ts';
 import { parseOptions, requiredValue } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
-import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
+import { changeAgents, invalid, tokenItemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
 import { readUnit, checkChoice, type Selection } from './set.ts';
 import { localLists } from './selection.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
@@ -44,6 +44,7 @@ function groupsOf(argv: readonly string[]) {
 }
 
 function authorOf(name: string, config: EffectiveConfig): Pick<Reviewers, 'family' | 'model'> {
+  if (/\s/u.test(name)) throw invalid(WORK, `${VENDORS}, or the name of a model of one of them`);
   const vendor = providerOf(name);
   if (vendor) return { family: vendor.family, model: null };
   // An effort says nothing about who wrote. It only finds the vendor of the model here.
@@ -70,7 +71,7 @@ function worksOf(
   const payment = config.router.route === 'api-first' ? 'api' : 'subscription';
   type Work = Pick<Reviewers, 'family' | 'model'>;
   const unitsOf = (value: string, option: '--by' | '--second', author: Work): Unit[] => {
-    const items = itemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
+    const items = tokenItemsOf(value, option, `each of ${VENDORS} or <model>:<effort> once`);
     const parsed = items.map((item) =>
       providerOf(item)
         ? null

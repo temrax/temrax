@@ -520,3 +520,47 @@ test('unknown options and option=value on either side of agents review list ever
     assert.equal(parsed.message, expected, args.join(' '));
   }
 });
+
+test('agents review accepts comma and whitespace in --by and --second identically and refuses names with spaces inside', async (t) => {
+  const comma = await reviewed(t);
+  const space = await reviewed(t);
+
+  await written(
+    comma,
+    'review',
+    '--written-by',
+    'anthropic',
+    '--by',
+    'openai,gpt-6.1-sol:xhigh',
+    '--second',
+    `google,${NEON}`,
+  );
+  await written(
+    space,
+    'review',
+    '--written-by',
+    'anthropic',
+    '--by',
+    'openai gpt-6.1-sol:xhigh',
+    '--second',
+    `google ${NEON}`,
+  );
+  assert.equal(textOf(space), textOf(comma));
+
+  const unchanged = textOf(space);
+  const refusals: readonly (readonly string[])[] = [
+    ['--written-by', 'openai/my model', '--by', 'anthropic'],
+    ['--written-by', 'claude-opus 5', '--by', 'openai'],
+    ['--written-by', 'anthropic', '--by', 'bad model'],
+    ['--written-by', 'anthropic', '--by', 'openai/my model:high'],
+    ['--written-by', 'anthropic', '--by', 'openai,,google'],
+    ['--written-by', 'anthropic', '--by', 'openai', '--second', 'bad model'],
+  ];
+  for (const args of refusals) {
+    const answer = await write(space, 'review', ...args);
+    assert.equal(answer.exit, EXIT.refused, args.join(' '));
+    const parsed = JSON.parse(answer.text);
+    assert.equal(parsed.refusal, 'invalid_option', args.join(' '));
+    assert.equal(textOf(space), unchanged, args.join(' '));
+  }
+});

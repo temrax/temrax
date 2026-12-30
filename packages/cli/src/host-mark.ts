@@ -21,10 +21,11 @@ import { createPrivateFolder } from './places.ts';
 
 const MARK_OPTIONS = { '--subscription': 'value' } as const;
 
-// The provider ids of `--subscription`, comma-separated, in the registry's form, each once. No
-// value is repeated in a refusal.
+// The provider ids of `--subscription`, separated by commas or whitespace (as forwarded by
+// PowerShell's npm shim), in the registry's form, each once. No value is repeated in a refusal.
 function providerIds(value: string): string[] {
-  const ids = value.split(',');
+  const segments = value.split(',').map((item) => item.trim());
+  const ids = segments.includes('') ? [''] : segments.flatMap((segment) => segment.split(/\s+/u));
   if (ids.some((id) => !PROVIDER_ID.test(id)) || new Set(ids).size !== ids.length)
     throw new CliRefusal(
       'invalid_option',
