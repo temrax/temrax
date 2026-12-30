@@ -941,8 +941,8 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
 });
 
 test('Agents in the Matrix explains how to add client agents only when every configured agent runs via the Smart API Router', () => {
-  const routerOnly = makeAgentsData();
-  routerOnly.report.inEffect.matrix.matrix = [
+  const baseAgents = makeAgentsData();
+  const routerRows = [
     {
       agent: 'qa-engineer',
       set: {
@@ -961,7 +961,20 @@ test('Agents in the Matrix explains how to add client agents only when every con
       },
     },
   ];
-  routerOnly.report.workingFolder.matrix.matrix = routerOnly.report.inEffect.matrix.matrix;
+  const routerOnly = {
+    ...baseAgents,
+    report: {
+      ...baseAgents.report,
+      inEffect: {
+        ...baseAgents.report.inEffect,
+        matrix: { ...baseAgents.report.inEffect.matrix, matrix: routerRows },
+      },
+      workingFolder: {
+        ...baseAgents.report.workingFolder,
+        matrix: { ...baseAgents.report.workingFolder.matrix, matrix: routerRows },
+      },
+    },
+  };
   const routerOnlyText = textOf(
     renderInVm(
       { ...BASE_FACTS, agents: routerOnly as unknown as PageData['agents'] },
@@ -971,8 +984,19 @@ test('Agents in the Matrix explains how to add client agents only when every con
   assert.match(routerOnlyText, /configures only Smart API Router agents so far/u);
   assert.match(routerOnlyText, /temrax agents set --agent <name> --client <client>/u);
 
-  const withClient = makeAgentsData();
-  withClient.report.workingFolder.matrix.matrix = withClient.report.inEffect.matrix.matrix;
+  const withClient = {
+    ...baseAgents,
+    report: {
+      ...baseAgents.report,
+      workingFolder: {
+        ...baseAgents.report.workingFolder,
+        matrix: {
+          ...baseAgents.report.workingFolder.matrix,
+          matrix: baseAgents.report.inEffect.matrix.matrix,
+        },
+      },
+    },
+  };
   const withClientText = textOf(
     renderInVm(
       { ...BASE_FACTS, agents: withClient as unknown as PageData['agents'] },
