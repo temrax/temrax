@@ -5,6 +5,8 @@ import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, win32 } from 'node:path';
 import { programOnPath } from '@temrax/core/project-files';
+import { placesOf, realHome } from '../places.ts';
+import { writeStartFile } from './start-file.ts';
 import { claimPageFolder, replacePage } from './page-file.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -88,27 +90,28 @@ export function whereToOpen(file: string, environment: Environment, ask: Ask = a
  * The page where the browser can read it. A browser that is installed as a snap, as Firefox on Ubuntu,
  * is refused every hidden folder of the home. It gets a copy in the folder that its snap has there.
  */
-async function readableCopy(
-  file: string,
+async function snapPageFolder(
   platform: NodeJS.Platform,
   environment: Environment,
   repository: string,
-): Promise<string> {
+  ask: Ask,
+  home: string,
+): Promise<string | null> {
   let program;
   try {
     const mime = desktopProgram(repository, environment, 'xdg-mime');
-    if (!mime) return file;
-    program = askSystem(mime, ['query', 'default', 'text/html']);
+    if (!mime) return null;
+    program = ask(mime, ['query', 'default', 'text/html']);
   } catch {
-    return file;
+    return null;
   }
   // Snaps name the entry of a program `<snap>_<program>.desktop`.
   const [, snap] = /^([a-z\d-]+)_[^/]+\.desktop$/u.exec(program) ?? [];
-  if (snap === undefined) return file;
-  const snaps = join(homedir(), 'snap');
+  if (snap === undefined) return null;
+  const snaps = join(home, 'snap');
   const folder = join(snaps, snap, 'common', 'temrax');
   await claimPageFolder(snaps, folder, platform, environment);
-  return await replacePage(folder, basename(file), readFileSync(file, 'utf8'), platform);
+  return folder;
 }
 
 /** An opener that ends with an error at once found no browser. One that still runs is the browser. */
@@ -128,10 +131,13 @@ export async function showPage(
     const program = browserFor(file, platform, environment, ask, repository);
     if (program === null) return false;
     const [name, args] = program;
-    const words =
+    const folder =
       basename(name) === 'xdg-open'
-        ? [await readableCopy(file, platform, environment, repository)]
-        : args;
+        ? await snapPageFolder(platform, environment, repository, ask, homedir())
+        : null;
+    const words = folder
+      ? [await replacePage(folder, basename(file), readFileSync(file, 'utf8'), platform)]
+      : args;
     return await openBrowser(name, words, start);
   } catch {
     return false;
@@ -144,12 +150,26 @@ export function liveBrowser(
   environment: Environment,
   repository: string,
   ask: Ask = askSystem,
-): ((address: string) => Promise<boolean>) | null {
+  start: Parameters<typeof openBrowser>[2] = spawn,
+  home = homedir(),
+): ((address: string, consumed: AbortSignal) => Promise<boolean>) | null {
   if (environment.WSL_DISTRO_NAME) return null;
   try {
     const program = browserFor('', platform, environment, ask, repository);
     if (!program) return null;
-    return (address) => openBrowser(program[0], [address], spawn);
+    const [name] = program;
+    return async (address, consumed) => {
+      const { root, state } = placesOf(realHome(home));
+      const folder = join(state, 'ui');
+      await claimPageFolder(root, folder, platform, environment);
+      const snap =
+        basename(name) === 'xdg-open'
+          ? await snapPageFolder(platform, environment, repository, ask, home)
+          : null;
+      const file = writeStartFile(folder, address, consumed);
+      const opened = snap ? writeStartFile(snap, address, consumed) : file;
+      return openBrowser(name, [opened], start);
+    };
   } catch {
     return null;
   }

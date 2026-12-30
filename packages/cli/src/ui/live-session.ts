@@ -10,7 +10,7 @@ import { liveShell, type PageData } from './page.ts';
 import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LivePage } from './live-service.ts';
 
-type OpenBrowser = (address: string) => Promise<boolean>;
+type OpenBrowser = (address: string, consumed: AbortSignal) => Promise<boolean>;
 type Choice = { readonly open: OpenBrowser } | { readonly reason: string };
 
 export function displayFor(host: Host, repository: string): Choice {
@@ -214,7 +214,7 @@ export async function runLivePage(
   for (const signal of signals) process.on(signal, interrupt);
   try {
     const launched = Promise.resolve()
-      .then(() => open(page.address))
+      .then(() => open(page.address, page.consumed))
       .then(
         (ok) => (ok ? page.claimed : false),
         () => false,

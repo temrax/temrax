@@ -18,6 +18,7 @@ export interface Shell {
 
 export interface LivePage {
   readonly address: string;
+  readonly consumed: AbortSignal;
   readonly claimed: Promise<boolean>;
   readonly closed: Promise<void>;
   publish(data: PageData): void;
@@ -94,6 +95,7 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
   const origin = 'http://' + host;
   const code = randomRight();
   const right = randomRight();
+  const openingFile = new AbortController();
   const claimed = Promise.withResolvers<boolean>();
   const closed = Promise.withResolvers<void>();
   let current: Publication | undefined;
@@ -109,6 +111,7 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
     if (!stopping) {
       stopping = true;
       clearInterval(timer);
+      openingFile.abort();
       claimed.resolve(false);
       current = undefined;
       server.close(() => closed.resolve());
@@ -162,6 +165,7 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
     if (opening) {
       if (exchanged || fields.length !== 1 || !matches(body.code, code)) return refuse(response);
       exchanged = true;
+      openingFile.abort();
       json({ right });
     } else if (route === '/close' && connected && !fields.length) {
       deadline = now + RELOAD_MS;
@@ -202,6 +206,7 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
   });
   return {
     address: origin + '/#open=' + code,
+    consumed: openingFile.signal,
     claimed: claimed.promise,
     closed: closed.promise,
     publish(data) {
