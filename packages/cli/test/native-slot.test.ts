@@ -133,3 +133,42 @@ test('a native job directory that does not exist holds no job', (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.equal(nativeSlotOccupied(join(root, 'missing'), process.platform), false);
 });
+
+test('structured occupation seam inspects once per poll and returns holder details on timeout', async () => {
+  let now = 0;
+  let occupiedCalls = 0;
+  let occupationCalls = 0;
+  const details = {
+    slot: JOB_DIRECTORY,
+    generation: 9,
+    since: '2026-12-29T19:00:00.000Z',
+    state: 'running' as const,
+    reason: null,
+  };
+  const outcome = await waitForNativeSlot(
+    JOB_DIRECTORY,
+    NATIVE_SLOT_POLL_MS,
+    {
+      occupied: () => {
+        occupiedCalls += 1;
+        return true;
+      },
+      occupation: () => {
+        occupationCalls += 1;
+        return details;
+      },
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+    () => undefined,
+  );
+  assert.deepEqual(outcome, {
+    outcome: 'occupied',
+    waitedMs: NATIVE_SLOT_POLL_MS,
+    occupation: details,
+  });
+  assert.equal(occupiedCalls, 0);
+  assert.equal(occupationCalls, 2);
+});

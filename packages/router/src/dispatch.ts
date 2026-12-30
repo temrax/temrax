@@ -1,4 +1,4 @@
-import { UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { attemptCost, bundledCatalog, modelProvider, priceEntry } from '@temrax/pricing';
 import type { AttemptCost, PriceCatalog, Usage } from '@temrax/pricing';
 import type { EffectiveConfig } from '@temrax/schema/config';
@@ -173,10 +173,13 @@ export interface DispatchResult {
     | 'restore_failed'
     | 'probe_failed'
     | 'checkout_failed'
+    | 'slot_occupied'
     | 'end_unconfirmed'
     | 'route_unsupported'
     | null;
   readonly text: string | null;
+  /** Operator-facing explanation when dispatch stopped for a slot refusal (`slot_occupied`). */
+  readonly message?: string | null;
   // Every profile probe of the job that threw, in order.
   readonly probeExceptions: readonly ProbeException[];
   // The view, request and omissions every attempt of the job was bound to.
@@ -430,6 +433,7 @@ export async function dispatch(
               deadline: request.deadline,
             });
     } catch (error) {
+      if (error instanceof SlotOccupied) throw error;
       answer = false;
       const message =
         error instanceof Error ? `${error.name}: ${error.message}` : `thrown ${typeof error}`;
@@ -571,7 +575,15 @@ export async function dispatch(
     }
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
-      const gate = await probeGate(adapter, profile);
+      let gate: Awaited<ReturnType<typeof probeGate>>;
+      try {
+        gate = await probeGate(adapter, profile);
+      } catch (error) {
+        if (error instanceof SlotOccupied) {
+          return { ...stopped('slot_occupied'), message: clean(error.message) };
+        }
+        throw error;
+      }
       // The job's controls first: a halt during the gate, pass or fail, is the halt's own cause.
       if (request.signal?.aborted) return stopped('aborted');
       if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
@@ -633,6 +645,10 @@ export async function dispatch(
         ...(adapter.id === 'gemini-api' ? { price: entry } : {}),
       });
     } catch (error) {
+      if (error instanceof SlotOccupied) {
+        await checkout?.remove().catch(() => undefined);
+        return { ...stopped('slot_occupied'), message: clean(error.message) };
+      }
       if (error instanceof UnconfirmedEnd) {
         checkout?.retain();
         return stopped('end_unconfirmed');

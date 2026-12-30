@@ -43,7 +43,7 @@ import type {
 import type { Result } from '@temrax/schema';
 import type { ReadProfile } from '@temrax/schema/governance';
 import type { FailureReport } from '@temrax/gate';
-import { UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { readGitBlobs, readGitMetadata } from './git-objects.ts';
 import type { Host } from './host.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
@@ -75,7 +75,11 @@ export interface JobCommits {
 
 export type JobView =
   | { readonly view: ReviewView; readonly diffSha256: string }
-  | { readonly cause: ViewCause; readonly failure: FailureReport };
+  | {
+      readonly cause: ViewCause;
+      readonly failure: FailureReport;
+      readonly message?: string | null;
+    };
 
 /**
  * The release rules a job's view is built under: the release of the job's provider (its sides and
@@ -116,6 +120,11 @@ export async function readView(
   const environment: Readonly<Record<string, string>> =
     host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {};
   const execution = host.execution(places.gitJobDirectory);
+  const onWait = (line: string) =>
+    host.output?.(
+      'stderr',
+      new TextEncoder().encode(`${scrubHome(line, host.home ?? '', host.platform)}\n`),
+    );
   let metadata;
   try {
     metadata = await readGitMetadata({
@@ -129,8 +138,15 @@ export async function readView(
       baseOnly,
       environment,
       deadline,
+      onWait,
     });
   } catch (error) {
+    if (error instanceof SlotOccupied)
+      return {
+        cause: 'slot_occupied',
+        failure: viewFailureOf(error, 'slot_occupied'),
+        message: scrubHome(error.message, host.home ?? '', host.platform),
+      };
     const cause = error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed';
     return { cause, failure: viewFailureOf(error, cause) };
   }
@@ -151,6 +167,7 @@ export async function readView(
               ids,
               environment,
               deadline,
+              onWait,
             });
             const loaded = new Map<string, Uint8Array>();
             for (const [id, object] of batch.loaded) loaded.set(id, object.bytes);
@@ -170,6 +187,12 @@ export async function readView(
     return { view, diffSha256: metadata.diffSha256 };
   } catch (error) {
     const source = readError ?? error;
+    if (source instanceof SlotOccupied)
+      return {
+        cause: 'slot_occupied',
+        failure: viewFailureOf(source, 'slot_occupied'),
+        message: scrubHome(source.message, host.home ?? '', host.platform),
+      };
     if (source instanceof UnconfirmedEnd)
       return { cause: 'end_unconfirmed', failure: viewFailureOf(source, 'end_unconfirmed') };
     if (readError !== null)
@@ -182,6 +205,7 @@ export interface Bound {
   readonly result?: Result;
   readonly binding?: Binding;
   readonly bound?: ReturnType<typeof bindRequest>;
+  readonly message?: string | null;
 }
 
 // Binds the request to the view, with the items the operation requires. A refusal is a blocked
@@ -197,10 +221,15 @@ export function bindJobRequest(
     readonly systemLength?: number;
   },
 ): Bound {
-  const blocked = (cause: string, binding: Binding | null = null): Bound => ({
+  const blocked = (
+    cause: string,
+    binding: Binding | null = null,
+    message: string | null = null,
+  ): Bound => ({
     result: refusedResult(head, binding, cause),
+    ...(message === null ? {} : { message }),
   });
-  if ('cause' in read) return blocked(read.cause);
+  if ('cause' in read) return blocked(read.cause, null, read.message ?? null);
   try {
     const bound = bindRequest(read.view, {
       ...(request.imageCheck ? { imageCheck: request.imageCheck } : {}),
@@ -410,7 +439,14 @@ export async function runBoundJob(
     deny: none,
     message: null,
   };
-  if (bound.result) return { result: bound.result, text: null, job: null, ...strict };
+  if (bound.result)
+    return {
+      result: bound.result,
+      text: null,
+      job: null,
+      ...strict,
+      message: bound.message ? scrubHome(bound.message, host.home, host.platform) : null,
+    };
   // A Codex client is handed deny rules on existing paths only; the adapter refuses an attempt
   // with a missing one. Under `non-strict` the credential files are a best effort: a missing one is
   // left out here. The precheck runs under the job's deadline (one job timeout of its
@@ -461,6 +497,11 @@ export async function runBoundJob(
     maxBudgetUsd: limits.budgetPolicy === 'warn' ? 'warn' : config.router.maxBudgetUsd,
     codexConfinement,
     personalHost: input.personalHost,
+    onWait: (line) =>
+      host.output(
+        'stderr',
+        new TextEncoder().encode(`${scrubHome(line, host.home, host.platform)}\n`),
+      ),
   });
   // A job that may start a native CLI waits, at most one job timeout of its configuration, for an
   // earlier native job of the host to end, instead of being refused as `occupied` on its start.
@@ -475,13 +516,18 @@ export async function runBoundJob(
       )
     : null;
   const slotTime = slot ? { startedAt: slotStart, endedAt: new Date().toISOString() } : null;
-  if (slot?.outcome === 'occupied')
+  if (slot?.outcome === 'occupied') {
+    const occupiedMessage = slot.occupation
+      ? new SlotOccupied(slot.occupation, null, slot.waitedMs).message
+      : `Job directory ${places.nativeJobDirectory} stayed occupied after waiting ${Math.max(1, Math.ceil(slot.waitedMs / 1000))} s; this launch did not start. Wait for the active job to finish or use a separate Temrax state directory, then retry.`;
     return {
-      result: refusedResult(head, bound.binding!, 'native_slot_occupied'),
+      result: refusedResult(head, bound.binding!, 'slot_occupied'),
       text: null,
       job: null,
       ...strict,
+      message: scrubHome(occupiedMessage, host.home, host.platform),
     };
+  }
   const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
   const folders = probeFolders(probeRoot);
   try {
@@ -607,7 +653,10 @@ export async function runBoundJob(
       readProfile: jobReadProfile(job.result, adapters),
       message: (() => {
         const text = jobFailureMessage(job, probes);
-        return text === null ? null : scrub(text);
+        if (text === null) return null;
+        return job.result.status === 'blocked' && job.result.cause === 'slot_occupied'
+          ? scrubHome(text, host.home, host.platform)
+          : scrub(text);
       })(),
     };
   } finally {

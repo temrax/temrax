@@ -176,7 +176,7 @@ caller's.
 Standalone image checks (`temrax image check`) bind against an `emptyView` with static PNG, JPEG,
 or WebP attachments (validated structurally and for PNG pixel integrity before release, up to 8
 files and 5 MiB each, warning `tall_picture` above 2048 px height). Image checks run over OpenAI
-(Responses API or native Codex; `AUDIT_VERSION` 4, `PROBE_CRITERIA_VERSION` 10) and require
+(Responses API or native Codex; `AUDIT_VERSION` 4, `PROBE_CRITERIA_VERSION` 11) and require
 `review` and `attachments: true` in `security.providerData`.
 
 ### What each route reads
