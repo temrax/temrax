@@ -7,6 +7,7 @@ import {
   operationSettings,
   ownerMerges,
   reviewSettings,
+  workSettings,
   writtenByEntries,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
@@ -47,6 +48,7 @@ export interface ConfigSummary {
   readonly collectAfterDelivery: boolean;
   readonly firstReviews: readonly string[];
   readonly qaRequired: readonly string[];
+  readonly workRoles?: readonly string[];
   readonly budgetInFile?: boolean;
   readonly knowsCriteria?: boolean;
   readonly hasWrittenBy: boolean;
@@ -119,6 +121,7 @@ function baseSummary(config: EffectiveConfig): ConfigSummary {
     collectAfterDelivery: collectsAfterDelivery(config),
     firstReviews: required.map(({ role }) => role),
     qaRequired: qaRequired.map(({ role }) => role),
+    workRoles: workSettings(config).roles,
     hasWrittenBy: writtenByEntries(config).length > 0,
     reviewRoleCount: required.length,
     imageChecker: image

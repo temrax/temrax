@@ -333,8 +333,10 @@ test('the offer needs a writable schema and explains data use before each option
   project.write(verifyOnly);
   const page = await agentsModel(repository, project.host);
   assert.ok(page.standard);
-  const script = readFileSync(new URL('../src/ui/page/agents.js', import.meta.url), 'utf8');
-  const upgrade = runInNewContext(script + '; agEmptyPanel(old)', {
+  const scripts = ['overview', 'agents']
+    .map((name) => readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'))
+    .join('\n');
+  const upgrade = runInNewContext(scripts + '; agEmptyPanel(old)', {
     old,
     note: (...parts: string[]) => parts.join(' '),
   });
@@ -343,14 +345,13 @@ test('the offer needs a writable schema and explains data use before each option
     /schemaVersion 7.*temrax init.*update schemaVersion in temrax\.config\.json/u,
   );
   assert.doesNotMatch(upgrade, /agents apply/u);
-  const rows = runInNewContext(script + '; agOptionalAgents(offer,"abc",page)', {
+  const rows = runInNewContext(scripts + '; agOptionalAgents(offer,"abc",page)', {
     offer: page.standard,
     page,
     h: (_tag: string, _props: unknown, ...children: unknown[]) => children,
     muted: String,
     code: String,
-    agShellQuote: String,
-    agActionBar: ({ commandText }: { commandText: string }) => commandText,
+    command: String,
   })
     .flat(Infinity)
     .join(' ');
@@ -476,4 +477,66 @@ test('the printed harness command keeps QA, attachments and excluded paths', asy
   assert.deepEqual(fileOf(project).security.providerData, [
     { ...prior, operations: ['qa', 'review'], sides: ['base', 'candidate'] },
   ]);
+});
+
+test('optional router commands prefix provider when existing profiles share the model name across vendors', async (t) => {
+  const project = makeProject(t, {
+    ...verifyOnly,
+    schemaVersion: 10,
+    models: [
+      {
+        id: 'other',
+        provider: 'openai',
+        family: 'gpt',
+        model: 'claude-fable-5-2',
+        effort: 'xhigh',
+      },
+      {
+        id: 'chosen',
+        provider: 'anthropic',
+        family: 'claude',
+        model: 'claude-fable-5-2',
+        effort: 'xhigh',
+      },
+    ],
+  });
+  const page = await agentsModel({ repository: project.folder, git: gitPath() }, project.host);
+  const working = page.report.workingFolder;
+  assert.ok(working.state === 'read' && page.standard);
+  const scripts = ['overview', 'agents'].map((name) =>
+    readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'),
+  );
+  const actions: { commandText: string; savePayload: unknown }[] = [];
+  runInNewContext(
+    scripts.join('\n') +
+      '; agActionBar = capture; agOptionalAgents(offer, working.fingerprint, page)',
+    {
+      offer: page.standard,
+      working,
+      page,
+      h: () => null,
+      muted: String,
+      code: String,
+      capture: (action: { commandText: string; savePayload: unknown }) =>
+        actions.push(structuredClone(action)),
+    },
+  );
+  const harness = actions.find((entry) => entry.commandText.includes('--agent harness-architect'));
+  assert.ok(harness);
+  assert.match(harness.commandText, /--models anthropic\/claude-fable-5-2:xhigh/u);
+  assert.deepEqual((harness.savePayload as { edits: unknown[] }).edits, [
+    { agent: 'harness-architect', models: ['anthropic/claude-fable-5-2:xhigh'] },
+  ]);
+  const args = [
+    ...harness.commandText.replaceAll('"', '').split(' ').slice(1),
+    '--repository',
+    project.folder,
+    '--git',
+    gitPath(),
+  ];
+  assert.equal(await run(args, project.host), EXIT.passed);
+  const assigned = fileOf(project).router.assignments.find(
+    (entry: { role: string }) => entry.role === 'harness-architect',
+  );
+  assert.deepEqual(assigned?.profiles, ['chosen']);
 });

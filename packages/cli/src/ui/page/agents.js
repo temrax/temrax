@@ -681,6 +681,7 @@ function agRequiredQaRoles(agentsData, workingMatrix) {
 function agSingleModelOnly(agentsData, workingMatrix, agent, starter) {
   if (starter !== 'temrax') return null;
   if (agRequiredQaRoles(agentsData, workingMatrix).includes(agent)) return 'qa';
+  if (agentsData?.workingConfig?.workRoles?.includes(agent)) return 'work';
   const duty = workingMatrix?.agents?.find((entry) => entry.agent === agent)?.duty ?? null;
   return duty === 'qa' || duty === 'work' ? duty : null;
 }
@@ -1142,10 +1143,46 @@ function agEditorPanel(agentsData, workingMatrix) {
               class: 'tx-input',
               type: 'text',
               placeholder: 'e.g. implementer-risk',
+              'data-keep': 'ag-ed-agent',
               value: ed.agent,
               oninput: (event) => {
+                const prevSingle = agSingleModelOnly(
+                  agentsData,
+                  workingMatrix,
+                  ed.agent.trim(),
+                  ed.starter,
+                );
+                const prevQa = agQaFirstProblem(
+                  agentsData,
+                  workingMatrix,
+                  ed.agent.trim(),
+                  ed.starter,
+                  ed.models[0] ?? null,
+                );
                 ed.agent = event.target.value;
+                const nextSingle = agSingleModelOnly(
+                  agentsData,
+                  workingMatrix,
+                  ed.agent.trim(),
+                  ed.starter,
+                );
+                const nextQa = agQaFirstProblem(
+                  agentsData,
+                  workingMatrix,
+                  ed.agent.trim(),
+                  ed.starter,
+                  ed.models[0] ?? null,
+                );
+                if (nextSingle !== prevSingle || nextQa !== prevQa) {
+                  const pos = event.target.selectionStart;
+                  agRedraw('ag-ed-agent');
+                  if (typeof pos === 'number') {
+                    const el = document.activeElement;
+                    el?.setSelectionRange?.(pos, pos);
+                  }
+                }
               },
+              onchange: () => agRedraw('ag-ed-agent'),
             }),
           ),
           h(
@@ -1247,6 +1284,13 @@ function agEditorPanel(agentsData, workingMatrix) {
               'data-keep': 'ag-ed-add',
               disabled: !available.length && !free.length,
               onclick: () => {
+                if (
+                  agSingleModelOnly(agentsData, workingMatrix, ed.agent.trim(), ed.starter) &&
+                  ed.models.length > 0
+                ) {
+                  agRedraw('ag-ed-keep');
+                  return;
+                }
                 const nextModel = agFirstModel(agentsData, ed.starter);
                 if (nextModel) ed.models.push(nextModel);
                 agRedraw(`ag-ed-model:${ed.models.length - 1}`, 'ag-ed-add');
@@ -2696,7 +2740,13 @@ function agHarnessAction(agent, model, shares) {
   const spec = [share.provider, share.operations.join(','), share.sides.join(',')];
   if (share.attachments) spec.push('attachments');
   return {
-    what: '--agent ' + agent + ' --models ' + model + ' --share ' + agShellQuote(spec.join(':')),
+    what:
+      '--agent ' +
+      agent +
+      ' --models ' +
+      agShellQuote(model) +
+      ' --share ' +
+      agShellQuote(spec.join(':')),
     payload: { edits: [{ agent, models: [model] }], shares: [share] },
   };
 }
@@ -2704,6 +2754,14 @@ function agHarnessAction(agent, model, shares) {
 function agOptionalAgents(offer, fingerprint, data) {
   if (!offer.optional.length) return null;
   const shares = data?.report?.workingFolder?.matrix?.shares ?? [];
+  const providersByModel =
+    data?.catalog?.models?.length || data?.workingConfig?.existingModels?.length
+      ? agProvidersByModel(
+          data?.catalog?.models ?? [],
+          data?.workingConfig?.existingModels ?? [],
+          data?.modelLists ?? null,
+        )
+      : null;
   const showHeading =
     !offer.hasMatrix || offer.edits.length || offer.missingClients.length || offer.skipped?.length;
   return [
@@ -2742,15 +2800,19 @@ function agOptionalAgents(offer, fingerprint, data) {
                 h('td', { 'data-label': 'When you run it' }, description, muted(guide)),
               );
             const image = agent === 'image-checker';
+            const provider = image ? 'openai' : 'anthropic';
             const [name, effort] = model.split(':');
             const problem = agChoiceProblem(data, 'temrax', {
-              provider: image ? 'openai' : 'anthropic',
+              provider,
               model: name,
               effort,
             });
+            const token = providersByModel
+              ? agModelToken({ provider, model: name, effort }, providersByModel)
+              : model;
             const { what, payload } = image
-              ? { what: '--image ' + model, payload: { image: model } }
-              : agHarnessAction(agent, model, shares);
+              ? { what: '--image ' + agShellQuote(token), payload: { image: token } }
+              : agHarnessAction(agent, token, shares);
             return h(
               'tr',
               null,

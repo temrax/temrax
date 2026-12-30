@@ -32,10 +32,12 @@ import {
   currentBranch,
   fingerprintOf,
   freeBranch,
+  hasOriginRemote,
   headInBase,
   isCommitted,
   isNonGithubOrigin,
   isUnpushedOrigin,
+  readFile,
   readMain,
 } from './read.ts';
 import {
@@ -142,9 +144,9 @@ export async function deliveryPlanFor(
   const firstPush =
     main.file.state === 'unknown' && safeBranch !== null
       ? head === null
-        ? { branch: safeBranch, pushBeforeSetup: false }
+        ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin: hasOriginRemote(root, git) }
         : unpushedWithCommits
-          ? { branch: safeBranch, pushBeforeSetup: true }
+          ? { branch: safeBranch, pushBeforeSetup: true, hasOrigin: true }
           : undefined
       : undefined;
   const setup =
@@ -172,7 +174,31 @@ export async function deliveryPlanFor(
       knowsCriteria: settingsOnlyCriteria,
       ...(firstPush ? { firstPush } : {}),
     };
-  else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
+  else if (unpushedWithCommits && safeBranch !== null) {
+    // Setup is already committed locally on `HEAD`, but `origin` still holds zero pushed refs.
+    const headConfig = await readFile(
+      { kind: 'base', repository: root, commit: head!, gitExecutable: git },
+      '',
+      '',
+    );
+    const matchesHead =
+      headConfig.state === 'read' && headConfig.fingerprint === fingerprintOf(own.edited);
+    const headRequiresPr =
+      headConfig.state === 'read' &&
+      deriveRequired({ config: headConfig.config, changed: [OWN_FILE], contract: null }).assignments
+        .length > 0;
+    next = {
+      kind: 'setup',
+      files: matchesHead || headRequiresPr ? [] : [OWN_FILE],
+      knowsCriteria: settingsOnlyCriteria,
+      firstPush: {
+        branch: safeBranch,
+        pushBeforeSetup: true,
+        hasOrigin: true,
+        committedSetup: headRequiresPr ? 'needs-pr' : 'direct',
+      },
+    };
+  } else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
   else {
     next = {
       kind: 'pr',
@@ -387,6 +413,16 @@ function choiceOf(
   const plan = given === undefined ? undefined : unitOf('--qa', given, config, payment);
   if (plan && !canRunQaProvider(plan.provider))
     throw invalid('--qa', 'a model of Anthropic, because only those write a QA plan');
+  if (
+    setup === 'review-and-qa' &&
+    checker &&
+    qaRoleOf(file) === IMAGE_ROLE &&
+    !canRunQaProvider(checker.provider)
+  )
+    throw invalid(
+      '--image',
+      `a model of Anthropic first for ${IMAGE_ROLE}, because only Anthropic models write a QA plan`,
+    );
   return {
     setup,
     writers: writersOf(options, file),

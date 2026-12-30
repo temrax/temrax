@@ -855,7 +855,7 @@ test('agents set accepts comma and whitespace lists identically and refuses name
   }
 });
 
-test('V1.376 points 8 and 11 (B12): agents set first-setup commit matches init changed across Node, Rust, and unittest while skipping ignored, staged, and foreign files', async (t) => {
+test('agents set first-setup commit matches init changed across Node, Rust, and unittest while skipping ignored, staged, and foreign files', async (t) => {
   // 1. Node project: real `temrax init` writes `.gitignore`, and `agents set` includes the exact `init.changed` list.
   {
     const nodeProject = makeProject(t, verifyOnly);
@@ -1093,7 +1093,7 @@ test('V1.376 points 8 and 11 (B12): agents set first-setup commit matches init c
   }
 });
 
-test('V1.376 point 12 (B13): three situations (unborn HEAD, local commits unpushed, unreadable clone) give three distinct answers and printed steps make setup in effect', async (t) => {
+test('new project guidance distinguishes unborn HEAD, unpushed local commits, and unreadable clones', async (t) => {
   const extractCommands = (text: string): string[] => {
     const lines = text.split('\n');
     const start = lines.findIndex((line) => line.startsWith('Not in effect yet. '));
@@ -1238,6 +1238,81 @@ test('V1.376 point 12 (B13): three situations (unborn HEAD, local commits unpush
     assert.match(shown.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
   }
 
+  // Situation 2b: setup committed locally, STILL nothing pushed to origin, then another edit (--budget 17).
+  {
+    const { root, host, lines } = makeHost(t);
+    const bare = join(root, 'origin-committed-unpushed.git');
+    const repo = join(root, 'committed-unpushed');
+    mkdirSync(bare, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    execFileSync(gitPath(), ['init', '--quiet', '--bare', '--initial-branch=main'], { cwd: bare });
+    execFileSync(gitPath(), ['init', '--quiet', '--initial-branch=main'], { cwd: repo });
+    execFileSync(gitPath(), ['config', 'user.name', 'Test User'], { cwd: repo });
+    execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], { cwd: repo });
+    execFileSync(gitPath(), ['remote', 'add', 'origin', bare], { cwd: repo });
+    writeFileSync(
+      join(repo, 'package.json'),
+      JSON.stringify({ name: 'committed-unpushed', scripts: { test: 'node --test' } }),
+    );
+    execFileSync(gitPath(), ['add', 'package.json'], { cwd: repo });
+    execFileSync(gitPath(), ['commit', '--quiet', '-m', 'Initial commit'], { cwd: repo });
+    const runRepo = async (...args: string[]) => {
+      const start = lines.length;
+      const exit = await run(args, host);
+      return { exit, text: lines.slice(start).join('\n') };
+    };
+    assert.equal((await runRepo('init', '--repository', repo)).exit, EXIT.passed);
+    assert.equal(
+      (await runRepo('agents', 'set', '--repository', repo, '--budget', '16')).exit,
+      EXIT.passed,
+    );
+    // Commit setup locally without pushing to origin yet.
+    execFileSync(gitPath(), ['add', '--all'], { cwd: repo });
+    execFileSync(gitPath(), ['commit', '--quiet', '-m', 'Set up Temrax'], { cwd: repo });
+    const second = await runRepo('agents', 'set', '--repository', repo, '--budget', '17');
+    assert.equal(second.exit, EXIT.passed, second.text);
+    assert.doesNotMatch(second.text, /fetch the default branch first/u);
+    const cmds = extractCommands(second.text);
+    assert.equal(cmds[0], 'git push -u origin main');
+    assert.equal(cmds[1], 'git remote set-head origin main');
+    assert.equal(cmds[2], 'git add temrax.config.json');
+    assert.equal(cmds[4], 'git push');
+    for (const line of cmds) runPrinted(repo, line, 'cmd');
+    const shown = await runRepo('agents', '--repository', repo);
+    assert.equal(shown.exit, EXIT.passed, shown.text);
+    assert.match(shown.text, /In effect on origin\/main /u);
+    assert.match(shown.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
+  }
+
+  // Situation 1b: unborn HEAD with no origin remote omits git push and tells the user to add origin first.
+  {
+    const { root, host, lines } = makeHost(t);
+    const localOnly = join(root, 'local-only');
+    mkdirSync(localOnly, { recursive: true });
+    execFileSync(gitPath(), ['init', '--quiet', '--initial-branch=main'], { cwd: localOnly });
+    execFileSync(gitPath(), ['config', 'user.name', 'Test User'], { cwd: localOnly });
+    execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], { cwd: localOnly });
+    writeFileSync(
+      join(localOnly, 'package.json'),
+      JSON.stringify({ name: 'local-only', scripts: { test: 'node --test' } }),
+    );
+    const runLocal = async (...args: string[]) => {
+      const start = lines.length;
+      const exit = await run(args, host);
+      return { exit, text: lines.slice(start).join('\n') };
+    };
+    const init = await runLocal('init', '--repository', localOnly);
+    assert.equal(init.exit, EXIT.passed, init.text);
+    const setRes = await runLocal('agents', 'set', '--repository', localOnly, '--budget', '15');
+    assert.equal(setRes.exit, EXIT.passed, setRes.text);
+    const cmds = extractCommands(setRes.text);
+    assert.equal(cmds.length, 2, setRes.text);
+    assert.match(cmds[0]!, /^git add /u);
+    assert.match(cmds[1]!, /^git commit -m "Set up Temrax"/u);
+    assert.match(setRes.text, /git remote add origin <url>/u);
+    for (const line of cmds) runPrinted(localOnly, line, 'cmd');
+  }
+
   // Situation 3: an ordinary clone whose default branch cannot be read still gets today's sentence.
   const clone = makeProject(t, verifyOnly);
   clone.recordMain('--delete');
@@ -1265,7 +1340,7 @@ test('V1.376 point 12 (B13): three situations (unborn HEAD, local commits unpush
   assert.doesNotMatch(applyWait.text, /Set up Temrax/u);
 });
 
-test('V1.376 point 6 (M16): qa.required agent requires an Anthropic model first on every path, while existing non-Anthropic QA files stay readable and editable elsewhere', async (t) => {
+test('qa.required agent requires an Anthropic model first on every path, while existing non-Anthropic QA files stay readable and editable elsewhere', async (t) => {
   const project = makeProject(t, wholeMatrixConfig());
   const before = textOf(project);
 
@@ -1342,6 +1417,39 @@ test('V1.376 point 6 (M16): qa.required agent requires an Anthropic model first 
   assert.match((JSON.parse(applyQaRefused.text) as { message: string }).message, /Anthropic/u);
   assert.equal(textOf(preQaProject), preQaBefore);
 
+  // --image must also obey qa.required when qa.required names image-checker.
+  {
+    const imgQa = wholeMatrixConfig();
+    imgQa.qa = { required: [{ role: 'image-checker', paths: 'repository' }] };
+    imgQa.router.assignments[2] = { role: 'image-checker', profiles: ['opus-max'] };
+    const imgQaProject = makeProject(t, imgQa);
+    const imgBefore = textOf(imgQaProject);
+    for (const args of [
+      ['--image', 'gpt-6.1-sol:high'],
+      ['--image', 'on'],
+    ]) {
+      const refused = await imgQaProject.run(
+        'agents',
+        'set',
+        '--repository',
+        imgQaProject.folder,
+        ...args,
+      );
+      assert.equal(refused.exit, EXIT.refused, args.join(' '));
+      const parsed = JSON.parse(refused.text) as { refusal: string; message: string };
+      assert.equal(parsed.refusal, 'invalid_option', args.join(' '));
+      assert.match(parsed.message, /Anthropic/u, parsed.message);
+      assert.equal(textOf(imgQaProject), imgBefore, args.join(' '));
+    }
+    await runSet(imgQaProject, '--image', 'off');
+    assert.equal(
+      fileOf(imgQaProject).router.assignments.some(
+        (entry: { role: string }) => entry.role === 'image-checker',
+      ),
+      false,
+    );
+  }
+
   // Valid counterpart: Anthropic first with a foreign model behind stays allowed.
   await runSet(
     project,
@@ -1386,7 +1494,7 @@ test('V1.376 point 6 (M16): qa.required agent requires an Anthropic model first 
   assert.equal(fileOf(legacyProject).qa, undefined);
 });
 
-test('V1.376 point 7 (M4): profiles whose model appears in review.writtenBy[].model are not removed on edit', async (t) => {
+test('profiles whose model appears in review.writtenBy[].model are not removed on edit', async (t) => {
   const cfg = wholeMatrixConfig();
   cfg.review.writtenBy = [
     { role: 'review', model: 'claude-sonnet-5-6', profiles: ['astra-high'] } as unknown as {
@@ -1420,7 +1528,7 @@ test('V1.376 point 7 (M4): profiles whose model appears in review.writtenBy[].mo
   resolveConfig({ project: textOf(project) });
 });
 
-test('V1.376 point 1 (S6): --pay api defaults missing budget to 10 with notice, keeps existing budget, and refuses explicit 0 without writing', async (t) => {
+test('agents set --pay api defaults missing budget to 10 with notice, keeps existing budget, and refuses explicit 0 without writing', async (t) => {
   const withoutBudget = {
     ...wholeMatrixConfig(),
     router: {
@@ -1476,12 +1584,34 @@ test('V1.376 point 1 (S6): --pay api defaults missing budget to 10 with notice, 
   assert.match(zeroParsed.message, /Nothing was written\./u);
   assert.equal(textOf(zeroProject), zeroBefore);
 
+  // Explicit 0 with budgetPolicy "warn" refuses --pay api too, without claiming no paid job starts.
+  const warnZeroProject = makeProject(t, {
+    ...withoutBudget,
+    router: { ...withoutBudget.router, maxBudgetUsd: 0, budgetPolicy: 'warn' },
+  });
+  const warnZeroBefore = textOf(warnZeroProject);
+  const warnZeroRefused = await warnZeroProject.run(
+    'agents',
+    'set',
+    '--repository',
+    warnZeroProject.folder,
+    '--pay',
+    'api',
+  );
+  assert.equal(warnZeroRefused.exit, EXIT.refused);
+  const warnZeroParsed = JSON.parse(warnZeroRefused.text) as { refusal: string; message: string };
+  assert.equal(warnZeroParsed.refusal, 'budget_exceeded');
+  assert.match(warnZeroParsed.message, /allows charges with a warning/u);
+  assert.doesNotMatch(warnZeroParsed.message, /no paid job starts/u);
+  assert.match(warnZeroParsed.message, /--budget/u);
+  assert.equal(textOf(warnZeroProject), warnZeroBefore);
+
   // Passing an explicit positive --budget alongside --pay api succeeds even when the file had 0.
   await runSet(zeroProject, '--pay', 'api', '--budget', '10');
   assert.equal(fileOf(zeroProject).router.maxBudgetUsd, 10);
 });
 
-test('V1.376 point 8 (P78 line 6): non-GitHub remotes omit gh pr create and tell the user to open a PR at their Git host', async (t) => {
+test('non-GitHub remotes omit gh pr create and tell the user to open a PR at their Git host', async (t) => {
   const project = makeProject(t, verifyOnly);
   const setOrigin = (url: string) =>
     execFileSync(gitPath(), ['-C', project.folder, 'remote', 'set-url', 'origin', url], {

@@ -730,11 +730,16 @@ export function applyAgentEdits(
       'agents_unsupported',
       'operation.merge is only available in single-user mode. In team mode, repository protection and the merge queue control merges. Nothing was written.',
     );
-  if (routerEdits.pay === 'api' && (routerEdits.budget ?? file.router?.maxBudgetUsd) === 0)
+  if (routerEdits.pay === 'api' && (routerEdits.budget ?? file.router?.maxBudgetUsd) === 0) {
+    const policy =
+      routerEdits.atBudget ?? file.router?.budgetPolicy ?? config.router.budgetPolicy ?? 'stop';
     throw new CliRefusal(
       'budget_exceeded',
-      'The budget of a job is 0 USD, so no paid job can start. Pass --budget with what one job over an API key may cost, for example --budget 10.',
+      policy === 'warn'
+        ? 'The budget of a job is 0 USD with "warn" (which allows charges with a warning), so --pay api refuses to switch at 0 USD. Pass --budget with what one job over an API key may cost, for example --budget 10.'
+        : 'The budget of a job is 0 USD with "stop", so no paid job starts. Pass --budget with what one job over an API key may cost, for example --budget 10.',
     );
+  }
 
   const nextRoute =
     routerEdits.pay === 'api'
@@ -870,14 +875,6 @@ export function applyAgentEdits(
           'agent_routed',
           `${edit.agent} is a client agent. Pass --client to edit it, or remove its client entries first.`,
         );
-      if (
-        qaRequired?.some((entry) => entry.role === edit.agent) &&
-        !canRunQaProvider(units[0]?.provider)
-      )
-        throw invalid(
-          '--models',
-          `a model of Anthropic first for ${edit.agent}, because only Anthropic models write a QA plan`,
-        );
       touchedTemraxAgents.add(edit.agent);
       const idx = assignments.findIndex((entry) => entry.role === edit.agent);
       if (idx >= 0) {
@@ -887,6 +884,25 @@ export function applyAgentEdits(
         assignments.push({ role: edit.agent, profiles: profileIds });
       }
       if (edit.agent === IMAGE_ROLE) ensureImagePolicy();
+    }
+  }
+
+  for (const role of touchedTemraxAgents) {
+    if (!qaRequired?.some((entry) => entry.role === role)) continue;
+    const assignment = assignments.find((entry) => entry.role === role);
+    if (!assignment) continue;
+    const first = models.find((profile) => profile.id === assignment.profiles[0]);
+    if (!canRunQaProvider(first?.provider)) {
+      const option =
+        role === IMAGE_ROLE &&
+        routerEdits.image !== undefined &&
+        !edits.some((edit) => !edit.remove && edit.client === null && edit.agent === IMAGE_ROLE)
+          ? '--image'
+          : '--models';
+      throw invalid(
+        option,
+        `a model of Anthropic first for ${role}, because only Anthropic models write a QA plan`,
+      );
     }
   }
 

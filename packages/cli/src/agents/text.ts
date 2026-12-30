@@ -314,6 +314,8 @@ export interface Applied {
         readonly firstPush?: {
           readonly branch: string;
           readonly pushBeforeSetup: boolean;
+          readonly hasOrigin?: boolean;
+          readonly committedSetup?: 'direct' | 'needs-pr';
         };
       }
     | { readonly kind: 'wait'; readonly reason: Exclude<Reading['state'], 'read'> }
@@ -345,15 +347,25 @@ const delivery = (branch: string, needsQa: boolean, knowsCriteria: boolean, gith
 const setup = (
   files: readonly string[],
   knowsCriteria: boolean,
-  firstPush?: { readonly branch: string; readonly pushBeforeSetup: boolean },
+  firstPush?: {
+    readonly branch: string;
+    readonly pushBeforeSetup: boolean;
+    readonly hasOrigin?: boolean;
+    readonly committedSetup?: 'direct' | 'needs-pr';
+  },
 ) => {
   const words = files.flatMap((path) => shellWord(path) ?? []).join(' ');
   const commit = [
     `git add ${words}`,
-    `git commit -m "Set up Temrax"${knowsCriteria ? CRITERION_NONE : ''} ${words}`,
+    `git commit -m "${firstPush?.committedSetup ? 'Set who reviews changes' : 'Set up Temrax'}"${knowsCriteria ? CRITERION_NONE : ''} ${words}`,
   ];
   const branch = firstPush ? shellWord(firstPush.branch) : null;
   if (firstPush && branch !== null) {
+    if (firstPush.hasOrigin === false) return commit;
+    if (firstPush.committedSetup) {
+      const pushInitial = [`git push -u origin ${branch}`, `git remote set-head origin ${branch}`];
+      return files.length > 0 ? [...pushInitial, ...commit, 'git push'] : pushInitial;
+    }
     return firstPush.pushBeforeSetup
       ? [
           `git push -u origin ${branch}`,
@@ -378,20 +390,35 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
     return ["Git cannot identify origin's main branch, so fetch the default branch first."];
   }
   // Without the file there is nothing to bring, and a commit without names would take what is staged.
-  if (next.kind === 'setup' && !next.files.includes('temrax.config.json'))
+  if (
+    next.kind === 'setup' &&
+    !next.firstPush?.committedSetup &&
+    !next.files.includes('temrax.config.json')
+  )
     return [
       `Not in effect yet. Git ignores temrax.config.json, so it cannot come to ${place}. Take it out of the ignored files and run this command again.`,
     ];
   return [
     next.kind === 'setup'
-      ? next.firstPush?.pushBeforeSetup
-        ? `Not in effect yet. Push ${place} first, then bring all files of temrax init to ${place}, in the top folder of the project:`
-        : `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
+      ? next.firstPush?.committedSetup === 'needs-pr'
+        ? `Not in effect yet. Push ${place} first so origin has its main branch, then run this command again for the pull-request steps, in the top folder of the project:`
+        : next.firstPush?.committedSetup === 'direct'
+          ? next.files.length > 0
+            ? `Not in effect yet. Push ${place} first, then bring temrax.config.json to ${place}, in the top folder of the project:`
+            : `Not in effect yet. Push ${place} first so origin has its main branch, in the top folder of the project:`
+          : next.firstPush?.pushBeforeSetup
+            ? `Not in effect yet. Push ${place} first, then bring all files of temrax init to ${place}, in the top folder of the project:`
+            : `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
       : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
     ...(next.kind === 'setup'
       ? setup(next.files, next.knowsCriteria ?? false, next.firstPush)
       : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false, next.github ?? true)
     ).map((line) => `  ${line}`),
+    ...(next.kind === 'setup' && next.firstPush?.hasOrigin === false
+      ? [
+          `Then add your origin remote (git remote add origin <url>), run git push -u origin ${next.firstPush.branch}, and run git remote set-head origin ${next.firstPush.branch}.`,
+        ]
+      : []),
     ...(next.kind === 'pr' && next.isReviewed
       ? [
           `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,

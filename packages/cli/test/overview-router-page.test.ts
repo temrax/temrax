@@ -1743,17 +1743,29 @@ test('Router shows editable 10 USD default budget and emits --budget 10 when swi
         cmd: rtBuildCommand(rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)), '111111111111'),
       };
       rtSetField(DATA.agents, 'pay', 'subscription');
-      const afterBackWithCustomBudget = rtCurrent(DATA.agents).budget;
+      const afterBackFromEditedApi = {
+        budget: rtCurrent(DATA.agents).budget,
+        draft: RT_STATE.draft,
+        cmd: rtBuildCommand(rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)), '111111111111'),
+      };
+      // Direct budget edit while staying on Subscription keeps --budget.
+      rtSetField(DATA.agents, 'budget', 25);
+      const directBudgetCmd = rtBuildCommand(
+        rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
+        '111111111111',
+      );
       RT_STATE.draft = null;
       RT_STATE.autoBudget = false;
+      RT_STATE.payToggledToApi = false;
       rtSetField(DATA.agents, 'pay', 'api');
       rtSetField(DATA.agents, 'pay', 'subscription');
-      return { afterApi, afterEdit, afterBackWithCustomBudget, revertedDraft: RT_STATE.draft };
+      return { afterApi, afterEdit, afterBackFromEditedApi, directBudgetCmd, revertedDraft: RT_STATE.draft };
     })()`,
   ).result as {
     afterApi: { current: { budget: number; pay: string }; cmd: string };
     afterEdit: { current: { budget: number }; cmd: string };
-    afterBackWithCustomBudget: number;
+    afterBackFromEditedApi: { budget: number; draft: unknown; cmd: string | null };
+    directBudgetCmd: string;
     revertedDraft: unknown;
   };
   assert.equal(state.afterApi.current.pay, 'api');
@@ -1764,7 +1776,10 @@ test('Router shows editable 10 USD default budget and emits --budget 10 when swi
     state.afterEdit.cmd,
     'temrax agents set --pay api --budget 25 --expect 111111111111',
   );
-  assert.equal(state.afterBackWithCustomBudget, 25);
+  assert.equal(state.afterBackFromEditedApi.budget, 0);
+  assert.equal(state.afterBackFromEditedApi.draft, null);
+  assert.equal(state.afterBackFromEditedApi.cmd, null);
+  assert.equal(state.directBudgetCmd, 'temrax agents set --budget 25 --expect 111111111111');
   assert.equal(state.revertedDraft, null);
 
   // Existing 5 USD stays 5 USD when switching to API key first.
@@ -1830,6 +1845,32 @@ test('Router shows editable 10 USD default budget and emits --budget 10 when swi
     zeroState.raisedCmd,
     'temrax agents set --pay api --budget 10 --expect 111111111111',
   );
+
+  // Explicit 0 USD with budgetPolicy "warn" never claims no paid job starts; it warns that charges are allowed while still refusing --pay api at 0.
+  const warnZero = {
+    ...explicitZero,
+    report: {
+      ...explicitZero.report,
+      workingFolder: {
+        ...explicitZero.report.workingFolder,
+        matrix: {
+          ...explicitZero.report.workingFolder.matrix,
+          limits: { ...explicitZero.report.workingFolder.matrix.limits, budgetPolicy: 'warn' },
+        },
+      },
+    },
+  };
+  const warnZeroState = renderInVm(
+    { ...BASE_FACTS, agents: warnZero as unknown as PageData['agents'] },
+    `(() => {
+      rtSetField(DATA.agents, 'pay', 'api');
+      const nodes = drawRouter().flat(Infinity).filter(Boolean);
+      return { text: nodes.map((n) => n.textContent).join('\\n') };
+    })()`,
+  ).result as { text: string };
+  assert.match(warnZeroState.text, /allows charges with a warning/u);
+  assert.doesNotMatch(warnZeroState.text, /no paid job starts/u);
+  assert.doesNotMatch(warnZeroState.text, /temrax agents set --pay api --expect/u);
 });
 
 test('Router preserves candidate-only release, shows sub-minute timeout as seconds, forwards --repository to keys commands, and marks unreadable config unavailable', () => {
@@ -1881,6 +1922,20 @@ test('Router preserves candidate-only release, shows sub-minute timeout as secon
   const routerText = textOf(routerCheck.nodes);
   assert.match(routerText, /90 s/u);
   assert.doesNotMatch(routerText, /2 minutes/u);
+  const exactDurations = renderInVm(
+    BASE_FACTS,
+    `({ ms1: rtFormatDuration(1), ms500: rtFormatDuration(500), s90001: rtFormatDuration(90_001), s1500: rtFormatDuration(1_500), min1: rtFormatDuration(60_000) })`,
+  ).result as Record<string, string>;
+  assert.deepEqual(
+    { ...exactDurations },
+    {
+      ms1: '1 ms',
+      ms500: '500 ms',
+      s90001: '90.001 s',
+      s1500: '1.5 s',
+      min1: '1 minute',
+    },
+  );
   assert.match(routerText, /candidate only/u);
   assert.match(routerText, /Run it in this project's folder\./u);
   assert.match(routerText, /temrax keys set openai/u);
@@ -2123,10 +2178,22 @@ test('Agents prefixes duplicate-vendor model names, limits QA/work router replac
         'set',
         DATA.agents.report.workingFolder.matrix,
       );
+      // 6. Add an agent: choosing Router column first and then typing a required QA role hides + Add replacement immediately.
+      agOpenEditor(DATA.agents, 'add', '', 'claude-code', null, 'ag-edit-toggle');
+      const starterSel = findKeep(drawAgents().flat(Infinity).filter(Boolean), 'ag-ed-starter');
+      starterSel.listeners.change[0]({ target: { value: 'temrax' } });
+      const nameInput = findKeep(drawAgents().flat(Infinity).filter(Boolean), 'ag-ed-agent');
+      nameInput.listeners.input[0]({ target: { value: 'custom-plan-gate', selectionStart: 16 } });
+      const addQaNodes = drawAgents().flat(Infinity).filter(Boolean);
+      const addQaHasReplacement = addQaNodes.map((n) => n.textContent).join('\\n').includes('+ Add replacement');
+      const addQaModelCount = AG_STATE.editor.models.length;
+      agCloseEditor();
       return {
         matrixText,
         editorText,
         hasAddReplacement,
+        addQaHasReplacement,
+        addQaModelCount,
         alertText,
         removeAlert,
         unreqError,
@@ -2138,6 +2205,8 @@ test('Agents prefixes duplicate-vendor model names, limits QA/work router replac
     matrixText: string;
     editorText: string;
     hasAddReplacement: boolean;
+    addQaHasReplacement: boolean;
+    addQaModelCount: number;
     alertText: string | null;
     removeAlert: string | null;
     unreqError: string | null;
@@ -2149,6 +2218,8 @@ test('Agents prefixes duplicate-vendor model names, limits QA/work router replac
   assert.match(checked.matrixText, /Only the first model runs\./u);
   assert.match(checked.matrixText, /must be from Anthropic/u);
   assert.equal(checked.hasAddReplacement, false);
+  assert.equal(checked.addQaHasReplacement, false);
+  assert.equal(checked.addQaModelCount, 1);
   assert.match(checked.editorText, /Only the first model runs for a QA plan/u);
   assert.match(checked.alertText ?? '', /must be from Anthropic/u);
   assert.match(checked.removeAlert ?? '', /must be from Anthropic/u);

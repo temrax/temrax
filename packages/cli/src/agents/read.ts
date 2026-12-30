@@ -174,14 +174,19 @@ export function currentBranch(repository: string, git: string): string | null {
   return name.length > 0 && !/[\0\r\n]/u.test(name) ? name : null;
 }
 
-/** True only when `origin` is configured and Git holds zero `refs/remotes/origin/*` tracking refs yet. */
-export function isUnpushedOrigin(repository: string, git: string): boolean {
+/** True when Git has a configured `origin` remote URL. */
+export function hasOriginRemote(repository: string, git: string): boolean {
   const remote = spawnSync(git, [...gitSettings, 'remote', 'get-url', 'origin'], {
     cwd: repository,
     env: gitEnvironment(),
     windowsHide: true,
   });
-  if (remote.status !== 0) return false;
+  return remote.status === 0;
+}
+
+/** True only when `origin` is configured and Git holds zero `refs/remotes/origin/*` tracking refs yet. */
+export function isUnpushedOrigin(repository: string, git: string): boolean {
+  if (!hasOriginRemote(repository, git)) return false;
   const refs = spawnSync(
     git,
     [...gitSettings, 'for-each-ref', '--count=1', 'refs/remotes/origin'],
