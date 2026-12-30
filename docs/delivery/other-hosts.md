@@ -176,7 +176,7 @@ npx temrax deliver
 ```
 
 Temrax verifies the merge locally and uses `gh` on the pinned Enterprise host.
-If you reserved the merge, follow the pull request link to finish there. Local inspection works the same way (`npx temrax observe` and `npx temrax ui`).
+If you reserved the merge, follow the pull request link to finish there. Local inspection works the same way (`npx temrax observe`, `npx temrax ui` in a local terminal, or `npx temrax ui --file` for a snapshot).
 
 ## What does not work yet
 
