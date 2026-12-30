@@ -13,7 +13,7 @@ import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
 import { overviewSummary } from '../src/ui/overview-model.ts';
-import { renderPage, type PageData } from '../src/ui/page.ts';
+import { liveShell, renderPage, type PageData } from '../src/ui/page.ts';
 import { example, makeProject, READY } from './support/agents-world.ts';
 import { dataOf } from './support/page.ts';
 import { gitPath } from './support/world.ts';
@@ -1054,4 +1054,93 @@ test('Agents in the Matrix explains how to add client agents only when every con
     ).result,
   );
   assert.doesNotMatch(withClientText, /configures only Smart API Router agents so far/u);
+});
+
+test('the live shell displays three complete observations and recovers from a missed read', async () => {
+  const elements = new Map(
+    ['data', 'main', 'areas', 'project', 'theme', 'live-status'].map((id) => [id, makeNode('div')]),
+  );
+  const root = { dataset: { theme: 'dark', connection: '' } };
+  const document = {
+    hidden: true,
+    documentElement: root,
+    getElementById: (id: string) => elements.get(id) ?? null,
+    createElement: makeNode,
+    createElementNS: (_ns: string, name: string) => makeNode(name),
+    querySelectorAll: () => [],
+  };
+  let generation = 1;
+  let offline = false;
+  let problem = '';
+  let tick = 0;
+  let next: (() => Promise<void>) | undefined;
+  let snapshots = 0;
+  const script = /<script>([\s\S]+?)<\/script>/u.exec(liveShell().html)![1]!;
+  const status = () => elements.get('live-status')!.textContent;
+  const project = () => elements.get('project')!.textContent;
+  const context = {
+    document,
+    URLSearchParams,
+    AbortSignal,
+    location: { hash: '', protocol: 'http:' },
+    sessionStorage: { getItem: () => 'toy' },
+    performance: { now: () => tick },
+    setTimeout: (callback: () => Promise<void>) => {
+      next = callback;
+    },
+    setInterval() {},
+    addEventListener() {},
+    fetch: async (path: string) => {
+      if (offline) throw Error('no connection');
+      const cost = makeCostModel([makeOutcome({ id: 'LIVE.' + generation })]);
+      const data = {
+        ...BASE_FACTS,
+        cost,
+        overview: overviewSummary(cost),
+        project: { name: 'toy-' + generation, github: null },
+        collectedAt: generation === 1 ? null : '2030-01-0' + generation + 'T01:02:00Z',
+      };
+      if (path === '/snapshot') snapshots++;
+      const state = {
+        generation,
+        stale: !!problem,
+        problem,
+        refreshing: false,
+        overview: { ...data, cost: null, outcomeCount: 1 },
+      };
+      return { ok: true, json: () => (path === '/state' ? state : data) };
+    },
+  };
+  runInNewContext(script, context);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(project(), 'toy-1');
+  assert.match(status(), /Collection time unknown/u);
+  assert.equal(elements.get('areas')!.children.length, 5);
+  assert.ok(next);
+  generation++;
+  await next();
+  assert.equal(project(), 'toy-2');
+  assert.match(status(), /2030-01-02 01:02 UTC/u);
+  problem = 'Another collection is still running.';
+  await next();
+  assert.ok(status().includes(problem));
+  assert.equal(project(), 'toy-2');
+  offline = true;
+  await next();
+  assert.match(status(), /Reconnecting/u);
+  offline = false;
+  problem = '';
+  generation++;
+  tick += 1_000;
+  await next();
+  assert.equal(project(), 'toy-3');
+  assert.equal(snapshots, 3);
+  assert.match(status(), /2030-01-03 01:02 UTC/u);
+  offline = true;
+  await next();
+  tick += 15_000;
+  await next();
+  assert.equal(root.dataset.connection, 'closed');
+  assert.match(status(), /Live updates stopped.*2030-01-03 01:02 UTC/u);
+  assert.equal(project(), 'toy-3');
 });
