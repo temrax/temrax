@@ -1354,6 +1354,7 @@ test('direct proof writes and trailing commas still report a literal', async (t)
       'f.write "amount=2" + suffix',
       '// t.Attr("comment", "2")',
       "test('title=2 after removal', t => { t.test('title=2', () => {}); });",
+      "test('title-honest=2 after removal', t => { t.test('title-honest=' + actual, () => {}); });",
     ].join('\n'),
   });
   const wrong: string[] = [];
@@ -1369,6 +1370,7 @@ test('direct proof writes and trailing commas still report a literal', async (t)
     'go',
     'entry',
     'units',
+    'title',
   ]) {
     if (!(await verify.reportsFixedValue(repo, head, name, '2'))) wrong.push(name);
   }
@@ -1379,7 +1381,7 @@ test('direct proof writes and trailing commas still report a literal', async (t)
     'quantity',
     'amount',
     'comment',
-    'title',
+    'title-honest',
   ]) {
     if (await verify.reportsFixedValue(repo, head, name, '2')) wrong.push(name);
   }
