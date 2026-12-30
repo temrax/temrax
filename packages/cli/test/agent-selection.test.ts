@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -166,6 +166,30 @@ test('router and image choices consult the vendor even with a client snapshot', 
     JSON.parse(config(p)).models.map((x: { model: string }) => x.model),
     ['api-only'],
   );
+});
+
+test('refresh and a first edit show which client lookup failed without echoing its reply', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  const host = { ...p.host, programFolders: [p.host.home] };
+  const windows = host.platform === 'win32';
+  if (!windows)
+    writeFileSync(join(host.home, 'codex'), '#!/bin/sh\necho private-reply >&2\nexit 2\n', {
+      mode: 0o755,
+    });
+  const invoke = (...args: string[]) => run(['agents', ...args, '--repository', p.folder], host);
+  const expected = windows
+    ? 'Codex is not installed.'
+    : 'Codex (~/codex) did not answer the sign-in status check.';
+  for (const args of [
+    ['models', '--refresh'],
+    ['set', '--agent', 'inventor', '--client', 'codex', '--models', 'openai/brand-new:high'],
+  ]) {
+    assert.equal(await invoke(...args), EXIT.passed);
+    const output = p.lines.at(-1)!;
+    assert.ok(output.includes(expected), output);
+    assert.doesNotMatch(output, /private-reply/u);
+    assert.ok(!output.includes(host.home));
+  }
 });
 
 test('only a first edit or explicit refresh asks for data and an offline attempt keeps the list', async (t) => {

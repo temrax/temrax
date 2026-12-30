@@ -68,7 +68,11 @@ export async function lookUpModels(
     status.set(entry.source, entry.status);
     if (entry.status === 'not_signed_in' || entry.status === 'no_key') delete lists[entry.source];
   }
-  return { lists, status };
+  const details = new Map<ModelSourceKey, string>();
+  for (const entry of answers[0]) {
+    if (entry.detail) details.set(entry.source, entry.detail);
+  }
+  return { lists, status, details };
 }
 
 export async function listModels(argv: readonly string[], host: Host) {
@@ -81,10 +85,11 @@ export async function listModels(argv: readonly string[], host: Host) {
   const options = parseOptions(argv, { '--refresh': 'flag', '--repository': 'value' });
   let lists = localLists(host);
   let status = new Map<ModelSourceKey, string>();
+  let details = new Map<ModelSourceKey, string>();
   if (options.flag('--refresh')) {
     const repository = checkout(host, options);
     const file = await readFile({ kind: 'installation', directory: repository }, '', '');
-    ({ lists, status } = await lookUpModels(
+    ({ lists, status, details } = await lookUpModels(
       host,
       repository,
       file.state === 'read' ? file.config : null,
@@ -96,7 +101,10 @@ export async function listModels(argv: readonly string[], host: Host) {
   for (const source of MODEL_SOURCES) {
     const list = lists[source];
     const result = status.get(source);
-    lines.push(sourceLabel(source, list) + (result ? ' · ' + result.replaceAll('_', ' ') : ''));
+    const detail = details.get(source);
+    if (detail) lines.push(detail);
+    if (!detail || list)
+      lines.push(sourceLabel(source, list) + (result ? ' · ' + result.replaceAll('_', ' ') : ''));
     if (result === 'refused' && VENDOR_MODEL_SOURCES.some((vendor) => vendor === source))
       lines.push(`  Update the key in your environment or run temrax keys set ${source}.`);
     if (!list) {

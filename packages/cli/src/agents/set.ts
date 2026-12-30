@@ -1221,8 +1221,12 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
       needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
   }
   if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
-  const { lists } = await lookUpModels(host, root, config, needed, false);
-  const selection: Selection = { lists, unchecked: parsed.unchecked, messages: new Set() };
+  const { lists, details } = await lookUpModels(host, root, config, needed, false);
+  const selection: Selection = {
+    lists,
+    unchecked: parsed.unchecked,
+    messages: new Set(details.values()),
+  };
   if (template) {
     const plan = standardPlan({ ...template, lists });
     effectiveEdits = plan.edits;
