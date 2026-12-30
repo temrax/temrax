@@ -92,7 +92,7 @@ export interface Host {
   readonly gitPush?: (git: string) => GitPushRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
-  readonly inContainer?: () => boolean;
+  readonly inContainer?: typeof inContainer;
   readonly liveBrowser?: (
     repository: string,
   ) => ((address: string, consumed: AbortSignal) => Promise<boolean>) | null;

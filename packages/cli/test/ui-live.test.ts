@@ -109,6 +109,16 @@ test('file and no-open avoid a listener even with a local terminal and browser',
     else assert.equal(shown.length, before);
     assert.doesNotMatch(readFileSync(page, 'utf8'), /connectPage\(|connect-src 'self'|#open=/u);
   }
+  const container = {
+    ...host,
+    environment: { ...host.environment, DISPLAY: ':0' },
+    inContainer: () => 'podman' as const,
+  };
+  assert.equal(await run(args, container), 0);
+  assert.equal(JSON.parse(world.lines.at(-1)!).opened, false);
+  assert.match(world.output.stderr, /podman cp/u);
+  assert.equal(await run([...args, '--file'], container), 0);
+  assert.equal(JSON.parse(world.lines.at(-1)!).opened, true);
   assert.equal(await run(['observe', ...args.slice(1)], host), 0);
   for (const command of [
     'init',
@@ -280,6 +290,28 @@ test('one launch admits one tab and only its own origin can read the complete fi
   assert.deepEqual(await (await snapshot(2)).json(), second);
   assert.equal((await post('/close', {}, auth)).status, 200);
   assert.deepEqual(await state(2), { generation: 2, stale: false, refreshing: false });
+  const complete: PageData = {
+    ...first,
+    cost: {
+      outcomes: [],
+      unbound: [],
+      earlier: 0,
+      startKnown: true,
+      unfetched: 0,
+      setup: null,
+      unnamed: false,
+      current: [],
+      matrix: [],
+      changes: [],
+    },
+  };
+  page.publish(complete);
+  const summary = (await state(2)).overview;
+  assert.equal(summary.outcomeCount, 0);
+  assert.equal(summary.cost, null);
+  assert.deepEqual(await (await snapshot(3)).json(), complete);
+  assert.equal((await post('/close', {}, auth)).status, 200);
+  assert.deepEqual(await state(3), { generation: 3, stale: false, refreshing: false });
   await page.stop();
   await page.closed;
 });

@@ -17,7 +17,13 @@ import type { ExitCode } from './outcome.ts';
 import { agentsModel } from './ui/agents-model.ts';
 import { displayFor, runLivePage } from './ui/live-session.ts';
 import { temraxCommand } from './cli-name.ts';
-import { browserFor, remoteFileHint, updateBrowserCopy, whereToOpen } from './ui/browser.ts';
+import {
+  browserFor,
+  hasContainerDisplay,
+  remoteFileHint,
+  updateBrowserCopy,
+  whereToOpen,
+} from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { overviewSummary } from './ui/overview-model.ts';
@@ -146,7 +152,10 @@ export async function ui(
   }
   const { environment } = host;
   const mayOpen =
-    !options.flag('--no-open') && !remote && !fallback && !isCiEnvironment(environment);
+    !options.flag('--no-open') &&
+    (!remote || (options.flag('--file') && hasContainerDisplay(environment))) &&
+    !fallback &&
+    !isCiEnvironment(environment);
   const desktop = mayOpen ? host.showPage : undefined;
   let early: boolean | undefined;
   let previous: Awaited<ReturnType<typeof lastPage>> = null;
