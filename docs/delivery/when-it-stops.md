@@ -97,9 +97,10 @@ preset your CI runs.
   `temrax.config.json` on the default branch.
 - **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
   the same checkout to see why it exited or timed out.
-- **`no_results`:** The command exited `0` with no readable report or zero passing tests (for
-  example all tests skipped, or a missing `dotnet restore` / wrong report glob). Check the command
-  and report paths in `temrax.config.json`.
+- **`no_results`** means Temrax could not use a test result. Check whether the command started
+  and finished. Read `problems` and `output` when available. If the command exited with `0`,
+  check for skipped tests, a missing restore step or a report path in `temrax.config.json`
+  that does not match the files the tool wrote.
 - **`python_env_*` (`tracked`, `unignored`, `unsafe_home`, `invalid`, `ambiguous`):** An in-project
   `.venv/` must hold no Git-tracked files, be ignored by a **committed** `.gitignore`, point
   `pyvenv.cfg` `home` and interpreter links outside the checkout, and be unambiguous (activate one
