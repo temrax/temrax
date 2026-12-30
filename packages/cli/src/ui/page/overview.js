@@ -208,6 +208,7 @@ function agSavedBanner() {
   if (!AG_LIVE_SAVED) return null;
   const saved = AG_LIVE_SAVED;
   const deliveryText = (saved.delivery ?? []).join('\n');
+  const targetBranch = DATA.agents?.report?.inEffect?.branch ?? 'the default branch';
   return h(
     'section',
     { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
@@ -248,7 +249,7 @@ function agSavedBanner() {
             null,
             'Temrax enforces ',
             code('temrax.config.json'),
-            ' from the main branch. In effect on main is unchanged until you deliver this file:',
+            ` from ${targetBranch}. In effect on ${targetBranch} is unchanged until you deliver this file:`,
           )
         : null,
       deliveryText ? command(deliveryText) : null,

@@ -319,9 +319,13 @@ export async function handleAgentSaveAction(
     return toResponse(outcome);
   } catch (error) {
     if (error instanceof CliRefusal) {
+      const message =
+        error.code === 'config_changed'
+          ? 'temrax.config.json changed on disk since you opened this page. Nothing was written. Review the updated settings below and click Save again.'
+          : error.message;
       return {
         status: error.code === 'config_changed' ? 409 : 400,
-        body: { ok: false, code: error.code, message: error.message },
+        body: { ok: false, code: error.code, message },
       };
     }
     throw error;

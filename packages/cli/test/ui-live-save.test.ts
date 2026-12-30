@@ -318,10 +318,13 @@ test('TR-10 B6/B7/B8/B9: live Save matches CLI byte-for-byte, requires confirmat
   assert.equal(conflict.status, 409);
   const conflictBody = (await conflict.json()) as {
     code: string;
+    message: string;
     generation: number;
     agents: PageData['agents'];
   };
   assert.equal(conflictBody.code, 'config_changed');
+  assert.match(conflictBody.message, /opened this page.*click Save again/u);
+  assert.doesNotMatch(conflictBody.message, /this command|Run temrax agents/u);
   assert.equal(conflictBody.generation, saved.generation + 1);
   assert.equal(readFileSync(cfgPath, 'utf8'), modified);
   assert.equal(
@@ -400,6 +403,7 @@ test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agA
         project: { name: 'p' },
         journal: { state: 'collected' },
         cost: null,
+        agents: { report: { inEffect: { branch: 'origin/trunk' } } },
       }),
     }),
     createElement: makeNode,
@@ -461,6 +465,8 @@ test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agA
   assert.deepEqual(order, ['onSaved', 'publishAgents']);
   const bannerJson = JSON.stringify(liveHarness.banner());
   assert.match(bannerJson, /Not in effect yet/u);
+  assert.match(bannerJson, /origin\/trunk/u);
+  assert.doesNotMatch(bannerJson, /reaches main\./u);
   assert.match(bannerJson, /Criterion none: only Temrax settings/u);
 
   // Disconnected state disables Save button (TR-11 L3).
