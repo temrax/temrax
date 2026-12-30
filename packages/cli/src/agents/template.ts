@@ -385,11 +385,24 @@ function inOrderOf(file: ConfigFile, next: ConfigFile): ConfigFile {
 
 type Operation = 'review' | 'qa';
 
+/** Ending review may leave QA with the base alone, but cannot grant a new side. */
+export function remainingSides(
+  release: Release,
+  operations: Release['operations'],
+): Release['sides'] {
+  return operations.length < release.operations.length &&
+    operations.every((name) => name === 'qa') &&
+    release.sides.includes('base')
+    ? ['base']
+    : release.sides;
+}
+
 /** What each provider may receive: what these jobs need more, and what they no longer need less. */
 function releasesOf(
   before: ConfigFile,
   after: ConfigFile,
   roles: Readonly<Record<Operation, readonly string[]>>,
+  editedReviews?: readonly Reviewers[],
 ) {
   const providers = (file: ConfigFile, operation: Operation, listed = allProfilesOf) =>
     new Set(roles[operation].flatMap((role) => listed(file, role)).map(({ provider }) => provider));
@@ -413,7 +426,12 @@ function releasesOf(
     qa: providers(after, 'qa'),
   };
   // Nobody gets a release for a job that it never does. What the project released stays while it is listed.
-  const needed = { review: now.review, qa: providers(after, 'qa', plannerIn) };
+  // Editing one author's lists must not restore access withheld from another
+  // reviewer or a QA planner. Only a whole setup grants all required access.
+  const named = editedReviews?.flatMap(({ by, second }) => [...by, ...(second ?? [])]);
+  const needed = named
+    ? { review: now.review.intersection(new Set(named.map(({ provider }) => provider))), qa: [] }
+    : { review: now.review, qa: providers(after, 'qa', plannerIn) };
   const releases = (before.security?.providerData ?? []).flatMap((release): Release[] => {
     const { provider } = release;
     const ended = (['review', 'qa'] as const).filter(
@@ -425,9 +443,7 @@ function releasesOf(
     const operations = release.operations.filter((name) => !ended.some((other) => other === name));
     if (operations.length === release.operations.length) return [release];
     if (operations.length === 0) return [];
-    // A QA plan reads the base alone.
-    const planOnly = operations.every((name) => name === 'qa');
-    return [{ ...release, operations, sides: planOnly ? ['base'] : release.sides }];
+    return [{ ...release, operations, sides: remainingSides(release, operations) }];
   });
   const withheld = [
     ...new Set((before.security?.providerData ?? []).flatMap(({ exclude = [] }) => exclude)),
@@ -809,7 +825,7 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
     ...startOf(next, jobs, routeAfter(file, { setup: 'review' })),
     security: {
       ...file.security,
-      providerData: releasesOf(file, next, { review: reviewing, qa: plannersOf(file) }),
+      providerData: releasesOf(file, next, { review: reviewing, qa: plannersOf(file) }, rows),
     },
   });
 }

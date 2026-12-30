@@ -539,12 +539,19 @@ function checkSetup(
       ),
   );
   const priorHints = option === '--by' ? before.hints : [];
+  // The first grant changes how an unrelated missing permission is classified.
+  // Only the code may differ. The vendor, operation and advice must still match.
+  const alreadyBlocked = (hint: AgentMatrix['hints'][number]) =>
+    priorHints.some((old) =>
+      old.code === 'provider_data_missing' && hint.code === 'provider_data_unreleased'
+        ? isDeepStrictEqual({ ...old, code: hint.code }, hint)
+        : isDeepStrictEqual(old, hint),
+    );
   const stop =
     hints.find(
       (hint) =>
         hint.level === 'blocking' &&
-        ((newlyWaiting && hint.code === 'first_review_missing') ||
-          !priorHints.some((old) => isDeepStrictEqual(old, hint))),
+        ((newlyWaiting && hint.code === 'first_review_missing') || !alreadyBlocked(hint)),
     ) ??
     (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)

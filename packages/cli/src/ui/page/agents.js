@@ -430,11 +430,15 @@ function agBuildSetCommand(
   return parts.join(' ');
 }
 
-const AG_IMAGE_PERMISSION =
-  'This command permits OpenAI to receive base files and attachments for review through security.providerData.';
+function agImagePermission(shares = []) {
+  const current = shares.find((entry) => entry.provider === 'openai');
+  const sides = current?.sides.includes('candidate') ? ['base', 'candidate'] : ['base'];
+  const operations = [...new Set([...(current?.operations ?? []), 'review'])];
+  return agPermission('openai', operations, sides, true) + ' This updates security.providerData.';
+}
 
 /** Pure notices for staged agent edits: review/QA turning off, data release, unknown cost. */
-function agSetNotices(edits, workingMatrix, catalogModels = []) {
+function agSetNotices(edits, workingMatrix, catalogModels = [], agentsData) {
   const notices = [];
   const seen = new Set();
   const add = (entry) => {
@@ -447,13 +451,18 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
   const catalogNames = new Set(catalogModels.map((entry) => entry.model));
   const routed = workingMatrix?.agents ?? [];
   const shares = workingMatrix?.shares ?? [];
+  const grants =
+    agentsData?.workingConfig?.usesProviderData !== false ||
+    edits.some(
+      (edit) => edit.starter === 'temrax' && edit.agent === 'image-checker' && !edit.remove,
+    );
 
   for (const edit of edits) {
     const existing = routed.filter((entry) => entry.agent === edit.agent);
     if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
       add({
         check: true,
-        text: edit.remove ? 'Image checks will turn off.' : AG_IMAGE_PERMISSION,
+        text: edit.remove ? 'Image checks will turn off.' : agImagePermission(shares),
       });
       continue;
     }
@@ -472,10 +481,13 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
       }
     }
     if (edit.starter === 'temrax' && !edit.remove) {
-      const isQa = existing.some((entry) => entry.duty === 'qa');
-      const isWork = existing.some((entry) => entry.duty === 'work');
-      const op = isQa ? 'qa' : isWork ? null : 'review';
-      if (op) {
+      // Author lists always select reviewers. For a new assignment the role
+      // can already be required even though the matrix has no entry yet.
+      const duty = edit.author
+        ? 'review'
+        : agSingleModelOnly(agentsData, workingMatrix, edit.agent, edit.starter);
+      const op = duty === 'work' ? null : (duty ?? 'review');
+      if (op && (edit.author || grants)) {
         const sides = op === 'qa' ? ['base'] : ['base', 'candidate'];
         for (const item of edit.models) {
           const share = shares.find((entry) => entry.provider === item.provider);
@@ -1383,7 +1395,7 @@ function agPendingPanel(agentsData, workingMatrix) {
     agentsData.modelLists ?? null,
   );
   const problem = agChangesProblem(agentsData, edits, 'set', workingMatrix);
-  const notices = agSetNotices(edits, workingMatrix, agentsData.catalog?.models ?? []);
+  const notices = agSetNotices(edits, workingMatrix, agentsData.catalog?.models ?? [], agentsData);
 
   const describeEdit = (edit) => {
     const place = AG_STARTER_LABEL[edit.starter] ?? edit.starter;
@@ -2075,7 +2087,7 @@ function agReviewEditor(data, mode, matrix) {
   const payment = reviewCommand ? agReviewPayment(data, false) : {};
   const problem = payment.problem ?? agChangesProblem(data, changes, 'review');
   const cmd = problem ? null : reviewCommand;
-  const notices = agSetNotices(changes, matrix, data.catalog.models).filter((n) => n.check);
+  const notices = agSetNotices(changes, matrix, data.catalog.models, data).filter((n) => n.check);
   return h(
     'div',
     { class: 'tx-pad ui-rm-editor', role: 'region', 'aria-label': 'Edit review lists' },
@@ -2239,7 +2251,7 @@ function agImageEditor(data, matrix) {
             (agChoiceProblem(data, 'temrax', current) ?? ''),
         )
       : null,
-    muted(AG_IMAGE_PERMISSION),
+    muted(agImagePermission(matrix.shares)),
   );
 }
 
@@ -2471,9 +2483,8 @@ function agInitSetup(agentsData) {
   const working = agentsData.workingConfig;
   const setup = active?.setup === 'qa' ? 'review-and-qa' : (active?.setup ?? 'review-and-qa');
   const writers = working?.writers?.length ? [...working.writers] : ['claude', 'codex'];
-  const scope =
-    working?.scope === 'repository' || !working?.scope ? 'repository' : working.scope.join(', ');
-  AG_STATE.setup = { setup, writers, scope, reviewers: [], qa: '' };
+  // No scope chooser here. Let apply preserve each rule's own paths.
+  AG_STATE.setup = { setup, writers, reviewers: [], qa: '' };
   return AG_STATE.setup;
 }
 
@@ -2501,7 +2512,10 @@ function agPermission(provider, operations, sides, attachments) {
 // preserves the stored amount, including zero.
 function agReviewPayment(data, firstSetup) {
   const config = data.workingConfig;
-  if (config?.route !== 'api-first' || (firstSetup && !config.routeInFile))
+  if (
+    config?.route !== 'api-first' ||
+    (firstSetup && !config.routeInFile && !config.reviewRoleCount)
+  )
     return { text: 'This setup uses subscriptions only.' };
   const { maxBudgetUsd, budgetPolicy } = data.report.workingFolder.matrix.limits;
   if (config.budgetInFile && maxBudgetUsd === 0 && (firstSetup || budgetPolicy !== 'warn'))
@@ -2520,13 +2534,13 @@ function agReviewPayment(data, firstSetup) {
 function agSetupEffects(data, choice) {
   const config = data.workingConfig;
   const qa = choice.setup === 'review-and-qa';
-  const paths = choice.scope === 'repository' ? 'the whole repository' : choice.scope;
+  const paths = (scope) => (Array.isArray(scope) ? scope.join(', ') : 'the whole repository');
   const rules = [
-    `Required review for ${paths} by another model family, up to ${config.reviewRounds} rounds.`,
+    `Required review for ${paths(config.scope)} by another model family, up to ${config.reviewRounds} rounds.`,
     config.secondReviewTags.length
       ? 'Second review required for changes tagged ' + config.secondReviewTags.join(', ') + '.'
       : 'No second review required.',
-    qa ? `QA plan required for ${paths}.` : 'No QA plan required.',
+    qa ? `QA plan required for ${paths(config.qaScope)}.` : 'No QA plan required.',
   ];
   // The empty setup starts with no reviewers. As in reviewersFor, add the
   // suggested other family only for writers not covered by an earlier choice.
@@ -2558,6 +2572,11 @@ function agSetupEffects(data, choice) {
 
 function agEmptyPanel(agentsData) {
   if (agNeedsSchemaUpgrade(agentsData)) return agSchemaUpgradeNote();
+  if (agentsData.workingConfig?.exceedsSetups)
+    return note(
+      'This setup cannot represent the required reviews or QA plans.',
+      'Edit the rules in temrax.config.json by hand.',
+    );
   const s = agInitSetup(agentsData);
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
@@ -2979,7 +2998,7 @@ function agOptionalAgents(offer, fingerprint, data) {
                 'td',
                 { 'data-label': 'When you run it' },
                 image
-                  ? AG_IMAGE_PERMISSION + ' ' + description
+                  ? agImagePermission(shares) + ' ' + description
                   : description +
                       (shares.find((s) => s.provider === provider)?.attachments
                         ? ' Attachments remain permitted.'
