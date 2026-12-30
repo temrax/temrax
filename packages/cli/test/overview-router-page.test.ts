@@ -99,7 +99,7 @@ function renderInVm(data: PageData, expr: string) {
     createElement: (tag: string) => makeNode(tag),
     createElementNS: (_ns: string, tag: string) => makeNode(tag),
   };
-  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'overview.js', 'router.js']
+  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'overview.js', 'agents.js', 'router.js']
     .map(readPage)
     .join('\n');
   let redrawCount = 0;
@@ -507,6 +507,43 @@ test('overviewSummary matches figuresOf, keeps USD recorded qualifier, counts Ve
   );
   assert.match(loadingText, /First collection running/u);
   assert.doesNotMatch(loadingText, /\b0\b|\$0/u);
+
+  // Unreadable journal (e.g. config_refused) shows Unavailable and the reason, never "No deliveries yet" / "None recorded" / "No reviews yet"
+  const unreadableText = textOf(
+    renderInVm(
+      {
+        ...BASE_FACTS,
+        journal: {
+          state: 'unreadable',
+          code: 'config_refused',
+          message: 'temrax.config.json could not be accepted.',
+          lastCollection: null,
+        },
+        cost: null,
+        overview: null,
+      },
+      'ovFiguresPanel()',
+    ).result,
+  );
+  assert.match(unreadableText, /Unavailable/u);
+  assert.match(unreadableText, /config_refused/u);
+  assert.match(unreadableText, /temrax\.config\.json could not be accepted\./u);
+  assert.doesNotMatch(unreadableText, /No deliveries yet|None recorded|No reviews yet|\b0\b|\$0/u);
+
+  // Not set up stays distinct from both unreadable and healthy empty
+  const notSetUpText = textOf(
+    renderInVm(
+      {
+        ...BASE_FACTS,
+        journal: { state: 'not_set_up', code: null, message: null, lastCollection: null },
+        cost: null,
+        overview: null,
+      },
+      'ovFiguresPanel()',
+    ).result,
+  );
+  assert.match(notSetUpText, /Not set up/u);
+  assert.doesNotMatch(notSetUpText, /No deliveries yet|None recorded|No reviews yet|\b0\b|\$0/u);
 });
 
 test('Overview uses Set (never Connected), shows merge and collectAfterDelivery, groups hints with STOPS first, and never fakes 0 agents on refused config', () => {
