@@ -90,6 +90,18 @@ function rtShareEquals(a, b) {
   return norm(a) === norm(b);
 }
 
+// --budget accepts decimal notation. Keep sub-cent amounts in both the
+// command and the preview, even when String would use an exponent.
+function rtBudgetValue(amount, minimumFractionDigits = 0) {
+  const decimal = amount.toLocaleString('en-US', {
+    useGrouping: false,
+    maximumSignificantDigits: 17,
+  });
+  if (!minimumFractionDigits) return decimal;
+  const [whole, fraction = ''] = decimal.split('.');
+  return whole + '.' + fraction.padEnd(minimumFractionDigits, '0');
+}
+
 /** Pure diff between current router/delivery config and staged draft edits. */
 function rtChanges(base, draft) {
   const changes = [];
@@ -105,9 +117,9 @@ function rtChanges(base, draft) {
       key: 'budget',
       summary:
         draft.budget > 0 || draft.explicitZeroBudget
-          ? `Budget per job: ${draft.budget.toFixed(2)} USD over an API key`
+          ? `Budget per job: ${rtBudgetValue(draft.budget, 2)} USD over an API key`
           : 'Budget per job: no budget set',
-      flag: ['--budget', String(draft.budget)],
+      flag: ['--budget', rtBudgetValue(draft.budget)],
     });
   }
   if (draft.atBudget !== base.atBudget) {
@@ -408,11 +420,11 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     class: 'tx-input ui-ag-num',
     type: 'number',
     min: '0',
-    step: '0.5',
+    step: 'any',
     placeholder: '–',
     'aria-label': 'Budget per job in USD',
     'data-keep': 'rt-budget',
-    value: current.budget > 0 || current.explicitZeroBudget ? String(current.budget) : '',
+    value: current.budget > 0 || current.explicitZeroBudget ? rtBudgetValue(current.budget) : '',
     disabled: !editable,
     onchange: (event) => {
       const raw = event.target.value.trim();
@@ -502,7 +514,7 @@ function rtPaymentAndLimits(agentsData, current, editable) {
                 ),
               ]
             : current.budget > 0
-              ? `${current.budget.toFixed(2)} USD per job over an API key`
+              ? `${rtBudgetValue(current.budget, 2)} USD per job over an API key`
               : current.explicitZeroBudget
                 ? current.atBudget === 'warn'
                   ? '0.00 USD per job ("warn" allows charges with a warning)'

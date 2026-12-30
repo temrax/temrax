@@ -23,6 +23,7 @@ import { editJson } from '../src/agents/json-edit.ts';
 import { describeAgents } from '../src/agents/matrix.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
 import { applyAgentEdits } from '../src/agents/set.ts';
+import { applyTemplate, type ConfigFile } from '../src/agents/template.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { criterionLine } from '../src/procedure.ts';
@@ -1831,5 +1832,26 @@ test('non-GitHub remotes omit gh pr create and tell the user to open a PR at the
     const setOut = await runSet(project, '--budget', '18');
     assert.match(setOut, /  gh pr create --fill\n/u, `${url}\n${setOut}`);
     assert.doesNotMatch(setOut, /Open a pull request for this branch at your Git host\./u, url);
+  }
+});
+
+test('Removing review never gives a candidate-only QA release access to the base', () => {
+  const setup = applyTemplate(verifyOnly as ConfigFile, { setup: 'review', writers: ['claude'] });
+  for (const operations of [['qa'], ['review', 'qa']] as const) {
+    for (const sides of [['candidate'], ['base', 'candidate']] as const) {
+      const grant = { provider: 'openai', operations, sides, attachments: false };
+      const file = { ...setup, security: { ...setup.security, providerData: [grant] } };
+      const config = resolveConfig({ project: JSON.stringify(file) });
+      const changed = applyAgentEdits(file, config, [
+        { agent: 'review', client: null, remove: true, models: [], callerModel: false },
+      ]);
+      const off = applyTemplate(file, { setup: 'verify', writers: [] });
+      const expected = operations.length === 2 && sides.length === 2 ? ['base'] : sides;
+      for (const next of [changed, off]) {
+        assert.deepEqual(next.security?.providerData, [
+          { ...grant, operations: ['qa'], sides: expected },
+        ]);
+      }
+    }
   }
 });
