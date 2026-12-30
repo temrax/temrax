@@ -257,14 +257,7 @@ const targetBranchProcedure = sandboxProcedure.replace(
   'For one user, include the current target branch.',
 );
 
-export const previousProcedures = [
-  ...earlierProcedures,
-  versionOneOne,
-  sandboxProcedure,
-  targetBranchProcedure,
-];
-
-export const procedure = [
+const criteriaProcedure = [
   ['For setup, inspect', 'Setup: inspect'],
   [
     'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
@@ -306,3 +299,16 @@ export const procedure = [
     'List milestone packages in `docs/plan/<milestone>.md` at current code.',
   ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), targetBranchProcedure);
+
+export const previousProcedures = [
+  ...earlierProcedures,
+  versionOneOne,
+  sandboxProcedure,
+  targetBranchProcedure,
+  criteriaProcedure,
+];
+
+export const procedure = criteriaProcedure.replace(
+  "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+  "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.",
+);

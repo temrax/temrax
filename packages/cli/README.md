@@ -576,8 +576,13 @@ can write these down too:
 - `agent` is a name of your choice. Each agent stands once for a client.
 - `profiles` names entries of `models`, the first choice first. `callerModel` puts the model of the
   session that calls the agent before them.
-- It is a statement, not a rule. Temrax starts, checks and blocks nothing because of it. The
-  instructions that `temrax init` installs tell an agent to take model and effort from here.
+- Temrax does not start client agents or enforce their model choices. The installed instructions
+  give your prompt precedence over the model and effort listed here.
+  A choice for one task leaves the matrix unchanged. To save a default, ask the agent to use
+  `temrax agents set` with `--client` in a separate change. If the client cannot write the file,
+  run the command yourself. The new default applies once the change reaches the default branch.
+- The default branch determines whether a delivery needs review and who may review it.
+  A prompt cannot change either decision.
 - An agent in `router.assignments` is not repeated here (`agent_routed`): Temrax starts it itself.
 
 `temrax agents` then shows one table with every agent, a column for each client and one for the Smart API
@@ -712,6 +717,7 @@ it on first (`role_unassigned`).
 ## `temrax agents set`
 
 ```text
+temrax agents set --standard [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 temrax agents set [--agent <name> [--client claude-code|codex|antigravity]
                    --models <model>:<effort>[,...] | --remove]...
                   [--pay subscription|api] [--budget <usd>] [--at-budget stop|warn]
@@ -728,6 +734,13 @@ Router settings (payment, per-job limits, provider data releases, image checker)
 `temrax.config.json` of the working folder. Works on configuration versions 7 through 11 (including
 files with several review agents or `review.writtenBy` lists).
 
+- Use `--standard` alone to add the standard client agents (`architect`, `define-author`,
+  `implementer`, `implementer-risk`, `implementer-protective`, `implementer-mechanical`,
+  `advisor-risk`, `advisor-protective`, `co-author-protective`, `helper`, `runner`) only for coding
+  clients found on this computer and models available to each client. Existing entries in `agents`
+  or `router.assignments` are never overwritten, router agents (`qa-engineer`, `image-checker`,
+  `harness-architect`) and reviews are never turned on, and a computer with no supported client is
+  refused (`client_missing`) without writing.
 - Repeat `--agent ...` to change several cells in one atomic write.
 - Omit `--client` to edit an agent started by the Smart API Router (`router.assignments`); pass
   `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
