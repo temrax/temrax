@@ -129,8 +129,12 @@ preset your CI runs.
 - **`record_stale`:** Changing a criterion can invalidate a review. Follow `hint` to renew the
   required review or QA plan, then run `temrax deliver` again. If the merge queue uses an older
   version of Temrax than you do locally, update the workflow to match and submit again.
-- **`push_failed` or `update_unconfirmed`:** Check the target branch on the remote named in the
-  message. If your commit has already landed, do not push it again.
+- **`merge_refused` with `merge.refused` set to `update_unconfirmed` on GitHub.** GitHub did
+  not confirm the merge. The target branch may have moved. Check whether the pull request
+  merged. Only if it is still open, run `git fetch origin`, merge the target into your branch
+  (for example `git merge origin/main`), push your branch, and run `temrax deliver` again.
+- **`push_failed` or `update_unconfirmed` during a push.** Check the target branch on the
+  remote named in the message. If your commit has already landed, do not push it again.
 - **`wrapper_changed`:** Deliver build-wrapper changes (`mvnw`, `gradlew`) in their own pull
   request, separate from other code changes.
 - **`pull_refused` or `github_unavailable`:** Check that the local remote, `GH_TOKEN`/`GITHUB_TOKEN`,
