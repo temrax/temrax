@@ -49,6 +49,14 @@ interface AgentStats {
 }
 
 interface UiHelpers {
+  agBindDraft(fingerprint: string | null): void;
+  agReconsiderDraft(): void;
+  AG_STATE: {
+    stale: object | null;
+    staged: Map<string, unknown>;
+    reviewEdits: Map<string, unknown>;
+    editor: object | null;
+  };
   agBuildApplyCommand(choice: object, fingerprint: string): string;
   agReviewRows(
     matrix: AgentMatrix,
@@ -129,7 +137,7 @@ interface UiHelpers {
 }
 
 const helpers: UiHelpers = runInNewContext(
-  `const plural=(n,a,b=a+'s')=>n+' '+(n===1?a:b); const UNPRICED={model_not_in_catalog:'no list price for the model',missing_usage:'tokens not recorded'}; const unpriced=(names)=>names.map((name)=>UNPRICED[name]??name).join(', '); ${PAGE_SCRIPTS}; ({ agBuildApplyCommand,agBuildReviewCommand,agReviewRows,agReviewList,agGroupOf, agIsReviewAgent, ovInEffectCounts, agStatsFor, agGroupHints, agBuildSetCommand, agSetNotices, rtChanges, rtBuildCommand })`,
+  `const plural=(n,a,b=a+'s')=>n+' '+(n===1?a:b); const UNPRICED={model_not_in_catalog:'no list price for the model',missing_usage:'tokens not recorded'}; const unpriced=(names)=>names.map((name)=>UNPRICED[name]??name).join(', '); ${PAGE_SCRIPTS}; ({ agBindDraft,agReconsiderDraft,AG_STATE,agBuildApplyCommand,agBuildReviewCommand,agReviewRows,agReviewList,agGroupOf, agIsReviewAgent, ovInEffectCounts, agStatsFor, agGroupHints, agBuildSetCommand, agSetNotices, rtChanges, rtBuildCommand })`,
 );
 
 const BASE_PAGE = {
@@ -772,6 +780,28 @@ test('the three vendor key commands require a terminal', async (t) => {
     assert.match(answer.text, /terminal_required/u);
   }
   assert.equal(configText(project), before);
+});
+
+test('a refreshed page cannot apply staged edits with a new fingerprint', () => {
+  const { AG_STATE: state, agBindDraft: bind } = helpers;
+  bind('123456789abc');
+  state.staged.set('helper@@codex', {});
+  state.reviewEdits.set('google', {});
+  state.editor = {};
+  bind('123456789abc');
+  assert.equal(state.staged.size, 1);
+  assert.equal(state.reviewEdits.size, 1);
+  assert.equal(state.stale, null);
+  bind('fedcba987654');
+  assert.equal(state.staged.size, 0);
+  assert.equal(state.reviewEdits.size, 0);
+  assert.equal(state.editor, null);
+  assert.ok(state.stale);
+  helpers.agReconsiderDraft();
+  assert.equal(state.stale, null);
+  assert.ok(state.staged.has('helper@@codex'));
+  assert.ok(state.reviewEdits.has('google'));
+  assert.ok(state.editor);
 });
 
 test('the activity window excludes old and future jobs and reports a real median', () => {

@@ -27,6 +27,8 @@ const AG_BUILD_WORDS = new Set(['implementer', 'work', 'advisor', 'co', 'helper'
 const AG_CHECK_WORDS = new Set(['qa', 'image', 'img']);
 
 const AG_STATE = {
+  fingerprint: undefined,
+  stale: null,
   edit: false,
   reviewMode: null,
   review: {},
@@ -1106,7 +1108,7 @@ function agMatrixPanel(agentsData) {
   const active = workingMatrix ?? mainMatrix;
   const compare =
     mainMatrix !== null && workingMatrix !== null && report.workingFolder.agentsDiffer === true;
-  const editable = workingMatrix !== null;
+  const editable = workingMatrix !== null && !AG_STATE.stale;
 
   const dutyByAgent = new Map();
   for (const source of [mainMatrix, workingMatrix]) {
@@ -1835,7 +1837,9 @@ function agCrossModelPanel(agentsData) {
             configuredReviewAgents.map((agentName, idx) => {
               const key = `review:${agentName}`;
               const choice = active.matrix.find((row) => row.agent === agentName)?.set.temrax;
-              const listed = choice?.profiles.map((item) => setup(item)) ?? [];
+              const staged = AG_STATE.staged.get(agCellKey(agentName, 'temrax'));
+              const shown = staged ? agEditToChoice(staged) : choice;
+              const listed = shown?.profiles.map((item) => setup(item)) ?? [];
               const isOpen = AG_STATE.openStats.has(key);
               const boxId = `ag-review-stats-${idx + 1}`;
               const toggle = () => {
@@ -1859,7 +1863,27 @@ function agCrossModelPanel(agentsData) {
                   arrow('closed'),
                   code(agentName),
                 ),
-                listed.length ? h('div', { class: 'tx-row' }, listed) : null,
+                h(
+                  'div',
+                  { class: 'tx-row' },
+                  listed,
+                  staged ? sub(staged.remove ? 'Staged removal' : 'Staged change') : null,
+                  workingMatrix && AG_STATE.edit && choice && AG_AGENT_ID.test(agentName)
+                    ? h(
+                        'button',
+                        {
+                          class: 'tx-btn ui-rm-icon-btn',
+                          type: 'button',
+                          'aria-label': 'Edit general list for ' + agentName,
+                          onclick: () => {
+                            agOpenEditor(agentsData, 'cell', agentName, 'temrax', shown);
+                            document.querySelector?.('.ui-rm-editor select')?.focus();
+                          },
+                        },
+                        'Edit general list',
+                      )
+                    : null,
+                ),
                 isOpen
                   ? h(
                       'div',
@@ -1952,6 +1976,7 @@ function agEmptyPanel(agentsData) {
               checked: s.setup === value,
               onchange: () => {
                 s.setup = value;
+                s.edited = true;
                 show();
               },
             }),
@@ -1976,6 +2001,7 @@ function agEmptyPanel(agentsData) {
                     type: 'checkbox',
                     checked: s.writers.includes(writer),
                     onchange: (event) => {
+                      s.edited = true;
                       if (event.target.checked) {
                         if (!s.writers.includes(writer)) s.writers.push(writer);
                       } else if (s.writers.length > 1) {
@@ -1996,6 +2022,34 @@ function agEmptyPanel(agentsData) {
   );
 }
 
+// A background update may replace every figure while the editor is open. Never
+// attach a fresh --expect to choices drafted against a different working file.
+function agBindDraft(fingerprint) {
+  if (AG_STATE.fingerprint === fingerprint) return;
+  const { staged, editor, review, reviewEdits, reviewMode, setup } = AG_STATE;
+  if (
+    AG_STATE.fingerprint !== undefined &&
+    (editor || staged.size || review.author || reviewEdits.size || setup?.edited)
+  ) {
+    AG_STATE.stale = { staged, editor, review, reviewEdits, reviewMode, setup };
+    Object.assign(AG_STATE, {
+      staged: new Map(),
+      editor: null,
+      review: {},
+      reviewEdits: new Map(),
+      reviewMode: null,
+      edit: false,
+    });
+  }
+  AG_STATE.setup = null;
+  AG_STATE.fingerprint = fingerprint;
+}
+
+function agReconsiderDraft() {
+  if (!AG_STATE.stale || !AG_STATE.fingerprint) return;
+  Object.assign(AG_STATE, AG_STATE.stale, { edit: true, stale: null });
+}
+
 function drawAgents() {
   const head = h(
     'div',
@@ -2009,6 +2063,44 @@ function drawAgents() {
     ),
   );
   const agentsData = DATA.agents ?? null;
+  agBindDraft(agentsData?.report?.workingFolder?.fingerprint ?? null);
+  if (AG_STATE.stale)
+    head.append(
+      note('Configuration changed', [
+        'The working file changed. Your choices are on hold. Check the new settings below. ',
+        code('config_changed'),
+        h(
+          'div',
+          { class: 'tx-row' },
+          AG_STATE.fingerprint
+            ? h(
+                'button',
+                {
+                  class: 'tx-btn',
+                  type: 'button',
+                  onclick: () => {
+                    agReconsiderDraft();
+                    show();
+                  },
+                },
+                'Review my choices',
+              )
+            : null,
+          h(
+            'button',
+            {
+              class: 'tx-btn',
+              type: 'button',
+              onclick: () => {
+                AG_STATE.stale = null;
+                show();
+              },
+            },
+            'Discard my choices',
+          ),
+        ),
+      ]),
+    );
   if (!agentsData || !agentsData.report) {
     return [
       head,
@@ -2035,6 +2127,9 @@ function drawAgents() {
       head,
       ...refused.map((reading) => note(reading.cause, [code(reading.code), ' ', reading.next])),
     ];
+  if (report.workingFolder.state === 'missing' && !hasAny)
+    return [head, note(report.workingFolder.cause, report.workingFolder.next)];
+  if (!hasAny && AG_STATE.stale) return [head, muted('No agents configured yet.')];
   if (!hasAny) return [head, agEmptyPanel(agentsData)];
   return [head, agMatrixPanel(agentsData), agCrossModelPanel(agentsData)];
 }
