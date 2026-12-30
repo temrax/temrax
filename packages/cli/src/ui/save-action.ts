@@ -169,7 +169,11 @@ function buildSetArgv(body: Record<string, unknown>, target: SaveActionTarget): 
   if (body.budget !== undefined) {
     if (typeof body.budget !== 'number' || !Number.isFinite(body.budget) || body.budget < 0)
       throw new CliRefusal('invalid_option', 'option --budget takes a non-negative USD number');
-    argv.push('--budget', String(body.budget));
+    // Match `rtBudgetValue(amount)` in `page/router.js`: decimal notation, never scientific (`1e-7`).
+    argv.push(
+      '--budget',
+      body.budget.toLocaleString('en-US', { useGrouping: false, maximumSignificantDigits: 17 }),
+    );
   }
   if (body.atBudget !== undefined)
     argv.push('--at-budget', nonOptionString(body.atBudget, 'atBudget'));

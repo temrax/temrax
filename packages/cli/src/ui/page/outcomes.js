@@ -135,11 +135,11 @@ function earlierChanges() {
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
 }
 
-/** Commits pushed straight to the main branch without Temrax and without a pull request since the first recorded delivery. */
+/** Commits on the main branch without a matching delivery record in this clone since the first recorded delivery. */
 function directCommitsNote() {
   const count = COST?.directCommits ?? 0;
   if (count === 0) return null;
-  return `At least ${plural(count, 'commit')} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+  return `At least ${plural(count, 'commit')} on the main branch ${count === 1 ? 'has' : 'have'} no matching delivery record in this clone since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
 }
 
 /** Work of no outcome can be that of a change whose landing says nothing about it. `null`: no sign of one. */

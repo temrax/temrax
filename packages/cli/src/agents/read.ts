@@ -1,10 +1,11 @@
 // The project folder and its two configurations, as both `temrax agents` commands read them.
-import { originDefault } from '../origin-default.ts';
+import { diagnoseMissingOrigin, missingOriginNextStep, originDefault } from '../origin-default.ts';
 import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { temraxCommand } from '../cli-name.ts';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
 import {
@@ -33,6 +34,8 @@ export type FileRead =
       readonly config: EffectiveConfig;
       readonly fingerprint: string;
       readonly budgetInFile: boolean;
+      readonly routeInFile: boolean;
+      readonly reviewRounds: number | undefined;
     }
   | NotRead;
 
@@ -66,14 +69,18 @@ export async function readFile(
   const read = async (from: ConfigSource) => (text = await readConfigSource(from));
   try {
     const config = await loadConfig({ source }, { read });
-    const raw = JSON.parse(text) as { router?: unknown } | null;
-    const budgetInFile =
-      raw !== null &&
-      typeof raw === 'object' &&
-      raw.router !== null &&
-      typeof raw.router === 'object' &&
-      Object.hasOwn(raw.router, 'maxBudgetUsd');
-    return { state: 'read', config, fingerprint: fingerprintOf(text), budgetInFile };
+    const raw = JSON.parse(text) as { router?: unknown; review?: { rounds?: number } } | null;
+    const router = raw?.router;
+    const hasSetting = (name: string) =>
+      router !== null && typeof router === 'object' && Object.hasOwn(router, name);
+    return {
+      state: 'read',
+      config,
+      fingerprint: fingerprintOf(text),
+      budgetInFile: hasSetting('maxBudgetUsd'),
+      routeInFile: hasSetting('route'),
+      reviewRounds: raw?.review?.rounds,
+    };
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     const { code } = error;
@@ -93,21 +100,30 @@ export async function readFile(
 
 export async function readMain(repository: string, git: string) {
   const target = await originDefault(repository, git);
-  if (target === null)
+  if (target === null) {
+    const advice = missingOriginNextStep(
+      diagnoseMissingOrigin(repository, git),
+      temraxCommand('init'),
+    );
     return {
       branch: null,
       commit: null,
       file: {
         state: 'unknown',
         code: 'repository_unreadable',
-        cause: 'Git has no record of the main branch of origin.',
-        next: 'Run git remote set-head origin --auto.',
+        cause: advice.cause,
+        next: advice.next,
       } satisfies FileRead,
     };
+  }
   const { ref, commit } = target;
+  const hasLocalConfig =
+    lstatSync(join(repository, 'temrax.config.json'), { throwIfNoEntry: false })?.isFile() ?? false;
   const file = await readFile(
     { kind: 'base', repository, commit, gitExecutable: git },
-    'Bring the file to the main branch, then run git fetch.',
+    hasLocalConfig
+      ? 'Bring the file to the main branch, then run git fetch.'
+      : `Run ${temraxCommand('init')}, bring temrax.config.json to the main branch, then run git fetch.`,
     'Correct the file and bring it to the main branch.',
   );
   return { branch: ref.replace('refs/remotes/', ''), commit, file };

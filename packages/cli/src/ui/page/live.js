@@ -57,6 +57,7 @@ async function connectPage(draw, command) {
   }
   function disconnect(reason) {
     closed = true;
+    leaving = true;
     cancelPoll();
     document.documentElement.dataset.connection = 'closed';
     clearPasswordInputs();
@@ -79,7 +80,7 @@ async function connectPage(draw, command) {
     return false;
   }
   function cancelPoll() {
-    if (timer !== undefined && typeof clearTimeout === 'function') clearTimeout(timer);
+    if (typeof clearTimeout === 'function') clearTimeout(timer);
     timer = undefined;
   }
   function schedulePoll(delay) {
@@ -511,10 +512,10 @@ async function connectPage(draw, command) {
     else update(data);
   }
   async function readGeneration() {
+    if (leaving) return;
     const state = await post('/state', { since: generation });
     if (leaving || closed) return;
     if (state.stopped) {
-      leaving = true;
       disconnect(state.stopped);
       return;
     }

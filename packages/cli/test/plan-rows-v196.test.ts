@@ -654,6 +654,7 @@ test('B1/B11 row gaps: fetched Enterprise pin wins even alongside unpinned origi
 
   // Conversely, when origin/HEAD validly points to an unpinned default branch on a non-GitHub
   // host, an unrelated fetched feature branch pinning githubHost must NOT hijack delivery.
+  local('clean', '-fd', '--quiet');
   local('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
   const glRemote = makeFakeRemote({
     defaultBranch: 'main',

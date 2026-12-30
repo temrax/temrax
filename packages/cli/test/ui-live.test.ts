@@ -165,6 +165,36 @@ test('one file transfer hint names the nearest available way to retrieve it', (t
   );
 });
 
+test('the live page gives the browser a usable port when the system first chooses a blocked one', async (t) => {
+  const address = Server.prototype.address;
+  const blocked = [6000, 10080];
+  t.mock.method(Server.prototype, 'address', function (this: Server) {
+    const actual = address.call(this);
+    if (!actual || typeof actual === 'string') return actual;
+    return { ...actual, port: blocked.shift() ?? actual.port };
+  });
+  const page = await startLivePage(liveShell());
+  t.after(() => page.stop());
+  const url = new URL(page.address);
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.ok(!['6000', '10080'].includes(url.port));
+  assert.equal((await fetch(url.origin)).status, 200);
+});
+
+test('the live page gives up and closes its listener when every assigned port is blocked', async (t) => {
+  const servers = new Set<Server>();
+  t.mock.method(Server.prototype, 'address', function (this: Server) {
+    servers.add(this);
+    return { address: '127.0.0.1', family: 'IPv4', port: 6667 };
+  });
+  await assert.rejects(async () => {
+    const page = await startLivePage(liveShell());
+    await page.stop();
+  }, /No local UI address/u);
+  assert.ok(servers.size > 0);
+  for (const server of servers) assert.equal(server.listening, false);
+});
+
 test('a refused local port still gives the file and explains how to open it', async (t) => {
   const world = makeWorld(t);
   const { repository, store } = observed(world, { schemaVersion: 2 });

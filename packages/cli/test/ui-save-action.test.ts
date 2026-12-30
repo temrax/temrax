@@ -229,6 +229,17 @@ test('save action produces byte-for-byte identical temrax.config.json to CLI acr
       }),
     },
     {
+      name: 'v10 sub-cent budget 0.0000001 matches CLI decimal notation byte-for-byte',
+      base: () => verifyOnly,
+      cliArgs: (fp) => ['agents', 'set', '--budget', '0.0000001', '--expect', fp],
+      payload: (fp) => ({
+        kind: 'set',
+        expect: fp,
+        confirmed: true,
+        budget: 0.0000001,
+      }),
+    },
+    {
       name: 'v10 setup via agents apply (confirmed)',
       base: () => verifyOnly,
       cliArgs: (fp) => [

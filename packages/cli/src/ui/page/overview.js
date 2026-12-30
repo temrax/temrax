@@ -439,13 +439,28 @@ function agActionBar({
   savePayload = null,
   onSaved = null,
   onConfigChanged = null,
+  upgrade = null,
+  technical = true,
 }) {
+  const details = [
+    upgrade
+      ? muted(
+          `This changes temrax.config.json to schemaVersion ${upgrade}. Update older clients before using the file.`,
+        )
+      : null,
+    technical
+      ? muted(
+          'Also writes the technical entries these agents need. The command lists every change.',
+        )
+      : null,
+  ];
   const live = agLiveConnection();
   const canSave = Boolean(live && savePayload);
   if (!canSave) {
     return h(
       'div',
       { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'copy' },
+      ...details,
       lead ? h('p', null, lead) : null,
       command(commandText),
     );
@@ -585,6 +600,7 @@ function agActionBar({
   return h(
     'div',
     { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'save' },
+    ...details,
     h(
       'div',
       { class: 'tx-row' },

@@ -536,6 +536,62 @@ test('only reads repeat after delayed tarballs, failed connections or rate limit
   assert(delays[2]! >= 49_000);
 });
 
+test('npm propagation accepts a verified answer just before twenty minutes', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  let attempts = 0;
+  await reconcile(
+    artifact.packages,
+    undefined,
+    async (url) => {
+      if (++attempts === 1)
+        return new Response(null, { status: 429, headers: { 'retry-after': '1199' } });
+      return npm(url);
+    },
+    async (ms) => {
+      now += ms;
+    },
+  );
+  assert.equal(now, 1_199_000);
+});
+
+test('a stalled registry gets only the time left on the last request', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const limits: number[] = [];
+  await assert.rejects(
+    reconcile(
+      [artifact.packages[0]!],
+      undefined,
+      async (_url, _method, timeout = 0) => {
+        limits.push(timeout);
+        now += timeout;
+        throw new Error('request timed out');
+      },
+      async (ms) => {
+        // The first timer wakes 30 seconds late, leaving five seconds for the last read.
+        now += ms + (limits.length === 1 ? 30_000 : 0);
+      },
+    ),
+    /npm propagation incomplete/,
+  );
+  assert.deepEqual(limits, [...Array(17).fill(15_000), 5000]);
+  assert.equal(now, 1_200_000);
+});
+
+test('a tarball confirmed at the deadline is too late', async (t) => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  await assert.rejects(
+    reconcile([artifact.packages[0]!], undefined, async (url, method) => {
+      if (method === 'HEAD') now = 1_200_000;
+      return npm(url);
+    }),
+    /npm propagation incomplete/,
+  );
+  assert.equal(now, 1_200_000);
+});
+
 test('registry checks metadata and proof availability without downloading tarballs', async () => {
   await reconcile(artifact.packages, Infinity, async (url, method) => {
     if (url.endsWith('.tgz')) assert.equal(method, 'HEAD');
@@ -590,7 +646,7 @@ test('registry checks metadata and proof availability without downloading tarbal
     ),
     /propagation/,
   );
-  assert.equal(reads, 14 * artifact.packages.length);
+  assert.equal(reads, 24 * artifact.packages.length);
 });
 
 test('inspection binds the unused pair, then the proven candidate before the final tag', async () => {
