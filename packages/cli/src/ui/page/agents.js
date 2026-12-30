@@ -2262,7 +2262,7 @@ function agOptionalAgents(offer, fingerprint) {
       ? h('h3', null, 'Optional router agents')
       : null,
     muted(
-      'Each needs a separate choice. Adding a route does not share data or require a review. Check data sharing in Smart API Router before use.',
+      'Check the data permissions for each agent before you choose. Adding a route alone does not require a review.',
     ),
     h(
       'div',
@@ -2283,7 +2283,14 @@ function agOptionalAgents(offer, fingerprint) {
         h(
           'tbody',
           null,
-          offer.optional.map(({ agent, model, description }) => {
+          offer.optional.map(({ agent, model, description, guide }) => {
+            if (guide)
+              return h(
+                'tr',
+                null,
+                h('th', { scope: 'row' }, code(agent)),
+                h('td', { 'data-label': 'When you run it' }, description, muted(guide)),
+              );
             const image = agent === 'image-checker';
             const what = image ? '--image ' + model : '--agent ' + agent + ' --models ' + model;
             const payload = image ? { image: model } : { edits: [{ agent, models: [model] }] };
@@ -2303,7 +2310,7 @@ function agOptionalAgents(offer, fingerprint) {
                     commandText:
                       'temrax agents set ' + what + ' --expect ' + agShellQuote(fingerprint),
                     savePayload: { kind: 'set', expect: fingerprint, ...payload },
-                    lead: 'Set this route only. Run the command in your project folder.',
+                    lead: 'Run this command in your project folder to save the route and its data permissions.',
                   }),
                 ),
               ),

@@ -37,7 +37,7 @@ import {
 } from './read.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { standardClientEdits } from './standard.ts';
+import { skippedClientHint, standardClientEdits } from './standard.ts';
 import { appliedText } from './text.ts';
 import type { Applied, Notice } from './text.ts';
 
@@ -999,6 +999,8 @@ function replaceFile(root: string, previous: string, text: string) {
   }
 }
 
+type ChangeNotice = Notice & { readonly grantsData?: true };
+
 function noticesFor(
   before: {
     readonly config: EffectiveConfig;
@@ -1010,8 +1012,8 @@ function noticesFor(
     readonly matrix: AgentMatrix;
     readonly file: ConfigFile;
   },
-): Notice[] {
-  const notices: Notice[] = [];
+): ChangeNotice[] {
+  const notices: ChangeNotice[] = [];
   const oldReview = new Set(reviewSettings(before.config).required.map(({ role }) => role));
   const nowReview = new Set(reviewSettings(after.config).required.map(({ role }) => role));
   for (const role of oldReview) {
@@ -1059,6 +1061,7 @@ function noticesFor(
     if (more)
       notices.push({
         check: true,
+        grantsData: true,
         text: `${labelOf(provider)} may receive project data: ${now.operations.join(', ')}, ${now.sides.join(' and ')}${now.attachments ? ', with attachments' : ''}.`,
       });
   }
@@ -1126,15 +1129,18 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
         'client_missing',
         'No supported coding client (Claude Code, Codex, or Antigravity) was found on this computer. Nothing was written.',
       );
-    effectiveEdits = standardClientEdits({
+    const template = {
       foundClients: detected.clients,
       existingAgents: file.agents ?? [],
       routedRoles: (file.router?.assignments ?? []).map(({ role }) => role),
-    });
+    };
+    effectiveEdits = standardClientEdits(template);
+    const hint = skippedClientHint(template);
+    if (hint) extraNotices.push({ check: false, text: hint });
     if (effectiveEdits.length === 0)
       extraNotices.push({
         check: false,
-        text: 'No missing standard client agents apply for the clients found on this computer.',
+        text: 'No missing standard client agents apply automatically for the clients found on this computer.',
       });
   }
 
@@ -1180,11 +1186,20 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     };
   }
 
-  if (changes.length > 0) replaceFile(root, text, edited);
+  const notices = noticesFor(before, after);
+  if (changes.length > 0) {
+    for (const notice of notices) {
+      if (notice.grantsData)
+        host.write(
+          `Before writing security.providerData — ${notice.text.replace(/\p{Cc}/gu, '?')}`,
+        );
+    }
+    replaceFile(root, text, edited);
+  }
   host.write(
     appliedText({
       changes,
-      notices: [...extraNotices, ...noticesFor(before, after)],
+      notices: [...extraNotices, ...notices],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),
       main: main.branch,

@@ -233,7 +233,9 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
   // Keep the configuration files and credential values out of the page.
   return {
     report,
-    ...(folder.state === 'read' ? { standard: standardOffer(folder.config, report) } : {}),
+    ...(folder.state === 'read' && folder.config.schemaVersion >= 7
+      ? { standard: standardOffer(folder.config, report) }
+      : {}),
     ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
     inEffectConfig:
       main.state === 'read'
