@@ -368,7 +368,7 @@ test('the candidate workflow publishes nothing and runs only on rc tags and read
   // The packed suite and the install proof of a candidate are the release's own jobs.
   const drifted = changed(
     candidateYml,
-    'timeout-minutes: 15\n    permissions:\n      contents: read\n    strategy:',
+    'timeout-minutes: 25\n    permissions:\n      contents: read\n    strategy:',
     'timeout-minutes: 30\n    permissions:\n      contents: read\n    strategy:',
   );
   assert.deepEqual(sharedJobProblems(releaseYml, drifted), [
