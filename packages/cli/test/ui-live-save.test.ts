@@ -1914,3 +1914,96 @@ test('saved banner follows live Git state across save -> commit -> push -> lande
   assert.ok(foreignHarness.before() !== null);
   assert.equal(foreignHarness.afterForeign(afterForeign), null);
 });
+
+test('P90: Router held-draft stale notice matches live Save availability vs unavailable Save', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+    },
+    addEventListener() {},
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+  const textOf = (node: unknown): string => {
+    if (typeof node === 'string') return node;
+    if (Array.isArray(node)) return node.map(textOf).join(' ');
+    if (!node || typeof node !== 'object') return '';
+    const children = (node as { children?: unknown[] }).children;
+    return Array.isArray(children) ? children.map(textOf).join(' ') : '';
+  };
+  const renderStale = (liveApi: unknown) => {
+    const doc = {
+      getElementById: () => ({
+        textContent: JSON.stringify({
+          generatedAt: '2030-01-01T00:00:00.000Z',
+          project: { name: 'p90-router' },
+          journal: { state: 'collected' },
+          cost: null,
+          agents,
+        }),
+      }),
+      createElement: makeNode,
+    };
+    const panel = runInNewContext(
+      `${source};
+      rtSetField(DATA.agents, 'timeoutMinutes', 25);
+      RT_STATE.draftFingerprint = 'stale-fp-before-edit';
+      drawRouter();`,
+      {
+        document: doc,
+        show: () => {},
+        standing: () => null,
+        addArea: () => {},
+        arrow: () => null,
+        LIVE: liveApi,
+      },
+    );
+    return textOf(panel);
+  };
+
+  const withSave = renderStale({
+    isConnected: () => true,
+    saveAgents: async () => ({ status: 200, body: { ok: true } }),
+    publishAgents: () => {},
+  });
+  assert.ok(
+    withSave.includes(
+      'temrax.config.json changed while you were editing. Your changes are still here. Click Save to review the latest settings before saving again.',
+    ),
+    withSave,
+  );
+  assert.ok(withSave.includes('Discard all'));
+
+  const disconnected = renderStale({
+    isConnected: () => false,
+    saveAgents: async () => ({ status: 200, body: { ok: true } }),
+    publishAgents: () => {},
+  });
+  assert.ok(
+    disconnected.includes(
+      'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
+    ),
+    disconnected,
+  );
+
+  const staticPage = renderStale(null);
+  assert.ok(
+    staticPage.includes(
+      'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
+    ),
+    staticPage,
+  );
+});

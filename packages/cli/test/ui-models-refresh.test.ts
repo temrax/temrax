@@ -462,3 +462,177 @@ test('POST /action/models-refresh refuses unreadable temrax.config.json or share
   if (!sharedRes.body.ok) assert.equal(sharedRes.body.code, 'key_name_shared');
   assert.equal(transportCalls, 0);
 });
+
+test('P90: Look up again renders Model lists heading, every per-source status line, retained-list date note, and empty-result fallback', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  function makeNode(tag: string) {
+    return {
+      tag,
+      attrs: {} as Record<string, string>,
+      children: [] as unknown[],
+      listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+      disabled: false,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+        if (k === 'disabled') this.disabled = true;
+      },
+      addEventListener(type: string, fn: (ev?: unknown) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      replaceChildren(...items: unknown[]) {
+        this.children = [...items];
+      },
+    };
+  }
+  const textOf = (node: unknown): string => {
+    if (typeof node === 'string') return node;
+    if (!node || typeof node !== 'object') return '';
+    const children = (node as { children?: unknown[] }).children;
+    return Array.isArray(children) ? children.map(textOf).join('') : '';
+  };
+  const findStatus = (root: unknown): { children?: unknown[] } | null => {
+    if (!root || typeof root !== 'object') return null;
+    const rec = root as { attrs?: Record<string, string>; children?: unknown[] };
+    if (rec.attrs?.role === 'status') return rec;
+    for (const c of rec.children ?? []) {
+      const hit = findStatus(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  let nextResults: Record<string, unknown>[] = [];
+  const doc = {
+    getElementById: () => ({
+      textContent: JSON.stringify({
+        project: { name: 'p90-models' },
+        journal: { state: 'collected' },
+        cost: null,
+        agents,
+      }),
+    }),
+    createElement: makeNode,
+  };
+  const harness = runInNewContext(
+    `${source}; ({
+      refresh: () => agRunModelsRefresh(),
+      render: () => agModelLists(DATA.agents),
+    })`,
+    {
+      document: doc,
+      show: () => {},
+      LIVE: {
+        isConnected: () => true,
+        refreshModels: async () => ({
+          status: 200,
+          body: { ok: true, generation: 2, results: nextResults, agents },
+        }),
+        publishAgents: () => {},
+      },
+    },
+  );
+
+  // 1. Mixed batch covering all 12 named statuses + unknown + retained-list-by-date (even with count: 0).
+  nextResults = [
+    {
+      source: 'openai',
+      label: 'OpenAI API',
+      status: 'updated',
+      count: 2,
+      fetchedAt: '2030-01-01T00:00:00.000Z',
+    },
+    {
+      source: 'anthropic',
+      label: 'Anthropic API',
+      status: 'fresh',
+      count: 1,
+      fetchedAt: '2030-01-01T00:00:00.000Z',
+    },
+    { source: 'google', label: 'Google API', status: 'no_key', count: null, fetchedAt: null },
+    { source: 'codex', label: 'Codex', status: 'not_signed_in', count: null, fetchedAt: null },
+    {
+      source: 'antigravity',
+      label: 'Antigravity',
+      status: 'not_installed',
+      count: null,
+      fetchedAt: null,
+    },
+    {
+      source: 'google',
+      label: 'Google API',
+      status: 'refused',
+      count: 0,
+      fetchedAt: '2030-01-01T00:00:00.000Z',
+    },
+    { source: 'claude-code', label: 'Claude Code', status: 'timeout', count: 3, fetchedAt: null },
+    { source: 'codex', label: 'Codex', status: 'partial_page', count: null, fetchedAt: null },
+    {
+      source: 'claude-code',
+      label: 'Claude Code',
+      status: 'malformed',
+      count: null,
+      fetchedAt: null,
+    },
+    {
+      source: 'openai',
+      label: 'OpenAI API',
+      status: 'unconfirmed',
+      count: 0,
+      fetchedAt: '2030-01-01T00:00:00.000Z',
+    },
+    {
+      source: 'anthropic',
+      label: 'Anthropic API',
+      status: 'store_failed',
+      count: null,
+      fetchedAt: null,
+    },
+    {
+      source: 'antigravity',
+      label: 'Antigravity',
+      status: 'unavailable',
+      count: null,
+      fetchedAt: null,
+    },
+    { source: 'codex', label: 'Codex', status: 'something_new', count: null, fetchedAt: null },
+  ];
+  await harness.refresh();
+  const statusBox = findStatus(harness.render());
+  assert.ok(statusBox);
+  const lines = (statusBox.children ?? []).map(textOf);
+  assert.deepEqual(lines, [
+    'Model lists',
+    'OpenAI API · List refreshed.',
+    'Anthropic API · The saved list is still current.',
+    'Google API · No key is set. Add one in Smart API Router, then look up again.',
+    'Codex · Sign in to this client, then look up again.',
+    'Antigravity · Temrax could not find this client. Check the installation.',
+    'Google API · The vendor refused the key. Check the key in your shell or run temrax keys set google. The previous list is still available.',
+    'Claude Code · The lookup took too long. Try again.',
+    'Codex · Only part of the list arrived. Try again.',
+    'Claude Code · Temrax could not read the reply. Check for a client update.',
+    'OpenAI API · Temrax could not confirm the list. Try again later. The previous list is still available.',
+    'Anthropic API · Temrax could not update the list on this computer. Check that you can write to ~/.temrax/state/models.',
+    'Antigravity · The list is unavailable. Try again later.',
+    'Codex · The list is unavailable. Try again later.',
+  ]);
+
+  // 2. Empty results fallback.
+  nextResults = [];
+  await harness.refresh();
+  const emptyBox = findStatus(harness.render());
+  assert.ok(emptyBox);
+  assert.deepEqual((emptyBox.children ?? []).map(textOf), [
+    'Model lists',
+    'No model lists were reported. Try “Look up again”.',
+  ]);
+});

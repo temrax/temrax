@@ -1008,14 +1008,21 @@ function rtPendingPanel(agentsData, base, current, changes) {
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
+  const liveConn = agLiveConnection();
+  const live = Boolean(liveConn);
+  const zeroApiBlocked =
+    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
+  const saveAvailable = Boolean(
+    liveConn && liveConn.isConnected() && action.savePayload && !zeroApiBlocked,
+  );
   const notices = [];
   if (staleDraft) {
     notices.push(
-      'temrax.config.json changed on disk since you started editing. Discard these changes and apply them again so you do not overwrite newer settings.',
+      saveAvailable
+        ? 'temrax.config.json changed while you were editing. Your changes are still here. Click Save to review the latest settings before saving again.'
+        : 'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
     );
   }
-  const zeroApiBlocked =
-    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
   if (current.pay === 'api' && current.budget === 0 && !zeroApiBlocked) {
     notices.push(
       current.atBudget === 'warn'
@@ -1057,7 +1064,6 @@ function rtPendingPanel(agentsData, base, current, changes) {
     }
   }
 
-  const live = Boolean(agLiveConnection());
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'rt-pending-title' },

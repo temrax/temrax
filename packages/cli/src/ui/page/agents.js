@@ -3008,6 +3008,42 @@ function agOptionalAgents(offer, fingerprint, data) {
   ];
 }
 
+const AG_MODEL_STATUS_LINES = {
+  updated: 'List refreshed.',
+  fresh: 'The saved list is still current.',
+  no_key: 'No key is set. Add one in Smart API Router, then look up again.',
+  not_signed_in: 'Sign in to this client, then look up again.',
+  not_installed: 'Temrax could not find this client. Check the installation.',
+  timeout: 'The lookup took too long. Try again.',
+  partial_page: 'Only part of the list arrived. Try again.',
+  malformed: 'Temrax could not read the reply. Check for a client update.',
+  unconfirmed: 'Temrax could not confirm the list. Try again later.',
+  store_failed:
+    'Temrax could not update the list on this computer. Check that you can write to ~/.temrax/state/models.',
+};
+
+function agModelRefreshLine(entry) {
+  const label = entry?.label || entry?.source || 'Model list';
+  const status = entry?.status;
+  const retained =
+    status !== 'updated' &&
+    status !== 'fresh' &&
+    status !== 'no_key' &&
+    status !== 'not_signed_in' &&
+    typeof entry?.fetchedAt === 'string' &&
+    entry.fetchedAt.length > 0;
+  const suffix = retained ? ' The previous list is still available.' : '';
+  if (status === 'refused') {
+    return [
+      `${label} · The vendor refused the key. Check the key in your shell or run `,
+      code(`temrax keys set ${entry.source}`),
+      `.${suffix}`,
+    ];
+  }
+  const message = AG_MODEL_STATUS_LINES[status] ?? 'The list is unavailable. Try again later.';
+  return [`${label} · ${message}${suffix}`];
+}
+
 async function agRunModelsRefresh() {
   const live = agLiveConnection();
   if (!live || !live.refreshModels || !live.isConnected() || AG_STATE.modelsRefreshing) return;
@@ -3018,19 +3054,12 @@ async function agRunModelsRefresh() {
   AG_STATE.modelsRefreshing = false;
   if (res.status === 200 && res.body?.ok) {
     const results = Array.isArray(res.body.results) ? res.body.results : [];
-    const updated = results.filter((entry) => entry.status === 'updated').length;
-    const notes = results
-      .filter((entry) => entry.needsKeySetup)
-      .map(
-        (entry) =>
-          `${entry.label} refused the stored key. Update it in Smart API Router or run temrax keys set ${entry.source}.`,
-      );
     AG_STATE.modelsStatus = {
       ok: true,
-      text: updated
-        ? `Refreshed ${plural(updated, 'model list')}.`
-        : 'Checked all model lists. Existing lists stayed as they were.',
-      notes,
+      heading: 'Model lists',
+      lines: results.length
+        ? results.map(agModelRefreshLine)
+        : [['No model lists were reported. Try “Look up again”.']],
     };
     if (res.body.agents) live.publishAgents(res.body.agents, res.body.generation);
     else show();
@@ -3039,7 +3068,7 @@ async function agRunModelsRefresh() {
   AG_STATE.modelsStatus = {
     ok: false,
     text: res.body?.message || 'Could not refresh model lists.',
-    notes: [],
+    lines: [],
   };
   show();
 }
@@ -3076,8 +3105,9 @@ function agRefreshModelsControl(staticLead) {
             class: status.ok ? 'tx-note ui-rm-info' : 'tx-note tx-warn',
             role: 'status',
           },
-          h('p', null, status.text),
-          ...status.notes.map((line) => h('p', null, line)),
+          status.heading ? h('p', null, h('strong', null, status.heading)) : null,
+          ...(status.lines ?? []).map((parts) => h('p', null, ...parts)),
+          status.text ? h('p', null, status.text) : null,
         )
       : null,
     muted('Or run in the project folder: ', code('temrax agents models --refresh')),
