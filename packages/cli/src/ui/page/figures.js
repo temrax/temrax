@@ -48,8 +48,10 @@ function perOutcome(total, count) {
   };
 }
 
-/** The size of a total for bars, shares and sorting, or `null` when it is unknown. */
+/** The size of a total for sorting, or `null` when it is unknown. */
 const sizeOf = (total) => (total.valued === 0 ? null : (total.max ?? total.min));
+/** The upper bound of a total for shares, bars and ranking, or `null` when open above. */
+const upperOf = (total) => (total.valued === 0 ? null : total.max);
 
 const CENT = 10_000_000n;
 function dollars(nano, rounding) {
@@ -75,6 +77,9 @@ function percent(part, whole) {
   const share = Number((part * 1000n) / whole) / 10;
   return part > 0n && share < 1 ? '< 1 %' : `${Math.round(share)} %`;
 }
+
+/** A total's share of `whole`, or `null` when either has no upper bound. */
+const sharePercent = (part, whole) => percent(upperOf(part), upperOf(whole));
 
 /** A setup in the address and in a filter. A model alone stands for each of its efforts. */
 const keyOf = ({ model, effort }) => `${model}|${effort ?? ''}`;
@@ -348,7 +353,8 @@ function figuresOf({ outcomes: items, unbound: outsideWork, proofsStarted }) {
 const isSetup = (implementer) => implementer !== null && typeof implementer !== 'string';
 // A missing source affects completeness. A recorded call without a price also prevents a rank.
 const unpricedUsage = ({ total }) => Object.keys(total.gaps).length > 0;
-const costRank = (row) => (row.verified < MINIMUM || unpricedUsage(row) ? null : sizeOf(row.allIn));
+const costRank = (row) =>
+  row.verified < MINIMUM || unpricedUsage(row) ? null : upperOf(row.allIn);
 const timeRank = ({ verifiedTime }) => verifiedTime.value;
 
 const REVIEW_LEVELS = [

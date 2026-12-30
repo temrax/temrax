@@ -71,8 +71,7 @@ function keyFigures(figures, all) {
   hero.classList.add('ui-hero');
 
   restsOn(hero, verified, unit);
-  const whole = sizeOf(recorded);
-  const share = percent(sizeOf(lost), whole);
+  const share = sharePercent(lost, recorded);
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'figures' },
@@ -205,11 +204,15 @@ const isCurrent = (role, { model, effort }) =>
 function rolePanel({ outcomes }) {
   const roles = rolesOf(outcomes);
   if (roles.length === 0) return null;
-  const whole = sizeOf(costOf(outcomes));
-  const peak = largest(roles.flatMap(({ setups }) => setups.map((row) => sizeOf(row.total) ?? 0n)));
+  const total = costOf(outcomes);
+  const whole = upperOf(total);
+  const peak =
+    whole === null
+      ? 0n
+      : largest(roles.flatMap(({ setups }) => setups.map((row) => upperOf(row.total) ?? 0n)));
   const cells = (row, cost) => [
     cost,
-    percent(sizeOf(row.total), whole) ?? unknown(),
+    sharePercent(row.total, total) ?? (total.method === 'lower' ? nothing('unknown') : unknown()),
     String(row.outcomes),
     tokenCount(row.tokens),
   ];
@@ -236,15 +239,25 @@ function rolePanel({ outcomes }) {
         head: roleName(group.role),
         cells: cells(group, money(group.total) ?? unknown()),
       },
-      ...group.setups.map((row) => ({
-        head: [setup(row.setup), isCurrent(group.role, row.setup) ? [' ', tag('set now')] : null],
-        cells: cells(
-          row,
-          row.total.valued === 0
-            ? totalCell(row.total)
-            : measure(shareOf(sizeOf(row.total), peak), money(row.total)),
-        ),
-      })),
+      ...group.setups.map((row) => {
+        const shown =
+          group.total.method === 'lower' &&
+          row.total.method === 'upper' &&
+          Object.keys(row.total.gaps).length === 0
+            ? money({ ...row.total, sure: true })
+            : money(row.total);
+        return {
+          head: [setup(row.setup), isCurrent(group.role, row.setup) ? [' ', tag('set now')] : null],
+          cells: cells(
+            row,
+            row.total.valued === 0
+              ? totalCell(row.total)
+              : whole === null
+                ? shown
+                : measure(shareOf(upperOf(row.total), peak), shown),
+          ),
+        };
+      }),
     ]),
   });
 }
