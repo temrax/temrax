@@ -216,6 +216,7 @@ function rtKeysPanel(agentsData) {
     const keyName = agKeyNameFor(agentsData, id);
     const keyState = agKeyStateFor(agentsData, id);
     const keySource = agKeySourceFor(agentsData, id);
+    const keyNeeded = agKeyNeeded(agentsData, id);
     const isSet =
       keySource === 'environment' || keySource === 'key_file' || keySource === 'key_file_present';
     const open = RT_STATE.keyFor === id;
@@ -224,7 +225,7 @@ function rtKeysPanel(agentsData) {
       null,
       h('th', { scope: 'row' }, label),
       h('td', { 'data-label': 'Name' }, code(keyName)),
-      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource)),
+      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
       h('td', { 'data-label': 'Used by' }, rtUsedBy(agentsData, matrix, id)),
       h(
         'td',
@@ -232,7 +233,7 @@ function rtKeysPanel(agentsData) {
         h(
           'button',
           {
-            class: `tx-btn${isSet ? '' : ' tx-primary'}`,
+            class: `tx-btn${!isSet && keyNeeded ? ' tx-primary' : ''}`,
             type: 'button',
             'aria-expanded': String(open),
             onclick: () => {
@@ -294,7 +295,7 @@ function rtKeysPanel(agentsData) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'rt-keys-title' },
         h(
           'thead',
           null,
@@ -542,7 +543,10 @@ function rtSharesPanel(agentsData, current, editable) {
         : h('span', { class: 'tx-muted' }, 'nothing yet');
 
     const filesCell = !enabled
-      ? h('span', { class: 'tx-muted' }, '–')
+      ? [
+          h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
+          h('span', { class: 'tx-sr' }, 'not released'),
+        ]
       : editable
         ? h(
             'select',
@@ -568,7 +572,10 @@ function rtSharesPanel(agentsData, current, editable) {
         : share.sides.join(' and ');
 
     const attachCell = !enabled
-      ? h('span', { class: 'tx-muted' }, '–')
+      ? [
+          h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
+          h('span', { class: 'tx-sr' }, 'not released'),
+        ]
       : editable
         ? h(
             'select',
@@ -615,7 +622,7 @@ function rtSharesPanel(agentsData, current, editable) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        { class: 'tx-table ui-stacked ui-ag-stacked', 'aria-labelledby': 'rt-shares-title' },
         h(
           'thead',
           null,

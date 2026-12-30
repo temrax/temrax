@@ -477,9 +477,10 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
 function agBuildApplyCommand(choice, fingerprint) {
   const parts = ['temrax', 'agents', 'apply', '--setup', choice.setup];
   if (choice.setup !== 'verify') {
-    if (choice.writers.length > 0) parts.push('--writers', choice.writers.join(','));
-    if (choice.reviewers.length > 0) parts.push('--reviewers', choice.reviewers.join(','));
-    if (choice.setup === 'review-and-qa' && choice.qa) parts.push('--qa', choice.qa);
+    if (choice.writers.length > 0) parts.push('--writers', agShellQuote(choice.writers.join(',')));
+    if (choice.reviewers.length > 0)
+      parts.push('--reviewers', agShellQuote(choice.reviewers.join(',')));
+    if (choice.setup === 'review-and-qa' && choice.qa) parts.push('--qa', agShellQuote(choice.qa));
     if (choice.scope && choice.scope !== 'repository')
       parts.push('--scope', agShellQuote(choice.scope));
     if (choice.pay) parts.push('--pay', choice.pay);
@@ -588,7 +589,35 @@ function agRenderChoice(choice) {
   );
 }
 
-function agOpenEditor(agentsData, mode, agent, starter, initialChoice) {
+function agFocusByKeep(key) {
+  if (!key) return false;
+  const nodes = document.querySelectorAll?.('[data-keep]');
+  if (!nodes) return false;
+  for (const node of nodes) {
+    if (node.getAttribute?.('data-keep') === key) {
+      node.focus?.();
+      return true;
+    }
+  }
+  return false;
+}
+
+function agFocusEditor() {
+  const target =
+    document.querySelector?.(
+      '[aria-label="Edit agent cell"] input, [aria-label="Edit agent cell"] select',
+    ) ?? document.querySelector?.('[aria-label="Edit agent cell"] button');
+  target?.focus?.();
+}
+
+function agCloseEditor(preferredKey) {
+  const fallbackKey = AG_STATE.editor?.returnFocus ?? null;
+  AG_STATE.editor = null;
+  show();
+  if (!agFocusByKeep(preferredKey) && !agFocusByKeep(fallbackKey)) agFocusByKeep('ag-edit-toggle');
+}
+
+function agOpenEditor(agentsData, mode, agent, starter, initialChoice, returnFocus = null) {
   const models = (initialChoice?.profiles ?? []).map((p) => ({
     provider: p.provider,
     model: p.model,
@@ -614,8 +643,10 @@ function agOpenEditor(agentsData, mode, agent, starter, initialChoice) {
     callerModel: Boolean(initialChoice?.callerModel),
     models,
     error: null,
+    returnFocus,
   };
   show();
+  agFocusEditor();
 }
 
 function agStageEdit(workingMatrix, edit) {
@@ -707,8 +738,7 @@ function agEditorPanel(agentsData, workingMatrix) {
       callerModel: isClient && ed.callerModel,
       models: cleaned,
     });
-    AG_STATE.editor = null;
-    show();
+    agCloseEditor(ed.mode === 'add' ? `ag-cell:${agent}:${ed.starter}` : null);
   };
 
   const rows = ed.models.map((item, idx) => {
@@ -722,11 +752,13 @@ function agEditorPanel(agentsData, workingMatrix) {
       {
         class: 'tx-input ui-rm-select',
         'aria-label': `Choice ${idx + 1} model`,
+        'data-keep': `ag-ed-model:${idx}`,
         onchange: (event) => {
           const value = event.target.value;
           if (value === '__custom__') {
             item.custom = true;
             show();
+            agFocusByKeep(`ag-ed-model:${idx}`);
             return;
           }
           const slash = value.indexOf('/');
@@ -737,6 +769,7 @@ function agEditorPanel(agentsData, workingMatrix) {
           if (!nextEfforts.includes(item.effort))
             item.effort = nextEfforts.includes('high') ? 'high' : nextEfforts[0];
           show();
+          agFocusByKeep(`ag-ed-model:${idx}`);
         },
       },
       [
@@ -783,9 +816,11 @@ function agEditorPanel(agentsData, workingMatrix) {
             {
               class: 'tx-input ui-rm-provider-select',
               'aria-label': `Choice ${idx + 1} provider`,
+              'data-keep': `ag-ed-provider:${idx}`,
               onchange: (event) => {
                 item.provider = event.target.value;
                 show();
+                agFocusByKeep(`ag-ed-provider:${idx}`);
               },
             },
             AG_PROVIDERS.map(([prov, label]) =>
@@ -897,10 +932,12 @@ function agEditorPanel(agentsData, workingMatrix) {
               'select',
               {
                 class: 'tx-input',
+                'data-keep': 'ag-ed-starter',
                 onchange: (event) => {
                   ed.starter = event.target.value;
                   if (ed.starter === 'temrax') ed.callerModel = false;
                   show();
+                  agFocusByKeep('ag-ed-starter');
                 },
               },
               AG_STARTERS.map(([id, label]) =>
@@ -935,8 +972,7 @@ function agEditorPanel(agentsData, workingMatrix) {
           class: 'tx-btn ui-rm-icon-btn',
           type: 'button',
           onclick: () => {
-            AG_STATE.editor = null;
-            show();
+            agCloseEditor();
           },
         },
         'Cancel',
@@ -950,9 +986,11 @@ function agEditorPanel(agentsData, workingMatrix) {
           h('input', {
             type: 'checkbox',
             checked: ed.callerModel,
+            'data-keep': 'ag-ed-caller',
             onchange: (event) => {
               ed.callerModel = event.target.checked;
               show();
+              agFocusByKeep('ag-ed-caller');
             },
           }),
           'Try the model of the calling session first',
@@ -1002,8 +1040,7 @@ function agEditorPanel(agentsData, workingMatrix) {
                   callerModel: false,
                   models: [],
                 });
-                AG_STATE.editor = null;
-                show();
+                agCloseEditor();
               },
             },
             'Remove from this column',
@@ -1051,6 +1088,7 @@ function agPendingPanel(agentsData, workingMatrix) {
           onclick: () => {
             AG_STATE.staged.clear();
             show();
+            agFocusByKeep('ag-edit-toggle');
           },
         },
         'Discard all',
@@ -1072,6 +1110,7 @@ function agPendingPanel(agentsData, workingMatrix) {
               onclick: () => {
                 AG_STATE.staged.delete(agCellKey(edit.agent, edit.starter));
                 show();
+                if (AG_STATE.staged.size === 0) agFocusByKeep('ag-edit-toggle');
               },
             },
             'Undo',
@@ -1109,6 +1148,7 @@ function agMatrixPanel(agentsData) {
   const compare =
     mainMatrix !== null && workingMatrix !== null && report.workingFolder.agentsDiffer === true;
   const editable = workingMatrix !== null && !AG_STATE.stale;
+  const branch = agDefaultBranch(agentsData);
 
   const dutyByAgent = new Map();
   for (const source of [mainMatrix, workingMatrix]) {
@@ -1183,7 +1223,7 @@ function agMatrixPanel(agentsData) {
             h(
               'div',
               { class: 'ui-rm-diff-part' },
-              h('span', { class: 'ui-rm-diff-label' }, 'In effect on main'),
+              h('span', { class: 'ui-rm-diff-label' }, `In effect on ${branch}`),
               agRenderChoice(mainChoice),
             ),
             h(
@@ -1208,7 +1248,16 @@ function agMatrixPanel(agentsData) {
                     class: 'tx-btn ui-rm-cell-btn',
                     type: 'button',
                     'aria-label': `${shownChoice ? 'Edit' : 'Set'} ${agent} in ${starterLabel}`,
-                    onclick: () => agOpenEditor(agentsData, 'cell', agent, starter, shownChoice),
+                    'data-keep': `ag-cell:${agent}:${starter}`,
+                    onclick: () =>
+                      agOpenEditor(
+                        agentsData,
+                        'cell',
+                        agent,
+                        starter,
+                        shownChoice,
+                        `ag-cell:${agent}:${starter}`,
+                      ),
                   },
                   shownChoice ? 'Edit' : '+',
                 ),
@@ -1288,10 +1337,12 @@ function agMatrixPanel(agentsData) {
             class: `tx-btn${AG_STATE.edit ? ' tx-primary' : ''}`,
             type: 'button',
             'aria-pressed': String(AG_STATE.edit),
+            'data-keep': 'ag-edit-toggle',
             onclick: () => {
               AG_STATE.edit = !AG_STATE.edit;
               if (!AG_STATE.edit) AG_STATE.editor = null;
               show();
+              agFocusByKeep('ag-edit-toggle');
             },
           },
           AG_STATE.edit ? 'Done' : 'Edit agents',
@@ -1302,7 +1353,9 @@ function agMatrixPanel(agentsData) {
               {
                 class: 'tx-btn',
                 type: 'button',
-                onclick: () => agOpenEditor(agentsData, 'add', '', 'claude-code', null),
+                'data-keep': 'ag-add-agent',
+                onclick: () =>
+                  agOpenEditor(agentsData, 'add', '', 'claude-code', null, 'ag-add-agent'),
               },
               '+ Add agent',
             )
@@ -1328,7 +1381,11 @@ function agMatrixPanel(agentsData) {
       h('div', { class: 'ui-ag-bar' }, h('h2', { id: 'ag-matrix-title' }, 'Agents'), headActions),
       muted(
         compare
-          ? 'Ordered choices, first in bold. Highlighted cells differ between main and your working folder.'
+          ? [
+              'Ordered choices, first in bold. Highlighted cells are only in your working folder. They count once they are on ',
+              code(branch),
+              '.',
+            ]
           : 'Choices in the order set in your project. The first is in bold.',
       ),
       orderedAgents.length > 0 && !hasClientAgents
@@ -1346,7 +1403,10 @@ function agMatrixPanel(agentsData) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-rm-matrix ui-stacked ui-ag-stacked' },
+        {
+          class: 'tx-table ui-rm-matrix ui-stacked ui-ag-stacked',
+          'aria-labelledby': 'ag-matrix-title',
+        },
         h(
           'thead',
           null,
@@ -1791,7 +1851,10 @@ function agCrossModelPanel(agentsData) {
           { class: 'tx-scroll ui-whole' },
           h(
             'table',
-            { class: 'tx-table ui-rm-pairings ui-stacked ui-ag-stacked' },
+            {
+              class: 'tx-table ui-rm-pairings ui-stacked ui-ag-stacked',
+              'aria-labelledby': 'ag-cross-title',
+            },
             h(
               'thead',
               null,
@@ -1899,9 +1962,16 @@ function agCrossModelPanel(agentsData) {
                           class: 'tx-btn ui-rm-icon-btn',
                           type: 'button',
                           'aria-label': 'Edit general list for ' + agentName,
+                          'data-keep': `ag-review-edit:${agentName}`,
                           onclick: () => {
-                            agOpenEditor(agentsData, 'cell', agentName, 'temrax', shown);
-                            document.querySelector?.('.ui-rm-editor select')?.focus();
+                            agOpenEditor(
+                              agentsData,
+                              'cell',
+                              agentName,
+                              'temrax',
+                              shown,
+                              `ag-review-edit:${agentName}`,
+                            );
                           },
                         },
                         'Edit general list',

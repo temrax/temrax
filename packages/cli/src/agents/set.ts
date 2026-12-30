@@ -652,7 +652,7 @@ export function applyAgentEdits(
   if (routerEdits.merge !== undefined && effectiveMode === 'team')
     throw new CliRefusal(
       'agents_unsupported',
-      'operation.merge is only available in single-user mode. Nothing was written.',
+      'operation.merge is only available in single-user mode. In team mode, repository protection and the merge queue control merges. Nothing was written.',
     );
 
   const nextRoute =
@@ -949,12 +949,18 @@ function readOwnFile(file: string): string {
   if (!stat)
     throw new CliRefusal('config_refused', `There is no ${OWN_FILE}. Run temrax init first.`);
   if (!stat.isFile() || stat.nlink !== 1)
-    throw new CliRefusal('config_refused', `${OWN_FILE} is a link or no file.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${OWN_FILE} is a link or no file. Replace it with a regular file and try again.`,
+    );
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
-    throw new CliRefusal('config_refused', `${OWN_FILE} is not in UTF-8. Nothing was written.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${OWN_FILE} is not in UTF-8. Save the file as UTF-8 and try again. Nothing was written.`,
+    );
   }
 }
 
@@ -977,7 +983,10 @@ function replaceFile(root: string, previous: string, text: string) {
     renameSync(temporary, file);
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
-    throw new CliRefusal('config_unwritable', `${OWN_FILE} could not be written. It is unchanged.`);
+    throw new CliRefusal(
+      'config_unwritable',
+      `${OWN_FILE} could not be written. It is unchanged. Check file permissions or close programs locking it, then try again.`,
+    );
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -1098,7 +1107,10 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   );
   const file = JSON.parse(text) as ConfigFile;
   if (file.schemaVersion < 7)
-    throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init on an untouched setup, or update schemaVersion in ${OWN_FILE} by hand, then try again.`,
+    );
 
   const next = applyAgentEdits(file, config, parsed.edits, parsed.router);
   const changes = changesOf(file, next);

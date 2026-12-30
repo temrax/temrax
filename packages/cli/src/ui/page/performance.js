@@ -201,7 +201,7 @@ function comparedRows(a, b) {
 /** The longest time that is compared on each side of a change. */
 const LONGEST = 30 * DAY;
 const changeName = ({ at, mark, groups }) =>
-  `${utc(at)} · ${mark === null ? groups.map((name) => GROUPS[name] ?? name).join(', ') : `mark ${mark}`}`;
+  `${utc(at)} UTC · ${mark === null ? groups.map((name) => GROUPS[name] ?? name).join(', ') : `mark ${mark}`}`;
 
 /** What stands on both sides: `fields` to choose it, the names, the outcomes and what they are. */
 const COMPARISONS = {

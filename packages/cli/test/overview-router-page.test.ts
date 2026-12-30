@@ -52,7 +52,7 @@ function makeNode(tag: string): FakeNode {
       children.push(...items);
     },
     setAttribute(name, value) {
-      attrs[name] = value;
+      attrs[name] = String(value);
     },
     addEventListener(name, fn) {
       (listeners[name] ??= []).push(fn);
@@ -99,7 +99,15 @@ function renderInVm(data: PageData, expr: string) {
     createElement: (tag: string) => makeNode(tag),
     createElementNS: (_ns: string, tag: string) => makeNode(tag),
   };
-  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'overview.js', 'agents.js', 'router.js']
+  const scripts = [
+    'parts.js',
+    'figures.js',
+    'outcomes.js',
+    'detail.js',
+    'overview.js',
+    'agents.js',
+    'router.js',
+  ]
     .map(readPage)
     .join('\n');
   let redrawCount = 0;
@@ -694,7 +702,7 @@ test('Smart API Router shows Set/Not set, no budget set (never 0 USD), accurate 
   ).result as { changes: { key: string }[]; cmd: string };
   assert.equal(
     built.cmd,
-    'temrax agents set --pay api --budget 10 --at-budget warn --timeout 45 --share openai:review:base,candidate:attachments --merge owner --collect-after-delivery off --expect abcdef012345',
+    'temrax agents set --pay api --budget 10 --at-budget warn --timeout 45 --share "openai:review:base,candidate:attachments" --merge owner --collect-after-delivery off --expect abcdef012345',
   );
 
   // Not in effect yet defers exact Git lines (including Criterion none when appropriate) to the command itself
@@ -756,7 +764,11 @@ test('every command printed by Smart API Router executes cleanly, stale --expect
     })()`,
   ).result as { cmd: string };
 
-  const tokens = built.cmd.split(' ');
+  const tokens = (built.cmd.match(/"[^"]*"|'[^']*'|[^\s]+/gu) ?? []).map((tok) =>
+    (tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("'") && tok.endsWith("'"))
+      ? tok.slice(1, -1)
+      : tok,
+  );
   assert.deepEqual(tokens.slice(0, 3), ['temrax', 'agents', 'set']);
   const firstRun = await project.run(
     'agents',
@@ -1054,4 +1066,634 @@ test('Agents in the Matrix explains how to add client agents only when every con
     ).result,
   );
   assert.doesNotMatch(withClientText, /configures only Smart API Router agents so far/u);
+});
+
+test('Overview and Smart API Router warn on missing API keys only when a project job needs the key', () => {
+  const keyNames = {
+    anthropic: 'TEMRAX_ANTHROPIC_API_KEY',
+    openai: 'TEMRAX_OPENAI_API_KEY',
+    google: 'TEMRAX_GOOGLE_API_KEY',
+  } as const;
+  const vendorLabels = {
+    anthropic: 'Anthropic',
+    openai: 'OpenAI',
+    google: 'Google',
+  } as const;
+
+  const inspectKeys = (agentsData: Record<string, unknown>) => {
+    const out: Record<
+      string,
+      { overview: { warn: boolean; text: string }; router: { warn: boolean; text: string } }
+    > = {};
+    for (const [view, expr] of [
+      ['overview', 'ovConnectionsPanel(DATA.agents)'],
+      ['router', 'rtKeysPanel(DATA.agents)'],
+    ] as const) {
+      const node = renderInVm(
+        { ...BASE_FACTS, agents: agentsData as unknown as PageData['agents'] },
+        expr,
+      ).result as FakeNode;
+      for (const tr of findAll(node, (n) => n.tag === 'tr')) {
+        const th = tr.children.find((c) => typeof c !== 'string' && c.tag === 'th') as
+          FakeNode | undefined;
+        if (!th) continue;
+        const label = textOf(th);
+        const provider = (Object.entries(vendorLabels).find(([, v]) => v === label)?.[0] ??
+          null) as keyof typeof keyNames | null;
+        if (!provider) continue;
+        const statusCell = findAll(
+          tr,
+          (n) =>
+            n.tag === 'td' &&
+            (n.attrs['data-label'] === 'API key' || n.attrs['data-label'] === 'Status'),
+        )[0]!;
+        const hasWarn =
+          findAll(
+            statusCell,
+            (n) => typeof n.attrs.class === 'string' && n.attrs.class.includes('tx-warn'),
+          ).length > 0;
+        out[provider] ??= {
+          overview: { warn: false, text: '' },
+          router: { warn: false, text: '' },
+        };
+        out[provider][view] = { warn: hasWarn, text: textOf(statusCell) };
+      }
+    }
+    return out;
+  };
+
+  // Case 1: subscription-only with working subscriptions -> neutral "Not set, not needed" with zero warnings for all 3 vendors
+  const baseSub = makeAgentsData();
+  const subOnly = {
+    ...baseSub,
+    inEffectConfig: { ...baseSub.inEffectConfig, route: 'subscription-only' },
+    workingConfig: { ...baseSub.workingConfig, route: 'subscription-only' },
+    report: {
+      ...baseSub.report,
+      computer: {
+        ...baseSub.report.computer,
+        clients: { claude: true, codex: true, agy: true },
+        subscriptions: ['anthropic', 'openai', 'google'],
+        keys: {
+          TEMRAX_ANTHROPIC_API_KEY: 'not_set',
+          TEMRAX_OPENAI_API_KEY: 'not_set',
+          TEMRAX_GOOGLE_API_KEY: 'not_set',
+        },
+      },
+      workingFolder: {
+        ...baseSub.report.workingFolder,
+        matrix: {
+          ...baseSub.report.workingFolder.matrix,
+          agents: (['anthropic', 'openai', 'google'] as const).map((provider) => ({
+            id: `${provider}-review`,
+            provider,
+            family: provider === 'anthropic' ? 'claude' : provider === 'openai' ? 'gpt' : 'gemini',
+            model: 'example-model',
+            effort: 'high',
+            agent: 'review',
+            duty: 'review',
+            writtenBy: null,
+            place: 1,
+            required: 'repository',
+            risks: [],
+            access: {
+              payments: ['subscription'],
+              keyName: null,
+              ready: true,
+              check: null,
+              code: null,
+            },
+            priced: true,
+            effortAccepted: true,
+            refusal: null,
+          })),
+        },
+      },
+    },
+  };
+  const subStatus = inspectKeys(subOnly);
+  for (const provider of ['anthropic', 'openai', 'google'] as const) {
+    assert.deepEqual(subStatus[provider]!.overview, { warn: false, text: 'Not set, not needed' });
+    assert.deepEqual(subStatus[provider]!.router, { warn: false, text: 'Not set, not needed' });
+  }
+
+  // Case 2: api-first or no subscription way -> ONLY the vendor whose job needs a key gets yellow "! Not set"
+  for (const target of ['anthropic', 'openai', 'google'] as const) {
+    for (const mode of ['api-first', 'no-sub'] as const) {
+      const base = makeAgentsData();
+      const route = mode === 'api-first' ? 'api-first' : 'subscription-only';
+      const data = {
+        ...base,
+        inEffectConfig: { ...base.inEffectConfig, route },
+        workingConfig: { ...base.workingConfig, route },
+        report: {
+          ...base.report,
+          computer: {
+            ...base.report.computer,
+            keys: {
+              TEMRAX_ANTHROPIC_API_KEY: 'not_set',
+              TEMRAX_OPENAI_API_KEY: 'not_set',
+              TEMRAX_GOOGLE_API_KEY: 'not_set',
+            },
+          },
+          workingFolder: {
+            ...base.report.workingFolder,
+            matrix: {
+              ...base.report.workingFolder.matrix,
+              agents: [
+                {
+                  id: `${target}-review`,
+                  provider: target,
+                  family:
+                    target === 'anthropic' ? 'claude' : target === 'openai' ? 'gpt' : 'gemini',
+                  model: 'example-model',
+                  effort: 'high',
+                  agent: 'review',
+                  duty: 'review',
+                  writtenBy: null,
+                  place: 1,
+                  required: 'repository',
+                  risks: [],
+                  access:
+                    mode === 'api-first'
+                      ? {
+                          payments: ['api', 'subscription'],
+                          keyName: keyNames[target],
+                          ready: false,
+                          check: null,
+                          code: 'key_missing',
+                        }
+                      : {
+                          payments: ['subscription'],
+                          keyName: null,
+                          ready: false,
+                          check: null,
+                          code: 'subscription_not_personal',
+                        },
+                  priced: true,
+                  effortAccepted: true,
+                  refusal: null,
+                },
+              ],
+            },
+          },
+        },
+      };
+      const status = inspectKeys(data);
+      for (const provider of ['anthropic', 'openai', 'google'] as const) {
+        const expected =
+          provider === target
+            ? { warn: true, text: '!Not set' }
+            : { warn: false, text: 'Not set, not needed' };
+        assert.deepEqual(
+          status[provider]!.overview,
+          expected,
+          `${target} ${mode} overview ${provider}`,
+        );
+        assert.deepEqual(
+          status[provider]!.router,
+          expected,
+          `${target} ${mode} router ${provider}`,
+        );
+      }
+    }
+  }
+});
+
+test('Agents and Overview state when working-folder changes count using the default branch name and stay quiet without differences', () => {
+  const baseDiff = makeAgentsData();
+  const differing = {
+    ...baseDiff,
+    report: {
+      ...baseDiff.report,
+      inEffect: { ...baseDiff.report.inEffect, branch: 'origin/trunk' },
+      workingFolder: {
+        ...baseDiff.report.workingFolder,
+        differs: true,
+        agentsDiffer: true,
+        matrix: {
+          ...baseDiff.report.workingFolder.matrix,
+          matrix: baseDiff.report.inEffect.matrix.matrix,
+        },
+      },
+    },
+  };
+
+  const agentsDiffText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: differing as unknown as PageData['agents'] },
+      'drawAgents()',
+    ).result,
+  );
+  assert.match(
+    agentsDiffText,
+    /Highlighted cells are only in your working folder\. They count once they are on origin\/trunk\./u,
+  );
+  const overviewDiffText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: differing as unknown as PageData['agents'] },
+      'ovInEffectCard(DATA.agents)',
+    ).result,
+  );
+  assert.match(
+    overviewDiffText,
+    /Your agents differ from origin\/trunk\. Land temrax\.config\.json to make them count\./u,
+  );
+
+  // Without a difference both sentences stay away
+  const baseMatch = makeAgentsData();
+  const matching = {
+    ...baseMatch,
+    report: {
+      ...baseMatch.report,
+      inEffect: { ...baseMatch.report.inEffect, branch: 'origin/trunk' },
+      workingFolder: {
+        ...baseMatch.report.workingFolder,
+        differs: false,
+        agentsDiffer: false,
+        matrix: {
+          ...baseMatch.report.workingFolder.matrix,
+          matrix: baseMatch.report.inEffect.matrix.matrix,
+        },
+      },
+    },
+  };
+  const agentsSameText = textOf(
+    renderInVm({ ...BASE_FACTS, agents: matching as unknown as PageData['agents'] }, 'drawAgents()')
+      .result,
+  );
+  assert.doesNotMatch(agentsSameText, /only in your working folder/u);
+  const overviewSameText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: matching as unknown as PageData['agents'] },
+      'ovInEffectCard(DATA.agents)',
+    ).result,
+  );
+  assert.doesNotMatch(overviewSameText, /Land temrax\.config\.json to make them count/u);
+});
+
+test('detail.js identifier copy announces fallback selection on clipboard refusal and page.css wraps narrow header code', async () => {
+  const fullId = 'abcdef0123456789abcdef0123456789abcdef01';
+  const css = readPage('page.css');
+  assert.match(css, /\.tx \.ui-head code,\s*[\r\n]+\s*\.tx \.ui-ag-stacked td > code/u);
+
+  const dataEl = makeNode('script');
+  dataEl.textContent = JSON.stringify(dataOf(renderPage(BASE_FACTS)));
+  const fakeDocument = {
+    getElementById: (id: string) => (id === 'data' ? dataEl : makeNode('div')),
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+  };
+  let selectedText = '';
+  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'detail.js'].map(readPage).join('\n');
+  const node = runInNewContext(`${scripts}\nidentifier(${JSON.stringify(fullId)}, 'the commit')`, {
+    document: fakeDocument,
+    navigator: { clipboard: { writeText: () => Promise.reject(new Error('denied')) } },
+    getSelection: () => ({
+      selectAllChildren: (el: FakeNode) => {
+        selectedText = el.textContent;
+      },
+    }),
+    Intl,
+    Date,
+    Math,
+    Object,
+    Array,
+    Set,
+    Map,
+    JSON,
+    String,
+    Number,
+    BigInt,
+    URLSearchParams,
+  }) as FakeNode;
+  const button = findAll(node, (n) => n.tag === 'button')[0]!;
+  const click = button.listeners.click?.[0] as unknown as () => Promise<void>;
+  await click();
+  assert.equal(selectedText, fullId);
+  const status = findAll(node, (n) => n.attrs.role === 'status')[0]!;
+  assert.equal(status.textContent, 'Selected. Use the copy shortcut.');
+});
+
+test('Overview figures panel includes a working next step when the journal is unreadable', () => {
+  const unreadable = renderInVm(
+    {
+      ...BASE_FACTS,
+      journal: {
+        state: 'unreadable',
+        code: 'journal_corrupt',
+        message: 'Segment 000001 is truncated.',
+        lastCollection: null,
+      },
+      overview: null,
+      cost: null,
+    },
+    'ovFiguresPanel()',
+  ).result;
+  const text = textOf(unreadable);
+  assert.match(text, /Unavailable/u);
+  assert.match(text, /journal_corrupt/u);
+  assert.match(text, /Run temrax observe to check the journal, then refresh with temrax ui\./u);
+});
+
+test('accessibility: aria-hidden emits "true", all five new tables carry aria-labelledby, and cell editor moves and restores focus', async (t) => {
+  const project = makeProject(t, example());
+  const realAgents = await agentsModel(
+    { repository: project.folder, git: gitPath() },
+    project.host,
+  );
+  const withAgents: PageData = {
+    ...BASE_FACTS,
+    agents: realAgents,
+  };
+
+  // H1: boolean ARIA attributes emit "true", while HTML boolean attributes still emit "".
+  const h1Check = renderInVm(
+    withAgents,
+    `({
+      aria: h('span', { 'aria-hidden': true }, '!').attrs,
+      disabled: h('button', { disabled: true }, 'x').attrs,
+      overview: drawOverview(),
+      agents: drawAgents(),
+      router: drawRouter(),
+    })`,
+  ).result as {
+    aria: Record<string, string>;
+    disabled: Record<string, string>;
+    overview: FakeNode[];
+    agents: FakeNode[];
+    router: FakeNode[];
+  };
+  assert.equal(h1Check.aria['aria-hidden'], 'true');
+  assert.equal(h1Check.disabled.disabled, '');
+  const allTrees = [...h1Check.overview, ...h1Check.agents, ...h1Check.router]
+    .flat(Infinity)
+    .filter((n): n is FakeNode => Boolean(n) && typeof n === 'object');
+  const ariaHiddenNodes = allTrees.flatMap((root) =>
+    findAll(root, (n) => Object.hasOwn(n.attrs, 'aria-hidden')),
+  );
+  assert.ok(ariaHiddenNodes.length > 0);
+  for (const node of ariaHiddenNodes) {
+    assert.equal(node.attrs['aria-hidden'], 'true');
+  }
+
+  // H3: all five new tables carry aria-labelledby pointing to their section heading ID.
+  const expectedTables: readonly [FakeNode[], string][] = [
+    [h1Check.overview.flat(Infinity).filter(Boolean), 'ov-conn-title'],
+    [h1Check.agents.flat(Infinity).filter(Boolean), 'ag-matrix-title'],
+    [h1Check.agents.flat(Infinity).filter(Boolean), 'ag-cross-title'],
+    [h1Check.router.flat(Infinity).filter(Boolean), 'rt-keys-title'],
+    [h1Check.router.flat(Infinity).filter(Boolean), 'rt-shares-title'],
+  ];
+  for (const [nodes, headingId] of expectedTables) {
+    const headings = nodes.flatMap((root) => findAll(root, (n) => n.attrs.id === headingId));
+    assert.equal(headings.length, 1, `missing heading #${headingId}`);
+    const tables = nodes.flatMap((root) =>
+      findAll(root, (n) => n.tag === 'table' && n.attrs['aria-labelledby'] === headingId),
+    );
+    assert.equal(tables.length, 1, `missing table aria-labelledby=${headingId}`);
+  }
+
+  // H2: cell editor focuses its first field on open and restores focus on Cancel, Keep change, and Undo.
+  const h2Base = makeAgentsData();
+  const h2Data: PageData = {
+    ...BASE_FACTS,
+    agents: {
+      ...h2Base,
+      report: {
+        ...h2Base.report,
+        workingFolder: {
+          ...h2Base.report.workingFolder,
+          matrix: {
+            ...h2Base.report.workingFolder.matrix,
+            matrix: h2Base.report.inEffect.matrix.matrix,
+          },
+        },
+      },
+    } as unknown as PageData['agents'],
+  };
+  const json = dataOf(renderPage(h2Data));
+  const dataEl = makeNode('script');
+  dataEl.textContent = JSON.stringify(json);
+  let renderedMain: FakeNode = makeNode('main');
+  const focusState: { current: FakeNode | null } = { current: null };
+  const attachFocus = (node: FakeNode) => {
+    (node as FakeNode & { focus: () => void; getAttribute: (k: string) => string | null }).focus =
+      () => {
+        focusState.current = node;
+      };
+    (node as FakeNode & { getAttribute: (k: string) => string | null }).getAttribute = (
+      k: string,
+    ) => node.attrs[k] ?? null;
+    return node;
+  };
+  const fakeDocument = {
+    getElementById: (id: string) => (id === 'data' ? dataEl : makeNode('div')),
+    createElement: (tag: string) => attachFocus(makeNode(tag)),
+    createElementNS: (_ns: string, tag: string) => attachFocus(makeNode(tag)),
+    querySelector: (selector: string) => {
+      const editor = findAll(renderedMain, (n) => n.attrs['aria-label'] === 'Edit agent cell')[0];
+      if (!editor) return null;
+      if (selector.includes('input') || selector.includes('select')) {
+        return findAll(editor, (n) => n.tag === 'input' || n.tag === 'select')[0] ?? null;
+      }
+      if (selector.includes('button')) {
+        return findAll(editor, (n) => n.tag === 'button')[0] ?? null;
+      }
+      return null;
+    },
+    querySelectorAll: (selector: string) => {
+      if (selector === '[data-keep]') {
+        return findAll(renderedMain, (n) => Object.hasOwn(n.attrs, 'data-keep'));
+      }
+      return [];
+    },
+  };
+  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'detail.js', 'overview.js', 'agents.js']
+    .map(readPage)
+    .join('\n');
+  const ctx = {
+    document: fakeDocument,
+    __setMain: (nodes: FakeNode[]) => {
+      renderedMain = makeNode('main');
+      renderedMain.append(...nodes.filter(Boolean));
+    },
+    Intl,
+    Date,
+    Math,
+    Object,
+    Array,
+    Set,
+    Map,
+    JSON,
+    String,
+    Number,
+    BigInt,
+    URLSearchParams,
+  };
+  runInNewContext(
+    `${scripts}\nfunction show() { __setMain(drawAgents().flat(Infinity)); }\nshow();`,
+    ctx,
+  );
+  const editToggle = findAll(renderedMain, (n) => n.attrs['data-keep'] === 'ag-edit-toggle')[0]!;
+  editToggle.listeners.click?.[0]?.({});
+  assert.equal(focusState.current?.attrs['data-keep'], 'ag-edit-toggle');
+
+  const cellBtn = findAll(renderedMain, (n) =>
+    (n.attrs['data-keep'] ?? '').startsWith('ag-cell:'),
+  )[0]!;
+  const cellKey = cellBtn.attrs['data-keep']!;
+  cellBtn.listeners.click?.[0]?.({});
+  assert.ok(
+    focusState.current &&
+      (focusState.current.tag === 'input' || focusState.current.tag === 'select'),
+  );
+
+  const cancelBtn = findAll(
+    renderedMain,
+    (n) => n.tag === 'button' && n.textContent === 'Cancel',
+  )[0]!;
+  cancelBtn.listeners.click?.[0]?.({});
+  assert.equal(focusState.current?.attrs['data-keep'], cellKey);
+
+  // Re-open, change selection, keep change, then undo — focus returns to cell button, then edit toggle.
+  const cellBtnAgain = findAll(renderedMain, (n) => n.attrs['data-keep'] === cellKey)[0]!;
+  cellBtnAgain.listeners.click?.[0]?.({});
+  const removeBtn = findAll(
+    renderedMain,
+    (n) => n.tag === 'button' && n.textContent === 'Remove from this column',
+  )[0];
+  if (removeBtn) {
+    removeBtn.listeners.click?.[0]?.({});
+    assert.ok(
+      focusState.current?.attrs['data-keep'] === cellKey ||
+        focusState.current?.attrs['data-keep'] === 'ag-edit-toggle',
+    );
+    const undoBtn = findAll(
+      renderedMain,
+      (n) => n.tag === 'button' && n.textContent === 'Undo',
+    )[0]!;
+    undoBtn.listeners.click?.[0]?.({});
+    assert.equal(focusState.current?.attrs['data-keep'], 'ag-edit-toggle');
+  } else {
+    const keepBtn = findAll(
+      renderedMain,
+      (n) => n.tag === 'button' && n.textContent === 'Keep change',
+    )[0]!;
+    keepBtn.listeners.click?.[0]?.({});
+    assert.equal(focusState.current?.attrs['data-keep'], cellKey);
+  }
+});
+
+test('UTC labels appear on setup dates, pre-setup detail note, and performance change names', () => {
+  const withSetup: PageData = {
+    ...BASE_FACTS,
+    cost: {
+      ...BASE_FACTS.cost!,
+      setup: {
+        setUpAt: '2026-12-29T23:30:00.000Z',
+        since: '2026-12-28T23:30:00.000Z',
+      },
+    },
+  };
+  const setupText = textOf(renderInVm(withSetup, 'setupDay()').result);
+  assert.equal(
+    setupText,
+    'Temrax was set up on 2026-12-29 UTC. Sessions last used before 2026-12-28 UTC are not read.',
+  );
+
+  const json = dataOf(renderPage(withSetup));
+  const dataEl = makeNode('script');
+  dataEl.textContent = JSON.stringify(json);
+  const fakeDocument = {
+    getElementById: (id: string) => (id === 'data' ? dataEl : makeNode('div')),
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+  };
+  const scripts = ['parts.js', 'figures.js', 'outcomes.js', 'detail.js', 'performance.js']
+    .map(readPage)
+    .join('\n');
+  const perfNames = runInNewContext(
+    `${scripts}\n({
+      mark: changeName({ at: '2026-12-30T02:27:00.000Z', mark: 'release', groups: [] }),
+      group: changeName({ at: '2026-12-30T02:27:00.000Z', mark: null, groups: ['rules'] }),
+      detailSource: readDetailCheck,
+    })`,
+    {
+      document: fakeDocument,
+      readDetailCheck: readPage('detail.js'),
+      Intl,
+      Date,
+      Math,
+      Object,
+      Array,
+      Set,
+      Map,
+      JSON,
+      String,
+      Number,
+      BigInt,
+      URLSearchParams,
+    },
+  ) as { mark: string; group: string; detailSource: string };
+  assert.equal(perfNames.mark, '2026-12-30 02:27 UTC · mark release');
+  assert.equal(perfNames.group, '2026-12-30 02:27 UTC · agent rules');
+  assert.match(
+    perfNames.detailSource,
+    /What ended before \$\{day\(COST\.setup\.since\)\} UTC is not part of its cost\./u,
+  );
+});
+
+test('printed page commands double-quote commas, spaces, and @ for PowerShell and cmd while falling back to single quotes for shell-active chars', () => {
+  const quoted = renderInVm(
+    BASE_FACTS,
+    `({
+      plain: agShellQuote('claude-opus-5-6:high'),
+      comma: agShellQuote('caller,claude-sonnet-5-6:high,claude-haiku-5-5:low'),
+      space: agShellQuote('src/a,packages/my pkg'),
+      at: agShellQuote('@scope/pkg'),
+      dollar: agShellQuote('a$b'),
+      backtick: agShellQuote('a\`b'),
+      dquote: agShellQuote('a"b'),
+      backslash: agShellQuote('a\\\\b'),
+      applyMulti: agBuildApplyCommand(
+        {
+          setup: 'review-and-qa',
+          writers: ['claude', 'codex'],
+          reviewers: ['gpt-6.1-sol:xhigh', 'gemini-4-neon:high'],
+          qa: 'claude-opus-5-6:high',
+          scope: 'src/a,packages/my pkg',
+          pay: 'api',
+        },
+        'abcdef012345',
+      ),
+      applySingle: agBuildApplyCommand(
+        {
+          setup: 'review',
+          writers: ['claude'],
+          reviewers: ['gpt-6.1-sol:xhigh'],
+          qa: '',
+          scope: 'repository',
+          pay: 'subscription',
+        },
+        'abcdef012345',
+      ),
+    })`,
+  ).result as Record<string, string>;
+  assert.equal(quoted.plain, 'claude-opus-5-6:high');
+  assert.equal(quoted.comma, '"caller,claude-sonnet-5-6:high,claude-haiku-5-5:low"');
+  assert.equal(quoted.space, '"src/a,packages/my pkg"');
+  assert.equal(quoted.at, '"@scope/pkg"');
+  assert.equal(quoted.dollar, "'a$b'");
+  assert.equal(quoted.backtick, "'a`b'");
+  assert.equal(quoted.dquote, `'a"b'`);
+  assert.equal(quoted.backslash, "'a\\b'");
+  assert.equal(
+    quoted.applyMulti,
+    'temrax agents apply --setup review-and-qa --writers "claude,codex" --reviewers "gpt-6.1-sol:xhigh,gemini-4-neon:high" --qa claude-opus-5-6:high --scope "src/a,packages/my pkg" --pay api --expect abcdef012345',
+  );
+  assert.equal(
+    quoted.applySingle,
+    'temrax agents apply --setup review --writers claude --reviewers gpt-6.1-sol:xhigh --pay subscription --expect abcdef012345',
+  );
 });
