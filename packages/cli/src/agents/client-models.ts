@@ -14,14 +14,21 @@ import { clientPlaces } from '../clients.ts';
 import type { ReviewClient } from '../clients.ts';
 import { installedProgram } from '../deliver.ts';
 import type { Host } from '../host.ts';
+import { realHome } from '../places.ts';
 import {
   CLIENT_MODEL_SOURCES,
   isSnapshotStale,
   MODEL_LIST_STALE_MS,
   readModelSnapshot,
+  removeModelSnapshot,
   writeModelSnapshot,
 } from './model-store.ts';
-import type { ClientModelSource, ModelListSnapshot, StoredModel } from './model-store.ts';
+import type {
+  ClientModelSource,
+  ModelListSnapshot,
+  ProgramDescriptor,
+  StoredModel,
+} from './model-store.ts';
 
 export type ClientLookupFailureReason =
   'not_installed' | 'not_signed_in' | 'timeout' | 'unavailable' | 'malformed' | 'partial_page';
@@ -35,7 +42,12 @@ export interface ClientDiscoveredModel extends StoredModel {
 }
 
 export type ClientLookupResult =
-  | { readonly status: 'ok'; readonly models: readonly ClientDiscoveredModel[] }
+  | {
+      readonly status: 'ok';
+      readonly models: readonly ClientDiscoveredModel[];
+      readonly version?: string | null;
+      readonly program?: ProgramDescriptor;
+    }
   | { readonly status: ClientLookupFailureReason; readonly detail?: string };
 
 export type ClientRefreshOutcome =
@@ -118,6 +130,50 @@ const CLIENT_PROGRAMS: Readonly<Record<ClientModelSource, ReviewClient>> = {
   codex: 'codex',
   antigravity: 'agy',
 };
+
+const CLIENT_LABELS: Readonly<Record<ClientModelSource, string>> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
+const VERSION_TOKEN = /([0-9]+\.[0-9]+(?:\.[0-9A-Za-z.+-]*)?)/u;
+
+/** Replaces the user's home prefix with `~` so stored locations never embed personal usernames. */
+export function abbreviateProgramLocation(home: string, executable: string): string {
+  const normExe = executable.replace(/\\/gu, '/');
+  for (const candidate of [home, realHome(home)]) {
+    const normHome = candidate.replace(/\\/gu, '/').replace(/\/+$/u, '');
+    if (normHome === '') continue;
+    const prefix = `${normHome}/`;
+    const matches =
+      process.platform === 'win32'
+        ? normExe.toLowerCase().startsWith(prefix.toLowerCase())
+        : normExe.startsWith(prefix);
+    if (matches) return `~/${normExe.slice(prefix.length)}`;
+  }
+  return normExe;
+}
+
+function buildProgramDescriptor(
+  home: string,
+  source: ClientModelSource,
+  executable: string,
+  version: string | null,
+): ProgramDescriptor {
+  const base = CLIENT_LABELS[source];
+  return {
+    label: version ? `${base} ${version}` : base,
+    version,
+    location: abbreviateProgramLocation(home, executable),
+  };
+}
+
+function extractVersion(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const match = VERSION_TOKEN.exec(raw.trim());
+  return match?.[1] ?? null;
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -582,7 +638,22 @@ export async function lookupAntigravityModels(
     if (listed.timedOut) return { status: 'timeout', detail: 'agy_models' };
     if (!listed.started || listed.exitCode !== 0)
       return { status: 'unavailable', detail: 'agy_models_failed' };
-    return parseAgyModels(listed.stdout);
+    const parsed = parseAgyModels(listed.stdout);
+    if (parsed.status !== 'ok') return parsed;
+
+    let version: string | null = null;
+    const leftVersion = remainingBudgetMs(deadline);
+    if (leftVersion > 200) {
+      const ver = await runner.run({
+        executable,
+        args: ['--version'],
+        cwd,
+        timeoutMs: Math.min(leftVersion, 2_000),
+        environment: cleanEnv,
+      });
+      if (ver.started && !ver.timedOut && ver.exitCode === 0) version = extractVersion(ver.stdout);
+    }
+    return { ...parsed, version };
   });
 }
 
@@ -685,6 +756,7 @@ async function queryCodexAppServer(
   let expectedId = 1;
   let pages = 0;
   let complete = false;
+  let version: string | null = null;
   let failure: ClientLookupResult | null = null;
 
   const initRequest =
@@ -720,6 +792,7 @@ async function queryCodexAppServer(
         return { done: true };
       }
       if (expectedId === 1) {
+        if (isRecord(msg.result)) version = extractVersion(msg.result.userAgent);
         expectedId = 2;
         const initialized = JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} });
         const firstPage = JSON.stringify({
@@ -767,7 +840,7 @@ async function queryCodexAppServer(
   );
 
   if (failure !== null) return failure;
-  if (complete) return { status: 'ok', models: collected };
+  if (complete) return { status: 'ok', models: collected, version };
   if (result.timedOut)
     return { status: pages > 0 ? 'partial_page' : 'timeout', detail: 'codex_app_server_timeout' };
   if (!result.started) return { status: 'unavailable', detail: 'codex_not_started' };
@@ -903,7 +976,11 @@ export function parseClaudeInitializeResponse(controlResponse: unknown): ClientL
     }
   }
 
-  return { status: 'ok', models: order.map((name) => byName.get(name)!) };
+  return {
+    status: 'ok',
+    models: order.map((name) => byName.get(name)!),
+    version: extractVersion(inner.claude_code_version),
+  };
 }
 
 export async function lookupClaudeModels(
@@ -1012,10 +1089,19 @@ export async function lookupClientModels(
   if (executable === null) return { status: 'not_installed' };
   const runner = options.runner ?? defaultClientLookupRunner;
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS;
-  if (source === 'antigravity')
-    return lookupAntigravityModels(executable, host.environment, runner, timeoutMs);
-  if (source === 'codex') return lookupCodexModels(executable, host.environment, runner, timeoutMs);
-  return lookupClaudeModels(executable, host.environment, runner, timeoutMs);
+  const answer =
+    source === 'antigravity'
+      ? await lookupAntigravityModels(executable, host.environment, runner, timeoutMs)
+      : source === 'codex'
+        ? await lookupCodexModels(executable, host.environment, runner, timeoutMs)
+        : await lookupClaudeModels(executable, host.environment, runner, timeoutMs);
+  if (answer.status !== 'ok') return answer;
+  const version = answer.version ?? null;
+  return {
+    ...answer,
+    version,
+    program: buildProgramDescriptor(host.home, source, executable, version),
+  };
 }
 
 export interface RefreshClientOptions extends ClientLookupOptions {
@@ -1059,9 +1145,18 @@ export async function ensureClientModels(
       source,
       fetchedAt: now.toISOString(),
       models: toStoredModels(live.models),
+      ...(live.program === undefined ? {} : { program: live.program }),
     };
     writeModelSnapshot(host, snapshot);
     return { state: 'refreshed', snapshot };
+  }
+
+  // Confirmed signed-out or uninstalled invalidates any older account-derived snapshot so
+  // reopening the page falls back cleanly without leftover account data. Transient failures
+  // (timeout, unavailable, malformed, partial_page) preserve the last complete snapshot.
+  if (live.status === 'not_signed_in' || live.status === 'not_installed') {
+    removeModelSnapshot(host, source);
+    return { state: 'unavailable', reason: live.status };
   }
 
   if (validStored !== null) {

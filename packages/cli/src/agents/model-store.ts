@@ -41,6 +41,17 @@ export interface StoredModel {
   readonly effortBasis: EffortBasis;
 }
 
+/**
+ * Identifies the exact client binary queried for a snapshot (not whatever happens to sit on PATH
+ * later). `label` holds no host path and is safe for static HTML; `location` replaces the user's
+ * home folder with `~` so CLI refusals can distinguish installations without embedding usernames.
+ */
+export interface ProgramDescriptor {
+  readonly label: string;
+  readonly version: string | null;
+  readonly location: string;
+}
+
 export interface ModelListSnapshot {
   readonly schemaVersion: 1;
   readonly source: ModelSourceKey;
@@ -48,6 +59,8 @@ export interface ModelListSnapshot {
   readonly fetchedAt: string;
   /** Deduplicated, sorted bare model entries. Empty array `[]` means a complete empty list. */
   readonly models: readonly StoredModel[];
+  /** Optional descriptor of the queried client binary (client snapshots only). */
+  readonly program?: ProgramDescriptor;
 }
 
 export interface SourceAvailability {
@@ -58,6 +71,7 @@ export interface SourceAvailability {
   readonly names: readonly string[];
   readonly efforts: Readonly<Record<string, readonly string[] | null>>;
   readonly effortBasis: Readonly<Record<string, EffortBasis>>;
+  readonly program?: ProgramDescriptor;
 }
 
 export interface AvailableModelsResult {
@@ -88,6 +102,24 @@ function sanitizeModels(models: readonly StoredModel[]): StoredModel[] {
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function sanitizeProgram(raw: unknown): ProgramDescriptor | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.label !== 'string' || typeof record.location !== 'string') return undefined;
+  const label = record.label.replace(/[\r\n\0]+/gu, ' ').trim();
+  const location = record.location.replace(/[\r\n\0]+/gu, ' ').trim();
+  if (label === '' || label.length > 160 || location === '' || location.length > 512)
+    return undefined;
+  let version: string | null = null;
+  if (typeof record.version === 'string') {
+    const cleanVersion = record.version.replace(/[\r\n\0]+/gu, ' ').trim();
+    if (cleanVersion !== '' && cleanVersion.length <= 64) version = cleanVersion;
+  } else if (record.version !== null && record.version !== undefined) {
+    return undefined;
+  }
+  return { label, version, location };
+}
+
 function parseSnapshot(raw: unknown, expectedSource: ModelSourceKey): ModelListSnapshot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -95,6 +127,11 @@ function parseSnapshot(raw: unknown, expectedSource: ModelSourceKey): ModelListS
   if (typeof record.fetchedAt !== 'string' || !Number.isFinite(Date.parse(record.fetchedAt)))
     return null;
   if (!Array.isArray(record.models)) return null;
+  let program: ProgramDescriptor | undefined;
+  if (record.program !== undefined) {
+    program = sanitizeProgram(record.program);
+    if (program === undefined) return null;
+  }
 
   const models: StoredModel[] = [];
   const seen = new Set<string>();
@@ -125,6 +162,7 @@ function parseSnapshot(raw: unknown, expectedSource: ModelSourceKey): ModelListS
     source: expectedSource,
     fetchedAt: record.fetchedAt,
     models,
+    ...(program === undefined ? {} : { program }),
   };
 }
 
@@ -149,11 +187,13 @@ export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot)
   const home = realHome(host.home);
   const { root, models: folder } = placesOf(home);
   createOwnFolder(root, folder, host.platform, host.environment);
+  const program = snapshot.program === undefined ? undefined : sanitizeProgram(snapshot.program);
   const clean: ModelListSnapshot = {
     schemaVersion: 1,
     source: snapshot.source,
     fetchedAt: snapshot.fetchedAt,
     models: sanitizeModels(snapshot.models),
+    ...(program === undefined ? {} : { program }),
   };
   const payload = `${JSON.stringify(clean, null, 2)}\n`;
   const target = join(folder, `${snapshot.source}.json`);
@@ -171,6 +211,18 @@ export function writeModelSnapshot(host: StoreHost, snapshot: ModelListSnapshot)
   } finally {
     rmSync(draft, { force: true });
   }
+}
+
+/**
+ * Removes a stored snapshot file safely (for example when a client is confirmed signed out or an
+ * API key was removed). Refuses symlinks and returns `true` only if a regular snapshot was removed.
+ */
+export function removeModelSnapshot(host: StoreHost, source: ModelSourceKey): boolean {
+  const file = snapshotPath(host, source);
+  const stats = lstatSync(file, { throwIfNoEntry: false });
+  if (!stats || !stats.isFile()) return false;
+  rmSync(file, { force: true });
+  return true;
 }
 
 export function isSnapshotStale(
@@ -223,6 +275,7 @@ export function availableModels(host: StoreHost, nowMs = Date.now()): AvailableM
       names,
       efforts,
       effortBasis,
+      ...(snap.program === undefined ? {} : { program: snap.program }),
     };
   }
 
