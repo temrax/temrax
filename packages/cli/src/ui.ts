@@ -37,7 +37,7 @@ const FIRST =
 
 async function readJournalOf(
   project: Awaited<ReturnType<typeof observedProject>>,
-  beforeCollection: (account: string | undefined) => Promise<void>,
+  beforeCollection: (account: string | undefined, first: boolean) => Promise<void>,
 ): Promise<Reading> {
   const none = { code: null, message: null, lastCollection: null };
   let opened;
@@ -51,7 +51,7 @@ async function readJournalOf(
     const { code, message } = reason;
     return { view: null, journal: { ...none, state, code, message } };
   }
-  if (opened.account !== null) await beforeCollection(opened.account);
+  if (opened.account !== null) await beforeCollection(opened.account, lastCollection === null);
   let code = 'failed';
   let view: JournalView | null = null;
   let message: string | null = null;
@@ -156,7 +156,9 @@ export async function ui(
       project.repository,
       options.value('--git'),
     );
-    const { view, journal, account } = await readJournalOf(project, async (current) => {
+    const { view, journal, account } = await readJournalOf(project, async (current, first) => {
+      if (first && !desktop)
+        say('Reading the sessions of this project. The first time this can take some minutes.');
       if (!quick && (desktop || onSnapshot))
         await preview({ ...project, account: async () => current });
       announce();
