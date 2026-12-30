@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { deriveRequired } from '@temrax/gate';
@@ -397,7 +398,8 @@ function choiceOf(
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
-  const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
+  const route = file.router?.route ?? (isOn ? config.router.route : 'subscription-only');
+  const payment = pay ?? (route === 'api-first' ? 'api' : 'subscription');
   const checker = imageOf(image, config, payment);
   if (
     payment === 'api' &&
@@ -515,8 +517,12 @@ function checkSetup(
       ((active.includes(entry.agent) && !known.has(placeOf(entry))) ||
         named(entry).some((unit) => sameUnit(unit, entry))),
   );
+  const priorHints = option === '--by' ? before.hints : [];
   const stop =
-    hints.find(({ level }) => level === 'blocking') ??
+    hints.find(
+      (hint) =>
+        hint.level === 'blocking' && !priorHints.some((old) => isDeepStrictEqual(old, hint)),
+    ) ??
     (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)
     throw new CliRefusal(
