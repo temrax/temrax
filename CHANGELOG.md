@@ -10,6 +10,406 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.6.0
+
+- **Existing 1.5.0 projects without criteria keep their delivery message and
+  approvals.** Without running `temrax init`, projects whose `AGENTS.md`
+  does not name criteria keep their existing `temrax deliver` message and
+  prior review approvals unchanged. To enable **Verified** on an existing
+  project, run `temrax init` and commit the updated instructions to the
+  default branch; if your repository uses CI or a merge queue with required
+  reviews, update that workflow to Temrax `1.6.0` with full Git history
+  (`fetch-depth: 0`) before submitting criteria-bound approvals. See
+  [Criteria and Verified](docs/delivery/criteria.md).
+- **Verified now checks requested results, not only passing tests.** Name
+  each requested result in a branch commit message
+  (`Criterion <name>: <request> => <value>`), or write
+  `Criterion none: <reason>` for a change without a testable result. Prove
+  each criterion through a measured test value (`node --test`, Vitest 3.2+
+  `annotate`, pytest `record_property`, Go 1.25+ `t.Attr`, JUnit 5
+  `TestReporter.publishEntry`, or `TEMRAX_PROOF`), a required check name
+  expecting `passed` (for example `Criterion audit: licence check => passed`),
+  or a newly added file line (`Criterion <name> in <file>: <request> => <exact line>`).
+  `temrax deliver` compares expected and observed values as exact text
+  before merging (or handing over the change when `operation.merge: "owner"`
+  is set; a verified outcome is recorded if it lands).
+- **At most two proof stops per branch, and no recognised literal reports.**
+  On projects whose `AGENTS.md` uses criteria, `temrax deliver` stops at
+  most twice per branch on your computer for missing proof (once for unnamed
+  results, once for unreadable criteria or missing or hand-written test
+  reports) and prints the reporting instructions for your test tool.
+  Continuing without proof records **Checks passed, proof open** with the
+  reason if it lands. A reported value that differs from the expected text
+  keeps blocking delivery. If the only reports Temrax recognises for a
+  criterion write the expected value as a single-line literal, the
+  criterion stays open and uses the same reporting stop.
+- **Single-user reviews compare criteria against the user's own words.** On
+  GitHub projects with a required review (live-qualified on `github.com`),
+  pass `temrax review run --request-file <file>` (a regular UTF-8 file up to
+  64 KiB outside the checkout, with the user's exact words and no secrets).
+  The review provider receives those words under the project's data release
+  rules so the reviewer checks criteria and test code against them. For an
+  extra round, use `temrax review authorize --request-file <file>` and pass
+  the same words to `temrax review run --request-file <file>`. Temrax keeps
+  a digest of the request and masks complete lines of at least 20
+  characters after trimming; shorter lines, paraphrases, and partial quotes
+  can remain visible in command output and local reports. If a required
+  review did not read the request file, the proof stays open even if the
+  change lands.
+- **Mandatory checks without test cases.** Require commands that write no
+  test report—such as linters, security audits, or licence checks—with
+  `"format": "exit-code"` and `"reports": "stdout"` in `temrax.config.json`
+  (or `temrax init --test-command <cmd> --test-format exit-code --test-reports stdout`).
+  Exit code `0` passes the check. In `verify`
+  output each such check counts as one case. A second non-zero exit blocks
+  delivery, and a signal or a refusal to start blocks it immediately.
+- **Proof states and merge-queue landing times in `temrax ui` and
+  `temrax observe`.** Both show **Verified**, **Checks passed, proof open**,
+  and **Not verified**, compare cost and time only within matching check
+  kinds, keep earlier landings separate as **Checks passed (before 1.6.0)**,
+  and leave open or unverified changes unranked. For merge-queue deliveries
+  on GitHub, both display GitHub's confirmed merge time as the landing time
+  and in delivery details without changing recorded session times or
+  rankings, and note on queued deliveries that work done while waiting in
+  the merge queue is not counted. When the estimated cost per verified
+  outcome has only an upper bound, `temrax observe` reports `up to ... USD`,
+  matching `report.json` and `temrax ui`; an unknown lower bound stays
+  unknown instead of being counted as zero. Cost shares show a dash when
+  the total has no upper bound. Once a selection includes deliveries under
+  the new proof rules, Overview and Cost per verified outcome leave
+  earlier deliveries out of those figures.
+- **Keep the merge button with the owner (`operation.merge: "owner"`,
+  configuration version 11).** In a single-user project, set
+  `schemaVersion` to `11` and `"operation": { "mode": "single-user", "merge": "owner" }`
+  on the target branch to run full verification and
+  gating while leaving the merge to you: on GitHub, open the pull request
+  link and merge there; on other Git servers, compare the checked commits
+  and merge or push on the server yourself. Return to automatic merging by
+  omitting `operation.merge` or setting it to `"default"`. Older `1.5.0`
+  installations cannot read version-11 configuration, so stay on version
+  `10` while any CI workflow or collaborator still runs `1.5.0`.
+- **Detected separate browser scripts in new JavaScript setups.** When a
+  JavaScript or TypeScript repository has a detected separate browser
+  script alongside unit tests, fresh `temrax init` configures the unit
+  tests and lists that browser script under `notRun`. For parseable
+  Playwright scripts beside unit tests, `notRun` prints the ready entry for
+  `evidence.stack.commands` and `"PLAYWRIGHT_BROWSERS_PATH"` for
+  `evidence.stack.environment` (add them to `temrax.config.json` before the
+  first commit on a fresh command setup, or on the default branch for an
+  existing command setup; if your project uses the built-in `node` adapter,
+  keep your settings and see `docs/design/test-commands.md` before
+  switching). Unparseable shell-syntax Playwright scripts, Cypress
+  declarations, and detected separate Vitest browser-mode scripts stay
+  `notRun` notices without a JSON entry. Browser-only projects and
+  already-configured repositories keep their commands unchanged.
+- **Clearer pre-test build stops and reporting guidance.**
+  When a build stops before tests run, Temrax first mentions checking
+  whether this computer lacks a required tool or version—install what the
+  project asks for and run Temrax again (no commit needed)—before advising
+  a branch repair. Pre-test stops also explain how to allowlist a needed
+  shell environment variable under `evidence.stack.environment` in
+  `temrax.config.json` on the default branch, and when all tests pass
+  before a later command failure, the failure message now notes that a
+  later quality check may have failed. The
+  reporting instructions cover Vitest (`annotate` only from Vitest `3.2+`,
+  `TEMRAX_PROOF` otherwise, including a fallback note for custom wrappers
+  and browser mode), pytest (`record_property` fixture parameter and
+  setting `junit_family` to `xunit1`), Jest (`node:fs` import), Go
+  (`1.25+` `t.Attr` / `TEMRAX_PROOF`), Playwright (`playwright.config.*`
+  commands), and C#.
+- **Setup visibility, multi-stack selection, and CLI helpers.**
+  Non-interactive `temrax init` JSON output now includes the same setup
+  advice under `notes` that terminal output prints, including
+  `git add --force` for newly created ignored setup files (leaving
+  pre-existing ignored files untouched) and `.NET` `dotnet restore`
+  instructions. Vitest `test:coverage` scripts beside `test` are
+  deduplicated when they select the same tests, repositories with both PHP
+  and Node tests name both and show how to select the other,
+  `docs/technologies/rust.md` explains how to run `harness = false` test
+  targets beside `cargo-nextest`, `temrax deliver --help` shows pull-request
+  and direct-branch delivery beside criterion syntax and reporting lines,
+  shallow direct checkouts advise `git fetch --unshallow`, and
+  `temrax agents apply` / `review` include
+  `Criterion none: only Temrax settings` when the base uses criteria and
+  your branch has no commits outside it (a mixed branch still needs
+  criteria).
+  Setup advice for browser-only Vitest, Dart (full documentation URL), and
+  Elixir (`ExUnit.configure`) is also clarified.
+- **Detected test filters named under `notRun`.** `temrax init` now names
+  detected test filters under `notRun`—C++ `CMakePresets.json` test preset
+  filters, Ruby `.rspec` tag, pattern, and exclude-pattern switches, PHP
+  `defaultTestSuite`, and tracked Gradle scripts containing `includeTags`—so
+  you can inspect whether a filter applies or pass an explicit command with
+  `--test-command` (making sure any tool settings it still reads match the
+  tests you want). `docs/delivery/gaps.md` notes that filters inside a test
+  tool's own configuration can still omit tests not listed in `notRun`.
+- **Additional tracked project filter notices and setup text fixes.**
+  `temrax init` also names under `notRun` a disabled CMake test option beside
+  a single `CMakePresets.json` test preset, non-empty Maven `<groups>` and
+  `<excludedGroups>` outside `<profiles>` in tracked `pom.xml` files,
+  `exclude`/`include`/`excludeTestsMatching`/`includeTestsMatching` in
+  tracked Gradle test blocks, and non-empty `.NET` `<VSTestTestCaseFilter>`
+  entries or `<TestCaseFilter>` entries in tracked `*.runsettings` files
+  named by filename in `<RunSettingsFilePath>` (direct file text only;
+  profiles, inherited settings, MSBuild path resolution, and variables are
+  not resolved). Mixed PHP-and-Node setup prints the `evidence.stack.commands`
+  entry for `temrax.config.json` instead of a conflicting second `temrax init`
+  call, Dart and Elixir setup notices advise committing and pushing before
+  re-running `temrax init`, and the npm package page clarifies that tool-own
+  filters can leave out tests not listed in `notRun`.
+- **Python `pytest` projects with custom `addopts` selections.** For a new
+  pip or venv setup, Temrax uses a pytest command with a JUnit report when
+  `addopts` enables coverage (`--cov`), collects doctests, or selects tests
+  with `-k`. A single negative marker such as `-m "not slow"` can still use
+  the Python adapter when there is only one pytest configuration file.
+- **Documentation, issue form, and CLI reference alignment.** Technology
+  guides and delivery pages are aligned with `1.6.0` behavior—including
+  `java.md` and `cpp.md` ("configured suite"), `python.md` ("exclusions it
+  recognizes"), `go.md` (parenthesized build-tag conditions),
+  `other-hosts.md` (SSH and local origin checks, plus noting that manual
+  merges using Git's default merge message under `operation.merge: "owner"`
+  on non-GitHub hosts are not shown as deliveries in `observe` and `ui`,
+  while a custom title ending in a pull request number may still register
+  independently), `remove.md`, `gaps.md` (including that reverting a
+  **Verified** change leaves the original delivery counted in `observe` and
+  `ui`, whereas removing its commit from the branch has a different
+  result), the bug-report issue form (allowing redacted `command`, `exit`,
+  `outcome`, `stage`, `refusal`, `reason`, and `message` fields and asking
+  for a short redacted summary without local home paths from `doctor` and
+  `observe` output), and the `packages/cli/README.md` command reference
+  (`init --team`, `verify check`, `review authorize --request-file`,
+  `observe` flags, and version `10 or newer`). The examples quote
+  comma-separated lists for PowerShell. Delivery guides explain where
+  Temrax stores data, which connections it makes and how to recover from
+  a changed configuration.
+- **Accurate `temrax ui` session and median wording.** `temrax ui` now
+  avoids contradicting displayed session start and end times and no longer
+  labels a group with timed landings as having no recorded median time.
+- **Updated pricing catalog.** The built-in price catalog corrects one
+  entry and adds five more published provider price entries (models not in
+  the catalog remain reported as unknown cost).
+- **Clearer recovery when another agent lands first on GitHub.** When a
+  second agent's GitHub delivery stops because the target branch may have
+  moved ahead, `temrax deliver` prints the concrete recovery steps—starting
+  with checking whether the pull request already merged, then merging the
+  updated base and delivering again.
+- **Overview, Agents in the Matrix, Smart API Router, and `temrax agents set`.**
+  `temrax ui` adds three areas alongside Cost and Performance: **Overview**
+  (headline figures, vendor connection states, active main settings, and
+  actionable items), **Agents in the Matrix** (full role matrix,
+  cross-model review lists by vendor and agent, image checker, and 30-day
+  figures), and **Smart API Router** (key states without ever exposing key
+  values, payment, limits, data release, `operation.merge`, and
+  `collectAfterDelivery`). The new `temrax agents set` command updates
+  `temrax.config.json` in the working folder atomically with `--expect`
+  fingerprint verification while preserving unknown sections. Overview
+  and `temrax agents` show reviews required by tags and repository audits
+  even when the path list alone would miss them.
+- **UI page polish, agent refusal clarity, accessibility, and UTC labels.**
+  `temrax ui` refines the Overview, Agents, Smart API Router,
+  Cost per verified outcome, and Performance views with consistent UTC
+  timestamps, accessible table and control labels, and clearer recovery
+  steps for linked and older configurations in `temrax agents set`.
+- **Prompt-guided client agent choices and standard agent template.**
+  `temrax ui` shows example prompts that request a task-specific choice
+  from your coding client without promising an automatic model switch;
+  saving a client default belongs in its own change, and a client without
+  permission to write may require running the printed command manually.
+  The standard agent template adds starting agent entries without changing
+  any existing agent name or enabling a review.
+- **Model name lookup from configured keys and clients.** A successful
+  model refresh saves names and lookup time. An interrupted refresh leaves
+  the previous list and date in place. When a stored key takes effect (a
+  shell key takes priority), Temrax replaces the list for that vendor or
+  clears the old list if it cannot confirm or save the new one. The list
+  contains no key values. New choices use the list for that client or
+  provider; an unlisted name can be saved explicitly with `--unchecked`.
+  Without a list, the catalog is shown and a manual choice is marked
+  unchecked. A missing name does not block delivery.
+- **Saved `temrax ui` snapshot opens before collection.** In file mode,
+  Temrax opens the last complete page for this version, if available, with
+  its UTC collection time. It saves the updated snapshot atomically and
+  tells you when to reload the page. The file never reloads itself. Without
+  a previous page, Temrax opens the file after the first collection.
+  `temrax ui --no-open` writes the file and prints its path without opening
+  a browser.
+- **Consistent busy and failed snapshot notices.** A saved page with
+  figures is replaced only by newer complete figures; a busy, failed, or
+  unopenable team or single-user call preserves earlier figures and adds a
+  single dated notice with the cause and recovery step instead of replacing
+  the page, and a later successful run clears or updates the notice.
+- **Live local `temrax ui` service.** Run the command in a local
+  interactive terminal and leave it open. The tab updates after a commit,
+  delivery or collection. To stop, press Ctrl+C or close the tab. Temrax
+  allows 15 seconds for a reload and stops after 90 seconds without
+  contact. After the computer wakes, the tab has 90 seconds to reconnect.
+  If you close the tab during the first collection, Temrax can finish that
+  collection before exiting.
+  Use `temrax ui --file` for a snapshot or set `TEMRAX_UI=file` in your
+  environment for future calls.
+- **Save settings on the live page.** Save agents, review lists, payment,
+  limits and routing choices in this checkout's `temrax.config.json`.
+  Under **Model lists** on **Agents**, choose **Look up again** to refresh
+  the local lists. Saved project rules take effect on the default branch
+  after delivery. Static pages still show commands to copy.
+- **Personal keys on the live page.** In **Smart API Router**, enter or
+  remove a personal API key. Choose **Save and check** to ask the vendor
+  to check the key, or **Save without checking** to skip that request.
+  A saved key shows **Set, not checked yet** until confirmed. If the reply
+  to a key change is lost, the page requests the current state without
+  repeating the write.
+- **Agent setup and repeated commands.** Before copying a setup command,
+  check payment, the per-job limit, data sharing and review requirements
+  on the page. A fresh review setup uses a subscription unless you select
+  API billing. Switching to API billing with an explicit zero limit stops
+  even under the warning policy. An unset limit defaults to 10 USD per job
+  on that switch. Newly shared providers inherit existing exclusions.
+  The page and command check the QA planner's provider. The Agents editor
+  asks you to upgrade configurations older than version 7. First setup lists
+  the files to deliver and warns about other edits to the configuration.
+  Repeating a valid `temrax agents set`, `apply` or `review` request whose
+  settings already match returns exit code `0` without writing, even with
+  an older `--expect` fingerprint. A stale fingerprint still blocks a new
+  write (`config_changed`).
+- **Setup advice for a new checkout.** Temrax distinguishes a missing
+  first commit, a missing `origin` and a default branch that needs fetching.
+  Image-checker advice includes `temrax agents set --image on`.
+  `temrax agents models --refresh` names the sources it checks and queries
+  configured vendors in parallel.
+- **Progress on slow connections.** During network calls in
+  `temrax deliver`, `temrax observe --fetch`, `temrax init` and
+  `temrax keys set`, a request still waiting after three seconds can
+  print the host and time limit once to standard error. JSON output
+  stays unchanged. A failed GitHub fetch in `observe --fetch` now
+  suggests a manual fetch.
+- **First delivery and merge conflicts.** When there is nothing to deliver,
+  `temrax deliver` explains how to make the first change. Uncommitted
+  edits stop delivery before the conflict check. On a merge conflict,
+  Temrax names up to five affected files when available and shows how
+  to resolve the conflict and try again.
+- **Windows helper third-party notices.** The `@temrax/keeper-win32-x64`
+  package includes `dist/THIRD-PARTY-NOTICES.txt` (referenced from its
+  `dist/NOTICE`) covering third-party components incorporated in its bundled
+  Windows Python runtime, and generated UI pages include the updated font
+  licence credit comment.
+- **Test environment.** If `TZ` is set, Temrax passes it to test commands by default.
+- **Real-project JavaScript execution fixes.** JavaScript runs now disable
+  pnpm's pre-run dependency check even when `packageManager` is omitted,
+  show Playwright failure output and give setup advice for `deno.json`,
+  AVA, tap and `node --test`. Setup avoids repeating suites for changes
+  to worker counts or reporters. For the same unfiltered Jest or Vitest
+  suite, it keeps the ordinary test command unless coverage thresholds
+  require the coverage script. Scripts with their own coverage thresholds
+  or Vitest's `--coverage.enabled` stay separate. Setup can recognise files
+  already selected by a plain `node --test` command. In a command such as
+  `node build.js --test`, the flag belongs to the script. Setup lists
+  omitted test scripts under `notRun` unless a planned command covers
+  their tests. An extra script that cannot accept report options no longer
+  blocks setup of a working main suite.
+- **Windows job recovery and slot status.** On Windows, Temrax can confirm
+  a finished job after its original helper file disappears if the current
+  store has a matching copy. For an active job, Temrax waits within the
+  deadline and reports the occupied slot and its start time when known.
+  The cause `native_slot_occupied` is now `slot_occupied`. `temrax doctor`
+  distinguishes active jobs from jobs whose end cannot be confirmed.
+- **Direct non-GitHub delivery and dirty-tree stops.** Direct deliveries to
+  non-GitHub remotes try to advance your local `origin/<target>` tracking
+  ref after a confirmed push so immediate `temrax observe` and `temrax ui`
+  runs can show the new landing without a manual `git fetch` (a held lock
+  or divergent ref can still require a fetch after a successful push). When
+  tests modify tracked files during verification, Temrax names up to three
+  modified files and the next step.
+
+### Packages
+
+All 25 published packages move together on 2026-12-30. To update from 1.5.0, install
+`temrax@1.6.0` in the same place. Keep your configuration and local records.
+Run `temrax init`, then commit the updated instructions and get them onto the
+default branch to enable the reminder for unnamed results (if you edited a
+managed section or skill, follow the `init_conflict` instructions first).
+Do not bump `schemaVersion` to `11` (for `operation.merge: "owner"`) while any
+CI workflow or collaborator still runs `1.5.0`.
+If you use CI or a merge queue with required reviews, update the gate in CI and
+the queue workflow to `1.6.0` with full Git history (`fetch-depth: 0`)
+**before** submitting criteria-bound approvals. If the 1.5.0 gate reports
+`record_stale` for such an approval, update the workflow and retry (rerunning
+the review alone does not cure an old gate).
+
+### Guarantees
+
+**Criteria, proof, reviews and checks (mechanics)**
+
+- A landed change is marked **Verified** only when at least one active
+  criterion is proven on the delivered commit and tree, no active criterion
+  remains open or unreadable, every required test, check and review passed
+  for that exact head and tree (including every required review having read
+  the request file), and the local records were stored.
+- A reported test value that differs from the expected text blocks delivery
+  before merge or push (`result_differs`). Values from failed, skipped or
+  unmarked-skip suites cannot prove a criterion. When every recognised
+  reporting call for a criterion writes the expected value as a single-line
+  literal (and no computed report is present), the criterion stays open
+  (`fixed_value`) instead of **Verified**.
+- Changing any criterion invalidates an earlier review approval at the gate.
+  Passing different request words to `temrax review run --request-file <file>`
+  triggers a fresh review and consumes a review round even when no code
+  files changed; the gate itself does not read the external request file
+  and cannot detect unsubmitted edits. Temrax stores a digest of the
+  request. It does not save the request file. Shorter lines, paraphrases
+  and partial quotes can remain visible in command output and local
+  reports.
+- An `"exit-code"` check passes only on exit code `0`, blocks if a
+  non-zero exit persists after a retry (or immediately without retry on a
+  signal or refusal), and counts as one case in `verify` output; empty test
+  reports from test formats continue to block as `no_results`.
+- On Windows, helper recovery accepts only the exact recorded helper digest
+  from the store and never treats a still-running job or a job without a
+  confirmed-end receipt as finished.
+- `operation.merge: "owner"` is read from the target branch's configuration
+  and cannot weaken any check or be altered by the change under review.
+- The live service listens only on `127.0.0.1`. The browser starts from a
+  private file with a one-time code. Temrax removes the start file on
+  connection, after 30 seconds or on exit. File mode opens no port.
+- Live Save checks the page generation and uses the same validation and
+  `--expect` checks as the corresponding `agents set`, `apply` or `review`
+  command. Those writers share a lock outside the checkout. Ending required
+  review or granting new access to project data requires confirmation on
+  the page.
+- The live page stores personal keys outside the project in
+  `~/.temrax/keys.env`, as `temrax keys set` does. It keeps key values
+  out of the saved HTML and returns status only to the browser.
+
+The [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+Naming every requested result faithfully and passing the user's exact words
+to `--request-file` remain the responsibility of the user and agent (text rule).
+
+### Non-promises
+
+**Verified** means that the named results were proven for the delivered
+change, by a test, a required check or a line in a file. It does not prove
+that your agent named everything you asked for or measured honestly.
+Temrax can miss a fixed value passed through a variable, a helper or a
+format argument, spread across several lines, or paired with a computed
+report for the same criterion.
+Temrax cannot verify that `--request-file` copied the user's conversation
+unchanged. Temrax is not a sandbox and runs your project's commands under
+your own user account.
+
+A **Works** result applies only to the checked key in the current live
+session. It does not establish that a future job will succeed.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Delivery requires Git 2.38 or later, or 2.41
+when line endings differ between the checkout and the commit. Other Git servers
+use HTTPS or SSH. Review-backed **Verified** (`--request-file`) is
+live-qualified on `github.com`; a configured GitHub Enterprise host has
+recorded-answer test coverage only (see [known limits](docs/delivery/gaps.md)).
+
+### Gaps
+
+See [known limits](docs/delivery/gaps.md).
+
 ## 1.5.0
 
 - Run `temrax verify check` after `temrax init` to try the configured commands
