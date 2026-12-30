@@ -2,8 +2,8 @@
 
 Temrax installs no Git hook, changes no Git setting, starts no service and pushes no refs of its
 own. Existing merges stay on the default branch, whether you or Temrax made them. Removing Temrax means three things: the files of `temrax init` in the repository,
-a few refs in your clone, and one folder in your home (plus, on Windows, the personal-host mark if
-you set it).
+a few refs in your clone, and local data in your home folder. Windows also keeps a personal-host
+mark if you set it.
 
 Check the original `temrax init` result or the setup diff before removing files. Setup leaves
 existing imports alone. If you cannot tell who added an import, keep it.
@@ -183,6 +183,10 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.temrax"
 This takes the records of every project on this computer, and `keys.env` with them. Delete the
 folder only when no other project uses Temrax, and move `keys.env` away first if you want to keep
 the keys you put there.
+
+On Linux, if your default browser is a snap, `temrax ui` can also save a private copy of the
+project page in `~/snap/<browser>/common/temrax/`. Removing `~/.temrax` leaves that copy in place.
+Check the filenames and remove only the pages you no longer need.
 
 On Windows, the [places](../../packages/cli/README.md#places) of the command keep one more file
 outside `.temrax`: the personal-host mark of `temrax host`, which exists only if you ran
