@@ -353,7 +353,14 @@ function agSavedBanner() {
     }
     flushCommands();
   }
-  const heading = saved.inEffect ? 'Saved to temrax.config.json.' : 'Saved. Not in effect yet.';
+  const heading =
+    saved.changed === false
+      ? saved.inEffect
+        ? 'Already saved and in effect.'
+        : 'Already saved. Not in effect yet.'
+      : saved.inEffect
+        ? 'Saved to temrax.config.json.'
+        : 'Saved. Not in effect yet.';
   return h(
     'section',
     { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
@@ -464,6 +471,7 @@ function agActionBar({
     if (response.status === 200 && response.body?.ok) {
       AG_LIVE_NOTICE = null;
       AG_LIVE_SAVED = {
+        changed: response.body.changed !== false,
         fingerprint: response.body.fingerprint ?? null,
         delivery: response.body.delivery ?? [],
         deliverySteps: response.body.deliverySteps ?? null,
@@ -512,7 +520,11 @@ function agActionBar({
       );
       return;
     }
-    if (response.status === 409 && response.body?.code === 'config_changed') {
+    if (
+      response.status === 409 &&
+      (response.body?.code === 'config_changed' ||
+        (response.body?.code === 'stale_generation' && response.body?.agents))
+    ) {
       AG_LIVE_NOTICE = {
         kind: 'warn',
         message:
@@ -522,6 +534,7 @@ function agActionBar({
       if (typeof onConfigChanged === 'function') onConfigChanged(response.body.agents ?? null);
       if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
       else show();
+      live.flushPending?.();
       return;
     }
     saveButton.disabled = !live.isConnected();

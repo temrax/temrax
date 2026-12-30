@@ -5,8 +5,16 @@ async function connectPage(draw, command) {
   const refreshMs = 5_000;
   const waitingMs = 150;
   const fastUntil = performance.now() + 2_000;
+  const defaultKeyNames = {
+    anthropic: 'TEMRAX_ANTHROPIC_API_KEY',
+    google: 'TEMRAX_GOOGLE_API_KEY',
+    openai: 'TEMRAX_OPENAI_API_KEY',
+  };
   let generation = 0;
   let collectedAt = '';
+  let latestData = null;
+  let actionInFlight = 0;
+  let activeRead = null;
   let right;
   let update;
   let pendingSnapshot = null;
@@ -17,7 +25,7 @@ async function connectPage(draw, command) {
   let retryUntil;
 
   function hasActiveInteraction() {
-    if (keyActionInFlight > 0) return true;
+    if (actionInFlight > 0 || keyActionInFlight > 0) return true;
     if (document.querySelector?.('[data-confirmation="required"]')) return true;
     for (const el of document.querySelectorAll?.('input[type="password"]') ?? []) {
       if (el.value || document.activeElement === el) return true;
@@ -56,7 +64,61 @@ async function connectPage(draw, command) {
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
-  async function sendAction(path, payload) {
+  function actionBasisUnchanged(path, payload, data) {
+    if (path === '/action/models-refresh') return true;
+    const agents = data?.agents;
+    if (!agents) return false;
+    if (path === '/action/agents') {
+      const working = agents.report?.workingFolder;
+      return (
+        typeof payload?.expect === 'string' &&
+        working?.state === 'read' &&
+        working.fingerprint === payload.expect
+      );
+    }
+    if (path === '/action/keys') {
+      const vendor = payload?.vendor;
+      if (typeof vendor !== 'string' || typeof payload?.expectedName !== 'string') return false;
+      const names = agents.workingConfig?.credentialNames ?? defaultKeyNames;
+      return names[vendor] === payload.expectedName;
+    }
+    return false;
+  }
+  function cancelPoll() {
+    if (timer !== undefined && typeof clearTimeout === 'function') clearTimeout(timer);
+    timer = undefined;
+  }
+  function schedulePoll(delay) {
+    cancelPoll();
+    if (!leaving && !closed) timer = setTimeout(poll, delay);
+  }
+  function runRead() {
+    if (!activeRead) {
+      activeRead = readGeneration().finally(() => {
+        activeRead = null;
+      });
+    }
+    return activeRead;
+  }
+  async function refreshNow(minGeneration) {
+    cancelPoll();
+    try {
+      let delay = await runRead();
+      if (!leaving && !closed && generation <= minGeneration) {
+        delay = await runRead();
+      }
+      if (!leaving && !closed && generation <= minGeneration && delay === waitingMs) {
+        delay = await runRead();
+      }
+      retryUntil = undefined;
+      schedulePoll(delay);
+      return true;
+    } catch {
+      schedulePoll(1_000);
+      return false;
+    }
+  }
+  async function sendAction(path, payload, retried = false) {
     if (closed || leaving || !right || !generation) {
       return {
         status: 0,
@@ -67,11 +129,14 @@ async function connectPage(draw, command) {
         },
       };
     }
+    const requestGeneration = generation;
+    let flushAfter = false;
+    if (!retried) actionInFlight += 1;
     try {
       const response = await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + right },
-        body: JSON.stringify({ generation, payload }),
+        body: JSON.stringify({ generation: requestGeneration, payload }),
         cache: 'no-store',
         mode: 'same-origin',
         credentials: 'omit',
@@ -87,6 +152,31 @@ async function connectPage(draw, command) {
             ok: false,
             code: 'disconnected',
             message: 'Live updates stopped. Run temrax ui again.',
+          },
+        };
+      }
+      if (response.status === 409 && body?.code === 'stale_generation' && !retried) {
+        const refreshed = await refreshNow(requestGeneration);
+        if (
+          refreshed &&
+          !closed &&
+          !leaving &&
+          generation > requestGeneration &&
+          actionBasisUnchanged(path, payload, latestData)
+        ) {
+          return await sendAction(path, payload, true);
+        }
+        flushAfter = true;
+        return {
+          status: 409,
+          body: {
+            ...(body ?? {
+              ok: false,
+              code: 'stale_generation',
+              message: 'The page updated. Review the current settings and try again.',
+            }),
+            generation,
+            ...(latestData?.agents ? { agents: latestData.agents } : {}),
           },
         };
       }
@@ -118,6 +208,11 @@ async function connectPage(draw, command) {
           message: 'Live updates stopped. Run temrax ui again.',
         },
       };
+    } finally {
+      if (!retried) {
+        actionInFlight -= 1;
+        if (flushAfter) flushPending();
+      }
     }
   }
   function renderKeyEntry({
@@ -337,6 +432,7 @@ async function connectPage(draw, command) {
     publishAgents(agents, nextGeneration) {
       if (!Number.isSafeInteger(nextGeneration) || nextGeneration < generation) return;
       if (nextGeneration > generation) generation = nextGeneration;
+      if (agents) latestData = { ...(latestData ?? {}), agents };
       if (pendingSnapshot && agents) pendingSnapshot = { ...pendingSnapshot, agents };
       if (agents && update) update({ agents });
     },
@@ -397,6 +493,7 @@ async function connectPage(draw, command) {
       if (leaving) return;
       if (!next || state.generation <= generation) return waitingMs;
       generation = state.generation;
+      latestData = next;
       present(next);
     }
     if (state.stale) {
@@ -412,9 +509,9 @@ async function connectPage(draw, command) {
   async function poll() {
     const started = performance.now();
     try {
-      const delay = await readGeneration();
+      const delay = await runRead();
       retryUntil = undefined;
-      if (!leaving) timer = setTimeout(poll, delay);
+      schedulePoll(delay);
     } catch {
       if (leaving) return;
       // Retry authenticated reads only. A single-use launch must never be repeated.
@@ -422,7 +519,7 @@ async function connectPage(draw, command) {
       const left = retryUntil - performance.now();
       if (left <= 0) return disconnect();
       message('Reconnecting…');
-      timer = setTimeout(poll, Math.min(1_000, left));
+      schedulePoll(Math.min(1_000, left));
     }
   }
 
@@ -442,7 +539,7 @@ async function connectPage(draw, command) {
       'pagehide',
       () => {
         leaving = true;
-        clearTimeout(timer);
+        cancelPoll();
         clearPasswordInputs();
         void post('/close', {}, true).catch(() => {});
       },

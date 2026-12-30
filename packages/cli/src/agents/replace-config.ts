@@ -28,6 +28,19 @@ export const configChangedRefusal = () =>
     `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
   );
 
+export const configHeldRefusal = () =>
+  new CliRefusal(
+    'config_unwritable',
+    `${OWN_FILE} is held by another program. Close it and try again. Nothing was written.`,
+  );
+
+function isHeldError(error: unknown): boolean {
+  return (
+    WINDOWS_BUSY.has(codeOf(error)) ||
+    (error instanceof CliRefusal && error.code === 'config_unwritable')
+  );
+}
+
 function canonicalCheckout(root: string): string {
   try {
     return realpathSync.native(root);
@@ -54,11 +67,33 @@ export function readOwnConfigFile(file: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
   } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    throw new CliRefusal(
-      'config_refused',
-      `${OWN_FILE} is not in UTF-8. Save the file as UTF-8 and try again. Nothing was written.`,
-    );
+    if (error instanceof TypeError) {
+      throw new CliRefusal(
+        'config_refused',
+        `${OWN_FILE} is not in UTF-8. Save the file as UTF-8 and try again. Nothing was written.`,
+      );
+    }
+    if (WINDOWS_BUSY.has(codeOf(error))) throw configHeldRefusal();
+    throw error;
+  }
+}
+
+/**
+ * Reads `temrax.config.json` with the same short Windows busy retry as `replaceOwnConfig`, turning
+ * a persistent `EBUSY` / `EPERM` / `EACCES` hold into a `config_unwritable` refusal instead of an
+ * unhandled failure.
+ */
+export async function readOwnConfigWithRetry(
+  file: string,
+  platform: NodeJS.Platform,
+): Promise<string> {
+  for (let left = platform === 'win32' ? 10 : 0; ; left -= 1) {
+    try {
+      return readOwnConfigFile(file);
+    } catch (error) {
+      if (left === 0 || !isHeldError(error)) throw error;
+      await sleep(50);
+    }
   }
 }
 
@@ -80,12 +115,12 @@ async function renameWithWindowsRetry(
   verifyBeforeRename: () => void,
 ): Promise<void> {
   for (let left = platform === 'win32' ? 10 : 0; ; left -= 1) {
-    verifyBeforeRename();
     try {
+      verifyBeforeRename();
       renameSync(temporary, file);
       return;
     } catch (error) {
-      if (left === 0 || !WINDOWS_BUSY.has(codeOf(error))) throw error;
+      if (left === 0 || !isHeldError(error)) throw error;
       await sleep(50);
     }
   }
@@ -165,13 +200,15 @@ export async function replaceOwnConfig(
     if (readOwnConfigFile(file) !== previous) throw configChangedRefusal();
   };
   try {
-    if (readOwnConfigFile(file) !== previous) throw configChangedRefusal();
+    if ((await readOwnConfigWithRetry(file, host.platform)) !== previous)
+      throw configChangedRefusal();
     const { mode } = lstatSync(file);
     writeFileSync(temporary, text, { flag: 'wx', mode, flush: true });
     if (options.beforeRename) await options.beforeRename();
     await renameWithWindowsRetry(temporary, file, host.platform, verifyBeforeRename);
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
+    if (WINDOWS_BUSY.has(codeOf(error))) throw configHeldRefusal();
     throw new CliRefusal(
       'config_unwritable',
       `${OWN_FILE} could not be written. It is unchanged. Check file permissions or close programs locking it, then try again.`,

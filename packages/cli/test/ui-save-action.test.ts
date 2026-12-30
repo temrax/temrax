@@ -4,7 +4,7 @@
 // and closed-action refusal parity.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fingerprintOf } from '../src/agents/read.ts';
@@ -488,4 +488,45 @@ test('rejects closed-list violations and preserves exact CLI refusal sentences w
   assert.equal(uiConflict.body.code, cliJson.refusal);
   assert.equal(uiConflict.body.message, cliJson.message);
   assert.equal(configOf(project), before);
+});
+
+test('repeating Save when the requested change is already in temrax.config.json returns 200 changed=false with delivery steps and no write', async (t) => {
+  const project = makeProject(t, v11Config());
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const fp0 = fingerprintOf(configOf(project));
+
+  const first = await handleAgentSaveAction(
+    { kind: 'set', expect: fp0, timeoutMinutes: 35 },
+    targetOf(project),
+  );
+  assert.equal(first.status, 200);
+  assert.equal(first.body.ok, true);
+  if (!first.body.ok) return;
+  assert.equal(first.body.changed, true);
+
+  const written = configOf(project);
+  const inode = statSync(cfgPath, { bigint: true }).ino;
+
+  // Repeating the identical change with the old fingerprint succeeds as a no-op with delivery steps.
+  const repeat = await handleAgentSaveAction(
+    { kind: 'set', expect: fp0, timeoutMinutes: 35 },
+    targetOf(project),
+  );
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.body.ok, true);
+  if (!repeat.body.ok) return;
+  assert.equal(repeat.body.changed, false);
+  assert.ok(repeat.body.deliverySteps.length > 0);
+  assert.equal(configOf(project), written);
+  assert.equal(statSync(cfgPath, { bigint: true }).ino, inode);
+
+  // A different change with that same old fingerprint still refuses with 409 config_changed.
+  const different = await handleAgentSaveAction(
+    { kind: 'set', expect: fp0, timeoutMinutes: 45 },
+    targetOf(project),
+  );
+  assert.equal(different.status, 409);
+  assert.equal(different.body.ok, false);
+  if (!different.body.ok) assert.equal(different.body.code, 'config_changed');
+  assert.equal(configOf(project), written);
 });

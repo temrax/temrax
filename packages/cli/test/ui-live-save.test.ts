@@ -2,7 +2,7 @@
 // loopback service (`startLivePage` + `liveActionsFor`) on disposable projects. Zero live vendor calls.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -1913,4 +1913,660 @@ test('saved banner follows live Git state across save -> commit -> push -> lande
   );
   assert.ok(foreignHarness.before() !== null);
   assert.equal(foreignHarness.afterForeign(afterForeign), null);
+});
+
+test('P90: Router held-draft stale notice matches live Save availability vs unavailable Save', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+    },
+    addEventListener() {},
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+  const textOf = (node: unknown): string => {
+    if (typeof node === 'string') return node;
+    if (Array.isArray(node)) return node.map(textOf).join(' ');
+    if (!node || typeof node !== 'object') return '';
+    const children = (node as { children?: unknown[] }).children;
+    return Array.isArray(children) ? children.map(textOf).join(' ') : '';
+  };
+  const renderStale = (liveApi: unknown) => {
+    const doc = {
+      getElementById: () => ({
+        textContent: JSON.stringify({
+          generatedAt: '2030-01-01T00:00:00.000Z',
+          project: { name: 'p90-router' },
+          journal: { state: 'collected' },
+          cost: null,
+          agents,
+        }),
+      }),
+      createElement: makeNode,
+    };
+    const panel = runInNewContext(
+      `${source};
+      rtSetField(DATA.agents, 'timeoutMinutes', 25);
+      RT_STATE.draftFingerprint = 'stale-fp-before-edit';
+      drawRouter();`,
+      {
+        document: doc,
+        show: () => {},
+        standing: () => null,
+        addArea: () => {},
+        arrow: () => null,
+        LIVE: liveApi,
+      },
+    );
+    return textOf(panel);
+  };
+
+  const withSave = renderStale({
+    isConnected: () => true,
+    saveAgents: async () => ({ status: 200, body: { ok: true } }),
+    publishAgents: () => {},
+  });
+  assert.ok(
+    withSave.includes(
+      'temrax.config.json changed while you were editing. Your changes are still here. Click Save to review the latest settings before saving again.',
+    ),
+    withSave,
+  );
+  assert.ok(withSave.includes('Discard all'));
+
+  const disconnected = renderStale({
+    isConnected: () => false,
+    saveAgents: async () => ({ status: 200, body: { ok: true } }),
+    publishAgents: () => {},
+  });
+  assert.ok(
+    disconnected.includes(
+      'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
+    ),
+    disconnected,
+  );
+
+  const staticPage = renderStale(null);
+  assert.ok(
+    staticPage.includes(
+      'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
+    ),
+    staticPage,
+  );
+});
+
+test('c point 7: sendAction retries once on stale_generation when basis is unchanged and refuses with updated page and kept draft when editor changed file', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  const makeSnapshot = (agents: PageData['agents']): PageData => ({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'c-point-7', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  });
+
+  const page = await startLivePage(
+    liveShell(),
+    undefined,
+    liveActionsFor(project.host, project.folder, git),
+  );
+  t.after(() => page.stop());
+  page.publish(makeSnapshot(initialAgents));
+
+  // Real watcher on temrax.config.json republishing fresh snapshots (mimicking live-session watchProject).
+  let watcherPublishCount = 0;
+  let watcherClosed = false;
+  let watcherDone = Promise.resolve();
+  const fsWatcher = watch(project.folder, (_event, filename) => {
+    if (watcherClosed || (filename && filename !== 'temrax.config.json')) return;
+    watcherDone = watcherDone.then(async () => {
+      if (watcherClosed) return;
+      try {
+        const fresh = await agentsModel({ repository: project.folder, git }, project.host);
+        if (!watcherClosed) {
+          page.publish(makeSnapshot(fresh));
+          watcherPublishCount += 1;
+        }
+      } catch {
+        // Ignore teardown races once the watcher is closing.
+      }
+    });
+  });
+  const stopWatcher = async () => {
+    watcherClosed = true;
+    fsWatcher.close();
+    await watcherDone;
+  };
+  t.after(stopWatcher);
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const openCode = url.hash.slice('#open='.length);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const liveJs = readFileSync(new URL('live.js', pageDir), 'utf8');
+  const uiJs = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  const scheduledDelays: number[] = [];
+  const clearedTimers: number[] = [];
+  let nextTimerId = 1;
+  type TestLiveApi = {
+    saveAgents: (p: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    refreshModels: (p?: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    publishAgents: (a: unknown, g: number) => void;
+  };
+  const liveState: { api: TestLiveApi | null; data: PageData | null } = { api: null, data: null };
+  const postedActions: { path: string; generation: number }[] = [];
+
+  const realFetch = globalThis.fetch;
+  const statusEl = { textContent: '' };
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+    disabled: false,
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+      if (k === 'disabled') this.disabled = true;
+    },
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    },
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+
+  const vmResult = await runInNewContext(
+    `(async () => {
+      let LIVE = null;
+      ${uiJs};
+      ${liveJs};
+      await connectPage((data, liveApi) => {
+        Object.assign(DATA, data);
+        LIVE = liveApi;
+        onConnected(data, liveApi);
+        return (patch) => {
+          Object.assign(DATA, patch);
+          onUpdate(DATA);
+        };
+      }, 'temrax ui');
+      return {
+        getData: () => DATA,
+        getRouterState: () => ({
+          draft: RT_STATE.draft,
+          draftFp: RT_STATE.draftFingerprint,
+          baseBudget: rtBaseline(DATA.agents).budget,
+        }),
+        editTimeout: (m) => rtSetField(DATA.agents, 'timeoutMinutes', m),
+        drawRouter: () => drawRouter(),
+        bannerForNoOp: (resp) => {
+          AG_LIVE_SAVED = {
+            changed: resp.changed !== false,
+            fingerprint: resp.fingerprint,
+            delivery: resp.delivery,
+            deliverySteps: resp.deliverySteps,
+            changes: resp.changes,
+            inEffect: resp.inEffect,
+          };
+          return agSavedBanner();
+        },
+      };
+    })()`,
+    {
+      document: {
+        documentElement: { dataset: {} as Record<string, string> },
+        hidden: false,
+        activeElement: null,
+        getElementById: (id: string) =>
+          id === 'live-status'
+            ? statusEl
+            : { textContent: JSON.stringify(makeSnapshot(initialAgents)) },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: makeNode,
+      },
+      location: { hash: `#open=${openCode}`, reload: () => {} },
+      history: { replaceState: () => {} },
+      sessionStorage: {
+        store: new Map<string, string>(),
+        getItem(k: string) {
+          return this.store.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          this.store.set(k, v);
+        },
+        removeItem(k: string) {
+          this.store.delete(k);
+        },
+      },
+      performance,
+      AbortSignal,
+      addEventListener: () => {},
+      setTimeout: (_cb: () => void, ms: number) => {
+        scheduledDelays.push(ms);
+        return nextTimerId++;
+      },
+      clearTimeout: (id: number) => {
+        if (id) clearedTimers.push(id);
+      },
+      setInterval: () => 0,
+      requestAnimationFrame: (cb: () => void) => cb(),
+      show: () => {},
+      standing: () => null,
+      addArea: () => {},
+      arrow: () => null,
+      fetch: async (path: string, init?: RequestInit) => {
+        if (path.startsWith('/action/') && typeof init?.body === 'string') {
+          const parsed = JSON.parse(init.body) as { generation: number };
+          postedActions.push({ path, generation: parsed.generation });
+        }
+        const headers = new Headers(init?.headers);
+        headers.set('origin', origin);
+        return realFetch(origin + path, { ...init, headers });
+      },
+      onConnected: (data: PageData, api: TestLiveApi) => {
+        liveState.data = data;
+        liveState.api = api;
+      },
+      onUpdate: (data: PageData) => {
+        liveState.data = data;
+      },
+    },
+  );
+
+  const api = liveState.api;
+  assert.ok(api);
+  assert.ok(scheduledDelays.includes(5_000), 'poll interval must stay 5 seconds');
+
+  // 1. Save on Agents -> watcher bumps server generation while browser timer is still waiting 5s.
+  const fp0 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const save1 = await api.saveAgents({
+    kind: 'set',
+    expect: fp0,
+    edits: [{ agent: 'worker', models: ['gpt-6.1-sol:high'] }],
+    confirmed: true,
+  });
+  assert.equal(save1.status, 200);
+  api.publishAgents(save1.body.agents, save1.body.generation as number);
+
+  // Wait for fs.watch (or publish an equivalent watcher collection if OS coalesced events) so server generation > client generation while file fingerprint stays identical.
+  await new Promise((r) => setTimeout(r, 150));
+  await watcherDone;
+  if (watcherPublishCount === 0) {
+    const fresh = await agentsModel({ repository: project.folder, git }, project.host);
+    page.publish(makeSnapshot(fresh));
+  }
+  const fpAfterSave1 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  assert.notEqual(fpAfterSave1, fp0);
+
+  // 2. Immediately save on Router with stale client generation -> 409 stale_generation -> immediate refresh (cancels 5s timer) -> basis unchanged -> retries ONCE -> 200!
+  const timersClearedBefore = clearedTimers.length;
+  const actionsBeforeRouter = postedActions.length;
+  const save2 = await api.saveAgents({
+    kind: 'set',
+    expect: fpAfterSave1,
+    timeoutMinutes: 25,
+    confirmed: true,
+  });
+  assert.equal(save2.status, 200, JSON.stringify(save2));
+  assert.ok(clearedTimers.length > timersClearedBefore, 'stale_generation must cancel poll timer');
+  const routerPosts = postedActions.slice(actionsBeforeRouter);
+  assert.equal(routerPosts.length, 2, 'must send initial stale request and exactly one retry');
+  assert.ok(routerPosts[1]!.generation > routerPosts[0]!.generation);
+  api.publishAgents(save2.body.agents, save2.body.generation as number);
+
+  // Rule 1 banner check: repeating the identical Save with the earlier fingerprint returns 200 changed=false -> "Already saved. Not in effect yet."
+  const noopSave = await api.saveAgents({
+    kind: 'set',
+    expect: fpAfterSave1,
+    timeoutMinutes: 25,
+    confirmed: true,
+  });
+  assert.equal(noopSave.status, 200);
+  assert.equal(noopSave.body.changed, false);
+  const noopBanner = JSON.stringify(vmResult.bannerForNoOp(noopSave.body));
+  assert.match(noopBanner, /Already saved\. Not in effect yet\./u);
+
+  // 3. Stage a Router draft, then an external editor modifies temrax.config.json (budget: 22) and watcher publishes new generation.
+  // Clicking Save must NOT retry: it refreshes the page to show budget 22, returns 409 refusal, and keeps the Router draft!
+  vmResult.editTimeout(35);
+  const beforeEditorState = vmResult.getRouterState();
+  assert.equal(beforeEditorState.draft?.timeoutMinutes, 35);
+  const staleExpect = beforeEditorState.draftFp;
+  assert.ok(staleExpect);
+
+  const budgetRes = await project.run(
+    'agents',
+    'set',
+    '--budget',
+    '22',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(budgetRes.exit, 0, budgetRes.text);
+  const afterEditorAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  page.publish(makeSnapshot(afterEditorAgents));
+
+  const actionsBeforeRefused = postedActions.length;
+  const refusedSave = await api.saveAgents({
+    kind: 'set',
+    expect: staleExpect,
+    timeoutMinutes: 35,
+    confirmed: true,
+  });
+  assert.equal(refusedSave.status, 409, JSON.stringify(refusedSave));
+  assert.equal(
+    postedActions.length - actionsBeforeRefused,
+    1,
+    'changed temrax.config.json must never trigger a retry',
+  );
+  assert.ok(refusedSave.body.agents, 'refusal carries refreshed agents');
+  // Page was really updated to show the editor's budget 22, and the Router draft stayed intact!
+  const afterRefusalState = vmResult.getRouterState();
+  assert.equal(afterRefusalState.baseBudget, 22);
+  assert.equal(afterRefusalState.draft?.timeoutMinutes, 35);
+  assert.equal(liveState.data?.agents?.report?.workingFolder?.state, 'read');
+  await stopWatcher();
+});
+
+test('c point 7: stale_generation retry keeps agActionBar confirmation/errors on the live bar and never arms a second poll timer', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const fp = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const makeSnap = () => ({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'c7-bar-and-timer', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  });
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const liveJs = readFileSync(new URL('live.js', pageDir), 'utf8');
+  const uiJs = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  type FakeNode = {
+    tag: string;
+    attrs: Record<string, string>;
+    children: unknown[];
+    listeners: Record<string, ((ev?: unknown) => void)[]>;
+    disabled: boolean;
+    setAttribute(k: string, v: string): void;
+    addEventListener(type: string, fn: (ev?: unknown) => void): void;
+    append(...items: unknown[]): void;
+    replaceChildren(...items: unknown[]): void;
+  };
+  const makeNode = (tag: string): FakeNode => ({
+    tag,
+    attrs: {},
+    children: [],
+    listeners: {},
+    disabled: false,
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+      if (k === 'disabled') this.disabled = true;
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] ??= []).push(fn);
+    },
+    append(...items) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items) {
+      this.children = [...items];
+    },
+  });
+  const findNodes = (root: unknown, pred: (n: FakeNode) => boolean): FakeNode[] => {
+    const out: FakeNode[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        for (const item of n) walk(item);
+        return;
+      }
+      const node = n as FakeNode;
+      if (pred(node)) out.push(node);
+      if (Array.isArray(node.children)) for (const c of node.children) walk(c);
+    };
+    walk(root);
+    return out;
+  };
+
+  let serverGen = 1;
+  let retryOutcome: 'confirm' | 'refusal' | 'double_stale' = 'confirm';
+  let holdNextState = false;
+  let releaseState: (() => void) | null = null;
+  const activeTimers = new Map<number, () => void>();
+  let nextTimerId = 1;
+  let currentBar: FakeNode | null = null;
+  let redrawCount = 0;
+
+  const harness = await runInNewContext(
+    `(async () => {
+      let LIVE = null;
+      ${uiJs};
+      ${liveJs};
+      function renderBar() {
+        const bar = agActionBar({
+          commandText: 'temrax agents set --share google:review:base,candidate:no-attachments --expect ' + expectedFp,
+          savePayload: {
+            kind: 'set',
+            expect: expectedFp,
+            shares: [{ provider: 'google', operations: ['review'], sides: ['base', 'candidate'], attachments: false }],
+          },
+          lead: 'Run this command:',
+        });
+        setBar(bar);
+      }
+      await connectPage((data, liveApi) => {
+        Object.assign(DATA, data);
+        LIVE = liveApi;
+        renderBar();
+        return (patch) => {
+          Object.assign(DATA, patch);
+          onRedraw();
+          renderBar();
+        };
+      }, 'temrax ui');
+      return { renderBar };
+    })()`,
+    {
+      expectedFp: fp,
+      document: {
+        documentElement: { dataset: {} as Record<string, string> },
+        hidden: false,
+        activeElement: null,
+        getElementById: (id: string) =>
+          id === 'live-status' ? { textContent: '' } : { textContent: JSON.stringify(makeSnap()) },
+        querySelector: (sel: string) =>
+          sel === '[data-confirmation="required"]' && currentBar
+            ? (findNodes(currentBar, (n) => n.attrs['data-confirmation'] === 'required')[0] ?? null)
+            : null,
+        querySelectorAll: () => [],
+        createElement: makeNode,
+      },
+      location: { hash: '', reload: () => {} },
+      history: { replaceState: () => {} },
+      sessionStorage: {
+        getItem: (k: string) => (k === 'temrax-ui' ? 'r'.repeat(43) : null),
+        setItem: () => {},
+        removeItem: () => {},
+      },
+      performance,
+      AbortSignal,
+      addEventListener: () => {},
+      setTimeout: (cb: () => void) => {
+        const id = nextTimerId++;
+        activeTimers.set(id, cb);
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        activeTimers.delete(id);
+      },
+      setInterval: () => 0,
+      requestAnimationFrame: (cb: () => void) => cb(),
+      show: () => {},
+      standing: () => null,
+      addArea: () => {},
+      arrow: () => null,
+      setBar: (bar: FakeNode) => {
+        currentBar = bar;
+      },
+      onRedraw: () => {
+        redrawCount += 1;
+      },
+      fetch: async (path: string, init?: RequestInit) => {
+        if (path === '/state') {
+          if (holdNextState) {
+            holdNextState = false;
+            await new Promise<void>((resolve) => {
+              releaseState = resolve;
+            });
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ generation: serverGen, stale: false, refreshing: false }),
+          };
+        }
+        if (path === '/snapshot') {
+          return { ok: true, status: 200, json: async () => makeSnap() };
+        }
+        if (path === '/action/agents') {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { generation: number };
+          if (parsed.generation !== serverGen) {
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({
+                ok: false,
+                code: 'stale_generation',
+                message: 'The page updated. Review the current settings and try again.',
+              }),
+            };
+          }
+          if (retryOutcome === 'double_stale') {
+            serverGen += 1;
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({
+                ok: false,
+                code: 'stale_generation',
+                message: 'The page updated. Review the current settings and try again.',
+              }),
+            };
+          }
+          if (retryOutcome === 'refusal') {
+            return {
+              ok: false,
+              status: 400,
+              json: async () => ({
+                ok: false,
+                code: 'invalid_option',
+                message: 'Refused by server.',
+              }),
+            };
+          }
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              ok: false,
+              code: 'confirmation_required',
+              message: 'Confirm this change before saving.',
+              warnings: ['Google will newly receive reviews.'],
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => null };
+      },
+    },
+  );
+
+  // 1. Overlapping scheduled poll + stale_generation retry requiring confirmation:
+  // confirmation dialog must appear on the CURRENT attached bar and activeTimers.size must stay 1.
+  assert.equal(activeTimers.size, 1);
+  const firstEntry = [...activeTimers.entries()][0]!;
+  const [firstTimerId, pollCb] = firstEntry;
+  activeTimers.delete(firstTimerId);
+  holdNextState = true;
+  pollCb();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(releaseState, 'scheduled poll must be in flight on /state');
+
+  serverGen = 2;
+  retryOutcome = 'confirm';
+  const saveBtn1 = findNodes(currentBar, (n) => n.attrs['data-live-action'] === 'save')[0]!;
+  assert.ok(saveBtn1);
+  const redrawsBefore = redrawCount;
+  for (const fn of saveBtn1.listeners.click ?? []) fn();
+  await new Promise((r) => setImmediate(r));
+  // Release the held /state read so both the overlapping poll and refreshNow complete.
+  (releaseState as (() => void) | null)?.();
+  releaseState = null;
+  for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
+
+  assert.equal(
+    redrawCount,
+    redrawsBefore,
+    'bar must not be detached mid-action before confirmation renders',
+  );
+  const confirmBox = findNodes(currentBar, (n) => n.attrs['data-confirmation'] === 'required')[0];
+  assert.ok(confirmBox, 'confirmation dialog must be visible on the live attached bar after retry');
+  assert.equal(
+    activeTimers.size,
+    1,
+    `overlapping poll and refreshNow must leave exactly one poll timer, got ${activeTimers.size}`,
+  );
+
+  // 2. Ordinary 400 refusal after stale_generation retry renders visibly on the live bar.
+  harness.renderBar();
+  serverGen = 3;
+  retryOutcome = 'refusal';
+  const saveBtn2 = findNodes(currentBar, (n) => n.attrs['data-live-action'] === 'save')[0]!;
+  for (const fn of saveBtn2.listeners.click ?? []) fn();
+  for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
+  assert.match(JSON.stringify(currentBar), /Refused by server\./u);
+  assert.equal(activeTimers.size, 1);
+
+  // 3. Second stale_generation on retry stops after 1 repeat and renders visibly on the live bar.
+  harness.renderBar();
+  serverGen = 4;
+  retryOutcome = 'double_stale';
+  const saveBtn3 = findNodes(currentBar, (n) => n.attrs['data-live-action'] === 'save')[0]!;
+  for (const fn of saveBtn3.listeners.click ?? []) fn();
+  for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
+  assert.match(
+    JSON.stringify(currentBar),
+    /The page updated\. Review the current settings and try again\./u,
+  );
+  assert.equal(activeTimers.size, 1);
 });

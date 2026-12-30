@@ -41,7 +41,11 @@ import {
   readMain,
 } from './read.ts';
 import type { FileRead } from './read.ts';
-import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
+import {
+  configChangedRefusal,
+  readOwnConfigWithRetry,
+  replaceOwnConfig,
+} from './replace-config.ts';
 import {
   applyTemplate,
   exceedsSetups,
@@ -311,7 +315,7 @@ export async function workingDeliverySteps(
   if (!committed) {
     let edited: string;
     try {
-      edited = readOwnConfigFile(join(root, OWN_FILE));
+      edited = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
     } catch {
       return null;
     }
@@ -835,6 +839,19 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
   ];
 }
 
+/** A copied command or live Save may be repeated to get the next Git steps. An old
+ * fingerprint permits only an exact no-op and must never start a lookup. */
+export function expectedEdit(text: string, expected: string | undefined) {
+  const stale = expected !== undefined && expected !== fingerprintOf(text);
+  return {
+    stale,
+    changes(file: ConfigFile, next: ConfigFile) {
+      const changes = changesOf(file, next);
+      if (stale && changes.length > 0) throw configChangedRefusal();
+      return changes;
+    },
+  };
+}
 /**
  * Changes the file in the working folder as planned. It is written once and only when the reader of
  * Temrax accepts it, every author has a reviewer and nobody else changed it. When `policy.confirmed`
@@ -852,8 +869,8 @@ export async function executeChangeAgents(
   const root = checkout(host, options);
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
-  const text = readOwnConfigFile(join(root, OWN_FILE));
-  if (expected !== undefined && expected !== fingerprintOf(text)) throw configChangedRefusal();
+  const text = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
+  const request = expectedEdit(text, expected);
 
   const config = accepted(
     text,
@@ -870,7 +887,7 @@ export async function executeChangeAgents(
       'agent_routed',
       `Temrax would start the agent ${twice.agent} itself, and the section agents names it for ${twice.client} already. Give it another name there or take it out. Nothing was written.`,
     );
-  const changes = changesOf(file, plan.next);
+  const changes = request.changes(file, plan.next);
   const edited = changes.length === 0 ? text : editJson(text, { ...plan.next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = await readComputer(host, configuredKeyNames(nextConfig));

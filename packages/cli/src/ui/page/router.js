@@ -10,8 +10,6 @@ const RT_STATE = {
   keyFeedback: null,
   draft: null,
   draftFingerprint: null,
-  autoBudget: false,
-  payToggledToApi: false,
 };
 
 function rtFormatDuration(ms) {
@@ -62,30 +60,34 @@ function rtBaseline(agentsData) {
   };
 }
 
-function rtCurrent(agentsData) {
+// An empty input follows the file. Only a switch to API with no saved
+// budget suggests 10. A typed zero is an amount, just like a saved zero.
+function rtBudget(base, typed, pay) {
+  const saved = base.budget > 0 || base.explicitZeroBudget ? base.budget : null;
+  const amount = typed ?? saved ?? (pay === 'api' && base.pay !== 'api' ? RT_DEFAULT_BUDGET : null);
+  return { budget: amount ?? 0, explicitZeroBudget: amount === 0 };
+}
+
+function rtCurrent(agentsData, draft = RT_STATE.draft) {
   const base = rtBaseline(agentsData);
-  if (!RT_STATE.draft) return base;
+  if (!draft) return base;
+  const pay = draft.pay ?? base.pay;
   const timeoutMinutes =
-    RT_STATE.draft.timeoutMinutes !== undefined
-      ? RT_STATE.draft.timeoutMinutes
-      : base.timeoutMinutes;
+    draft.timeoutMinutes !== undefined ? draft.timeoutMinutes : base.timeoutMinutes;
   const timeoutMs =
-    RT_STATE.draft.timeoutMinutes !== undefined
-      ? RT_STATE.draft.timeoutMinutes === null
+    draft.timeoutMinutes !== undefined
+      ? draft.timeoutMinutes === null
         ? base.timeoutMs
-        : RT_STATE.draft.timeoutMinutes * 60_000
+        : draft.timeoutMinutes * 60_000
       : base.timeoutMs;
   return {
-    pay: RT_STATE.draft.pay ?? base.pay,
-    budget: RT_STATE.draft.budget ?? base.budget,
-    explicitZeroBudget: RT_STATE.draft.explicitZeroBudget ?? base.explicitZeroBudget,
-    atBudget: RT_STATE.draft.atBudget ?? base.atBudget,
+    ...base,
+    ...draft,
+    pay,
+    ...rtBudget(base, draft.typedBudget, pay),
     timeoutMs,
     timeoutMinutes,
-    shares: { ...base.shares, ...RT_STATE.draft.shares },
-    mode: base.mode,
-    merge: RT_STATE.draft.merge ?? base.merge,
-    collectAfterDelivery: RT_STATE.draft.collectAfterDelivery ?? base.collectAfterDelivery,
+    shares: { ...base.shares, ...draft.shares },
   };
 }
 
@@ -220,7 +222,6 @@ function rtSetAction(changes, current, fingerprint) {
 function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep = null) {
   if (typeof agClearEffectiveBanner === 'function') agClearEffectiveBanner();
   const base = rtBaseline(agentsData);
-  const current = rtCurrent(agentsData);
   const prev = RT_STATE.draft ?? {};
   const nextDraft = {
     ...prev,
@@ -237,41 +238,18 @@ function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep =
     else nextDraft.shares[provider] = value;
   } else if (key === 'pay') {
     setOrClear('pay', value);
-    if (value === 'api') {
-      if (base.pay === 'subscription') RT_STATE.payToggledToApi = true;
-      if (current.budget === 0 && !current.explicitZeroBudget) {
-        setOrClear('budget', RT_DEFAULT_BUDGET);
-        RT_STATE.autoBudget = true;
-      }
-    } else if (value === 'subscription' && (RT_STATE.autoBudget || RT_STATE.payToggledToApi)) {
-      if (!current.explicitZeroBudget) {
-        delete nextDraft.budget;
-        delete nextDraft.explicitZeroBudget;
-      }
-      RT_STATE.autoBudget = false;
-      RT_STATE.payToggledToApi = false;
-    }
+    if (value === 'subscription') delete nextDraft.typedBudget;
   } else if (key === 'budget') {
-    setOrClear('budget', value ?? 0);
-    setOrClear(
-      'explicitZeroBudget',
-      value === 0 || (value === null && (base.budget > 0 || base.explicitZeroBudget)),
-    );
-    RT_STATE.autoBudget = false;
+    if (value === null) delete nextDraft.typedBudget;
+    else nextDraft.typedBudget = value;
   } else {
     setOrClear(key, value);
   }
   if (Object.keys(nextDraft.shares).length === 0) delete nextDraft.shares;
-  const merged = {
-    ...base,
-    ...nextDraft,
-    shares: { ...base.shares, ...(nextDraft.shares ?? {}) },
-  };
-  if (rtChanges(base, merged).length === 0) {
+  const hasChanges = rtChanges(base, rtCurrent(agentsData, nextDraft)).length > 0;
+  if (!hasChanges) {
     RT_STATE.draft = null;
     RT_STATE.draftFingerprint = null;
-    RT_STATE.autoBudget = false;
-    RT_STATE.payToggledToApi = false;
   } else {
     if (RT_STATE.draft === null) {
       const working = agentsData?.report?.workingFolder;
@@ -295,8 +273,7 @@ function rtUndoField(agentsData, key, nextKeep = null) {
     );
     return;
   }
-  const value =
-    key === 'budget' && base.budget === 0 && !base.explicitZeroBudget ? null : base[key];
+  const value = key === 'budget' ? null : base[key];
   rtSetField(agentsData, key, value, nextKeep, `rt-pay:${base.pay}`);
 }
 
@@ -1042,14 +1019,21 @@ function rtPendingPanel(agentsData, base, current, changes) {
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
+  const liveConn = agLiveConnection();
+  const live = Boolean(liveConn);
+  const zeroApiBlocked =
+    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
+  const saveAvailable = Boolean(
+    liveConn && liveConn.isConnected() && action.savePayload && !zeroApiBlocked,
+  );
   const notices = [];
   if (staleDraft) {
     notices.push(
-      'temrax.config.json changed on disk since you started editing. Discard these changes and apply them again so you do not overwrite newer settings.',
+      saveAvailable
+        ? 'temrax.config.json changed while you were editing. Your changes are still here. Click Save to review the latest settings before saving again.'
+        : 'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
     );
   }
-  const zeroApiBlocked =
-    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
   if (current.pay === 'api' && current.budget === 0 && !zeroApiBlocked) {
     notices.push(
       current.atBudget === 'warn'
@@ -1091,7 +1075,6 @@ function rtPendingPanel(agentsData, base, current, changes) {
     }
   }
 
-  const live = Boolean(agLiveConnection());
   return h(
     'section',
     { class: 'tx-panel', 'aria-labelledby': 'rt-pending-title' },
@@ -1114,8 +1097,6 @@ function rtPendingPanel(agentsData, base, current, changes) {
             onclick: () => {
               RT_STATE.draft = null;
               RT_STATE.draftFingerprint = null;
-              RT_STATE.autoBudget = false;
-              RT_STATE.payToggledToApi = false;
               agRedraw(`rt-pay:${base.pay}`);
             },
           },
@@ -1177,8 +1158,6 @@ function rtPendingPanel(agentsData, base, current, changes) {
               if (RT_STATE.draft === submittedDraft) {
                 RT_STATE.draft = null;
                 RT_STATE.draftFingerprint = null;
-                RT_STATE.autoBudget = false;
-                RT_STATE.payToggledToApi = false;
               }
             },
             onConfigChanged: (freshAgents) => {
