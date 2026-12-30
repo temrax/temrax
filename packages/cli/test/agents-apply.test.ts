@@ -337,6 +337,20 @@ for (const budgetPolicy of ['stop', 'warn']) {
     assert.match(refusal.message, /router\.maxBudgetUsd/u);
     assert.equal(textOf(project), before);
 
+    const image = ['--setup', 'verify', '--image'];
+    const enable = await project.run(
+      'agents',
+      'apply',
+      '--repository',
+      project.folder,
+      ...image,
+      'on',
+    );
+    assert.equal(JSON.parse(enable.text).refusal, 'budget_exceeded');
+    assert.equal(textOf(project), before);
+    await apply(project, ...image, 'off');
+    assert.equal(fileOf(project).router.maxBudgetUsd, 0);
+
     await apply(project, ...setup, '--pay', 'subscription');
     assert.equal(fileOf(project).router.route, 'subscription-only');
     assert.equal(fileOf(project).router.maxBudgetUsd, 0);
