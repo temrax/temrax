@@ -68,8 +68,10 @@ import {
   suitePartsProblem,
   unloadedPackages,
   pendingPackages,
+  packTarball,
   platformContentProblems,
   PLATFORM_PINS,
+  preparePlatform,
   publish,
   readRelease,
   readWorkspace,
@@ -366,7 +368,7 @@ test('the candidate workflow publishes nothing and runs only on rc tags and read
   // The packed suite and the install proof of a candidate are the release's own jobs.
   const drifted = changed(
     candidateYml,
-    'timeout-minutes: 15\n    permissions:\n      contents: read\n    strategy:',
+    'timeout-minutes: 25\n    permissions:\n      contents: read\n    strategy:',
     'timeout-minutes: 30\n    permissions:\n      contents: read\n    strategy:',
   );
   assert.deepEqual(sharedJobProblems(releaseYml, drifted), [
@@ -1210,6 +1212,7 @@ test('the platform package ships its licence files, the keeper script and exactl
       'README.md',
       'dist/LICENSE',
       'dist/NOTICE',
+      'dist/THIRD-PARTY-NOTICES.txt',
       'keeper.py',
       'package.json',
       ...KEEPER_RUNTIME.files.map((file) => `runtime/${file.name}`),
@@ -1247,6 +1250,33 @@ function inventedPlatform(t: test.TestContext): { folder: string; pins: Platform
     },
   };
 }
+
+test('the Windows tarball ships both notices and a missing supplement fails the package check', async (t) => {
+  const source = readWorkspace(root).find((entry) => entry.manifest.name === KEEPER);
+  assert.ok(source);
+  const { folder, pins } = inventedPlatform(t);
+  const supplement = 'THIRD-PARTY-NOTICES.txt';
+  for (const name of ['package.json', supplement])
+    writeFileSync(join(folder, name), readFileSync(join(source.directory, name)));
+  const entry = { ...source, directory: folder };
+  await preparePlatform(entry, pins, () => assert.fail('unexpected macOS build'));
+  const { extracted } = packTarball(entry, scratch(t), scratch(t));
+  const dist = join(extracted, 'dist');
+  assert.match(
+    readFileSync(join(dist, 'NOTICE'), 'utf8'),
+    /See runtime\/LICENSE\.txt and dist\/THIRD-PARTY-NOTICES\.txt for the applicable terms\./,
+  );
+  const file = join(dist, supplement);
+  const text = readFileSync(file, 'utf8');
+  assert.equal(text, readFileSync(join(source.directory, supplement), 'utf8'));
+  assert.match(text, /D3 7\.8\.5 \(ISC\)\nCopyright 2010-2023 Mike Bostock\n\nPermission to use/);
+  // The invented runtime has its own pins. Check the two notices independently of those bytes.
+  const notices = () =>
+    checkPacked(extracted, entry, entry.manifest.version).filter((line) => line.includes('NOTICE'));
+  assert.deepEqual(notices(), []);
+  rmSync(file);
+  assert.deepEqual(notices(), [KEEPER + ': missing dist/THIRD-PARTY-NOTICES.txt']);
+});
 
 test('a platform package passes only with every runtime file and the script byte-equal to their pins', (t) => {
   const { folder, pins } = inventedPlatform(t);

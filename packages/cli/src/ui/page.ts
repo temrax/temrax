@@ -10,7 +10,7 @@ export interface PageData {
   readonly format: 'temrax-ui/1';
   readonly generatedAt: string;
   readonly collectedAt?: string | null;
-  readonly refreshing?: number;
+  readonly collectionStartedAt?: string;
   readonly project: {
     readonly name: string;
     /** `owner/name` on GitHub, for the links to pull requests. */
@@ -92,7 +92,7 @@ export function pageFrame(opening: ReturnType<typeof openingOf> | null) {
 <meta name="referrer" content="no-referrer">
 <title>Temrax</title>
 <link rel="icon" href="${svg('favicon')}" type="image/svg+xml">
-<!-- Inter and JetBrains Mono: SIL Open Font License 1.1, https://openfontlicense.org -->
+<!-- Temrax page, copyright The Temrax authors, Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0 · Inter © 2016 The Inter Project Authors · JetBrains Mono © 2020 The JetBrains Mono Project Authors · SIL Open Font License 1.1 · https://openfontlicense.org/ -->
 <style>${style}</style>
 </head>
 <body>

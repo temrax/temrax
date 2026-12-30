@@ -796,17 +796,17 @@ function foldedRows(id, { head, cells, inner }, row) {
   toggle(OPENED.has(id));
   return [row({ head: button, cells }), ...rows];
 }
-const headings = {
+const headings = () => ({
   tests: 'Verified · checked by tests',
   'tests + review': 'Verified · checked by tests and a second model',
   'no test': 'Verified · no test involved',
   'earlier tests': (COST?.proofsStarted ? 'Before 1.6.0 · checks' : 'Checks') + ' passed by tests',
   'earlier tests + review':
     (COST?.proofsStarted ? 'Before 1.6.0 · checks' : 'Checks') + ' passed by tests and review',
-};
+});
 const reviewHeading = (level, columns) => ({
   group: true,
-  head: headings[level] ?? 'Not verified or still open · unranked',
+  head: headings()[level] ?? 'Not verified or still open · unranked',
   cells: Array(columns - 1).fill(''),
 });
 
