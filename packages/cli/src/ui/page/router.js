@@ -6,6 +6,7 @@
 const RT_STATE = {
   keyFor: null,
   draft: null,
+  draftFingerprint: null,
 };
 
 function rtBaseline(agentsData) {
@@ -167,7 +168,17 @@ function rtSetField(agentsData, key, value) {
   } else {
     next[key] = value;
   }
-  RT_STATE.draft = rtChanges(base, next).length === 0 ? null : next;
+  const hasChanges = rtChanges(base, next).length > 0;
+  if (!hasChanges) {
+    RT_STATE.draft = null;
+    RT_STATE.draftFingerprint = null;
+  } else {
+    if (RT_STATE.draft === null) {
+      const working = agentsData?.report?.workingFolder;
+      RT_STATE.draftFingerprint = working?.state === 'read' ? working.fingerprint : null;
+    }
+    RT_STATE.draft = next;
+  }
   show();
 }
 
@@ -786,13 +797,23 @@ function rtDeliveryPanel(agentsData, current, editable) {
 function rtPendingPanel(agentsData, base, current, changes) {
   if (changes.length === 0) return null;
   const working = agentsData?.report?.workingFolder;
-  const fingerprint = working?.state === 'read' ? working.fingerprint : null;
+  const liveFingerprint = working?.state === 'read' ? working.fingerprint : null;
+  const expectFingerprint = RT_STATE.draftFingerprint ?? liveFingerprint;
+  const staleDraft =
+    RT_STATE.draftFingerprint !== null &&
+    liveFingerprint !== null &&
+    RT_STATE.draftFingerprint !== liveFingerprint;
   const isFirstSetup = agentsData?.report?.inEffect?.state === 'missing';
-  const cmd = rtBuildCommand(changes, fingerprint);
+  const cmd = rtBuildCommand(changes, expectFingerprint);
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
   const notices = [];
+  if (staleDraft) {
+    notices.push(
+      'temrax.config.json changed on disk since you started editing. Discard these changes and apply them again so you do not overwrite newer settings.',
+    );
+  }
   if (current.pay === 'api' && current.budget === 0 && current.atBudget === 'stop') {
     notices.push(
       'No budget is set with "stop": jobs over an API key will not start until the budget is above zero.',
@@ -853,6 +874,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
             type: 'button',
             onclick: () => {
               RT_STATE.draft = null;
+              RT_STATE.draftFingerprint = null;
               show();
             },
           },

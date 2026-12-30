@@ -808,16 +808,17 @@
   color: var(--temrax-muted);
 }
 .tx .ui-rm-matrix {
-  min-width: 60rem;
+  min-width: 0;
+  width: 100%;
 }
-.tx .ui-rm-matrix .ui-setup,
 .tx .ui-rm-matrix .ui-model,
 .tx .ui-rm-matrix .ui-effort {
   white-space: nowrap;
 }
 .tx .ui-rm-pairings,
 .tx .ui-rm-temrax {
-  min-width: 44rem;
+  min-width: 0;
+  width: 100%;
 }
 .tx .ui-rm-matrix :is(th, td),
 .tx .ui-rm-pairings :is(th, td),
@@ -825,7 +826,7 @@
   vertical-align: top;
 }
 .tx .ui-rm-matrix tbody th {
-  min-width: 11.5rem;
+  min-width: 8.5rem;
   font-family: var(--temrax-font-mono);
   font-size: 0.8125rem;
   white-space: nowrap;

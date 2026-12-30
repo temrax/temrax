@@ -866,3 +866,55 @@ test('applyGeneration upgrades a compact overview-only page (cost: null) to full
   assert.equal(state.afterProject, 'toy/updated');
   assert.match(state.afterCostText, /#42/u);
 });
+
+test('Smart API Router holds its original --expect fingerprint and warns when the working file changes on disk', () => {
+  const initialAgents = makeAgentsData();
+  const refreshedAgents = makeAgentsData({
+    report: {
+      ...initialAgents.report,
+      workingFolder: {
+        ...initialAgents.report.workingFolder,
+        fingerprint: 'fedcba987654',
+      },
+    },
+  });
+  const state = renderInVm(
+    { ...BASE_FACTS, agents: initialAgents as unknown as PageData['agents'] },
+    `(() => {
+      rtSetField(DATA.agents, 'merge', 'owner');
+      const beforeDraftFp = RT_STATE.draftFingerprint;
+      const beforePanel = rtPendingPanel(
+        DATA.agents,
+        rtBaseline(DATA.agents),
+        rtCurrent(DATA.agents),
+        rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
+      );
+      DATA = { ...DATA, agents: ${JSON.stringify(refreshedAgents)} };
+      const afterPanel = rtPendingPanel(
+        DATA.agents,
+        rtBaseline(DATA.agents),
+        rtCurrent(DATA.agents),
+        rtChanges(rtBaseline(DATA.agents), rtCurrent(DATA.agents)),
+      );
+      return {
+        beforeDraftFp,
+        afterDraftFp: RT_STATE.draftFingerprint,
+        beforeText: beforePanel.textContent,
+        afterText: afterPanel.textContent,
+      };
+    })()`,
+  ).result as {
+    beforeDraftFp: string | null;
+    afterDraftFp: string | null;
+    beforeText: string;
+    afterText: string;
+  };
+
+  assert.equal(state.beforeDraftFp, 'abcdef012345');
+  assert.equal(state.afterDraftFp, 'abcdef012345');
+  assert.match(state.beforeText, /--expect abcdef012345/u);
+  assert.doesNotMatch(state.beforeText, /changed on disk/u);
+  assert.match(state.afterText, /--expect abcdef012345/u);
+  assert.doesNotMatch(state.afterText, /--expect fedcba987654/u);
+  assert.match(state.afterText, /changed on disk since you started editing/u);
+});
