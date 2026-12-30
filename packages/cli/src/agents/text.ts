@@ -402,7 +402,7 @@ const setup = (
       ];
   const branch = firstPush ? shellWord(firstPush.branch) : null;
   if (firstPush && branch !== null) {
-    if (firstPush.hasOrigin === false) return commit;
+    if (firstPush.hasOrigin === false) return files.length > 0 ? commit : [];
     if (firstPush.committedSetup) {
       const pushInitial = progress.pushed
         ? []
@@ -437,7 +437,14 @@ function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
       return [prose(`Bring the setup commit with temrax.config.json to ${place} first.`)];
     if (next.reason === 'refused')
       return [prose(`Correct the invalid temrax.config.json on ${place} first.`)];
-    return [prose("Git cannot identify origin's main branch, so fetch the default branch first.")];
+    return [
+      prose(
+        "Not in effect yet. Git cannot identify origin's main branch. In the top folder of the project, run:",
+      ),
+      cmd('git fetch origin'),
+      cmd('git remote set-head origin --auto'),
+      prose('Then run this command again.'),
+    ];
   }
   // Without the file there is nothing to bring, and a commit without names would take what is staged.
   if (
@@ -450,6 +457,23 @@ function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
         `Not in effect yet. Git ignores temrax.config.json, so it cannot come to ${place}. Take it out of the ignored files and run this command again.`,
       ),
     ];
+  const noOriginBranch =
+    next.kind === 'setup' && next.firstPush?.hasOrigin === false ? next.firstPush.branch : null;
+  if (
+    noOriginBranch !== null &&
+    next.kind === 'setup' &&
+    next.firstPush?.committedSetup &&
+    next.files.length === 0
+  ) {
+    const pushSteps = `add your origin remote (git remote add origin <url>), run git push -u origin ${noOriginBranch}, and run git remote set-head origin ${noOriginBranch}`;
+    return [
+      prose(
+        next.firstPush.committedSetup === 'needs-pr'
+          ? `Not in effect yet. First ${pushSteps}, then run this command again for the pull-request steps.`
+          : `Not in effect yet. First ${pushSteps}.`,
+      ),
+    ];
+  }
   return [
     prose(
       next.kind === 'setup'
@@ -457,7 +481,9 @@ function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
           ? `Not in effect yet. Push ${place} first so origin has its main branch, then run this command again for the pull-request steps, in the top folder of the project:`
           : next.firstPush?.committedSetup === 'direct'
             ? next.files.length > 0
-              ? `Not in effect yet. Push ${place} first, then bring temrax.config.json to ${place}, in the top folder of the project:`
+              ? noOriginBranch !== null
+                ? `Not in effect yet. To bring temrax.config.json to ${place}, in the top folder of the project:`
+                : `Not in effect yet. Push ${place} first, then bring temrax.config.json to ${place}, in the top folder of the project:`
               : `Not in effect yet. Push ${place} first so origin has its main branch, in the top folder of the project:`
             : next.firstPush?.pushBeforeSetup
               ? `Not in effect yet. Push ${place} first, then bring all files of temrax init to ${place}, in the top folder of the project:`
@@ -474,10 +500,10 @@ function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
           pushed: next.pushed,
           onBranch: next.onBranch,
         })),
-    ...(next.kind === 'setup' && next.firstPush?.hasOrigin === false
+    ...(noOriginBranch !== null
       ? [
           prose(
-            `Then add your origin remote (git remote add origin <url>), run git push -u origin ${next.firstPush.branch}, and run git remote set-head origin ${next.firstPush.branch}.`,
+            `Then add your origin remote (git remote add origin <url>), run git push -u origin ${noOriginBranch}, and run git remote set-head origin ${noOriginBranch}.`,
           ),
         ]
       : []),

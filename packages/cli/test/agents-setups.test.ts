@@ -566,9 +566,21 @@ test('a refusal says where the reviewers of an author stand, and what a lone age
   const waiting = fileOf(project);
   waiting.review.familyPolicy[0].policy = 'other-model';
   project.write(waiting);
-  const { refusal, message } = JSON.parse(
-    (await call(project, 'review', '--written-by', 'anthropic', '--by', 'google')).text,
-  );
+  const before = describeAgents(resolveConfig({ project: textOf(project) }), READY);
+  const prior = (provider: string) =>
+    before.pairings.find(({ author }) => author.provider === provider)?.code;
+  assert.equal(prior('anthropic'), 'first_review_missing');
+  const changed = await reviewed(project, '--written-by', 'anthropic', '--by', 'google');
+  assert.match(changed, /Anthropic\s+nobody \(first_review_missing\)/u);
+  assert.deepEqual(fileOf(project).review.writtenBy[0].profiles, ['google-review']);
+
+  project.write(waiting);
+  const original = textOf(project);
+  assert.equal(prior('google'), 'author_unknown');
+  const result = await call(project, 'review', '--written-by', 'google', '--by', 'anthropic');
+  assert.equal(result.exit, EXIT.refused, result.text);
+  assert.equal(textOf(project), original);
+  const { refusal, message } = JSON.parse(result.text);
   assert.equal(refusal, 'first_review_missing');
   assert.match(message, /reviews only after a first review, and none can run/u);
 });

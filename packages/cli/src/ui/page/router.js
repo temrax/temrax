@@ -77,7 +77,7 @@ function rtCurrent(agentsData) {
   return {
     pay: RT_STATE.draft.pay ?? base.pay,
     budget: RT_STATE.draft.budget ?? base.budget,
-    explicitZeroBudget: base.explicitZeroBudget,
+    explicitZeroBudget: RT_STATE.draft.explicitZeroBudget ?? base.explicitZeroBudget,
     atBudget: RT_STATE.draft.atBudget ?? base.atBudget,
     timeoutMs,
     timeoutMinutes,
@@ -108,11 +108,11 @@ function rtChanges(base, draft) {
       flag: ['--pay', draft.pay],
     });
   }
-  if (draft.budget !== base.budget) {
+  if (draft.budget !== base.budget || draft.explicitZeroBudget !== base.explicitZeroBudget) {
     changes.push({
       key: 'budget',
       summary:
-        draft.budget > 0
+        draft.budget > 0 || draft.explicitZeroBudget
           ? `Budget per job: ${draft.budget.toFixed(2)} USD over an API key`
           : 'Budget per job: no budget set',
       flag: ['--budget', String(draft.budget)],
@@ -238,17 +238,24 @@ function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep =
     setOrClear('pay', value);
     if (value === 'api') {
       if (base.pay === 'subscription') RT_STATE.payToggledToApi = true;
-      if (current.budget === 0 && !base.explicitZeroBudget) {
+      if (current.budget === 0 && !current.explicitZeroBudget) {
         setOrClear('budget', RT_DEFAULT_BUDGET);
         RT_STATE.autoBudget = true;
       }
     } else if (value === 'subscription' && (RT_STATE.autoBudget || RT_STATE.payToggledToApi)) {
-      delete nextDraft.budget;
+      if (!current.explicitZeroBudget) {
+        delete nextDraft.budget;
+        delete nextDraft.explicitZeroBudget;
+      }
       RT_STATE.autoBudget = false;
       RT_STATE.payToggledToApi = false;
     }
   } else if (key === 'budget') {
-    setOrClear('budget', value);
+    setOrClear('budget', value ?? 0);
+    setOrClear(
+      'explicitZeroBudget',
+      value === 0 || (value === null && (base.budget > 0 || base.explicitZeroBudget)),
+    );
     RT_STATE.autoBudget = false;
   } else {
     setOrClear(key, value);
@@ -287,7 +294,9 @@ function rtUndoField(agentsData, key, nextKeep = null) {
     );
     return;
   }
-  rtSetField(agentsData, key, base[key], nextKeep, `rt-pay:${base.pay}`);
+  const value =
+    key === 'budget' && base.budget === 0 && !base.explicitZeroBudget ? null : base[key];
+  rtSetField(agentsData, key, value, nextKeep, `rt-pay:${base.pay}`);
 }
 
 function rtUsedBy(agentsData, matrix, providerId) {
@@ -480,7 +489,7 @@ function rtPaymentAndLimits(agentsData, current, editable) {
     onchange: (event) => {
       const raw = event.target.value.trim();
       if (raw === '') {
-        rtSetField(agentsData, 'budget', 0, 'rt-budget');
+        rtSetField(agentsData, 'budget', null, 'rt-budget');
         return;
       }
       const parsed = Number(raw);

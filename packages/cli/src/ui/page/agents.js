@@ -385,7 +385,8 @@ function agProvidersByModel(catalogModels = [], existingModels = [], modelLists 
   for (const entry of existingModels) add(entry.model, entry.provider);
   for (const [provider] of AG_PROVIDERS) {
     const list = modelLists?.[provider];
-    for (const model of list?.names ?? []) add(model, provider);
+    // A live list can make a known name ambiguous. It cannot teach the CLI a new name.
+    for (const model of list?.names ?? []) if (byModel.has(model)) add(model, provider);
   }
   return byModel;
 }
