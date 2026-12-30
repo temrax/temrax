@@ -2135,19 +2135,19 @@ function agExamplePrompts(data) {
     [
       'For one task',
       'Fix the stock check. For this task only, ' + request(first),
-      hint(first) +
-        'Ask the client agent to make this choice for one task. Temrax leaves the matrix unchanged.',
+      hint(first) + 'Counts for this task only. The matrix stays as it is.',
     ],
     [
       'From now on',
-      'From now on, ' + request(next),
+      'From now on, ' + request(next) + ' Make this a separate change.',
       hint(next) +
-        'Ask your agent to change this cell with temrax agents set. The new default takes effect when the change reaches your default branch.',
+        'Your agent changes this one cell with temrax agents set, in a change of its own. It counts once that change is on your default branch. If your client may not write the file, run the command yourself.',
     ],
     [
       'What a prompt cannot do',
       'Skip the review.',
       'The default branch decides whether a review is required and who reviews. Delivery still requires that review.',
+      false,
     ],
   ];
 }
@@ -2163,12 +2163,14 @@ function agExamples(data) {
       },
     },
     h('summary', { class: 'tx-pad' }, 'Example: choose agents in your prompt'),
-    agExamplePrompts(data).map(([title, prompt, result]) =>
+    agExamplePrompts(data).map(([title, prompt, result, copy = true]) =>
       h(
         'div',
         { class: 'tx-pad ui-rm-setup-cmd' },
         h('h3', null, title),
-        command(prompt, { label: 'Copy prompt' }),
+        copy
+          ? command(prompt, { label: 'Copy prompt' })
+          : h('div', { class: 'ui-command' }, h('pre', null, code(prompt))),
         muted(result),
       ),
     ),
@@ -2193,9 +2195,16 @@ function agStandardAction(edits, fingerprint, whole) {
 }
 
 function agStandardChoices(offer, fingerprint) {
-  if (!offer.hasClients)
-    return muted('No supported coding client was found on this computer. Nothing will be added.');
-  if (!offer.edits.length) return muted('No standard client agents are available to add.');
+  if (!offer.edits.length) {
+    const clients = offer.missingClients.map((client) => AG_STARTER_LABEL[client]);
+    return clients.length
+      ? muted(
+          'No standard client agents are available to add. Not found on this computer: ' +
+            clients.join(', ') +
+            '.',
+        )
+      : null;
+  }
   const rows = new Map();
   for (const edit of offer.edits) {
     if (!rows.has(edit.agent)) rows.set(edit.agent, []);
@@ -2249,7 +2258,9 @@ function agStandardChoices(offer, fingerprint) {
 function agOptionalAgents(offer, fingerprint) {
   if (!offer.optional.length) return null;
   return [
-    h('h3', null, 'Optional router agents'),
+    offer.edits.length || offer.missingClients.length
+      ? h('h3', null, 'Optional router agents')
+      : null,
     muted(
       'Each needs a separate choice. Adding a route does not share data or require a review. Check data sharing in Smart API Router before use.',
     ),
@@ -2258,7 +2269,7 @@ function agOptionalAgents(offer, fingerprint) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-stacked ui-ag-stacked' },
+        { class: 'tx-table ui-stacked ui-ag-stacked ui-ag-optional' },
         h(
           'thead',
           null,
@@ -2308,9 +2319,15 @@ function agStandardPanel(data) {
   const working = data.report.workingFolder;
   const offer = data.standard;
   if (!offer || AG_STATE.stale || working.state !== 'read' || !working.fingerprint) return null;
-  if (offer.hasMatrix && !offer.edits.length && !offer.optional.length) return null;
+  if (
+    offer.hasMatrix &&
+    !offer.edits.length &&
+    !offer.missingClients.length &&
+    !offer.optional.length
+  )
+    return null;
   const title = offer.hasMatrix
-    ? offer.edits.length
+    ? offer.edits.length || offer.missingClients.length
       ? 'Add a missing standard agent'
       : 'Optional router agents'
     : 'Start with the standard agents';

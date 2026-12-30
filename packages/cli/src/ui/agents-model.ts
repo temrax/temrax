@@ -200,10 +200,22 @@ function standardOffer(config: EffectiveConfig, report: AgentsReport) {
   const existingAgents = clientAgents(config);
   const routedRoles = config.router.assignments.map(({ role }) => role);
   const foundClients = report.computer.clients;
+  const edits = standardClientEdits({ foundClients, existingAgents, routedRoles });
+  const missingClients = edits.length
+    ? []
+    : [
+        ...new Set(
+          standardClientEdits({
+            foundClients: { claude: true, codex: true, agy: true },
+            existingAgents,
+            routedRoles,
+          }).map((entry) => entry.client),
+        ),
+      ];
   return {
-    hasClients: Object.values(foundClients).some(Boolean),
+    missingClients,
     hasMatrix: existingAgents.length > 0 || routedRoles.length > 0,
-    edits: standardClientEdits({ foundClients, existingAgents, routedRoles }),
+    edits,
     optional: optionalRouterAgents.filter(
       ({ agent }) =>
         !routedRoles.includes(agent) && !existingAgents.some((entry) => entry.agent === agent),
