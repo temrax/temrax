@@ -261,7 +261,9 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
   );
   const lists = localLists(host);
   const workingDelivery =
-    folder.state === 'read' && report.workingFolder.state === 'read' && report.workingFolder.differs
+    folder.state === 'read' &&
+    report.workingFolder.state === 'read' &&
+    report.workingFolder.differs !== false
       ? await workingDeliverySteps(
           repository.repository,
           repository.git,

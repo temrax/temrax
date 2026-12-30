@@ -116,6 +116,27 @@ export async function setupFilesFor(
 }
 
 /**
+ * Single rule for whether this repository is still in first-time setup (going directly to the
+ * default branch) rather than an already-configured project (going through `temrax deliver`).
+ * Shared by `deliveryPlanFor` and `workingDeliverySteps`.
+ */
+function isFirstSetup(input: {
+  readonly head: string | null;
+  readonly headHasConfig: boolean;
+  readonly mainState: FileRead['state'];
+  readonly unpushedWithCommits: boolean;
+  readonly assignmentsCount: number;
+}): boolean {
+  if (input.head !== null && input.headHasConfig) return false;
+  return (
+    (input.head === null && input.mainState === 'unknown') ||
+    input.unpushedWithCommits ||
+    input.mainState === 'missing' ||
+    (input.mainState === 'read' && input.assignmentsCount === 0)
+  );
+}
+
+/**
  * Decides the next Git step (`setup`, `wait`, or `pr`) and setup/foreign/ignored notices shared
  * across `agents apply`, `agents review`, and `agents set`.
  */
@@ -133,7 +154,7 @@ export async function deliveryPlanFor(
   // Git is asked before the write, so a question it cannot answer leaves the file as it was.
   const main = await readMain(root, git);
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
-  const isFirst = head === null || !(await isCommitted(root, head, git));
+  const headHasConfig = head !== null && (await isCommitted(root, head, git));
   // The rules on the base also cover a local setup that has not been committed yet.
   const base = main.file;
   const canDeliver = base.state === 'read';
@@ -160,14 +181,15 @@ export async function deliveryPlanFor(
           ? { branch: safeBranch, pushBeforeSetup: true, hasOrigin: true }
           : undefined
       : undefined;
-  const setup =
-    isFirst &&
-    ((head === null && main.file.state === 'unknown') ||
-      unpushedWithCommits ||
-      main.file.state === 'missing' ||
-      (canDeliver && assignments.length === 0))
-      ? await setupFilesFor(root, git, host, files, commands, own)
-      : null;
+  const setup = isFirstSetup({
+    head,
+    headHasConfig,
+    mainState: main.file.state,
+    unpushedWithCommits,
+    assignmentsCount: assignments.length,
+  })
+    ? await setupFilesFor(root, git, host, files, commands, own)
+    : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
   // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
   const settingsOnlyCriteria =
@@ -347,12 +369,21 @@ export async function workingDeliverySteps(
   } else if (main.file.state !== 'read') {
     next = { kind: 'wait', reason: main.file.state };
   } else {
+    const headHasConfig = head !== null && (await isCommitted(root, head, git));
     const assignments = deriveRequired({
       config: main.file.config,
       changed: [OWN_FILE],
       contract: null,
     }).assignments;
-    if (assignments.length === 0 && !onFeatureBranch) {
+    if (
+      isFirstSetup({
+        head,
+        headHasConfig,
+        mainState: main.file.state,
+        unpushedWithCommits: false,
+        assignmentsCount: assignments.length,
+      })
+    ) {
       next = {
         kind: 'setup',
         files: [OWN_FILE],
@@ -366,7 +397,9 @@ export async function workingDeliverySteps(
         branch: targetBranch,
         isReviewed: assignments.some(({ qa }) => qa !== 'only'),
         needsQa: assignments.some(({ qa }) => qa !== undefined),
-        knowsCriteria: await baseKnowsCriteria(root, main.commit, git),
+        knowsCriteria:
+          (await headInBase(root, head, main.commit, git)) &&
+          (await baseKnowsCriteria(root, main.commit, git)),
         github: !(await isNonGithubOrigin(root, git, host.home)),
         committed: true,
         pushed: onFeatureBranch && pushed,
@@ -840,11 +873,22 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
 }
 
 /** A copied command or live Save may be repeated to get the next Git steps. An old
- * fingerprint permits only an exact no-op and must never start a lookup. */
+ * fingerprint permits only an exact no-op and must never start a lookup. If the file
+ * changed into an invalid or unreadable configuration, it cannot match any requested
+ * valid edit and refuses with `config_changed`. */
 export function expectedEdit(text: string, expected: string | undefined) {
   const stale = expected !== undefined && expected !== fingerprintOf(text);
   return {
     stale,
+    parse<T>(read: () => T): T {
+      try {
+        return read();
+      } catch (error) {
+        if (stale && error instanceof CliRefusal && error.code === 'config_refused')
+          throw configChangedRefusal();
+        throw error;
+      }
+    },
     changes(file: ConfigFile, next: ConfigFile) {
       const changes = changesOf(file, next);
       if (stale && changes.length > 0) throw configChangedRefusal();
@@ -872,13 +916,16 @@ export async function executeChangeAgents(
   const text = await readOwnConfigWithRetry(join(root, OWN_FILE), host.platform);
   const request = expectedEdit(text, expected);
 
-  const config = accepted(
-    text,
-    `Temrax does not accept the present ${OWN_FILE}. Correct it first.`,
-  );
-  const file = JSON.parse(text) as ConfigFile;
-  if (file.schemaVersion < 7)
-    throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
+  const { config, file } = request.parse(() => {
+    const config = accepted(
+      text,
+      `Temrax does not accept the present ${OWN_FILE}. Correct it first.`,
+    );
+    const file = JSON.parse(text) as ConfigFile;
+    if (file.schemaVersion < 7)
+      throw new CliRefusal('config_refused', `${OWN_FILE} needs schemaVersion 7 or newer first.`);
+    return { config, file };
+  });
   const plan = planFor(file, config, root);
   const routed = (plan.next.router?.assignments ?? []).map(({ role }) => role);
   const twice = file.agents?.find(({ agent }) => routed.includes(agent));
