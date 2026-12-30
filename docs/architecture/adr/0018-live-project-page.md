@@ -25,7 +25,8 @@ as work continues, the browser needs a way to receive new figures from the runni
    neither embed the live page nor read its data.
 3. Run in the foreground. Stop on Ctrl+C or terminal exit. Allow 15 seconds for a reload after
    the tab closes and 15 seconds to reconnect after the computer wakes. Stop after 90 seconds
-   without contact. Close the listener and discard access when the command ends.
+   without contact. Close the listener and discard access when the tab expires. If there is no
+   saved page, finish the first collection to return its path unless the user interrupts it.
 4. Keep the file available without a service. `--file` opens the snapshot, `--no-open` writes it
    without opening it, and `TEMRAX_UI=file` selects file mode across calls. Agents, CI, SSH, WSL and
    sessions without a local interactive terminal or a usable browser get the file and a reason.
