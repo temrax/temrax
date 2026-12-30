@@ -16,13 +16,13 @@ import { CLAUDE_EFFORTS, CODEX_EFFORTS, OPENAI_EFFORTS } from '@temrax/router';
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
-import { IMAGE_ROLE } from '../agents/hints.ts';
+import { IMAGE_ROLE, QA_PROVIDER } from '../agents/hints.ts';
 import { agentsState } from '../agents.ts';
 import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agents/standard.ts';
 import { localLists, sourceLabel } from '../agents/selection.ts';
 import type { Lists } from '../agents/selection.ts';
 import { MODEL_SOURCES } from '../agents/model-store.ts';
-import { PROVIDERS, providerOf, QA_PLAN_PROVIDERS } from '../agents/computer.ts';
+import { PROVIDERS, providerOf } from '../agents/computer.ts';
 import { effortsOf } from '../agents/matrix.ts';
 import { keyStates, type KeyState } from '../keys-command.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -280,7 +280,7 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
         ? { ...workingSummary(folder.config, report), budgetInFile: folder.budgetInFile }
         : null,
     catalog: catalogModels(),
-    qaProviders: QA_PLAN_PROVIDERS,
+    qaProviders: [QA_PROVIDER],
     providerEfforts: {
       anthropic: { subscription: CLAUDE_EFFORTS, api: CLAUDE_EFFORTS },
       openai: { subscription: CODEX_EFFORTS, api: OPENAI_EFFORTS },

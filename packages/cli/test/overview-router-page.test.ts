@@ -1846,7 +1846,7 @@ test('Router preserves candidate-only release, shows sub-minute timeout as secon
   const routerCheck = renderInVm(
     {
       ...BASE_FACTS,
-      project: { ...BASE_FACTS.project, repository: '../other repo' },
+      project: { ...BASE_FACTS.project, startedWithRepository: true },
       agents: special as unknown as PageData['agents'],
     },
     `(() => {
@@ -1869,10 +1869,21 @@ test('Router preserves candidate-only release, shows sub-minute timeout as secon
   assert.match(routerText, /90 s/u);
   assert.doesNotMatch(routerText, /2 minutes/u);
   assert.match(routerText, /candidate only/u);
-  assert.match(routerText, /temrax keys set openai --repository "\.\.\/other repo"/u);
+  assert.match(routerText, /Run it in this project's folder\./u);
+  assert.match(routerText, /temrax keys set openai/u);
+  assert.doesNotMatch(routerText, /temrax keys set openai --repository/u);
   assert.equal(routerCheck.beforeToggle.length, 0);
   assert.match(routerCheck.afterToggleCmd, /--share openai:review:candidate:attachments/u);
   assert.doesNotMatch(routerCheck.afterToggleCmd, /--timeout/u);
+
+  const localRouterText = textOf(
+    renderInVm(
+      { ...BASE_FACTS, agents: special as unknown as PageData['agents'] },
+      `(() => { RT_STATE.keyFor = 'openai'; return drawRouter().flat(Infinity).filter(Boolean); })()`,
+    ).result,
+  );
+  assert.match(localRouterText, /Run this in your terminal\./u);
+  assert.doesNotMatch(localRouterText, /Run it in this project's folder\./u);
 
   // Unreadable or missing config shows "not available" and never invents default numbers.
   const noAgentsText = textOf(renderInVm({ ...BASE_FACTS, agents: null }, 'drawRouter()').result);

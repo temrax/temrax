@@ -16,8 +16,8 @@ export interface PageData {
     /** `owner/name` on GitHub, for the links to pull requests. */
     readonly github: string | null;
     readonly githubHost?: string;
-    /** Explicit `--repository` argument passed to `temrax ui`, when started outside the checkout. */
-    readonly repository?: string;
+    /** Whether `temrax ui` was started with `--repository` (without storing any host path). */
+    readonly startedWithRepository?: boolean;
   };
   /**
    * `collected`: this call collected; `stored`: it did not, and the page shows the journal as it

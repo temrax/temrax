@@ -29,7 +29,7 @@ import {
   treeOf,
   type GitRepository,
 } from '@temrax/verify';
-import { isQaPlanProvider, QA_PLAN_PROVIDERS } from './agents/computer.ts';
+import { canRunQaProvider, QA_PROVIDER } from './agents/hints.ts';
 import { findClient, missingClient } from './clients.ts';
 import { cures } from './cures.ts';
 import { checkoutPull, project } from './deliver.ts';
@@ -186,10 +186,10 @@ async function runPlanner(
   let started = false;
   try {
     requireReadRole(config, role);
-    if (!profile || !isQaPlanProvider(profile.provider))
+    if (!profile || !canRunQaProvider(profile.provider))
       throw new CliRefusal(
         'role_unassigned',
-        `Assign "${role}" a model of the provider "${QA_PLAN_PROVIDERS.join('" or "')}" under "router" in the temrax.config.json of the default branch.`,
+        `Assign "${role}" a model of the provider "${QA_PROVIDER}" under "router" in the temrax.config.json of the default branch.`,
       );
     createPrivateFolder(places.state, host.platform, host.environment);
     mkdirSync(places.checkouts, { recursive: true });

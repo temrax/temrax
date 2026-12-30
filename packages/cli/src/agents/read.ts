@@ -1,10 +1,19 @@
 // The project folder and its two configurations, as both `temrax agents` commands read them.
 import { originDefault } from '../origin-default.ts';
+import { isUtf8 } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
-import { blobBytes, fileBlob, isAncestor, resolveCommit } from '@temrax/verify';
+import {
+  blobBytes,
+  fileBlob,
+  gitEnvironment,
+  gitSettings,
+  isAncestor,
+  resolveCommit,
+} from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
@@ -147,4 +156,32 @@ export async function baseKnowsCriteria(
   const repo = { repository, git };
   const file = await fileBlob(repo, commit, 'AGENTS.md');
   return file !== null && (await blobBytes(repo, file)).includes(criterionLine);
+}
+
+/** Short name of the current branch (works on unborn `HEAD` too), or `null` when detached or unreadable. */
+export function currentBranch(repository: string, git: string): string | null {
+  const { status, stdout } = spawnSync(
+    git,
+    [...gitSettings, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+    { cwd: repository, env: gitEnvironment(), windowsHide: true },
+  );
+  if (status !== 0 || !isUtf8(stdout)) return null;
+  const name = stdout.toString('utf8').replace(/\r?\n$/u, '');
+  return name.length > 0 && !/[\0\r\n]/u.test(name) ? name : null;
+}
+
+/** True only when `origin` is configured and Git holds zero `refs/remotes/origin/*` tracking refs yet. */
+export function isUnpushedOrigin(repository: string, git: string): boolean {
+  const remote = spawnSync(git, [...gitSettings, 'remote', 'get-url', 'origin'], {
+    cwd: repository,
+    env: gitEnvironment(),
+    windowsHide: true,
+  });
+  if (remote.status !== 0) return false;
+  const refs = spawnSync(
+    git,
+    [...gitSettings, 'for-each-ref', '--count=1', 'refs/remotes/origin'],
+    { cwd: repository, env: gitEnvironment(), windowsHide: true },
+  );
+  return refs.status === 0 && isUtf8(refs.stdout) && refs.stdout.toString('utf8').trim() === '';
 }

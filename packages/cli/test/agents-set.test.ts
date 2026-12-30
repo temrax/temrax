@@ -4,8 +4,16 @@
 // Verifies the written file is accepted and produces the expected matrix, refusals write nothing,
 // unrelated sections stay byte for byte, and no key values enter files or output.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -15,10 +23,11 @@ import { editJson } from '../src/agents/json-edit.ts';
 import { describeAgents } from '../src/agents/matrix.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
 import { applyAgentEdits } from '../src/agents/set.ts';
+import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { criterionLine } from '../src/procedure.ts';
-import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
-import { gitPath, KEY_VALUE } from './support/world.ts';
+import { example, makeProject, READY, runPrinted, verifyOnly } from './support/agents-world.ts';
+import { gitPath, KEY_VALUE, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
@@ -844,4 +853,630 @@ test('agents set accepts comma and whitespace lists identically and refuses name
     assert.match(parsed.message, pattern, args.join(' '));
     assert.equal(textOf(space), unchanged, args.join(' '));
   }
+});
+
+test('V1.376 points 8 and 11 (B12): agents set first-setup commit matches init changed across Node, Rust, and unittest while skipping ignored, staged, and foreign files', async (t) => {
+  // 1. Node project: real `temrax init` writes `.gitignore`, and `agents set` includes the exact `init.changed` list.
+  {
+    const nodeProject = makeProject(t, verifyOnly);
+    const { folder } = nodeProject;
+    const git = (...args: string[]) =>
+      execFileSync(
+        gitPath(),
+        [
+          '-C',
+          folder,
+          '-c',
+          'user.name=Example',
+          '-c',
+          'user.email=e@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          ...args,
+        ],
+        { encoding: 'utf8', stdio: 'pipe' },
+      );
+    rmSync(join(folder, 'temrax.config.json'));
+    writeFileSync(
+      join(folder, 'package.json'),
+      JSON.stringify({ name: 'toy-node', scripts: { test: 'node --test' } }, null, 2) + '\n',
+    );
+    git('add', '--all');
+    git('commit', '--quiet', '-m', 'node project without Temrax');
+    git('push', '--quiet', 'origin', 'trunk');
+
+    const init = await nodeProject.run('init', '--repository', folder);
+    assert.equal(init.exit, EXIT.passed, init.text);
+    const initChanged = (JSON.parse(init.text) as { changed: string[] }).changed.toSorted();
+    assert.ok(initChanged.includes('.gitignore'), init.text);
+
+    const out = await runSet(
+      nodeProject,
+      '--agent',
+      'architect',
+      '--client',
+      'codex',
+      '--models',
+      'gpt-6.1-sol:high',
+    );
+    const match = /\n {2}git add (.*)\n {2}git commit -m "Set up Temrax" (.*)\n {2}git push/u.exec(
+      out,
+    );
+    assert.ok(match, out);
+    assert.equal(match[2], match[1]);
+    assert.deepEqual(match[1]!.split(' ').toSorted(), initChanged);
+  }
+
+  // 2. Rust nextest project: `agents set` includes `.config/nextest.toml` just like `agents apply`.
+  {
+    const rustProject = makeProject(t, verifyOnly);
+    const { folder } = rustProject;
+    const git = (...args: string[]) =>
+      execFileSync(
+        gitPath(),
+        [
+          '-C',
+          folder,
+          '-c',
+          'user.name=Example',
+          '-c',
+          'user.email=e@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          ...args,
+        ],
+        { encoding: 'utf8', stdio: 'pipe' },
+      );
+    mkdirSync(join(folder, '.config'));
+    writeFileSync(join(folder, '.config/nextest.toml'), '[profile.ci.junit]\npath = "junit.xml"\n');
+    const file = JSON.parse(textOf(rustProject));
+    file.schemaVersion = 10;
+    file.evidence.stack = {
+      adapter: 'commands',
+      commands: [
+        {
+          name: 'rust',
+          cwd: '.',
+          tool: 'cargo',
+          format: 'junit',
+          args: ['nextest', 'run', '--profile', 'temrax'],
+          reports: [{ files: 'r.xml' }],
+        },
+      ],
+    };
+    git('rm', '--quiet', '--cached', 'temrax.config.json');
+    git('commit', '--quiet', '-m', 'without');
+    git('push', '--quiet', 'origin', 'trunk');
+    rustProject.write(file);
+
+    const out = await runSet(
+      rustProject,
+      '--agent',
+      'architect',
+      '--client',
+      'codex',
+      '--models',
+      'gpt-6.1-sol:high',
+    );
+    assert.match(out, /\n {2}git add temrax\.config\.json .*\.config\/nextest\.toml\n/u);
+  }
+
+  // 3. Python unittest project: exact `init.changed` minus ignored, foreign skills & already-staged
+  //    files stay out, printed commands run verbatim, clean clone `init` matches and tests pass.
+  const project = makeProject(t, verifyOnly);
+  const { folder, root } = project;
+  const git = (...args: string[]) =>
+    execFileSync(
+      gitPath(),
+      [
+        '-C',
+        folder,
+        '-c',
+        'user.name=Example',
+        '-c',
+        'user.email=e@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        ...args,
+      ],
+      { encoding: 'utf8', stdio: 'pipe' },
+    );
+  git('config', 'user.name', 'Example');
+  git('config', 'user.email', 'e@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+
+  rmSync(join(folder, 'temrax.config.json'));
+  writeFileSync(join(folder, 'pyproject.toml'), '[project]\nname = "toy"\nversion = "1.0.0"\n');
+  writeFileSync(join(folder, 'uv.lock'), 'version = 1\n');
+  writeFileSync(
+    join(folder, 'test_sum.py'),
+    'import unittest\nclass Sum(unittest.TestCase):\n    def test_sum(self): self.assertEqual(1 + 1, 2)\n',
+  );
+  writeFileSync(join(folder, 'Makefile'), 'test:\n\tpython -m unittest\n');
+  git('add', '--all');
+  git('commit', '--quiet', '-m', 'unittest project without Temrax');
+  git('push', '--quiet', 'origin', 'trunk');
+
+  const init = await project.run('init', '--repository', folder);
+  assert.equal(init.exit, EXIT.passed, init.text);
+  const initChanged = (JSON.parse(init.text) as { changed: string[] }).changed.toSorted();
+  assert.ok(initChanged.includes('.config/temrax-unittest.py'), init.text);
+
+  // Add foreign skills (beside and inside Temrax's skill folders), an already-staged foreign file,
+  // and ignore `.claude/settings.json`.
+  const foreignSkills = [
+    '.claude/skills/my-custom/SKILL.md',
+    '.agents/skills/my-custom/SKILL.md',
+    '.agents/skills/temrax-spec/draft.txt',
+  ];
+  for (const rel of foreignSkills) {
+    mkdirSync(join(folder, rel, '..'), { recursive: true });
+    writeFileSync(join(folder, rel), 'Foreign skill note.\n');
+  }
+  writeFileSync(join(folder, 'staged-extra.txt'), 'Not part of setup.\n');
+  git('add', 'staged-extra.txt');
+  writeFileSync(join(folder, '.git/info/exclude'), '.claude/settings.json\n');
+
+  const out = await runSet(
+    project,
+    '--agent',
+    'architect',
+    '--client',
+    'codex',
+    '--models',
+    'gpt-6.1-sol:high',
+  );
+  assert.match(
+    out,
+    /Git ignores \.claude\/settings\.json, so the commands below leave that out\./u,
+  );
+  const match =
+    /\n {2}(git add (.*))\n {2}(git commit -m "Set up Temrax" (.*))\n {2}git push/u.exec(out);
+  assert.ok(match, out);
+  const [, addLine, addedFiles, commitLine, committedFiles] = match;
+  assert.equal(committedFiles, addedFiles);
+  const listed = addedFiles!.split(' ').toSorted();
+  assert.deepEqual(
+    listed,
+    initChanged.filter((name) => name !== '.claude/settings.json'),
+  );
+  assert.ok(!listed.includes('.claude/skills'), addedFiles);
+  assert.ok(!listed.includes('.agents/skills'), addedFiles);
+  assert.ok(!listed.includes('staged-extra.txt'), addedFiles);
+  for (const rel of foreignSkills) assert.ok(!listed.includes(rel), `${rel} in ${addedFiles}`);
+
+  // Run the printed commands verbatim and confirm staged & foreign files stay out of the commit.
+  runPrinted(folder, addLine!);
+  runPrinted(folder, commitLine!, 'cmd');
+  const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n').toSorted();
+  assert.deepEqual(inCommit, listed);
+  const status = git('status', '--porcelain', '--untracked-files=all');
+  assert.ok(status.includes('A  staged-extra.txt'), status);
+  for (const rel of foreignSkills) assert.ok(status.includes(`?? ${rel}`), status);
+
+  // Clean clone of the setup commit has the unittest helper, `temrax init` reports no changes
+  // for committed files, and the unittest helper runs cleanly.
+  const cleanClone = join(root, 'clean-clone');
+  execFileSync(gitPath(), ['clone', '--quiet', folder, cleanClone], { stdio: 'pipe' });
+  assert.ok(existsSync(join(cleanClone, '.config/temrax-unittest.py')));
+  const clonedConfig = JSON.parse(readFileSync(join(cleanClone, 'temrax.config.json'), 'utf8'));
+  const unittestCmd = clonedConfig.evidence.stack.commands.find((entry: { args: string[] }) =>
+    entry.args.includes('.config/temrax-unittest.py'),
+  );
+  assert.ok(unittestCmd, JSON.stringify(clonedConfig.evidence));
+  const cleanReinit = await project.run('init', '--repository', cleanClone);
+  assert.equal(cleanReinit.exit, EXIT.passed, cleanReinit.text);
+  // Only `.claude/settings.json` was intentionally ignored above; every committed setup file is clean.
+  assert.deepEqual(
+    (JSON.parse(cleanReinit.text) as { changed: string[] }).changed,
+    ['.claude/settings.json'],
+    cleanReinit.text,
+  );
+  const python = ['python3', 'python'].find(
+    (name) => spawnSync(name, ['--version'], { windowsHide: true }).status === 0,
+  );
+  if (python) {
+    const scriptAt = unittestCmd.args.indexOf('.config/temrax-unittest.py');
+    const reportFile = join(root, 'clean-unittest.xml');
+    const args = unittestCmd.args
+      .slice(scriptAt)
+      .map((arg: string) => arg.replace('{reports}/unittest.xml', reportFile));
+    const ran = spawnSync(python, ['-B', ...args], {
+      cwd: cleanClone,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(ran.status, 0, ran.stderr);
+    const reportXml = readFileSync(reportFile, 'utf8');
+    assert.match(reportXml, /test_sum/u);
+    assert.match(reportXml, /failures="0"[^>]*errors="0"/u);
+  }
+});
+
+test('V1.376 point 12 (B13): three situations (unborn HEAD, local commits unpushed, unreadable clone) give three distinct answers and printed steps make setup in effect', async (t) => {
+  const extractCommands = (text: string): string[] => {
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith('Not in effect yet. '));
+    assert.notEqual(start, -1, text);
+    const commands: string[] = [];
+    for (const line of lines.slice(start + 1)) {
+      if (!line.startsWith('  ')) break;
+      commands.push(line.slice(2));
+    }
+    return commands;
+  };
+  const gitExec = (...args: string[]) =>
+    execFileSync(gitPath(), args, { encoding: 'utf8', stdio: 'pipe' });
+
+  // Situation 1: brand-new repository with no commit yet and an empty remote.
+  {
+    const world = makeHost(t, ['openai']);
+    const emptyOrigin = join(world.root, 'empty-origin-1.git');
+    const fresh = join(world.root, 'fresh-project');
+    gitExec('init', '--quiet', '--bare', emptyOrigin);
+    gitExec('init', '--quiet', '--initial-branch', 'main', fresh);
+    gitExec('-C', fresh, 'config', 'user.name', 'Example');
+    gitExec('-C', fresh, 'config', 'user.email', 'e@example.invalid');
+    gitExec('-C', fresh, 'config', 'commit.gpgsign', 'false');
+    gitExec('-C', fresh, 'remote', 'add', 'origin', emptyOrigin);
+    writeFileSync(join(fresh, 'package.json'), '{"name":"toy"}\n');
+
+    const runFresh = async (...argv: string[]) => {
+      const exit = await run(argv, world.host);
+      return { exit, text: world.lines.at(-1)! };
+    };
+    assert.equal((await runFresh('init', '--repository', fresh)).exit, EXIT.passed);
+
+    const applyOut = await runFresh(
+      'agents',
+      'apply',
+      '--repository',
+      fresh,
+      '--setup',
+      'review',
+      '--writers',
+      'claude',
+    );
+    assert.equal(applyOut.exit, EXIT.passed, applyOut.text);
+    const applyCmds = extractCommands(applyOut.text);
+    assert.equal(applyCmds.length, 4, applyOut.text);
+    assert.match(applyCmds[0]!, /^git add /u);
+    assert.match(applyCmds[1]!, /^git commit -m "Set up Temrax" /u);
+    assert.equal(applyCmds[2], 'git push -u origin main');
+    assert.equal(applyCmds[3], 'git remote set-head origin main');
+
+    const setOut = await runFresh(
+      'agents',
+      'set',
+      '--repository',
+      fresh,
+      '--agent',
+      'architect',
+      '--client',
+      'codex',
+      '--models',
+      'gpt-6.1-sol:high',
+    );
+    assert.equal(setOut.exit, EXIT.passed, setOut.text);
+    const setCmds = extractCommands(setOut.text);
+    assert.equal(setCmds.length, 4, setOut.text);
+    assert.equal(setCmds[2], 'git push -u origin main');
+    assert.equal(setCmds[3], 'git remote set-head origin main');
+
+    // Execute every printed step verbatim; afterwards `temrax agents` shows setup in effect on origin/main.
+    for (const line of setCmds) runPrinted(fresh, line, 'cmd');
+    const shown = await runFresh('agents', '--repository', fresh);
+    assert.equal(shown.exit, EXIT.passed, shown.text);
+    assert.match(shown.text, /In effect on origin\/main /u);
+    assert.match(shown.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
+  }
+
+  // Situation 2: local commits exist on main, but nothing has been pushed to origin yet.
+  {
+    const world = makeHost(t, ['openai']);
+    const emptyOrigin = join(world.root, 'empty-origin-2.git');
+    const unpushed = join(world.root, 'unpushed-project');
+    gitExec('init', '--quiet', '--bare', emptyOrigin);
+    gitExec('init', '--quiet', '--initial-branch', 'main', unpushed);
+    gitExec('-C', unpushed, 'config', 'user.name', 'Example');
+    gitExec('-C', unpushed, 'config', 'user.email', 'e@example.invalid');
+    gitExec('-C', unpushed, 'config', 'commit.gpgsign', 'false');
+    gitExec('-C', unpushed, 'remote', 'add', 'origin', emptyOrigin);
+    writeFileSync(join(unpushed, 'package.json'), '{"name":"toy"}\n');
+    gitExec('-C', unpushed, 'add', 'package.json');
+    gitExec('-C', unpushed, 'commit', '--quiet', '-m', 'initial app commit');
+
+    const runUnpushed = async (...argv: string[]) => {
+      const exit = await run(argv, world.host);
+      return { exit, text: world.lines.at(-1)! };
+    };
+    assert.equal((await runUnpushed('init', '--repository', unpushed)).exit, EXIT.passed);
+
+    const applyOut = await runUnpushed(
+      'agents',
+      'apply',
+      '--repository',
+      unpushed,
+      '--setup',
+      'review',
+      '--writers',
+      'claude',
+    );
+    assert.equal(applyOut.exit, EXIT.passed, applyOut.text);
+    const applyCmds = extractCommands(applyOut.text);
+    assert.equal(applyCmds.length, 5, applyOut.text);
+    assert.equal(applyCmds[0], 'git push -u origin main');
+    assert.equal(applyCmds[1], 'git remote set-head origin main');
+    assert.match(applyCmds[2]!, /^git add /u);
+    assert.match(applyCmds[3]!, /^git commit -m "Set up Temrax" /u);
+    assert.equal(applyCmds[4], 'git push');
+
+    const setOut = await runUnpushed(
+      'agents',
+      'set',
+      '--repository',
+      unpushed,
+      '--agent',
+      'architect',
+      '--client',
+      'codex',
+      '--models',
+      'gpt-6.1-sol:high',
+    );
+    assert.equal(setOut.exit, EXIT.passed, setOut.text);
+    const setCmds = extractCommands(setOut.text);
+    assert.equal(setCmds.length, 5, setOut.text);
+    assert.equal(setCmds[0], 'git push -u origin main');
+    assert.equal(setCmds[1], 'git remote set-head origin main');
+    assert.equal(setCmds[4], 'git push');
+
+    // Execute every printed step verbatim; afterwards `temrax agents` shows setup in effect on origin/main.
+    for (const line of setCmds) runPrinted(unpushed, line, 'cmd');
+    const shown = await runUnpushed('agents', '--repository', unpushed);
+    assert.equal(shown.exit, EXIT.passed, shown.text);
+    assert.match(shown.text, /In effect on origin\/main /u);
+    assert.match(shown.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
+  }
+
+  // Situation 3: an ordinary clone whose default branch cannot be read still gets today's sentence.
+  const clone = makeProject(t, verifyOnly);
+  clone.recordMain('--delete');
+  const setWait = await runSet(clone, '--budget', '15');
+  assert.match(
+    setWait,
+    /Git cannot identify origin's main branch, so fetch the default branch first\./u,
+  );
+  assert.doesNotMatch(setWait, /Set up Temrax/u);
+  const applyWait = await clone.run(
+    'agents',
+    'apply',
+    '--repository',
+    clone.folder,
+    '--setup',
+    'review',
+    '--writers',
+    'claude',
+  );
+  assert.equal(applyWait.exit, EXIT.passed, applyWait.text);
+  assert.match(
+    applyWait.text,
+    /Git cannot identify origin's main branch, so fetch the default branch first\./u,
+  );
+  assert.doesNotMatch(applyWait.text, /Set up Temrax/u);
+});
+
+test('V1.376 point 6 (M16): qa.required agent requires an Anthropic model first on every path, while existing non-Anthropic QA files stay readable and editable elsewhere', async (t) => {
+  const project = makeProject(t, wholeMatrixConfig());
+  const before = textOf(project);
+
+  // Set, move non-Anthropic up, remove Anthropic first leaving non-Anthropic first, and --unchecked all refuse.
+  for (const args of [
+    ['--agent', 'qa-engineer', '--models', 'gpt-6.1-sol:high'],
+    ['--agent', 'qa-engineer', '--models', 'gpt-6.1-sol:high,claude-opus-5-6:max'],
+    ['--agent', 'qa-engineer', '--models', 'gemini-4-carbon:high'],
+    ['--agent', 'qa-engineer', '--models', 'google/custom-model:high', '--unchecked'],
+  ]) {
+    const refused = await project.run('agents', 'set', '--repository', project.folder, ...args);
+    assert.equal(refused.exit, EXIT.refused, args.join(' '));
+    const parsed = JSON.parse(refused.text) as { refusal: string; message: string };
+    assert.equal(parsed.refusal, 'invalid_option', args.join(' '));
+    assert.match(parsed.message, /Anthropic/u, parsed.message);
+    assert.match(parsed.message, /Nothing was written\./u, parsed.message);
+    assert.equal(textOf(project), before, args.join(' '));
+  }
+
+  // Rule hangs on qa.required, not on the literal name `qa-engineer`.
+  const customQa = wholeMatrixConfig();
+  customQa.router.assignments[0] = { role: 'test-planner', profiles: ['opus-max', 'carbon-high'] };
+  customQa.qa = { required: [{ role: 'test-planner', paths: 'repository' }] };
+  const customProject = makeProject(t, customQa);
+  const customBefore = textOf(customProject);
+  const customRefused = await customProject.run(
+    'agents',
+    'set',
+    '--repository',
+    customProject.folder,
+    '--agent',
+    'test-planner',
+    '--models',
+    'gpt-6.1-sol:high',
+  );
+  assert.equal(customRefused.exit, EXIT.refused);
+  assert.match(
+    (JSON.parse(customRefused.text) as { message: string }).message,
+    /Anthropic.*test-planner|test-planner.*Anthropic/u,
+  );
+  assert.equal(textOf(customProject), customBefore);
+
+  // Switching qa.required on afterwards (`agents apply --setup review-and-qa`) and `agents apply --qa` refuse non-Anthropic.
+  const preQa = example();
+  preQa.router.assignments.push({ role: 'qa-engineer', profiles: ['openai-review'] });
+  const preQaProject = makeProject(t, preQa);
+  const preQaBefore = textOf(preQaProject);
+  const switchOnRefused = await preQaProject.run(
+    'agents',
+    'apply',
+    '--repository',
+    preQaProject.folder,
+    '--setup',
+    'review-and-qa',
+    '--writers',
+    'claude',
+  );
+  assert.equal(switchOnRefused.exit, EXIT.refused);
+  assert.match((JSON.parse(switchOnRefused.text) as { message: string }).message, /Anthropic/u);
+  assert.equal(textOf(preQaProject), preQaBefore);
+  const applyQaRefused = await preQaProject.run(
+    'agents',
+    'apply',
+    '--repository',
+    preQaProject.folder,
+    '--setup',
+    'review-and-qa',
+    '--writers',
+    'claude',
+    '--qa',
+    'gpt-6.1-sol:high',
+  );
+  assert.equal(applyQaRefused.exit, EXIT.refused);
+  assert.match((JSON.parse(applyQaRefused.text) as { message: string }).message, /Anthropic/u);
+  assert.equal(textOf(preQaProject), preQaBefore);
+
+  // Valid counterpart: Anthropic first with a foreign model behind stays allowed.
+  await runSet(
+    project,
+    '--agent',
+    'qa-engineer',
+    '--models',
+    'claude-sonnet-5-6:high,gpt-6.1-sol:high',
+  );
+  const updated = fileOf(project);
+  const qaFirst = updated.router.assignments.find(
+    (entry: { role: string }) => entry.role === 'qa-engineer',
+  ).profiles[0];
+  const qaProfile = updated.models.find((entry: { id: string }) => entry.id === qaFirst);
+  assert.equal(qaProfile.provider, 'anthropic');
+
+  // Existing file already holding a non-Anthropic QA model stays readable and editable elsewhere.
+  const legacy = wholeMatrixConfig();
+  legacy.router.assignments[0] = { role: 'qa-engineer', profiles: ['astra-high'] };
+  const legacyProject = makeProject(t, legacy);
+  const shown = await legacyProject.show();
+  assert.match(shown.text, /qa-engineer/u);
+  await runSet(
+    legacyProject,
+    '--budget',
+    '22',
+    '--agent',
+    'architect',
+    '--client',
+    'codex',
+    '--models',
+    'gpt-6.1-sol:medium',
+  );
+  const afterOtherEdit = fileOf(legacyProject);
+  assert.equal(afterOtherEdit.router.maxBudgetUsd, 22);
+  assert.deepEqual(
+    afterOtherEdit.router.assignments.find(
+      (entry: { role: string }) => entry.role === 'qa-engineer',
+    ).profiles,
+    ['astra-high'],
+  );
+  await runSet(legacyProject, '--agent', 'qa-engineer', '--remove');
+  assert.equal(fileOf(legacyProject).qa, undefined);
+});
+
+test('V1.376 point 7 (M4): profiles whose model appears in review.writtenBy[].model are not removed on edit', async (t) => {
+  const cfg = wholeMatrixConfig();
+  cfg.review.writtenBy = [
+    { role: 'review', model: 'claude-sonnet-5-6', profiles: ['astra-high'] } as unknown as {
+      role: string;
+      family: string;
+      profiles: string[];
+    },
+  ];
+  // Ensure sonnet-high is referenced only by implementer@claude-code (and by model name in writtenBy).
+  cfg.agents = [{ agent: 'implementer', client: 'claude-code', profiles: ['sonnet-high'] }];
+  const project = makeProject(t, cfg);
+
+  await runSet(
+    project,
+    '--agent',
+    'implementer',
+    '--client',
+    'claude-code',
+    '--models',
+    'claude-opus-5-6:high',
+  );
+  assert.ok(
+    fileOf(project).models.some((m: { model: string }) => m.model === 'claude-sonnet-5-6'),
+    'expected model referenced by review.writtenBy[].model to remain in models',
+  );
+  resolveConfig({ project: textOf(project) });
+
+  // Also stays intact when the client cell is removed completely.
+  await runSet(project, '--agent', 'implementer', '--client', 'claude-code', '--remove');
+  assert.ok(fileOf(project).models.some((m: { model: string }) => m.model === 'claude-sonnet-5-6'));
+  resolveConfig({ project: textOf(project) });
+});
+
+test('V1.376 point 1 (S6): --pay api defaults missing budget to 10 with notice, keeps existing budget, and refuses explicit 0 without writing', async (t) => {
+  const withoutBudget = {
+    ...wholeMatrixConfig(),
+    router: {
+      route: 'subscription-only',
+      budgetPolicy: 'stop',
+      timeoutMs: 1_800_000,
+      assignments: wholeMatrixConfig().router.assignments,
+    },
+  };
+  const project = makeProject(t, withoutBudget);
+  const out = await runSet(project, '--pay', 'api');
+  assert.equal(fileOf(project).router.maxBudgetUsd, 10);
+  const noticeLines = out
+    .split('\n')
+    .filter((line) => /\b10\b/u.test(line) && /--budget/u.test(line));
+  assert.equal(noticeLines.length, 1, out);
+
+  // Explicit --budget emits no default-budget notice.
+  const explicitProject = makeProject(t, withoutBudget);
+  const explicitOut = await runSet(explicitProject, '--pay', 'api', '--budget', '25');
+  assert.equal(fileOf(explicitProject).router.maxBudgetUsd, 25);
+  assert.doesNotMatch(explicitOut, /--budget/u);
+
+  // Existing positive maxBudgetUsd (5) stays untouched with no default-budget notice.
+  const existingBudget = {
+    ...withoutBudget,
+    router: { ...withoutBudget.router, maxBudgetUsd: 5 },
+  };
+  const existingProject = makeProject(t, existingBudget);
+  const existingOut = await runSet(existingProject, '--pay', 'api');
+  assert.equal(fileOf(existingProject).router.maxBudgetUsd, 5);
+  assert.doesNotMatch(existingOut, /--budget/u);
+
+  // Explicit 0 in the file is refused (never becomes 10 silently), writes nothing, and names --budget.
+  const zeroBudget = {
+    ...withoutBudget,
+    router: { ...withoutBudget.router, maxBudgetUsd: 0 },
+  };
+  const zeroProject = makeProject(t, zeroBudget);
+  const zeroBefore = textOf(zeroProject);
+  const zeroRefused = await zeroProject.run(
+    'agents',
+    'set',
+    '--repository',
+    zeroProject.folder,
+    '--pay',
+    'api',
+  );
+  assert.equal(zeroRefused.exit, EXIT.refused);
+  const zeroParsed = JSON.parse(zeroRefused.text) as { refusal: string; message: string };
+  assert.equal(zeroParsed.refusal, 'budget_exceeded');
+  assert.match(zeroParsed.message, /--budget/u);
+  assert.match(zeroParsed.message, /Nothing was written\./u);
+  assert.equal(textOf(zeroProject), zeroBefore);
+
+  // Passing an explicit positive --budget alongside --pay api succeeds even when the file had 0.
+  await runSet(zeroProject, '--pay', 'api', '--budget', '10');
+  assert.equal(fileOf(zeroProject).router.maxBudgetUsd, 10);
 });

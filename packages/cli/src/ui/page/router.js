@@ -290,9 +290,7 @@ function rtKeysPanel(agentsData) {
   const openSource = openVendor ? agKeySourceFor(agentsData, openVendor) : null;
   const openCanRemove =
     openSource === 'key_file' || openSource === 'key_file_present' || openSource === 'environment';
-  const repoArg = DATA.project?.repository
-    ? ` --repository ${agShellQuote(DATA.project.repository)}`
-    : '';
+  const startedWithRepository = Boolean(DATA.project?.startedWithRepository);
   const drawer = openVendor
     ? h(
         'div',
@@ -301,23 +299,25 @@ function rtKeysPanel(agentsData) {
           'p',
           null,
           h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
-          repoArg
-            ? 'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in '
-            : 'Run this in your project folder. It asks for the key hidden, checks it once with the vendor, and stores it in ',
+          startedWithRepository
+            ? "Run it in this project's folder. It asks for the key hidden, checks it once with the vendor, and stores it in "
+            : 'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
           code('~/.temrax/keys.env'),
           ':',
         ),
-        command(`temrax keys set ${openVendor}${repoArg}`),
+        command(`temrax keys set ${openVendor}`),
         openCanRemove
           ? [
               h(
                 'p',
                 { class: 'tx-muted' },
-                'To remove a stored key from ',
+                startedWithRepository
+                  ? "Run it in this project's folder to remove a stored key from "
+                  : 'To remove a stored key from ',
                 code('~/.temrax/keys.env'),
                 ':',
               ),
-              command(`temrax keys remove ${openVendor}${repoArg}`),
+              command(`temrax keys remove ${openVendor}`),
             ]
           : null,
       )

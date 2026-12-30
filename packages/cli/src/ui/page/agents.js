@@ -429,6 +429,9 @@ function agBuildSetCommand(
   return parts.join(' ');
 }
 
+const AG_IMAGE_PERMISSION =
+  'This command permits OpenAI to receive base files and attachments for review through security.providerData.';
+
 /** Pure notices for staged agent edits: review/QA turning off, data release, unknown cost. */
 function agSetNotices(edits, workingMatrix, catalogModels = []) {
   const notices = [];
@@ -449,9 +452,7 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
     if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
       add({
         check: true,
-        text: edit.remove
-          ? 'Image checks will turn off.'
-          : 'OpenAI may receive pictures as attachments for image checks.',
+        text: edit.remove ? 'Image checks will turn off.' : AG_IMAGE_PERMISSION,
       });
       continue;
     }
@@ -2121,7 +2122,7 @@ function agImageEditor(data, matrix) {
             (agChoiceProblem(data, 'temrax', current) ?? ''),
         )
       : null,
-    muted('Image checks send pictures as attachments to OpenAI.'),
+    muted(AG_IMAGE_PERMISSION),
   );
 }
 
@@ -2361,6 +2362,11 @@ function agInitSetup(agentsData) {
 }
 
 function agEmptyPanel(agentsData) {
+  if (agentsData.workingConfig?.schemaVersion < 7)
+    return note(
+      'temrax.config.json needs schemaVersion 7 or newer first.',
+      'Run temrax init on an untouched setup, or update schemaVersion in temrax.config.json by hand, then try again.',
+    );
   const s = agInitSetup(agentsData);
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
@@ -2678,8 +2684,26 @@ function agStandardChoices(offer, fingerprint) {
   ];
 }
 
+function agHarnessAction(agent, model, shares) {
+  // --share replaces the provider's operations, sides and attachment permission.
+  const current = shares.find((entry) => entry.provider === 'anthropic');
+  const share = {
+    provider: 'anthropic',
+    operations: [...new Set([...(current?.operations ?? []), 'review'])],
+    sides: ['base', 'candidate'],
+    attachments: current?.attachments ?? false,
+  };
+  const spec = [share.provider, share.operations.join(','), share.sides.join(',')];
+  if (share.attachments) spec.push('attachments');
+  return {
+    what: '--agent ' + agent + ' --models ' + model + ' --share ' + agShellQuote(spec.join(':')),
+    payload: { edits: [{ agent, models: [model] }], shares: [share] },
+  };
+}
+
 function agOptionalAgents(offer, fingerprint, data) {
   if (!offer.optional.length) return null;
+  const shares = data?.report?.workingFolder?.matrix?.shares ?? [];
   const showHeading =
     !offer.hasMatrix || offer.edits.length || offer.missingClients.length || offer.skipped?.length;
   return [
@@ -2724,8 +2748,9 @@ function agOptionalAgents(offer, fingerprint, data) {
               model: name,
               effort,
             });
-            const what = image ? '--image ' + model : '--agent ' + agent + ' --models ' + model;
-            const payload = image ? { image: model } : { edits: [{ agent, models: [model] }] };
+            const { what, payload } = image
+              ? { what: '--image ' + model, payload: { image: model } }
+              : agHarnessAction(agent, model, shares);
             return h(
               'tr',
               null,
@@ -2733,7 +2758,7 @@ function agOptionalAgents(offer, fingerprint, data) {
               h(
                 'td',
                 { 'data-label': 'When you run it' },
-                description,
+                image ? AG_IMAGE_PERMISSION + ' ' + description : description,
                 problem
                   ? muted(problem)
                   : h(

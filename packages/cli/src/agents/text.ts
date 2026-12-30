@@ -311,6 +311,10 @@ export interface Applied {
         readonly kind: 'setup';
         readonly files: readonly string[];
         readonly knowsCriteria?: boolean;
+        readonly firstPush?: {
+          readonly branch: string;
+          readonly pushBeforeSetup: boolean;
+        };
       }
     | { readonly kind: 'wait'; readonly reason: Exclude<Reading['state'], 'read'> }
     | {
@@ -337,17 +341,33 @@ const delivery = (branch: string, needsQa: boolean, knowsCriteria: boolean) => [
 ];
 
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
-const setup = (files: readonly string[], knowsCriteria: boolean) => {
+const setup = (
+  files: readonly string[],
+  knowsCriteria: boolean,
+  firstPush?: { readonly branch: string; readonly pushBeforeSetup: boolean },
+) => {
   const words = files.flatMap((path) => shellWord(path) ?? []).join(' ');
-  return [
+  const commit = [
     `git add ${words}`,
     `git commit -m "Set up Temrax"${knowsCriteria ? CRITERION_NONE : ''} ${words}`,
-    'git push',
   ];
+  const branch = firstPush ? shellWord(firstPush.branch) : null;
+  if (firstPush && branch !== null) {
+    return firstPush.pushBeforeSetup
+      ? [
+          `git push -u origin ${branch}`,
+          `git remote set-head origin ${branch}`,
+          ...commit,
+          'git push',
+        ]
+      : [...commit, `git push -u origin ${branch}`, `git remote set-head origin ${branch}`];
+  }
+  return [...commit, 'git push'];
 };
 
 function deliveryLines({ main, inEffect, next }: Applied): string[] {
-  const place = main ?? 'the main branch';
+  const place =
+    main ?? (next.kind === 'setup' && next.firstPush ? next.firstPush.branch : 'the main branch');
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
   if (next.kind === 'wait') {
     if (next.reason === 'missing')
@@ -363,10 +383,12 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
     ];
   return [
     next.kind === 'setup'
-      ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
+      ? next.firstPush?.pushBeforeSetup
+        ? `Not in effect yet. Push ${place} first, then bring all files of temrax init to ${place}, in the top folder of the project:`
+        : `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
       : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
     ...(next.kind === 'setup'
-      ? setup(next.files, next.knowsCriteria ?? false)
+      ? setup(next.files, next.knowsCriteria ?? false, next.firstPush)
       : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false)
     ).map((line) => `  ${line}`),
     ...(next.kind === 'pr' && next.isReviewed
