@@ -75,8 +75,6 @@ test('a configured name stays entirely with its owner and a known list takes pre
       agent: 'helper',
       client: 'claude-code',
       unavailable: 'claude-sonnet-5-6:high',
-      command:
-        'temrax agents set --agent helper --client claude-code --models caller,claude-sonnet-5-6:high,claude-haiku-5-5:low',
     },
   );
   const complete = source('claude-code', ['claude-haiku-5-5', 'claude-sonnet-5-6']);

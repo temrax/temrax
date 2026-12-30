@@ -2552,19 +2552,21 @@ function agModelLists(data) {
 }
 
 function agSkippedCells(offer) {
-  return (offer.skipped ?? []).map(({ agent, client, unavailable, command: later }) =>
-    h(
-      'div',
-      { class: 'ui-ag-offer' },
-      h('strong', null, 'Skipped ', code(agent), ' in ', AG_STARTER_LABEL[client]),
-      muted(
-        'The list does not offer ',
-        code(unavailable),
-        '. Check the cell before adding it later.',
+  const skipped = offer.skipped ?? [];
+  if (!skipped.length) return [];
+  const clients = [...new Set(skipped.map(({ client }) => AG_STARTER_LABEL[client]))];
+  return [
+    ...skipped.map(({ agent, client, unavailable }) =>
+      h(
+        'div',
+        { class: 'ui-ag-offer' },
+        h('strong', null, 'Skipped ', code(agent), ' in ', AG_STARTER_LABEL[client]),
+        muted('The list does not offer ', code(unavailable), '.'),
       ),
-      command(later),
     ),
-  );
+    muted('Update ' + clients.join(', ') + ' and look up the models again.'),
+    command('temrax agents models --refresh'),
+  ];
 }
 
 function agStandardPanel(data) {

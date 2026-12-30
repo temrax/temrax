@@ -80,7 +80,7 @@ interface StandardInput {
 
 /** The command and the page use the same additions. Never expand a user's own role. */
 export function standardPlan(input: StandardInput) {
-  const skipped: { agent: string; client: Client; unavailable: string; command: string }[] = [];
+  const skipped: { agent: string; client: Client; unavailable: string }[] = [];
   const occupied = new Set([
     ...input.routedRoles,
     ...input.existingAgents.map(({ agent }) => agent),
@@ -102,8 +102,7 @@ export function standardPlan(input: StandardInput) {
         return efforts !== null && !efforts.includes(token.slice(colon + 1));
       });
       if (unavailable) {
-        const command = `temrax agents set --agent ${agent} --client ${client} --models ${tokens.join(',')}`;
-        skipped.push({ agent, client, unavailable, command });
+        skipped.push({ agent, client, unavailable });
       } else {
         edits.push({
           agent,

@@ -11,6 +11,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
+import { writeModelSnapshot } from '../src/agents/model-store.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
 import { setAgents } from '../src/agents/set.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -52,6 +53,31 @@ function withInstalledClients(
   };
   return { host, lines, bin };
 }
+
+test('a skipped standard cell calls for a refresh, never an add command the client would refuse', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const { host, lines } = withInstalledClients(t, project, ['codex']);
+  const offer = (efforts: string[]) =>
+    writeModelSnapshot(host, {
+      schemaVersion: 1,
+      source: 'codex',
+      fetchedAt: '2026-12-01T00:00:00.000Z',
+      models: [{ name: 'gpt-6.3-astra', efforts, effortBasis: 'source' }],
+    });
+  const args = ['--standard', '--repository', project.folder, '--git', gitPath()];
+  offer(['high']);
+  assert.equal(await setAgents(args, host), EXIT.passed);
+  const notice = lines.join('\n');
+  assert.match(notice, /Skipped architect in Codex.*gpt-6\.3-astra:xhigh/u);
+  assert.match(notice, /Update Codex.*temrax agents models --refresh/u);
+  assert.doesNotMatch(notice, /temrax agents set --agent|--unchecked/u);
+  const installed = () => fileOf(project).agents.map((entry: { agent: string }) => entry.agent);
+  assert(!installed().includes('architect'));
+  assert(installed().includes('implementer'));
+  offer(['high', 'xhigh']);
+  assert.equal(await setAgents(args, host), EXIT.passed);
+  assert(installed().includes('architect'));
+});
 
 test('temrax agents set --standard writes exact client cells for all 8 installed-client combinations', async (t) => {
   const combinations: readonly {

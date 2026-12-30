@@ -1232,7 +1232,13 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
     for (const item of plan.skipped) {
       extraNotices.push({
         check: false,
-        text: `Skipped ${item.agent} in ${sourceLabel(item.client, lists[item.client])}. The list does not offer ${item.unavailable}. To add this cell later, run ${item.command}`,
+        text: `Skipped ${item.agent} in ${sourceLabel(item.client, lists[item.client])}. The list does not offer ${item.unavailable}.`,
+      });
+    }
+    for (const client of new Set(plan.skipped.map((item) => item.client))) {
+      extraNotices.push({
+        check: false,
+        text: `Update ${sourceLabel(client)} and look up the models again with temrax agents models --refresh`,
       });
     }
     if (effectiveEdits.length === 0 && !plan.skipped.length)
