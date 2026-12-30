@@ -225,11 +225,30 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
   }
   await changeKeyFile(host, name, key.reveal());
-  if (fetchedModels !== null) {
+  const cacheNotes: string[] = [];
+  if (inEnvironment(host, name)) {
+    if (fetchedModels !== null) {
+      cacheNotes.push(
+        `The model list of this key was not stored because ${name} in your shell is used instead.`,
+      );
+    }
+  } else if (fetchedModels !== null) {
     try {
       saveVendorModels(host, vendor, fetchedModels, host.now?.() ?? new Date());
     } catch {
       // Model cache failure never discards a stored key or prints its value.
+      cacheNotes.push(
+        `The model list of ${label} could not be saved; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
+      );
+    }
+  } else {
+    try {
+      deleteModelSnapshot(host, vendor);
+    } catch {
+      // Snapshot cleanup failure never discards a stored key or prints its value.
+      cacheNotes.push(
+        `The previous model list of ${label} could not be removed; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
+      );
     }
   }
   host.write(
@@ -237,6 +256,7 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...lines,
       `${name} is in ${KEY_FILE}, which only you can read.`,
       ...environmentNote(host, name),
+      ...cacheNotes,
     ].join('\n'),
   );
   return EXIT.passed;

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -579,4 +580,100 @@ test('temrax keys remove clears vendor snapshot unless an environment key still 
   });
   assert.equal(await keys(['remove', 'openai'], withEnv), EXIT.passed);
   assert.deepEqual(availableModels(withEnv, now.getTime()).bySource.openai, ['gpt-6.3-astra']);
+});
+
+test('temrax keys set guards env-overridden cache, drops old list on --no-check/unconfirmed, and warns if snapshot write fails', async (t) => {
+  const day0 = new Date('2026-12-20T00:00:00Z');
+  const day1 = new Date('2026-12-21T00:00:00Z');
+  const keyA = `${CANARY_KEY}-ACCT-A`;
+  const keyB = `${CANARY_KEY}-ACCT-B`;
+
+  // 1. Account A in environment -> `keys set` typing Account B does not overwrite or seed Account A's snapshot, and says so.
+  const envWorld = testHost(t, {
+    now: day1,
+    environment: { TEMRAX_OPENAI_API_KEY: keyA },
+    askHidden: keyB,
+    transport: async () => jsonResponse({ data: [{ id: 'gpt-only-on-b' }], has_more: false }),
+  });
+  writeModelSnapshot(envWorld.host, {
+    schemaVersion: 1,
+    source: 'openai',
+    fetchedAt: day0.toISOString(),
+    models: [{ name: 'gpt-only-on-a', efforts: null, effortBasis: 'unknown' }],
+  });
+  assert.equal(await keys(['set', 'openai'], envWorld.host), EXIT.passed);
+  assert.deepEqual(availableModels(envWorld.host, day1.getTime()).bySource.openai, [
+    'gpt-only-on-a',
+  ]);
+  assert.equal(readModelSnapshot(envWorld.host, 'openai')?.fetchedAt, day0.toISOString());
+  assert.match(
+    envWorld.lines.at(-1)!,
+    /model list of this key was not stored because TEMRAX_OPENAI_API_KEY in your shell is used instead/u,
+  );
+  assertNoKeyTrace(envWorld.lines.at(-1)!, keyB);
+
+  // Same when no snapshot existed yet under env override: B's models must not be written as the active list.
+  deleteModelSnapshot(envWorld.host, 'openai');
+  assert.equal(await keys(['set', 'openai'], envWorld.host), EXIT.passed);
+  assert.equal(readModelSnapshot(envWorld.host, 'openai'), null);
+
+  // 2. No env key: after `--no-check` or an unconfirmed vendor answer, the previous vendor list is removed.
+  let activeTyped = keyA;
+  let transportMode: 'ok-a' | 'unconfirmed' = 'ok-a';
+  const swapWorld = testHost(t, {
+    now: day0,
+    transport: async () => {
+      if (transportMode === 'unconfirmed') return new Response('down', { status: 503 });
+      return jsonResponse({ data: [{ id: 'gpt-account-a' }], has_more: false });
+    },
+  });
+  const runSet = (argv: readonly string[], now: Date) =>
+    keys(argv, {
+      ...swapWorld.host,
+      now: () => now,
+      terminal: () => ({
+        show: () => {},
+        ask: async () => null,
+        askHidden: async () => activeTyped,
+      }),
+    });
+
+  // Seed Account A confirmed, then run `--no-check` -> old list goes.
+  assert.equal(await runSet(['set', 'openai'], day0), EXIT.passed);
+  assert.deepEqual(availableModels(swapWorld.host, day0.getTime()).bySource.openai, [
+    'gpt-account-a',
+  ]);
+  activeTyped = keyB;
+  assert.equal(await runSet(['set', 'openai', '--no-check'], day1), EXIT.passed);
+  assert.equal(readModelSnapshot(swapWorld.host, 'openai'), null);
+
+  // Re-seed Account A confirmed, then save with an unconfirmed (503) response -> old list goes.
+  activeTyped = keyA;
+  transportMode = 'ok-a';
+  assert.equal(await runSet(['set', 'openai'], day0), EXIT.passed);
+  assert.deepEqual(availableModels(swapWorld.host, day0.getTime()).bySource.openai, [
+    'gpt-account-a',
+  ]);
+  activeTyped = keyB;
+  transportMode = 'unconfirmed';
+  assert.equal(await runSet(['set', 'openai'], day1), EXIT.passed);
+  assert.equal(readModelSnapshot(swapWorld.host, 'openai'), null);
+
+  // 3. If the snapshot cannot be written, one sentence says so and the key is still stored without leaking it.
+  const unwritableWorld = testHost(t, {
+    now: day1,
+    askHidden: keyA,
+    transport: async () => jsonResponse({ data: [{ id: 'gpt-6.3-astra' }], has_more: false }),
+  });
+  mkdirSync(join(placesOf(unwritableWorld.home).models, 'openai.json'), { recursive: true });
+  assert.equal(await keys(['set', 'openai'], unwritableWorld.host), EXIT.passed);
+  const out = unwritableWorld.lines.at(-1)!;
+  assert.match(out, /Connected: OpenAI accepts this key\./u);
+  assert.match(out, /TEMRAX_OPENAI_API_KEY is in ~\/\.temrax\/keys\.env/u);
+  assert.match(
+    out,
+    /The model list of OpenAI could not be saved; run temrax agents models --refresh/u,
+  );
+  assertNoKeyTrace(out, keyA);
+  assert.ok(readFileSync(placesOf(unwritableWorld.home).keyFile, 'utf8').includes(keyA));
 });

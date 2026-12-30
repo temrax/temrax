@@ -84,7 +84,7 @@ test('the search for a value finds it in every form', () => {
   assert.ok(!isIn(ANOTHER, KEY_VALUE));
 });
 
-const LIST = '{"data":[],"models":[]}';
+const LIST = '{"data":[],"has_more":false,"models":[]}';
 
 /** A person at a terminal in a project, and a vendor that answers with `status`. */
 function desk(t: TestContext, file: unknown = verifyOnly) {

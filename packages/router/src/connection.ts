@@ -84,7 +84,7 @@ const MODEL_NAME = /^[^\s\p{Cc}]{1,200}$/u;
 const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,31}$/u;
 // Unambiguously non-text OpenAI model families (embeddings, speech, image, video, moderation, legacy completions).
 const OPENAI_NON_TEXT =
-  /^(?:text-embedding|embedding|whisper|tts|dall-e|gpt-image|chatgpt-image|omni-moderation|text-moderation|sora|babbage|davinci|ft:babbage|ft:davinci)|(?:^|[-_])(?:audio|realtime|transcribe|tts|embedding|image|moderation)(?:[-_]|$)/iu;
+  /^(?:text-embedding|embedding|whisper|tts|dall-e|gpt-image|chatgpt-image|omni-moderation|text-moderation|sora|babbage|davinci)|(?:^|[-_])(?:audio|realtime|transcribe|tts|embedding|image|moderation)(?:[-_]|$)/iu;
 
 function parseEffortList(value: unknown): readonly string[] | null | 'invalid' {
   if (value === undefined) return null;
@@ -150,7 +150,9 @@ function openAiEntry(entry: unknown, nowMs: number): VendorModel | null | 'inval
     if (!Number.isFinite(parsed)) return 'invalid';
     if (parsed <= nowMs) return null;
   }
-  if (OPENAI_NON_TEXT.test(id)) return null;
+  // For `ft:<base>:<org>:<suffix>:<id>`, classify only the base model so custom suffixes like `my-image-assistant` stay.
+  const baseId = /^ft:/iu.test(id) ? (id.split(':')[1] ?? '') : id;
+  if (OPENAI_NON_TEXT.test(baseId)) return null;
   return { name: id, efforts: null, effortBasis: 'unknown' };
 }
 
@@ -252,7 +254,11 @@ export async function fetchVendorModels(
         nextCursor = typeof token === 'string' && token !== '' ? token : null;
       } else {
         const hasMore = field(list, 'has_more');
-        if (hasMore !== undefined && typeof hasMore !== 'boolean')
+        if (
+          provider === 'anthropic'
+            ? typeof hasMore !== 'boolean'
+            : hasMore !== undefined && typeof hasMore !== 'boolean'
+        )
           return { state: 'unconfirmed', host, status, models: null };
         if (hasMore === true) {
           const explicit = field(list, 'last_id');
