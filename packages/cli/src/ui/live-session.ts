@@ -72,13 +72,18 @@ type ReaderNotice =
   | { readonly kind: 'failed'; readonly result?: Result; readonly message?: string };
 
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
-function watchProject(repository: string, changed: (store: boolean) => void) {
+function watchProject(
+  repository: string,
+  changed: (store: boolean) => void,
+  lockChanged: () => void,
+) {
   const watchers: FSWatcher[] = [];
   function observe(folder: string, accept: RegExp, recursive = false, store = false) {
     try {
       if (rootState(process.platform, folder) !== 'folder') return;
       const listener = watch(folder, { recursive }, (_event, file) => {
         const name = file?.replaceAll('\\', '/');
+        if (store && name === 'collector.lock') return lockChanged();
         if (!name || accept.test(name))
           changed(
             store || !!(recursive && name?.startsWith('temrax/') && name.endsWith('/journal')),
@@ -137,6 +142,8 @@ function watchPublications(
   reader.stderr.resume();
   let running = false;
   let pending = false;
+  let busy = false;
+  let lockMoved = false;
   let projectChanged = true;
   const retries = [2_000, 5_000, 10_000];
   let failures = 0;
@@ -150,6 +157,7 @@ function watchPublications(
     if (!projectChanged && read && coversCurrentInput(read)) return;
     projectChanged = false;
     running = true;
+    lockMoved = false;
     page.refreshing();
     reader.postMessage('collect');
   }
@@ -161,7 +169,12 @@ function watchPublications(
     clearTimeout(scheduled);
     scheduled = setTimeout(refresh, 500);
   }
-  const watchers = watchProject(repository, changed);
+  const watchers = watchProject(repository, changed, () => {
+    // The other collector may finish before its busy reply reaches us. Our own successful
+    // collection also moves the lock and must never schedule another collection.
+    if (running) lockMoved = true;
+    else if (busy) changed(true);
+  });
   reader.on('message', (message: ReaderNotice) => {
     if (message.kind === 'released') {
       released.resolve();
@@ -209,11 +222,14 @@ function watchPublications(
       return;
     }
     running = false;
+    busy = message.kind === 'failed' && message.result?.code === 'busy';
     if (message.kind === 'failed') {
       failed(message.result, message.message);
       // A failed attempt never proves we caught up, even if the journal did not move.
       projectChanged = true;
-      scheduled = setTimeout(refresh, retries[failures++] ?? 30_000);
+      const delay = retries[failures++] ?? 30_000;
+      if (busy && lockMoved) changed(true);
+      else scheduled = setTimeout(refresh, delay);
       return;
     }
     failures = 0;
