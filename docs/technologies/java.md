@@ -114,7 +114,8 @@ does not start, with the folder, the build file and the reason, under `notRun` i
 
 - Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
   `maven.test.skip.exec` to `true`, switches Surefire or Failsafe off (also through a property of
-  your own such as `skipE2E`), restricts tests via Surefire `<includes>`/`<excludes>`/`<includesFile>`/`<excludesFile>`/`<suiteXmlFiles>`
+  your own such as `skipE2E`), restricts tests via Surefire `<includes>`/`<excludes>`/`<includesFile>`/`<excludesFile>`/`<suiteXmlFiles>`,
+  sets non-empty `<groups>` or `<excludedGroups>` in Surefire or Failsafe `<configuration>` outside `<profiles>`,
   or has `IT*`/`*IT`/`*ITCase` integration tests without `maven-failsafe-plugin` bound, omits a module from root
   `<modules>` (or places it in a non-default profile, keeping its Surefire reports optional;
   profiles with `<activeByDefault>true</activeByDefault>` stay required), sets `<testSourceDirectory>`
@@ -130,8 +131,9 @@ does not start, with the folder, the build file and the reason, under `notRun` i
   in `useJUnitPlatform` filter tests out, a Cucumber task is not part of `check`, or a folder such as
   `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules dynamically,
   `temrax init` keeps them required and prints a note naming them.
-  For JUnit `includeTags` in `test` or `withType(Test)` blocks, setup names the tracked Gradle script
-  that sets the filter. It does not list the affected modules or individual tests.
+  For JUnit `includeTags`, direct `exclude`/`include`, and `filter { excludeTestsMatching / includeTestsMatching }`
+  in `test` or `withType(Test)` blocks, setup names the tracked Gradle script that sets the filter.
+  It does not list the affected modules or individual tests, nor deeper sub-blocks or other tasks.
 - Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
   `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
   require a device or emulator and are not run by unit test tasks.

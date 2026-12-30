@@ -1,8 +1,16 @@
 // The one sentence a person reads after `temrax observe` (REQ-OBS-004): the cost of a verified
 // outcome, or why it is unknown. Every figure comes from the report, and a gap is never zero.
+import { formatUsd } from '@temrax/pricing';
 import { cents, exact, type FigureView, type ObservationReport } from './report.ts';
 import type { OutcomeProof } from './outcome-proof.ts';
 import type { OutcomeLevel } from './deliveries.ts';
+
+const NANO_SCALE = 1_000_000_000n;
+
+function parseNano(usd: string): bigint {
+  const [whole, fraction = ''] = usd.split('.') as [string, string?];
+  return BigInt(whole) * NANO_SCALE + BigInt(fraction.padEnd(9, '0').slice(0, 9));
+}
 
 const changes = (count: number) => (count === 1 ? 'change' : 'changes');
 
@@ -90,19 +98,45 @@ function unknownReason(
     : `No session of Claude Code, Codex or Antigravity on this computer belongs to ${them}.`;
 }
 
-/** Sum only members of this group. An unknown upper bound stays unknown. */
+/** Sum only members of this group. Open bounds stay open (matching `sumValuations`), and division rounds outward. */
 function price(rows: readonly Entry[], divisor = 1) {
   if (!rows.length) return null;
-  const end = (amounts: readonly (string | null)[]) =>
-    amounts.includes(null)
-      ? null
-      : (amounts.reduce((all, end) => all + Number(end), 0) / divisor).toFixed(9);
+  const by = BigInt(divisor);
+  const divide = (amounts: readonly (string | null)[], up: boolean) => {
+    if (amounts.includes(null)) return null;
+    const sum = amounts.reduce((all, value) => all + parseNano(value!), 0n);
+    return formatUsd(up ? (sum + by - 1n) / by : sum / by);
+  };
+  const method = rows.some(({ cost }) => cost.method === 'lower' || cost.maxUsd === null)
+    ? 'lower'
+    : rows.some(({ cost }) => cost.method === 'upper' || cost.minUsd === null)
+      ? 'upper'
+      : 'interval';
+  if (method === 'lower') {
+    const known = rows.map(({ cost }) => (cost.method === 'upper' ? null : cost.minUsd));
+    const minUsd = known.some((value) => value !== null)
+      ? divide(
+          known.map((value) => value ?? '0'),
+          false,
+        )
+      : null;
+    return amountOf({ perDelivery: { minUsd, maxUsd: null }, total: { method } });
+  }
   return amountOf({
     perDelivery: {
-      minUsd: end(rows.map(({ cost }) => cost.minUsd ?? '0')),
-      maxUsd: end(rows.map(({ cost }) => cost.maxUsd)),
+      minUsd:
+        method === 'upper'
+          ? null
+          : divide(
+              rows.map(({ cost }) => cost.minUsd),
+              false,
+            ),
+      maxUsd: divide(
+        rows.map(({ cost }) => cost.maxUsd),
+        true,
+      ),
     },
-    total: { method: rows.some(({ cost }) => cost.method === 'lower') ? 'lower' : 'interval' },
+    total: { method },
   });
 }
 

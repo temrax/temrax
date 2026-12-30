@@ -220,6 +220,7 @@ interface PytestConfig {
   readonly ignorePaths: readonly string[];
   readonly addoptsFilters: readonly string[];
   readonly doctestGlobs: readonly string[];
+  readonly needsPytestReport: boolean;
   readonly hasDjangoSettings: boolean;
   readonly importlibMode: boolean;
 }
@@ -495,6 +496,8 @@ function extractTomlSection(
       values.set(key, val);
     }
   }
+  // An unfinished array has a key but no usable value.
+  if (pendingKey === 'addopts') values.set(pendingKey, '');
   return found ? values : null;
 }
 
@@ -654,7 +657,14 @@ function parsePytestConfig(
       .flatMap((entry) => entry.split(/\s+/u))
       .filter(Boolean);
     const testpaths = parseListOption(map.get('testpaths'), isToml).map(normalizeRelativeFolder);
-    const addoptsArgs = parseAddoptsOption(map.get('addopts'), isToml);
+    const addopts = map.get('addopts');
+    // The TOML reader sees just the opening line of a multiline string.
+    const delimiter = addopts?.slice(0, 3);
+    const incomplete =
+      isToml &&
+      (addopts === '' ||
+        ((delimiter === '"""' || delimiter === "'''") && !addopts?.includes(delimiter, 3)));
+    const addoptsArgs = parseAddoptsOption(incomplete ? undefined : addopts, isToml);
     const { addoptsPaths, ignorePaths, filters, doctestGlobs } = inspectAddopts(addoptsArgs);
     const hasDjangoSettings =
       map.has('django_settings_module') ||
@@ -673,6 +683,12 @@ function parsePytestConfig(
       ignorePaths,
       addoptsFilters: filters,
       doctestGlobs,
+      needsPytestReport:
+        incomplete ||
+        doctestGlobs.length > 0 ||
+        addoptsArgs.some(
+          (arg) => arg === '--doctest-modules' || arg === '--cov' || arg.startsWith('--cov='),
+        ),
       hasDjangoSettings,
       importlibMode,
     };
@@ -687,6 +703,7 @@ function parsePytestConfig(
     ignorePaths: [],
     addoptsFilters: [],
     doctestGlobs: [],
+    needsPytestReport: false,
     hasDjangoSettings: false,
     importlibMode: false,
   };
@@ -967,6 +984,15 @@ function compilePytestSelection(config: PytestConfig) {
   };
 }
 
+function negativeMarker(config: PytestConfig): string | undefined {
+  const [filter] = config.addoptsFilters;
+  return filter &&
+    config.addoptsFilters.length === 1 &&
+    /^-m "not [A-Za-z_][A-Za-z0-9_]*"$/u.test(filter)
+    ? filter
+    : undefined;
+}
+
 /** Use exactly the marker selection setup can name. Other selectors remain unsupported. */
 export function pytestMarkerFilter(
   file: string,
@@ -974,13 +1000,8 @@ export function pytestMarkerFilter(
   paths: readonly string[],
 ): string | undefined {
   const config = parsePytestConfig(new Set([file]), () => text);
-  const [filter] = config.addoptsFilters;
-  if (
-    !filter ||
-    config.addoptsFilters.length !== 1 ||
-    !/^-m "not [A-Za-z_][A-Za-z0-9_]*"$/u.test(filter)
-  )
-    return undefined;
+  const filter = negativeMarker(config);
+  if (!filter) return undefined;
   const selection = compilePytestSelection(config);
   return paths.some(
     (path) =>
@@ -1804,9 +1825,17 @@ function projectCommands(
     };
   }
 
+  // The fixed listing accepts only test-file nodes and a single known marker selection.
+  // Other selectors, module doctests and coverage output need pytest's own JUnit report.
+  const supportedSelection =
+    selection.remainingFilters.length === 0 ||
+    (negativeMarker(config) !== undefined &&
+      paths.filter((path) => isPytestConfig(path.toLowerCase())).length === 1);
   const keepAdapter =
     !hasCondaEnv &&
     !usesCustomPythonFiles &&
+    !config.needsPytestReport &&
+    supportedSelection &&
     nestedIgnoreArgs.length === 0 &&
     toxExtraArgs.length === 0 &&
     suiteExtraArgs.length === 0;

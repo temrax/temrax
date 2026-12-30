@@ -252,12 +252,23 @@ export function notingNotRun(
         refusedPresets.push({ folder, technology: preset.title, reason: answer });
       } else {
         for (const { folder: module, file, reason } of answer.notRun ?? []) {
-          notRun.push({
+          const entry: TestsNotRun = {
             technology: preset.title,
             folder: posix.join(folder, module),
             file: posix.join(folder, file),
             reason: inFolder(reason, origin(reason)),
-          });
+          };
+          if (
+            !notRun.some(
+              (existing) =>
+                existing.technology === entry.technology &&
+                existing.folder === entry.folder &&
+                existing.file === entry.file &&
+                existing.reason === entry.reason,
+            )
+          ) {
+            notRun.push(entry);
+          }
         }
         observed.push({
           folder,

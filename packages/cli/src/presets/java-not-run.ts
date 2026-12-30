@@ -3,7 +3,7 @@
 import { posix } from 'node:path';
 import type { ExcludedTag } from './java-gradle-reports.ts';
 import { tokenizeGradle } from './java-gradle-settings.ts';
-import type { NotRun, PresetProject } from './types.ts';
+import { filteredTestsNotRun, type NotRun, type PresetProject } from './types.ts';
 
 const testSign =
   /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|RunWith|Suite|JCStressTest)\b|\b(?:extends\s+(?:TestCase|Specification)\b|class\s+\w+\s*:\s*\w+Spec\s*\()/u;
@@ -1104,6 +1104,55 @@ export function mavenAnalysis(
 export function mavenNotRun(project: PresetProject, isUnitTest: (path: string) => boolean) {
   const { notRun, runs } = mavenAnalysis(project, isUnitTest);
   return { notRun, runs };
+}
+
+const pomFile = /^(?:(.*)\/)?pom\.xml$/u;
+
+const decodePomEntities = (text: string) =>
+  text
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'");
+
+const xmlTagBlocks = (text: string, name: string) =>
+  [...text.matchAll(new RegExp(`<${name}(?:\\s[^<>]*?(?<!/))?>([\\s\\S]*?)</${name}>`, 'gu'))].map(
+    (match) => match[1]!,
+  );
+
+/** Names non-empty `<groups>` or `<excludedGroups>` in Surefire or Failsafe `<configuration>` per tracked `pom.xml`. */
+export function mavenGroupFilters(project: PresetProject): readonly NotRun[] {
+  const found: NotRun[] = [];
+  for (const file of project.paths) {
+    const match = pomFile.exec(file);
+    if (!match) continue;
+    const folder = match[1] ?? '.';
+    if (!isModule(folder)) continue;
+    const raw = project.read(file);
+    if (!raw || !/<(?:excluded)?[gG]roups\b/u.test(raw)) continue;
+    const text = without(raw.replace(/<!--[\s\S]*?-->/gu, ''), 'profiles');
+    for (const plugin of xmlTagBlocks(text, 'plugin')) {
+      const artifact = valueOf(without(plugin, 'dependencies'), 'artifactId');
+      const label =
+        artifact === PLUGINS.surefire
+          ? 'Maven Surefire'
+          : artifact === PLUGINS.failsafe
+            ? 'Maven Failsafe'
+            : null;
+      if (label === null) continue;
+      for (const cfg of xmlTagBlocks(plugin, 'configuration')) {
+        for (const tag of ['groups', 'excludedGroups'] as const) {
+          for (const rawValue of xmlTagBlocks(cfg, tag)) {
+            const value = decodePomEntities(rawValue).replace(/\s+/gu, ' ').trim();
+            if (value.length === 0) continue;
+            found.push(filteredTestsNotRun(folder, file, `${label} <${tag}> (${value})`));
+          }
+        }
+      }
+    }
+  }
+  return distinct(found);
 }
 
 const gradleFile = /\.gradle(?:\.kts)?$/u;
