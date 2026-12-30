@@ -226,6 +226,7 @@ export async function ui(
           name: github ?? project.name,
           github,
           ...(githubHost === publicHost ? {} : { githubHost }),
+          ...(options.value('--repository') === undefined ? {} : { startedWithRepository: true }),
         },
         journal,
         overview,

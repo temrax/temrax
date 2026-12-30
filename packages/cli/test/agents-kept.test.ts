@@ -276,7 +276,13 @@ test('the number that temrax agents shows is the one --expect takes', async (t) 
     (await refused(project, '--setup', 'verify', '--expect', shown!)).refusal,
     'config_changed',
   );
-  const { refusal } = await refused(project, ...review, '--writers', 'claude', '--expect', shown!);
+  const before = textOf(project);
+  assert.match(
+    await apply(project, ...review, '--writers', 'claude', '--expect', shown!),
+    /Nothing was written/u,
+  );
+  assert.equal(textOf(project), before);
+  const { refusal } = await refused(project, ...review, '--writers', 'codex', '--expect', shown!);
   assert.equal(refusal, 'config_changed');
 });
 
