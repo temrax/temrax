@@ -1,4 +1,4 @@
-// Closed local-service action handler for V1.370 Part c ("Save by a click").
+// Closed local-service action handler for live UI configuration saves.
 // Accepts ONLY structured, whitelisted actions targeting `temrax.config.json` in the fixed checkout
 // of the live `temrax ui` session, executes the exact same functions, checks, and `--expect`
 // fingerprint rules as `temrax agents set`, `temrax agents apply`, and `temrax agents review`,

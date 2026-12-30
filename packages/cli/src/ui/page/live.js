@@ -10,12 +10,14 @@ async function connectPage(draw, command) {
   let right;
   let update;
   let pendingSnapshot = null;
+  let keyActionInFlight = 0;
   let leaving = false;
   let closed = false;
   let timer;
   let retryUntil;
 
   function hasActiveInteraction() {
+    if (keyActionInFlight > 0) return true;
     if (document.querySelector?.('[data-confirmation="required"]')) return true;
     for (const el of document.querySelectorAll?.('input[type="password"]') ?? []) {
       if (el.value || document.activeElement === el) return true;
@@ -23,11 +25,12 @@ async function connectPage(draw, command) {
     return false;
   }
   function flushPending() {
-    if (!pendingSnapshot || hasActiveInteraction()) return;
+    if (!pendingSnapshot || hasActiveInteraction()) return false;
     const next = pendingSnapshot;
     pendingSnapshot = null;
     if (!update) update = draw(next, liveApi);
     else update(next);
+    return true;
   }
 
   function message(text) {
@@ -215,23 +218,29 @@ async function connectPage(draw, command) {
           check ? 'Checking and storing key…' : 'Storing key…',
         ),
       );
-      const response = await liveApi.applyKey({
-        kind: 'set',
-        vendor,
-        expectedName: keyName,
-        key: value,
-        check,
-      });
+      let response;
+      keyActionInFlight += 1;
+      try {
+        response = await liveApi.applyKey({
+          kind: 'set',
+          vendor,
+          expectedName: keyName,
+          key: value,
+          check,
+        });
+      } finally {
+        keyActionInFlight -= 1;
+      }
       if (response.status === 200 && response.body?.ok) {
         onFeedback?.({
           vendor,
           kind: response.body.state === 'works' ? 'ok' : 'warn',
           message: response.body.message || 'Key stored.',
         });
-        if (response.body.agents)
+        if (response.body.agents) {
           liveApi.publishAgents(response.body.agents, response.body.generation);
-        else show();
-        flushPending();
+          flushPending();
+        } else if (!flushPending()) show?.();
         return;
       }
       saveCheckBtn.disabled = !liveApi.isConnected();
@@ -243,10 +252,12 @@ async function connectPage(draw, command) {
         message: response.body?.message || 'The key was not stored.',
       };
       onFeedback?.(refusal);
-      if (response.body?.agents)
+      if (response.body?.agents) {
         liveApi.publishAgents(response.body.agents, response.body.generation);
-      else renderFeedback(refusal);
-      flushPending();
+        flushPending();
+      } else if (!flushPending()) {
+        renderFeedback(refusal);
+      }
     }
 
     saveCheckBtn.addEventListener('click', () => void submitKey(true));
@@ -259,21 +270,27 @@ async function connectPage(draw, command) {
         saveCheckBtn.disabled = true;
         saveOnlyBtn.disabled = true;
         removeBtn.disabled = true;
-        const response = await liveApi.applyKey({
-          kind: 'remove',
-          vendor,
-          expectedName: keyName,
-        });
+        let response;
+        keyActionInFlight += 1;
+        try {
+          response = await liveApi.applyKey({
+            kind: 'remove',
+            vendor,
+            expectedName: keyName,
+          });
+        } finally {
+          keyActionInFlight -= 1;
+        }
         if (response.status === 200 && response.body?.ok) {
           onFeedback?.({
             vendor,
             kind: 'ok',
             message: response.body.message || 'Key removed.',
           });
-          if (response.body.agents)
+          if (response.body.agents) {
             liveApi.publishAgents(response.body.agents, response.body.generation);
-          else show();
-          flushPending();
+            flushPending();
+          } else if (!flushPending()) show?.();
           return;
         }
         saveCheckBtn.disabled = !liveApi.isConnected();
@@ -285,10 +302,12 @@ async function connectPage(draw, command) {
           message: response.body?.message || 'Could not remove the key.',
         };
         onFeedback?.(refusal);
-        if (response.body?.agents)
+        if (response.body?.agents) {
           liveApi.publishAgents(response.body.agents, response.body.generation);
-        else renderFeedback(refusal);
-        flushPending();
+          flushPending();
+        } else if (!flushPending()) {
+          renderFeedback(refusal);
+        }
       });
     }
 
@@ -374,9 +393,9 @@ async function connectPage(draw, command) {
           });
       }
       const next = await post('/snapshot', { generation: state.generation });
-      // A newer complete snapshot won the race. Leave the displayed one in place until the next read.
+      // A newer complete snapshot or action response won the race. Leave the displayed one in place.
       if (leaving) return;
-      if (!next) return waitingMs;
+      if (!next || state.generation <= generation) return waitingMs;
       present(next);
       generation = state.generation;
     }

@@ -1,4 +1,4 @@
-// Closed local-service action handler for `POST /action/models-refresh` (V1.370 Part c + V1.373).
+// Closed local-service action handler for `POST /action/models-refresh`.
 // Accepts ONLY `{}` or `{ sources: [...] }` from the closed set of 6 model sources, binds solely to
 // the running `temrax ui` session's fixed repository, refuses unattended/remote sessions, runs
 // `lookUpModels(..., true)`, and returns only safe labels and statuses (never executable paths,

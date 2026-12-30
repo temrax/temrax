@@ -1,7 +1,6 @@
-// End-to-end live-HTTP and DOM tests for V1.370 Part d ("Keys in the page"):
-// covers TR-11 K1–K6, V1, V4, N3/N4, L3, and cross-review Points 2, 4, and 5 against the real
-// local loopback service (`startLivePage` + `liveActionsFor`) with invented keys and recorded
-// vendor mock answers.
+// End-to-end live-HTTP and DOM tests for personal API key management on the live UI page
+// against the real local loopback service (`startLivePage` + `liveActionsFor`) with invented keys
+// and recorded vendor mock answers.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,9 +20,9 @@ import { gitPath } from './support/world.ts';
 
 const git = gitPath();
 const CANARY_A =
-  'walrus-K2-alpha-9142-zephyr-8831-pelican-4057-obsidian-6293-cobalt-1784-meadow-5519-quartz-3306-amber-792';
+  'walrus-canary-alpha-9142-zephyr-8831-pelican-4057-obsidian-6293-cobalt-1784-meadow-5519-quartz-3306-amber-792';
 const CANARY_B =
-  'narwhal-K2-bravo-7731-quartz-4429-falcon-8163-basalt-2945-copper-6078-harbor-9412-velvet-5180-cedar-6839';
+  'narwhal-canary-bravo-7731-quartz-4429-falcon-8163-basalt-2945-copper-6078-harbor-9412-velvet-5180-cedar-6839';
 
 function assertNoSecretTrace(haystack: string, secret: string, checkLength = true): void {
   assert.ok(!haystack.includes(secret), 'full secret leaked');
@@ -94,7 +93,7 @@ async function openLiveKeysSession(
   };
 }
 
-test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks zero traces, distinguishes Works vs Set, and rejects bad inputs/origins', async (t) => {
+test('live POST /action/keys matches keys.env, leaks zero traces, distinguishes Works vs Set, and rejects bad inputs/origins', async (t) => {
   let vendorMode: 'ok' | 'offline' | 'refused' = 'ok';
   const transport: Host['transport'] = async (_url, init) => {
     assert.equal(init.redirect, 'error');
@@ -108,7 +107,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   const live = await openLiveKeysSession(viaPage, { transport });
   t.after(() => live.page.stop());
 
-  // 1. Access guard: GET, wrong-port origin (N4), missing auth, extra field, >8 KiB all get 403 empty body.
+  // 1. Access guard: GET, wrong-port origin, missing auth, extra field, >8 KiB all get 403 empty body.
   assert.equal(
     (await fetch(live.origin + '/action/keys', { method: 'GET', headers: live.auth })).status,
     403,
@@ -132,7 +131,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   assert.equal(badOriginRes.status, 403);
   assert.equal((await badOriginRes.text()).length, 0);
 
-  // 2. K5 refusals: bad vendor, space, newline, empty — zero key trace echoed, zero writes.
+  // 2. Input refusals: bad vendor, space, newline, empty — zero key trace echoed, zero writes.
   for (const payload of [
     { kind: 'set', vendor: 'unknown-vendor', expectedName: 'TEMRAX_OPENAI_API_KEY', key: CANARY_A },
     {
@@ -163,7 +162,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
     }
   }
 
-  // 3. K4 refused by vendor (401) -> 422, NOT stored, zero key trace, page wording (no CLI --no-check flag).
+  // 3. Refused by vendor (401) -> 422, NOT stored, zero key trace, page wording (no CLI --no-check flag).
   vendorMode = 'refused';
   const refusedRes = await fetch(live.origin + '/action/keys', {
     method: 'POST',
@@ -186,7 +185,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   assert.match(refusedText, /Save without checking/u);
   assert.deepEqual(live.verifiedKeys.currentMatches(live.host, ['TEMRAX_OPENAI_API_KEY']), []);
 
-  // 4. K4 vendor confirmed (200) -> state: 'works', verifiedKeys in live snapshot ONLY, byte-for-byte keys.env parity (K1), zero trace (K2).
+  // 4. Vendor confirmed (200) -> state: 'works', verifiedKeys in live snapshot ONLY, byte-for-byte keys.env parity, zero trace.
   vendorMode = 'ok';
   const worksRes = await fetch(live.origin + '/action/keys', {
     method: 'POST',
@@ -214,7 +213,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   assert.equal(worksBody.state, 'works');
   assert.deepEqual(worksBody.agents?.verifiedKeys, ['TEMRAX_OPENAI_API_KEY']);
 
-  // Compare keys.env byte-for-byte against `temrax keys set openai` (K1).
+  // Compare keys.env byte-for-byte against `temrax keys set openai`.
   const cliHost: Host = {
     ...viaCli.host,
     transport,
@@ -225,7 +224,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   const cliKeysEnv = readFileSync(placesOf(viaCli.home).keyFile, 'utf8');
   assert.equal(pageKeysEnv, cliKeysEnv);
 
-  // Static HTML rendered from the same project NEVER carries the key OR "verifiedKeys" / "Works" (K2, K4).
+  // Static HTML rendered from the same project NEVER carries the key OR "verifiedKeys" / "Works".
   const staticAgents = await agentsModel({ repository: viaPage.folder, git }, live.host);
   assert.equal(staticAgents.verifiedKeys, undefined);
   const staticHtml = renderPage({
@@ -242,7 +241,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   const embeddedData = /<script[^>]*id="data"[^>]*>([\s\S]*?)<\/script>/u.exec(staticHtml)![1]!;
   assert.doesNotMatch(embeddedData, /verifiedKeys/u);
 
-  // 5. K4 vendor offline -> stored with state: 'set' (NOT 'works'), clears previous verifiedKeys, keeps other keys byte-for-byte.
+  // 5. Vendor offline -> stored with state: 'set' (NOT 'works'), clears previous verifiedKeys, keeps other keys byte-for-byte.
   vendorMode = 'offline';
   const setOnlyRes = await fetch(live.origin + '/action/keys', {
     method: 'POST',
@@ -274,7 +273,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
     ),
   );
 
-  // 6. Point 4: externally replacing key A with unchecked key B in keys.env drops "Works" immediately!
+  // 6. Externally replacing key A with unchecked key B in keys.env drops "Works" immediately.
   const keyFilePath = placesOf(viaPage.home).keyFile;
   writeFileSync(
     keyFilePath,
@@ -316,7 +315,7 @@ test('TR-11 K1/K2/K4/K5/V4/N4: live POST /action/keys matches keys.env, leaks ze
   assert.ok(readFileSync(keyFilePath, 'utf8').includes(`TEMRAX_GOOGLE_API_KEY=${CANARY_B}`));
 });
 
-test('Point 2 HTTP: POST /action/keys returns 409 key_name_changed with refreshed agents when credentials.names changes on disk', async (t) => {
+test('POST /action/keys returns 409 key_name_changed with refreshed agents when credentials.names changes on disk', async (t) => {
   const project = makeProject(t, verifyOnly);
   const live = await openLiveKeysSession(project, {
     transport: async () =>
@@ -359,7 +358,7 @@ test('Point 2 HTTP: POST /action/keys returns 409 key_name_changed with refreshe
   assert.equal(body.agents?.workingConfig?.credentialNames?.openai, 'TEMRAX_RENAMED_OPENAI_KEY');
 });
 
-test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "Set, not checked yet" when unverified, and preserves refusal across flushPending redraws', async (t) => {
+test('live key input passes expectedName, renders "Set, not checked yet" when unverified, and preserves refusal across in-flight and queued redraws', async (t) => {
   const project = makeProject(t, verifyOnly);
   const agents = await agentsModel({ repository: project.folder, git }, project.host);
   const pageDir = new URL('../src/ui/page/', import.meta.url);
@@ -424,18 +423,23 @@ test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "S
   );
   assert.equal(findAll(staticPanel, (n) => n.tag === 'input').length, 0);
 
-  // Live mode: execute real live.js connectPage + router.js to prove:
-  // - K3 (password input, autocomplete=off, outside <form>, cleared immediately before fetch resolves)
-  // - Point 2 (sends expectedName)
-  // - Point 4 ("Works" when verified, "Set, not checked yet" when unverified in live mode)
-  // - Point 5 (refusal stays visible after flushPending redraws a queued background snapshot!)
+  // Live mode: execute real live.js connectPage + router.js to verify password input clearing,
+  // expectedName forwarding, "Works" vs "Set, not checked yet" badges, and refusal durability
+  // across both queued and in-flight background polls.
   let sentBody: unknown = null;
   let valueAtSendTime: string | null = null;
   let actionResponse: { status: number; body: Record<string, unknown> } = {
     status: 200,
     body: { ok: true, state: 'works', message: 'Connected', generation: 2 },
   };
+  let releaseAction: (() => void) | null = null;
+  let holdAction = false;
+  let actionStarted!: () => void;
+  const actionStartedGate = new Promise<void>((resolve) => {
+    actionStarted = resolve;
+  });
   let pollGen = 1;
+  let redrawCount = 0;
   const liveAgentsVerified = {
     ...agents,
     keySources: {
@@ -478,6 +482,7 @@ test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "S
        let currentAgents = first.agents;
        RT_STATE.keyFor = 'openai';
        const redraw = () => {
+         onRedraw();
          setPanel(rtKeysPanel(currentAgents));
        };
        redraw();
@@ -504,7 +509,12 @@ test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "S
       setInterval: () => 0,
       performance: { now: () => 0 },
       AbortSignal,
-      show: () => {},
+      show: () => {
+        redrawCount += 1;
+      },
+      onRedraw: () => {
+        redrawCount += 1;
+      },
       setPanel: (p: unknown) => {
         panelResult = p;
       },
@@ -527,6 +537,12 @@ test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "S
         if (path === '/action/keys') {
           sentBody = parsed;
           valueAtSendTime = inputRef?.value ?? null;
+          if (holdAction) {
+            actionStarted();
+            await new Promise<void>((resolve) => {
+              releaseAction = resolve;
+            });
+          }
           return {
             ok: actionResponse.status === 200,
             status: actionResponse.status,
@@ -550,41 +566,48 @@ test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "S
   assert.equal(input.attrs.autocomplete, 'off');
   assert.equal(input.attrs['data-lpignore'], 'true');
   assert.equal(input.attrs['data-live-action'], 'key-input');
-  // Point 4: verified openai key shows "Works"; unverified google key_file entry shows "Set, not checked yet"!
+  // Verified openai key shows "Works"; unverified google key_file entry shows "Set, not checked yet".
   const renderedText = JSON.stringify(panelResult);
   assert.match(renderedText, /"Works"/u);
   assert.match(renderedText, /"Set, not checked yet"/u);
 
-  // M2 & M4 checks on live.js source.
+  // live.js clears password inputs on disconnect/pagehide, defers redraws while typing or checking,
+  // and keeps the session alive on structured 403 or TimeoutError.
   const liveSource = readFileSync(new URL('../src/ui/page/live.js', import.meta.url), 'utf8');
   assert.match(liveSource, /clearPasswordInputs\(\)/u);
   assert.match(liveSource, /hasActiveInteraction\(\)/u);
   assert.match(liveSource, /response\.status === 403 && !body\?\.code/u);
   assert.match(liveSource, /error\?\.name === 'TimeoutError'/u);
 
-  // Point 5: queue a background snapshot while the user has typed a refused key, then submit!
+  // Submit while an in-flight key check runs AND a background poll arrives mid-check:
+  // input clears immediately, poll is deferred while keyActionInFlight > 0, then on 422 refusal
+  // flushPending() redraws the live DOM with the refusal text still rendered!
   input.value = CANARY_A;
-  pollGen = 2;
-  pollHolder.fn?.();
-  for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
-  // Submit -> vendor refuses (422), flushPending() triggers redraw with queued snapshot, refusal MUST stay visible!
+  holdAction = true;
   actionResponse = {
     status: 422,
     body: { ok: false, code: 'key_refused', message: 'Not connected: OpenAI refuses this key.' },
   };
+  const redrawsBeforeSubmit = redrawCount;
   const saveBtn = findAll(
     panelResult,
     (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'key-set',
   )[0]!;
   for (const fn of (saveBtn.listeners as Record<string, (() => void)[]>).click ?? []) fn();
-  for (let i = 0; i < 15 && sentBody === null; i += 1) {
-    await new Promise((r) => setImmediate(r));
-  }
-  await new Promise((r) => setImmediate(r));
+  await actionStartedGate;
   assert.equal(input.value, '');
   assert.equal(valueAtSendTime, '');
+  // Background poll arrives WHILE vendor check is still in flight (even though input.value is already '').
+  pollGen = 2;
+  pollHolder.fn?.();
+  for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+  // Redraw MUST have been deferred during the in-flight key check so feedbackSlot was never detached.
+  assert.equal(redrawCount, redrawsBeforeSubmit);
+  // Release the 422 refusal -> feedback saved via onFeedback, flushPending() redraws with refusal visible!
+  (releaseAction as (() => void) | null)?.();
+  for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
   assert.deepEqual(sentBody, {
-    generation: 2,
+    generation: 1,
     payload: {
       kind: 'set',
       vendor: 'openai',
@@ -593,10 +616,10 @@ test('TR-11 K3/K6 & Points 4 & 5: live key input passes expectedName, renders "S
       check: true,
     },
   });
-  // After flushPending() redrew panelResult, the refusal text MUST still be rendered in DOM!
+  assert.ok(redrawCount > redrawsBeforeSubmit);
   assert.match(JSON.stringify(panelResult), /Not connected: OpenAI refuses this key\./u);
 
-  // K6: packages/cli/README.md no longer claims keys come "from nowhere else".
+  // packages/cli/README.md no longer claims keys come "from nowhere else".
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /from nowhere else/u);
   assert.match(readme, /enter the\s+key on the live page/u);

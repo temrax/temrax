@@ -1,7 +1,7 @@
-// Tests for V1.370 Part c (`handleAgentSaveAction`): byte-for-byte parity with the CLI commands
-// across config versions 10 and 11 (TR-10 B6), stale-fingerprint rejection (B7), server-enforced
-// confirmation before ending a review or expanding provider data releases (B8), exact Git next-step
-// lines without touching main (B9), and closed-action refusal parity (B10 / TR-11 V4).
+// Tests for `handleAgentSaveAction`: byte-for-byte parity with the CLI commands across config
+// versions 10 and 11, stale-fingerprint rejection, server-enforced confirmation before ending a
+// review or expanding provider data releases, exact Git next-step lines without touching main,
+// and closed-action refusal parity.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -96,7 +96,7 @@ const targetOf = (project: Project) => ({
   host: project.host,
 });
 
-test('B6: save action produces byte-for-byte identical temrax.config.json to CLI across edit kinds on v10 and v11', async (t) => {
+test('save action produces byte-for-byte identical temrax.config.json to CLI across edit kinds on v10 and v11', async (t) => {
   const cases: readonly {
     readonly name: string;
     readonly base: () => Record<string, unknown>;
@@ -271,7 +271,7 @@ test('B6: save action produces byte-for-byte identical temrax.config.json to CLI
   }
 });
 
-test('B7: stale or missing expect rejects without writing', async (t) => {
+test('stale or missing expect rejects without writing', async (t) => {
   const project = makeProject(t, v11Config());
   const before = configOf(project);
 
@@ -294,7 +294,7 @@ test('B7: stale or missing expect rejects without writing', async (t) => {
   assert.equal(configOf(project), before);
 });
 
-test('B8: ending a review or expanding provider data release requires separate confirmation', async (t) => {
+test('ending a review or expanding provider data release requires separate confirmation', async (t) => {
   const project = makeProject(t, v11Config());
   const before = configOf(project);
   const fp = fingerprintOf(before);
@@ -375,7 +375,7 @@ test('B8: ending a review or expanding provider data release requires separate c
   assert.notEqual(configOf(project), before);
 });
 
-test('B9: saved response includes Not in effect yet with exact criteria Git lines and leaves main untouched', async (t) => {
+test('saved response includes Not in effect yet with exact criteria Git lines and leaves main untouched', async (t) => {
   const project = makeProject(t, v11Config());
   const runGit = (...args: string[]) =>
     execFileSync(
@@ -439,7 +439,7 @@ test('B9: saved response includes Not in effect yet with exact criteria Git line
   assert.ok(!resFeature.body.delivery.some((line) => line.includes('Criterion none')));
 });
 
-test('B10 & V4: rejects closed-list violations and preserves exact CLI refusal sentences without writing', async (t) => {
+test('rejects closed-list violations and preserves exact CLI refusal sentences without writing', async (t) => {
   const project = makeProject(t, v11Config());
   const before = configOf(project);
   const fp = fingerprintOf(before);

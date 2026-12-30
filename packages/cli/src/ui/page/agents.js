@@ -1223,6 +1223,14 @@ function agEditorPanel(agentsData, workingMatrix) {
   );
 }
 
+function agAcceptConflictFingerprint(freshAgents) {
+  const nextFp = freshAgents?.report?.workingFolder?.fingerprint ?? null;
+  if (nextFp) {
+    AG_STATE.fingerprint = nextFp;
+    AG_STATE.stale = null;
+  }
+}
+
 function agPendingPanel(agentsData, workingMatrix) {
   if (AG_STATE.staged.size === 0) return null;
   const edits = [...AG_STATE.staged.values()];
@@ -1311,6 +1319,7 @@ function agPendingPanel(agentsData, workingMatrix) {
       : agActionBar({
           ...action,
           onSaved: agSavedEntries(AG_STATE.staged),
+          onConfigChanged: agAcceptConflictFingerprint,
           lead: 'Run in your project folder to update temrax.config.json.',
         }),
     agDeliveryBox(),
@@ -1743,8 +1752,12 @@ function agReviewAction(rows, fingerprint) {
 }
 
 function agReviewName(data, provider, model) {
-  return data.modelLists?.[provider] &&
-    !data.catalog?.models.some((entry) => entry.model === model && entry.provider === provider)
+  const firstSegment = model.includes('/') ? model.split('/')[0] : null;
+  const needsProviderPrefix =
+    firstSegment !== null && Object.hasOwn(AG_PROVIDER_FAMILY, firstSegment);
+  return needsProviderPrefix ||
+    (data.modelLists?.[provider] &&
+      !data.catalog?.models.some((entry) => entry.model === model && entry.provider === provider))
     ? provider + '/' + model
     : model;
 }
@@ -1964,6 +1977,7 @@ function agReviewEditor(data, mode, matrix) {
       ? agActionBar({
           ...action,
           onSaved: agSavedEntries(staged),
+          onConfigChanged: agAcceptConflictFingerprint,
           lead: 'Run in your project folder. Each row replaces its first review list.',
         })
       : null,
@@ -2327,6 +2341,7 @@ function agEmptyPanel(agentsData) {
       agActionBar({
         ...action,
         lead: 'Run this command in your project folder.',
+        onConfigChanged: agAcceptConflictFingerprint,
         onSaved: () => {
           if (
             AG_STATE.setup === s &&

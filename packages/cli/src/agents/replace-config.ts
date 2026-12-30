@@ -1,5 +1,5 @@
 // Shared locked compare-and-replace for `temrax.config.json` across `set`, `apply`, `review`,
-// and live UI save actions (V1.370 Part c Point 1). The lock lives strictly under `~/.temrax/state`
+// and live UI save actions. The lock lives strictly under `~/.temrax/state`
 // (never inside the user's checkout) and is held only for the final compare and atomic rename.
 import { randomBytes } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';

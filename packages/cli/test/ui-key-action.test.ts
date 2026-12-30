@@ -1,8 +1,8 @@
-// Tests for V1.370 Part d (`handleKeyAction` & `storePersonalKey`): byte-for-byte `~/.temrax/keys.env`
-// parity with `temrax keys set` preserving other lines (TR-11 K1), zero secret/substring/length
-// leakage (K2), `"works"` bound to exact value in RAM (Point 4 / K4), exact entry-name binding
-// `409 key_name_changed` (Point 2), cross-vendor ownership `key_name_shared` (13:57Z), exact CLI
-// refusal parity on bad inputs without repeating the value (K5), and refusal under CI/agents (V1).
+// Tests for `handleKeyAction` & `storePersonalKey`: byte-for-byte `~/.temrax/keys.env`
+// parity with `temrax keys set` preserving other lines, zero secret/substring/length
+// leakage, `"works"` bound to exact value in RAM, exact entry-name binding
+// (`409 key_name_changed`), cross-vendor ownership (`key_name_shared`), exact CLI
+// refusal parity on bad inputs without repeating the value, and refusal under CI/agents.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -53,7 +53,7 @@ function assertNoSecretLeak(serialized: string, secret: string): void {
   assert.ok(!serialized.includes(String(secret.length)), 'secret length leaked');
 }
 
-test('K1 & K2: handleKeyAction writes byte-for-byte identical keys.env to temrax keys set and leaks nothing', async (t) => {
+test('handleKeyAction writes byte-for-byte identical keys.env to temrax keys set and leaks nothing', async (t) => {
   const canary = `${KEY_VALUE}-CANARY-ALPHA-7391`;
   const cli = makeTestHost(t, { askHidden: canary, transportStatus: 200 });
   const ui = makeTestHost(t, { transportStatus: 200 });
@@ -86,7 +86,7 @@ test('K1 & K2: handleKeyAction writes byte-for-byte identical keys.env to temrax
   assert.equal(ui.lines.length, 0);
 });
 
-test('K4: Works only when vendor confirms, Set when vendor does not answer, unstored when vendor refuses', async (t) => {
+test('Works only when vendor confirms, Set when vendor does not answer, unstored when vendor refuses', async (t) => {
   const canary = `${KEY_VALUE}-CHECK-4829`;
 
   // 1. Vendor does not answer -> stored as "set", NOT "works".
@@ -122,7 +122,7 @@ test('K4: Works only when vendor confirms, Set when vendor does not answer, unst
   assertNoSecretLeak(JSON.stringify(refusedRes), canary);
 });
 
-test('Point 2: mismatched expectedName refuses set and remove with 409 key_name_changed without network calls or disk writes', async (t) => {
+test('mismatched expectedName refuses set and remove with 409 key_name_changed without network calls or disk writes', async (t) => {
   const project = makeProject(t, verifyOnly);
   const cfgPath = join(project.folder, 'temrax.config.json');
   const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
@@ -180,7 +180,7 @@ test('Point 2: mismatched expectedName refuses set and remove with 409 key_name_
   assert.ok(after.includes('TEMRAX_OPENAI_API_KEY=keep-old-entry'));
 });
 
-test('13:57Z ownership check: shared key names across credentials.names or models[].credentialName refuse with key_name_shared before any network call or write', async (t) => {
+test('shared key names across credentials.names or models[].credentialName refuse before any network call or write', async (t) => {
   const canary = `${KEY_VALUE}-OWNERSHIP-6612`;
   const cases = [
     {
@@ -262,7 +262,7 @@ test('13:57Z ownership check: shared key names across credentials.names or model
   }
 });
 
-test('K5 & V1: rejects bad vendor, missing/invalid expectedName, whitespace, newline, empty, prefix and coding agent without leaking or writing', async (t) => {
+test('rejects bad vendor, missing/invalid expectedName, whitespace, newline, empty, prefix and coding agent without leaking or writing', async (t) => {
   const ui = makeTestHost(t, { transportStatus: 200 });
   const verifiedKeys = createVerifiedKeyStore();
   const secretToken = `${KEY_VALUE}-NEVER-ECHO-9182`;
@@ -341,7 +341,7 @@ test('K5 & V1: rejects bad vendor, missing/invalid expectedName, whitespace, new
     assert.ok(!existsSync(placesOf(ui.home).keyFile));
   }
 
-  // V1 & M4: coding agent, Codex sandbox, CI, or SSH environment is refused with terminal_required.
+  // Coding agent, sandbox, CI, or SSH environment is refused with terminal_required.
   for (const env of [
     { CI: 'true' },
     { CLAUDE_CODE_SESSION_ID: '00000000' },
@@ -364,7 +364,7 @@ test('K5 & V1: rejects bad vendor, missing/invalid expectedName, whitespace, new
   }
 });
 
-test('K1 remove: handleKeyAction remove clears stored key and live verified status while keeping other lines', async (t) => {
+test('handleKeyAction remove clears stored key and live verified status while keeping other lines', async (t) => {
   const ui = makeTestHost(t);
   const { keyFile } = placesOf(ui.home);
   writeFileSync(
@@ -386,7 +386,7 @@ test('K1 remove: handleKeyAction remove clears stored key and live verified stat
   assert.equal(readFileSync(keyFile, 'latin1'), 'TEMRAX_GOOGLE_API_KEY=keep-google\n');
 });
 
-test('M1: shell environment override never marks an unchecked env var as verified Works', async (t) => {
+test('shell environment override never marks an unchecked env var as verified Works', async (t) => {
   const ui = makeTestHost(t, {
     environment: { TEMRAX_ANTHROPIC_API_KEY: `${KEY_VALUE}-ENV-OVERRIDE` },
     transportStatus: 200,

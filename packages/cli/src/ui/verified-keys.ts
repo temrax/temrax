@@ -1,5 +1,5 @@
 // Live-session-only RAM store binding "Works" status to the exact checked API key value via a
-// per-process random HMAC-SHA256 secret (V1.370 Part d Point 4). Nothing is ever written to disk
+// per-process random HMAC-SHA256 secret. Nothing is ever written to disk
 // or sent to the browser. If `~/.temrax/keys.env` is replaced externally with another value, the
 // HMAC check fails and the page shows "Set, not checked yet" instead of "Works".
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';

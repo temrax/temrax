@@ -1,4 +1,4 @@
-// Closed local-service action handler for V1.370 Part d ("Keys in the page").
+// Closed local-service action handler for personal API key entry and removal on the live UI page.
 // Routes personal API key entry and removal through the exact same validation, vendor check,
 // and `~/.temrax/keys.env` writer as `temrax keys set` and `temrax keys remove`. Never returns,
 // logs, or persists any key value, substring, or length. Tracks live-session `"works"` status
