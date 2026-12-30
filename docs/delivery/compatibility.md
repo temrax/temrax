@@ -51,7 +51,9 @@ A supplied executable is never evidence of a passed probe.
 | `qa` | None |
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
-| `agents review` | `--written-by --by --second --expect --repository --git` |
+| `agents review` | `--written-by --by --second --unchecked --expect --repository --git` |
+| `agents set` | `--standard --agent --client --models --remove --pay --budget --at-budget --timeout --share --image --merge --collect-after-delivery --unchecked --expect --repository --git` |
+| `agents models` | `--refresh --repository` |
 | `keys` | `--json --repository` |
 | `keys set` | `<anthropic\|google\|openai> --no-check --repository` |
 | `keys remove` | `<anthropic\|google\|openai> --repository` |

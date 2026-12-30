@@ -45,9 +45,11 @@ stops configuration loading.
 
 ## Reserve the merge for the owner
 
-To check changes and decide yourself when to merge, edit `temrax.config.json` on the
-target branch. Set `schemaVersion` to `11` and keep the other settings. The operation
-entry should read `"operation": { "mode": "single-user", "merge": "owner" }`.
+To check changes and decide yourself when to merge, run `temrax agents set --merge owner`
+(which upgrades `schemaVersion` to `11` and sets `operation.merge`), or edit `temrax.config.json`
+on the target branch so `schemaVersion` is `11` and the operation entry reads
+`"operation": { "mode": "single-user", "merge": "owner" }`. Run `temrax agents set --merge default`
+to return to direct delivery.
 
 The target branch decides. A setting added in a pull request takes effect only after
 it lands. Versions 1 through 10 and team mode reject `operation.merge`. In version 11,

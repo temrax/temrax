@@ -108,7 +108,7 @@ that need additional permissions.
 | `verify plan`, `verify approve`, `verify confirm` | Yes. Listing the tests already loads code of the project. |
 | `slot run`, `route --operation work` | Yes. `slot run` runs the command that you name, and the routed worker runs commands of its own in a work tree. |
 | `qa`, `review run` | Temrax does not. The reviewing client gets read tools only: Codex runs with hooks and plugins switched off, Claude Code with one rule that allows the copy. In two trials with Antigravity a start hook that lay in the project did not run. That no client ever acts on a setting inside the released files is not verified; see [Known gaps](gaps.md#qualification). |
-| `init`, `agents`, `observe`, `ui`, `doctor`, `host` | No. Temrax starts nothing from the project. The one exception is `doctor --verify-repository`. |
+| `init`, `agents`, `observe`, `ui`, `doctor`, `host` | No. Temrax starts nothing from the project (client model lookups in `agents models --refresh` and `agents set` run inside an empty temporary folder with project hooks disabled and refuse executables inside the checkout). The one exception is `doctor --verify-repository`. |
 
 ## Which programs Temrax starts
 
@@ -129,7 +129,7 @@ terminal, for a client and on Linux for `xdg-open`, it skips every folder of the
 | Windows: `tasklist.exe`, `explorer.exe`; `taskkill.exe`; `cmd.exe /d /s /c` | `temrax ui`; only when the fetch in the background hangs; only when the test command is a `.cmd` file | Open the page in the browser; end exactly this fetch; start this file | None; `cmd.exe` as the tests |
 | Linux: `xdg-mime`, `xdg-open`. WSL: `/usr/bin/wslpath`; where Windows interop is on, which the supervised commands refuse, also `tasklist.exe` and `explorer.exe` of Windows | `temrax ui` | Open the page in the browser of the user, or name the file where no browser can be reached | None |
 | macOS: `launchctl`, `codesign --verify`, `xattr`, `sw_vers`, `/bin/ps`, `/bin/chmod`, `open` | Supervised runs; `temrax ui` | The keeper runs as a one-time job in the session of the user, with no entry under `LaunchAgents`. `codesign` checks the signature of our helper. `xattr` only reads its attributes: a helper that carries the quarantine mark is refused, and the mark is never removed. `/bin/chmod` keeps a folder of Temrax private, `open` shows the page | None |
-| `claude`, `codex`, `agy` | Only with reviews, with QA, or with `doctor --probe-profiles`, which probes Claude Code and Codex; Antigravity is probed in every job | The reviewing client | A short fixed list of variables, and an empty folder of its own for temporary files in each attempt in place of the user's. Under API billing the client also gets the one key of its provider |
+| `claude`, `codex`, `agy` | With reviews, with QA, with `doctor --probe-profiles` (which probes Claude Code and Codex; Antigravity is probed in every job), and with zero-token model lookups (`temrax agents models --refresh` or once in `temrax agents set` when a needed client list is missing) | The reviewing client, or reading the client's offered model list and effort levels | For reviews and QA: a short fixed list of variables and a private temporary folder (plus the provider's one key under API billing). For model lookups: an empty temporary working folder with project hooks and settings disabled, API keys stripped, a shared 10-second timeout per client, and full process-tree cleanup; only signed-in clients are queried |
 | `docker`; `wsl.exe` with `/bin/sh -s` | With a resource that needs Docker; when you ask with `--launcher wsl` for the reviewing client to run inside a WSL distribution | A database for tests; the client inside WSL. No content of the project passes through this shell | See [Modes that may do more](#modes-that-may-do-more) |
 
 On first use in Documents, Desktop or Downloads, macOS may ask whether `keeper`, the Temrax
@@ -147,10 +147,10 @@ command), an installer, or anything with raised rights.
 | --- | --- | --- |
 | The configured Git server for direct delivery | `git` | `init` when checking the HTTPS origin, `deliver` when reading the remote, pushing and confirming the default branch |
 | `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
-| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, or `temrax keys set openai` (unless `--no-check`) to check the model list |
-| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, or `temrax keys set google` (unless `--no-check`) to check the model list |
-| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself in `temrax keys set anthropic` | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), or `temrax keys set anthropic` (unless `--no-check`) |
-| The addresses of Claude Code, Codex and Antigravity | The client | Only with a review or QA through this client on its subscription, and Temrax uses a personal subscription only on a computer that somebody marked with `temrax host mark-personal`. Their makers name the addresses |
+| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, `temrax keys set openai` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local OpenAI list exists yet |
+| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, `temrax keys set google` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local Google list exists yet |
+| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself for model lists | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), `temrax keys set anthropic` (unless `--no-check`), `temrax agents models --refresh`, or once in `temrax agents set` when no local Anthropic list exists yet |
+| The addresses of Claude Code, Codex and Antigravity | The client | With a review or QA through this client on its subscription (only on a computer marked with `temrax host mark-personal`), or when a signed-in client reads its offered model list during `temrax agents models --refresh` or once in `temrax agents set` for a missing client list. Their makers name the addresses |
 | The npm registry or your mirror | `npm` | When you install, and with `npx` |
 
 A custom provider gateway is not supported yet. `temrax ui` writes one file that the
@@ -209,7 +209,8 @@ client that Temrax starts does not get the proxy and certificate variables today
 | `~/.temrax/state/verify/` | The records of verification runs, among them the test reports of the project and the output of failed test commands. They can hold data of the project | No; see [Before you approve](#before-you-approve) |
 | `~/.temrax/state/router/`; with the routed worker also `~/.temrax/codex-native/` and `temrax/work/v1` in the Git folder | The result and the job record of every review; with the routed worker its whole answer and its work state | No |
 | `~/.temrax/state/observation/<project>/` | The journal and the reports of the cost figures | No |
-| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the page of `temrax ui`. On Linux with a browser that is installed as a snap, a copy of that page lies in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
+| `~/.temrax/state/models/` | One owner-only JSON snapshot per source (`anthropic`, `openai`, `google`, `claude-code`, `codex`, `antigravity`) holding offered model names, confirmed effort levels, fetch time, and the queried program label/abbreviated path. Never holds keys, credentials, or account data | Replaced atomically on a complete refresh; kept intact on error or timeout; removed on confirmed sign-out or key removal |
+| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the last complete page of `temrax ui`. On Linux with a browser that is installed as a snap, a copy of that page lies in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; a failed UI refresh keeps the last complete page |
 | `~/.temrax/state/host/personal-host.json`; on Windows `%LOCALAPPDATA%\Temrax\host\personal-host.json` | The mark "this computer is personal" | With `temrax host unmark` |
 | In the repository, only by `temrax init` | `temrax.config.json`; a section in `AGENTS.md`; a line in `CLAUDE.md` and, where Gemini CLI is used, in `GEMINI.md`; twelve read restrictions in `.claude/settings.json`; three commands under `.claude/skills/` and `.agents/skills/` (including each skill's `agents/openai.yaml` metadata under `.agents/skills/`); missing `.gitignore` lines for self-hiding tool and local agent files (`**/.claude/settings.local.json`, `.husky/_/`, `.pytest_cache/`, `.hypothesis/`, `.ruff_cache/`, `.mypy_cache/`, `.venv/`, `.kotlin/`, `.quarkus/`, local Meson build folders, and `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/`, and `*.egg-info/` when present); plus stack helper files where used (`.config/nextest.toml` for Rust, `.cmake/temrax-ctest.cmake` for C/C++). `init` creates and extends files and replaces only what it wrote itself, and uses temporary `temrax-init-*` folders in the system temp directory to test `.gitignore` rules before removing them | No. They are files of the project |
 | In the Git folder of the clone | Refs under `refs/temrax/*`: verification records, verdicts, decisions and review reports | No. For one user they are never pushed |
@@ -218,15 +219,17 @@ The top folders that Temrax creates under `~/.temrax` (`~/.temrax`, `state` and 
 to the user alone: mode `0700` on Linux and macOS (preventing other users from traversing nested
 folders beneath them), and a single-user access list on Windows. A folder that exists already keeps
 its rights, and the keeper checks it before every start. In the work tree Temrax creates and changes
-files only during `init`. Before a check runs, a verification run removes there the report and
+files only during `init` and when you explicitly edit `temrax.config.json` with
+`temrax agents apply`, `temrax agents review`, or `temrax agents set`. Before a check runs, a verification run removes there the report and
 output paths that the configuration names for this check, and never a path that holds a checked-in
 file. Temrax writes nothing into system folders and nothing into the registry. An exclusion in a
 virus scanner is not needed and not recommended. For Python `uv` or Poetry projects that use
 `unittest`, `temrax init` also writes `.config/temrax-unittest.py` in the repository.
 
 Outside the repository Temrax reads the session files of the clients (next section); the key file
-`~/.temrax/keys.env`, only when a review is billed over an API key or when managing keys with
-`temrax keys` / `temrax keys set` / `temrax keys remove` (it is plain text, so give it to yourself
+`~/.temrax/keys.env`, only when a review is billed over an API key, when refreshing API vendor model
+lists (`temrax agents models --refresh` or once in `temrax agents set` for a missing vendor list),
+or when managing keys with `temrax keys` / `temrax keys set` / `temrax keys remove` (it is plain text, so give it to yourself
 alone, or hand the key over as a variable `TEMRAX_<NAME>` from your secret store); on
 Windows one value of the registry (`…\CI\Policy`) and the log of code integrity, on Linux
 `/proc`; and for the probe of the strict read profile every file of the Codex installation, to

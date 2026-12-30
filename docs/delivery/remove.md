@@ -57,7 +57,7 @@ git revert <setup commit>
 ```
 
 After real use, `git revert` commonly reports a conflict — for example because `temrax.config.json`
-changed later (via `temrax agents apply` or an upgrade from 1.0.0), or because `AGENTS.md` or
+changed later (via `temrax agents apply`, `temrax agents review`, `temrax agents set`, or an upgrade from 1.0.0), or because `AGENTS.md` or
 `.gitignore` was edited. Run `git revert --abort` and take the parts out by hand.
 
 Check `git show --name-status <setup commit>` first. The example covers both locations for
@@ -163,7 +163,8 @@ them.
 ### 3. The folder in your home
 
 `<home>/.temrax` holds the process helper, the records of verifications, the output of failed test
-commands, the cost journal and, if you created it, the key file `keys.env`. The output of test
+commands, the cost journal, saved model lists, the `temrax ui` pages and, if you created it, the
+key file `keys.env`. The output of test
 commands can contain private data of your project. Nothing runs in the background: after a delivery
 a collection runs for a few seconds and ends by itself.
 

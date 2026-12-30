@@ -25,7 +25,8 @@ stays legible. Temrax warns with `tall_picture` when a picture exceeds 2048
 pixels in height.
 
 The trusted base must assign an OpenAI profile to `image-checker` (configured via
-`temrax agents apply --image on`, defaulting to `gpt-6.1-terra:max`) and release `review`
+`temrax agents set --image on` or `temrax agents apply --image on`, defaulting to
+`gpt-6.1-terra:max`) and release `review`
 and attachments to OpenAI. The permission covers the provider. Check for private
 content in pixels and metadata before sending. Temrax cannot redact pictures.
 Fetch the default branch first or give a trusted full commit ID with `--base`.
