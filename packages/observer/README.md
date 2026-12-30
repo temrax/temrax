@@ -2,7 +2,9 @@
 
 Local delivery telemetry, privacy filter and cost/timing reporting for [`temrax`](https://www.npmjs.com/package/temrax). **Install `temrax`, not this package directly.**
 
-`@temrax/observer` collects local observation events from Temrax results and coding-agent session logs into an append-only journal (`file` or `git-ref`) and computes per-delivery timing, review and cost reports for `temrax observe` and `temrax ui`, without sending data over the network.
+`@temrax/observer` collects local observation events from Temrax results and coding-agent session logs into an append-only journal (`file` or `git-ref`) and computes per-delivery timing, review and cost reports for `temrax observe` and `temrax ui`. The observer itself sends no data over the network.
+
+The CLI can show these reports in a live tab. Only `temrax ui` started by a person in a local terminal opens a temporary service on `127.0.0.1`. Close the tab or press Ctrl+C to stop it. Use `temrax ui --file` for a snapshot without a listener or set `TEMRAX_UI=file` for future calls.
 
 ## What it does
 

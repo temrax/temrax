@@ -165,9 +165,13 @@ function agKeyNeeded(agentsData, providerId) {
   );
 }
 
-function agKeyStatusBadge(state, source = null, needed = true) {
+function agKeyStatusBadge(state, source = null, needed = true, verified = false) {
+  const isLive = Boolean(agLiveConnection());
+  const showWorks = Boolean(verified && isLive);
+  const keyFileLabel = showWorks ? 'Works' : isLive ? 'Set, not checked yet' : 'Set';
   if (source === 'environment') return [agState('tx-ok', '✓', 'Set'), sub('in your shell')];
-  if (source === 'key_file') return [agState('tx-ok', '✓', 'Set'), sub('in ~/.temrax/keys.env')];
+  if (source === 'key_file')
+    return [agState('tx-ok', '✓', keyFileLabel), sub('in ~/.temrax/keys.env')];
   if (source === 'unreadable')
     return [agState('tx-warn', '!', 'Key file unreadable'), sub('run temrax keys')];
   if (source === 'key_file_present')
@@ -176,7 +180,7 @@ function agKeyStatusBadge(state, source = null, needed = true) {
     return needed
       ? agState('tx-warn', '!', 'Not set')
       : h('span', { class: 'tx-muted' }, 'Not set, not needed');
-  if (state === 'set') return agState('tx-ok', '✓', 'Set');
+  if (state === 'set') return agState('tx-ok', '✓', keyFileLabel);
   if (state === 'unknown') return agState('', '○', 'Key file present');
   return needed
     ? agState('tx-warn', '!', 'Not set')
@@ -235,17 +239,210 @@ function agHintLink(code) {
   return { href: '#/agents', label: 'Open Agents' };
 }
 
+let AG_LIVE_SAVED = null;
+let AG_LIVE_NOTICE = null;
+let AG_LIVE_ACTION_FEEDBACK = null;
+
+function agLiveConnection() {
+  return typeof LIVE !== 'undefined' && LIVE !== null ? LIVE : null;
+}
+
+/** Clears the post-landing "In effect on <branch> now." line once the user starts a new edit. */
+function agClearEffectiveBanner() {
+  if (AG_LIVE_SAVED?.effectiveBranch) AG_LIVE_SAVED = null;
+}
+
 /**
- * One action slot for configuration changes. Today it shows the command to copy; built as one
- * container so a direct Save action can sit here later without changing the surrounding pages.
+ * Reconciles the live Save banner with the latest observed `agents` state:
+ * - working file changed by somebody else (or moved after landing) -> drops our banner
+ * - working file now matches default branch -> collapses to one short "In effect on <branch> now." line
+ * - still different -> replaces displayed steps with the current Git state's remaining steps.
  */
-function agActionBar({ commandText, lead, saveAction = null, upgrade = null, technical = true }) {
+function agSyncSavedBanner(agentsData) {
+  if (!AG_LIVE_SAVED) return;
+  const saved = AG_LIVE_SAVED;
+  if (saved.effectiveBranch) {
+    const hasPendingUiEdit =
+      (typeof AG_STATE !== 'undefined' &&
+        (AG_STATE.staged.size > 0 ||
+          AG_STATE.reviewEdits.size > 0 ||
+          Boolean(AG_STATE.setup?.edited))) ||
+      (typeof RT_STATE !== 'undefined' && Boolean(RT_STATE.draft));
+    if (hasPendingUiEdit) {
+      AG_LIVE_SAVED = null;
+      return;
+    }
+  }
+  const working = agentsData?.report?.workingFolder;
+  const inEffect = agentsData?.report?.inEffect;
+  const hasWorkingReading =
+    working &&
+    (working.state === 'read' || working.state === 'refused' || working.state === 'missing');
+  if (hasWorkingReading && saved.fingerprint) {
+    const workingFp = working.state === 'read' ? working.fingerprint : null;
+    if (workingFp !== saved.fingerprint) {
+      AG_LIVE_SAVED = null;
+      return;
+    }
+    const inEffectFp = inEffect?.state === 'read' ? inEffect.fingerprint : null;
+    if (inEffectFp === saved.fingerprint) {
+      if (!saved.inEffect) {
+        saved.effectiveBranch = inEffect?.branch ?? 'the default branch';
+      }
+      return;
+    }
+    saved.effectiveBranch = null;
+    if (Array.isArray(agentsData?.workingDelivery)) {
+      saved.deliverySteps = agentsData.workingDelivery;
+    }
+  }
+}
+
+/** Shows the live Save banner driven by the current observed Git and configuration state. */
+function agSavedBanner() {
+  agSyncSavedBanner(DATA.agents);
+  if (!AG_LIVE_SAVED) return null;
+  const saved = AG_LIVE_SAVED;
+  const targetBranch = DATA.agents?.report?.inEffect?.branch ?? 'the default branch';
+  if (saved.effectiveBranch) {
+    return h(
+      'section',
+      { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
+      h(
+        'div',
+        { class: 'tx-pad ui-rm-pending' },
+        h(
+          'div',
+          { class: 'ui-rm-editor-head' },
+          h('strong', null, `In effect on ${saved.effectiveBranch} now.`),
+          h(
+            'button',
+            {
+              class: 'tx-btn ui-rm-icon-btn',
+              type: 'button',
+              onclick: () => {
+                AG_LIVE_SAVED = null;
+                show();
+              },
+            },
+            'Dismiss',
+          ),
+        ),
+      ),
+    );
+  }
+  const deliveryNodes = [];
+  if (!saved.inEffect) {
+    const steps = Array.isArray(saved.deliverySteps)
+      ? saved.deliverySteps
+      : (saved.delivery ?? []).map((line) => ({ kind: 'text', text: String(line).trim() }));
+    let commandBuffer = [];
+    const flushCommands = () => {
+      if (commandBuffer.length === 0) return;
+      deliveryNodes.push(command(commandBuffer.join('\n')));
+      commandBuffer = [];
+    };
+    for (const step of steps) {
+      const text = typeof step?.text === 'string' ? step.text.trim() : '';
+      if (!text) continue;
+      if (step.kind === 'command') {
+        commandBuffer.push(text);
+      } else {
+        flushCommands();
+        deliveryNodes.push(h('p', null, text));
+      }
+    }
+    flushCommands();
+  }
+  const heading =
+    saved.changed === false
+      ? saved.inEffect
+        ? 'Already saved and in effect.'
+        : 'Already saved. Not in effect yet.'
+      : saved.inEffect
+        ? 'Saved to temrax.config.json.'
+        : 'Saved. Not in effect yet.';
+  return h(
+    'section',
+    { class: 'tx-panel ui-rm-delivery', role: 'status', 'data-live-saved': 'true' },
+    h(
+      'div',
+      { class: 'tx-pad ui-rm-pending' },
+      h(
+        'div',
+        { class: 'ui-rm-editor-head' },
+        h('strong', null, heading),
+        h(
+          'button',
+          {
+            class: 'tx-btn ui-rm-icon-btn',
+            type: 'button',
+            onclick: () => {
+              AG_LIVE_SAVED = null;
+              show();
+            },
+          },
+          'Dismiss',
+        ),
+      ),
+      saved.changes?.length
+        ? h(
+            'ul',
+            { class: 'ui-rm-pending-list' },
+            saved.changes.map((line) => h('li', null, line)),
+          )
+        : null,
+      !saved.inEffect
+        ? h(
+            'p',
+            null,
+            'Temrax enforces ',
+            code('temrax.config.json'),
+            ` from ${targetBranch}. In effect on ${targetBranch} is unchanged until you deliver this file:`,
+          )
+        : null,
+      ...deliveryNodes,
+    ),
+  );
+}
+
+function agLiveNoticeBanner() {
+  if (!AG_LIVE_NOTICE) return null;
+  const current = AG_LIVE_NOTICE;
   return h(
     'div',
-    {
-      class: 'ui-rm-setup-cmd ui-ag-action-slot',
-      'data-action-mode': saveAction ? 'save' : 'copy',
-    },
+    { class: `tx-note ${current.kind === 'error' ? 'tx-error' : 'tx-warn'}`, role: 'alert' },
+    h('p', null, current.message),
+    h(
+      'button',
+      {
+        class: 'tx-btn ui-rm-icon-btn',
+        type: 'button',
+        onclick: () => {
+          AG_LIVE_NOTICE = null;
+          show();
+        },
+      },
+      'Dismiss',
+    ),
+  );
+}
+
+/**
+ * One action slot for configuration changes. On a static file it renders only the command to copy;
+ * in live mode with a structured `savePayload` it adds a direct Save button backed by the local
+ * service (handling `200`, `409 confirmation_required`, `409 config_changed` and refusals).
+ */
+function agActionBar({
+  commandText,
+  lead,
+  savePayload = null,
+  onSaved = null,
+  onConfigChanged = null,
+  upgrade = null,
+  technical = true,
+}) {
+  const details = [
     upgrade
       ? muted(
           `This changes temrax.config.json to schemaVersion ${upgrade}. Update older clients before using the file.`,
@@ -256,18 +453,168 @@ function agActionBar({ commandText, lead, saveAction = null, upgrade = null, tec
           'Also writes the technical entries these agents need. The command lists every change.',
         )
       : null,
-    lead ? h('p', null, lead) : null,
-    saveAction
-      ? h(
-          'div',
-          { class: 'tx-row' },
-          h('button', { class: 'tx-btn tx-primary', type: 'button', onclick: saveAction }, 'Save'),
-        )
-      : command(commandText),
+  ];
+  const live = agLiveConnection();
+  const canSave = Boolean(live && savePayload);
+  if (!canSave) {
+    return h(
+      'div',
+      { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'copy' },
+      ...details,
+      lead ? h('p', null, lead) : null,
+      command(commandText),
+    );
+  }
+
+  const actionKey = commandText || JSON.stringify(savePayload);
+  const feedback =
+    AG_LIVE_ACTION_FEEDBACK && AG_LIVE_ACTION_FEEDBACK.key === actionKey
+      ? AG_LIVE_ACTION_FEEDBACK
+      : null;
+  const isBusy = feedback?.kind === 'busy';
+
+  async function submit(confirmed) {
+    if (!live.isConnected()) return;
+    AG_LIVE_ACTION_FEEDBACK = { key: actionKey, kind: 'busy' };
+    show();
+    const body = confirmed ? { ...savePayload, confirmed: true } : savePayload;
+    const response = await live.saveAgents(body);
+    if (response.status === 200 && response.body?.ok) {
+      AG_LIVE_ACTION_FEEDBACK = null;
+      AG_LIVE_NOTICE = null;
+      AG_LIVE_SAVED = {
+        changed: response.body.changed !== false,
+        fingerprint: response.body.fingerprint ?? null,
+        delivery: response.body.delivery ?? [],
+        deliverySteps: response.body.deliverySteps ?? null,
+        changes: response.body.changes ?? [],
+        inEffect: Boolean(response.body.inEffect),
+      };
+      if (typeof onSaved === 'function') onSaved();
+      if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
+      else show();
+      live.flushPending?.();
+      return;
+    }
+    if (response.status === 409 && response.body?.code === 'confirmation_required') {
+      AG_LIVE_ACTION_FEEDBACK = {
+        key: actionKey,
+        kind: 'confirm',
+        message: response.body.message || 'Confirm this change before saving.',
+        warnings: response.body.warnings ?? [],
+      };
+      show();
+      return;
+    }
+    if (
+      response.status === 409 &&
+      (response.body?.code === 'config_changed' ||
+        (response.body?.code === 'stale_generation' && response.body?.agents))
+    ) {
+      AG_LIVE_ACTION_FEEDBACK = null;
+      AG_LIVE_NOTICE = {
+        kind: 'warn',
+        message:
+          response.body.message ||
+          'temrax.config.json changed since you opened this page. Review the new state and save again.',
+      };
+      if (typeof onConfigChanged === 'function') onConfigChanged(response.body.agents ?? null);
+      if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
+      else show();
+      live.flushPending?.();
+      return;
+    }
+    AG_LIVE_ACTION_FEEDBACK = {
+      key: actionKey,
+      kind: 'error',
+      message: response.body?.message || 'Save was refused.',
+    };
+    show();
+  }
+
+  const saveButton = h(
+    'button',
+    {
+      class: 'tx-btn tx-primary',
+      type: 'button',
+      'data-live-action': 'save',
+      disabled: !live.isConnected() || isBusy,
+      onclick: () => void submit(false),
+    },
+    'Save',
+  );
+  const statusSlot = h(
+    'div',
+    { class: 'ui-ag-live-feedback' },
+    feedback?.kind === 'busy'
+      ? h('p', { class: 'tx-muted', role: 'status' }, 'Saving…')
+      : feedback?.kind === 'confirm'
+        ? h(
+            'div',
+            { class: 'tx-note tx-warn', role: 'alert', 'data-confirmation': 'required' },
+            h('strong', null, feedback.message),
+            ...(feedback.warnings ?? []).map((text) => h('p', null, text)),
+            h(
+              'div',
+              { class: 'tx-row' },
+              h(
+                'button',
+                {
+                  class: 'tx-btn tx-primary',
+                  type: 'button',
+                  'data-live-action': 'confirm',
+                  disabled: !live.isConnected(),
+                  onclick: () => void submit(true),
+                },
+                'Confirm and save',
+              ),
+              h(
+                'button',
+                {
+                  class: 'tx-btn',
+                  type: 'button',
+                  onclick: () => {
+                    if (AG_LIVE_ACTION_FEEDBACK?.key === actionKey) AG_LIVE_ACTION_FEEDBACK = null;
+                    show();
+                    live.flushPending?.();
+                  },
+                },
+                'Cancel',
+              ),
+            ),
+          )
+        : feedback?.kind === 'error'
+          ? h('div', { class: 'tx-note tx-error', role: 'alert' }, h('p', null, feedback.message))
+          : null,
+  );
+
+  function agLiveLead(lead) {
+    if (!lead) return null;
+    if (typeof lead === 'string') return lead.startsWith('Run ') ? 'Or r' + lead.slice(1) : lead;
+    if (Array.isArray(lead) && typeof lead[0] === 'string' && lead[0].startsWith('Run '))
+      return ['Or r' + lead[0].slice(1), ...lead.slice(1)];
+    return lead;
+  }
+
+  const liveLead = agLiveLead(lead);
+  return h(
+    'div',
+    { class: 'ui-rm-setup-cmd ui-ag-action-slot', 'data-action-mode': 'save' },
+    ...details,
+    h(
+      'div',
+      { class: 'tx-row' },
+      saveButton,
+      h('span', { class: 'tx-muted' }, 'Writes ', code('temrax.config.json'), ' in this checkout.'),
+    ),
+    statusSlot,
+    liveLead ? h('p', null, liveLead) : null,
+    command(commandText),
   );
 }
 
 function agDeliveryBox(isFirstSetup = false) {
+  const live = Boolean(agLiveConnection());
   return h(
     'div',
     { class: 'ui-rm-delivery' },
@@ -276,8 +623,12 @@ function agDeliveryBox(isFirstSetup = false) {
       null,
       h('strong', null, 'Not in effect yet. '),
       isFirstSetup
-        ? 'The command writes temrax.config.json in your working folder and prints the exact Git lines to commit and push your setup to the main branch.'
-        : 'Temrax enforces temrax.config.json from the main branch. When you run the command above, follow the exact Git lines it prints for this checkout to deliver the change.',
+        ? live
+          ? 'Save writes temrax.config.json in your working folder and shows the exact Git lines to commit and push your setup to the main branch.'
+          : 'The command writes temrax.config.json in your working folder and prints the exact Git lines to commit and push your setup to the main branch.'
+        : live
+          ? 'Temrax enforces temrax.config.json from the main branch. After you save (or run the command above), follow the exact Git lines shown for this checkout to deliver the change.'
+          : 'Temrax enforces temrax.config.json from the main branch. When you run the command above, follow the exact Git lines it prints for this checkout to deliver the change.',
     ),
   );
 }
@@ -677,9 +1028,11 @@ function ovFiguresPanel() {
 
 function ovConnectionsPanel(agentsData) {
   const computer = agentsData?.report?.computer;
+  const verifiedSet = new Set(agentsData?.verifiedKeys ?? []);
   const rows = AG_PROVIDERS.map(([id, label, client, program]) => {
     const installed = Boolean(computer?.clients?.[program]);
     const allowed = Boolean(computer?.subscriptions?.includes(id));
+    const keyName = agKeyNameFor(agentsData, id);
     const keyState = agKeyStateFor(agentsData, id);
     const keySource = agKeySourceFor(agentsData, id);
     const keyNeeded = agKeyNeeded(agentsData, id);
@@ -703,7 +1056,11 @@ function ovConnectionsPanel(agentsData) {
             ? agState('tx-ok', '✓', 'Allowed here')
             : agState('tx-muted', '–', 'Not allowed yet'),
       ),
-      h('td', { 'data-label': 'API key' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
+      h(
+        'td',
+        { 'data-label': 'API key' },
+        agKeyStatusBadge(keyState, keySource, keyNeeded, verifiedSet.has(keyName)),
+      ),
     );
   });
 
@@ -745,11 +1102,17 @@ function ovConnectionsPanel(agentsData) {
     h(
       'div',
       { class: 'tx-pad ui-end' },
-      muted(
-        'Key values are never read into this page. Run ',
-        code('temrax keys'),
-        ' in a terminal to check or change keys. Whether a client is signed in is not checked.',
-      ),
+      agLiveConnection()
+        ? muted(
+            'Key values are never read into this page. Open Smart API Router to enter, check or remove keys here, or run ',
+            code('temrax keys'),
+            ' in a terminal. Whether a client is signed in is not checked.',
+          )
+        : muted(
+            'Key values are never read into this page. Run ',
+            code('temrax keys'),
+            ' in a terminal to check or change keys. Whether a client is signed in is not checked.',
+          ),
     ),
   );
 }
@@ -1038,6 +1401,7 @@ function ovUnlistedModels(data) {
 }
 
 function drawOverview() {
+  agSyncSavedBanner(DATA.agents);
   const head = h(
     'div',
     { class: 'tx-intro' },

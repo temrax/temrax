@@ -49,7 +49,16 @@ interface AgentStats {
   readonly outcomeReason: string | null;
 }
 
+interface AgentAction {
+  readonly commandText: string;
+  readonly savePayload: object | null;
+}
+
 interface UiHelpers {
+  agSetAction(...args: Parameters<UiHelpers['agBuildSetCommand']>): AgentAction;
+  agReviewAction(rows: readonly ReviewEdit[], fingerprint: string | null): AgentAction | null;
+  agApplyAction(choice: object, fingerprint: string | null): AgentAction;
+  agSavedEntries(staged: Map<string, object>): () => void;
   agBindDraft(fingerprint: string | null): void;
   agReconsiderDraft(): void;
   AG_STATE: {
@@ -138,7 +147,15 @@ interface UiHelpers {
 }
 
 const helpers: UiHelpers = runInNewContext(
-  `const plural=(n,a,b=a+'s')=>n+' '+(n===1?a:b); const UNPRICED={model_not_in_catalog:'no list price for the model',missing_usage:'tokens not recorded'}; const unpriced=(names)=>names.map((name)=>UNPRICED[name]??name).join(', '); ${PAGE_SCRIPTS}; ({ agBindDraft,agReconsiderDraft,AG_STATE,agBuildApplyCommand,agBuildReviewCommand,agReviewRows,agReviewList,agGroupOf, agIsReviewAgent, ovInEffectCounts, agStatsFor, agGroupHints, agBuildSetCommand, agSetNotices, rtChanges, rtBuildCommand })`,
+  `const plural=(n,a,b=a+'s')=>n+' '+(n===1?a:b); const UNPRICED={model_not_in_catalog:'no list price for the model',missing_usage:'tokens not recorded'}; const unpriced=(names)=>names.map((name)=>UNPRICED[name]??name).join(', '); ${PAGE_SCRIPTS};
+  ({
+    agBindDraft, agReconsiderDraft, AG_STATE, agReviewRows, agReviewList, agGroupOf, agIsReviewAgent,
+    ovInEffectCounts, agStatsFor, agGroupHints, agSetNotices, rtChanges, rtBuildCommand,
+    agBuildApplyCommand: (...args) => agApplyAction(...args).commandText,
+    agBuildReviewCommand: (...args) => agReviewAction(...args)?.commandText ?? null,
+    agBuildSetCommand: (...args) => agSetAction(...args).commandText,
+    agSetAction, agReviewAction, agApplyAction, agSavedEntries,
+  })`,
 );
 
 const BASE_PAGE = {
@@ -858,6 +875,103 @@ test('the three vendor key commands require a terminal', async (t) => {
     assert.match(answer.text, /terminal_required/u);
   }
   assert.equal(configText(project), before);
+});
+
+test('agent actions send choices only, with the fingerprint of the copied command', () => {
+  const fp = '123456789abc';
+  const edit = {
+    agent: 'helper',
+    starter: 'codex',
+    remove: false,
+    callerModel: true,
+    models: [{ provider: 'openai', model: 'example', effort: 'high' }],
+  };
+  const image = {
+    ...edit,
+    agent: 'image-checker',
+    starter: 'temrax',
+    callerModel: false,
+    remove: true,
+    models: [],
+  };
+  const remove = { ...image, agent: 'helper', starter: 'claude-code' };
+  const set = helpers.agSetAction([edit, image, remove], fp);
+  assert.ok(set.commandText.includes('--models "caller,openai/example:high"'));
+  assert.ok(set.commandText.includes('--image off'));
+  assert.ok(set.commandText.endsWith('--expect ' + fp));
+  assert.deepEqual(JSON.parse(JSON.stringify(set.savePayload)), {
+    kind: 'set',
+    expect: fp,
+    edits: [
+      { agent: 'helper', client: 'codex', callerModel: true, models: ['openai/example:high'] },
+      { agent: 'helper', client: 'claude-code', remove: true },
+    ],
+    image: 'off',
+  });
+  assert.equal(helpers.agSetAction([edit], null).savePayload, null);
+
+  const row = {
+    author: vendor('google'),
+    by: unit('openai', 'first', 'high'),
+    fallback: unit('openai', 'reserve', 'low'),
+    second: vendor('anthropic'),
+  };
+  const rule = helpers.agReviewAction([row], fp);
+  assert.ok(rule);
+  assert.equal(
+    rule.commandText,
+    'temrax agents review --written-by google --by "first:high,reserve:low" --second anthropic --expect ' +
+      fp,
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(rule.savePayload)), {
+    kind: 'review',
+    expect: fp,
+    rows: [{ writtenBy: 'google', by: ['first:high', 'reserve:low'], second: ['anthropic'] }],
+  });
+  assert.equal(helpers.agReviewAction([row], null), null);
+
+  const setup = {
+    setup: 'review',
+    writers: ['codex'],
+    reviewers: [],
+    scope: 'repository',
+    pay: 'api',
+    edited: true,
+  };
+  const apply = helpers.agApplyAction(setup, fp);
+  setup.writers.push('claude');
+  assert.deepEqual(JSON.parse(JSON.stringify(apply.savePayload)), {
+    kind: 'apply',
+    expect: fp,
+    setup: 'review',
+    writers: ['codex'],
+    pay: 'api',
+  });
+  assert.equal(
+    apply.commandText,
+    'temrax agents apply --setup review --writers codex --pay api --expect ' + fp,
+  );
+  assert.equal(helpers.agApplyAction(setup, null).savePayload, null);
+  assert.deepEqual(
+    JSON.parse(
+      JSON.stringify(helpers.agApplyAction({ ...setup, setup: 'verify' }, fp).savePayload),
+    ),
+    { kind: 'apply', expect: fp, setup: 'verify' },
+  );
+});
+
+test('finishing a save keeps edits made while the response was pending', () => {
+  const staged = new Map([
+    ['untouched', {}],
+    ['changed', {}],
+  ]);
+  const saved = helpers.agSavedEntries(staged);
+  const replacement = { remove: true };
+  staged.set('changed', replacement);
+  staged.set('new', {});
+  saved();
+  assert.deepEqual([...staged.keys()], ['changed', 'new']);
+  assert.equal(staged.get('changed'), replacement);
 });
 
 test('a refreshed page cannot apply staged edits with a new fingerprint', () => {

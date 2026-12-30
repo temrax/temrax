@@ -61,6 +61,7 @@ function show() {
     main.replaceChildren(
       ...(fromFile ? [progress] : []),
       h('strong', { class: 'ui-value' }, plural(DATA.outcomeCount, 'recorded outcome')),
+      muted('Loading details.'),
     );
     return;
   }
@@ -74,6 +75,8 @@ function show() {
 
 /** Replaces the active generation in place and redraws the current area. */
 function applyGeneration(nextData) {
+  const search = document.activeElement;
+  const editing = search?.type === 'search' && main.contains(search);
   if (typeof nextData === 'object' && nextData !== null) {
     Object.assign(DATA, nextData);
     COST = DATA.cost;
@@ -82,6 +85,17 @@ function applyGeneration(nextData) {
   }
   document.getElementById('project').textContent = DATA.project.name;
   show();
+  if (editing) {
+    const field = main.querySelector('input[type="search"]');
+    if (field) {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(
+        search.selectionStart,
+        search.selectionEnd,
+        search.selectionDirection,
+      );
+    }
+  }
 }
 
 const theme = document.getElementById('theme');
@@ -113,7 +127,7 @@ show();
 toRow();
 
 // Read the full observation once the rest of this file is available.
-if (compact()) {
+if (fromFile && compact()) {
   addEventListener(
     'DOMContentLoaded',
     () => {

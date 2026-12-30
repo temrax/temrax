@@ -15,7 +15,7 @@ import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
 import { overviewSummary } from '../src/ui/overview-model.ts';
-import { renderPage, type PageData } from '../src/ui/page.ts';
+import { liveShell, renderPage, type PageData } from '../src/ui/page.ts';
 import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
 import { dataOf } from './support/page.ts';
 import { gitPath } from './support/world.ts';
@@ -1070,10 +1070,13 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
   assert.equal(state.beforeDraftFp, '111111111111');
   assert.equal(state.afterDraftFp, '111111111111');
   assert.match(state.beforeText, /--expect 111111111111/u);
-  assert.doesNotMatch(state.beforeText, /changed on disk/u);
+  assert.doesNotMatch(state.beforeText, /changed while you were editing/u);
   assert.match(state.afterText, /--expect 111111111111/u);
   assert.doesNotMatch(state.afterText, /--expect fedcba987654/u);
-  assert.match(state.afterText, /changed on disk since you started editing/u);
+  assert.match(
+    state.afterText,
+    /temrax\.config\.json changed while you were editing\. Your changes are still here\. Check the latest settings before applying them\./u,
+  );
 });
 
 test('Agents in the Matrix explains how to add client agents only when every configured agent runs via the Smart API Router', () => {
@@ -2919,6 +2922,203 @@ test('Agents redraw helper preserves keyboard focus across editor and undo actio
   assert.equal(focusState.current?.attrs['data-keep'], 'ag-ed-keep');
   const alertEl = findAll(renderedMain, (n) => n.attrs.role === 'alert')[0];
   assert.ok(alertEl && alertEl.textContent.length > 0);
+});
+
+test('the live shell displays three complete observations and recovers from a missed read', async () => {
+  const elements = new Map(
+    ['data', 'main', 'areas', 'project', 'theme', 'live-status'].map((id) => [id, makeNode('div')]),
+  );
+  const root = { dataset: { theme: 'dark', connection: '' } };
+  const document = {
+    hidden: true,
+    documentElement: root,
+    getElementById: (id: string) => elements.get(id) ?? null,
+    createElement: makeNode,
+    createElementNS: (_ns: string, name: string) => makeNode(name),
+    querySelectorAll: () => [],
+  };
+  let generation = 1;
+  let offline = false;
+  let stall = false;
+  let problem = '';
+  let tick = 0;
+  let next: (() => Promise<void>) | undefined;
+  let snapshots = 0;
+  const script = /<script>([\s\S]+?)<\/script>/u.exec(liveShell().html)![1]!;
+  const status = () => elements.get('live-status')!.textContent;
+  const project = () => elements.get('project')!.textContent;
+  const context = {
+    document,
+    URLSearchParams,
+    AbortSignal,
+    location: { hash: '', protocol: 'http:' },
+    sessionStorage: { getItem: () => 'toy' },
+    performance: { now: () => tick },
+    setTimeout: (callback: () => Promise<void>) => {
+      next = callback;
+    },
+    clearTimeout() {
+      next = undefined;
+    },
+    setInterval() {},
+    addEventListener() {},
+    fetch: async (path: string) => {
+      if (stall) {
+        tick += 15_000;
+        throw Error('request timed out');
+      }
+      if (offline) throw Error('no connection');
+      const cost = makeCostModel([makeOutcome({ id: 'LIVE.' + generation })]);
+      const data = {
+        ...BASE_FACTS,
+        cost,
+        overview: overviewSummary(cost),
+        project: { name: 'toy-' + generation, github: null },
+        collectedAt: generation === 1 ? null : '2030-01-0' + generation + 'T01:02:00Z',
+      };
+      if (path === '/snapshot') snapshots++;
+      const state = {
+        generation,
+        stale: !!problem,
+        problem,
+        refreshing: false,
+        overview: { ...data, cost: null, outcomeCount: 1 },
+      };
+      return { ok: true, json: () => (path === '/state' ? state : data) };
+    },
+  };
+  runInNewContext(script, context);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(project(), 'toy-1');
+  assert.match(status(), /Collection time unknown/u);
+  assert.equal(elements.get('areas')!.children.length, 5);
+  assert.ok(next);
+  generation++;
+  await next();
+  assert.equal(project(), 'toy-2');
+  assert.match(status(), /2030-01-02 01:02 UTC/u);
+  problem = 'Another collection is still running.';
+  await next();
+  assert.ok(status().includes(problem));
+  assert.equal(project(), 'toy-2');
+  offline = true;
+  await next();
+  assert.match(status(), /Reconnecting/u);
+  offline = false;
+  problem = '';
+  generation++;
+  tick += 1_000;
+  await next();
+  assert.equal(project(), 'toy-3');
+  assert.equal(snapshots, 3);
+  assert.match(status(), /2030-01-03 01:02 UTC/u);
+  stall = true;
+  await next();
+  assert.match(status(), /Reconnecting/u);
+  assert.equal(project(), 'toy-3');
+  stall = false;
+  tick += 1_000;
+  await next();
+  assert.match(status(), /Live[.]/u);
+  offline = true;
+  await next();
+  const latePoll = next;
+  tick += 15_000;
+  await next();
+  assert.equal(root.dataset.connection, 'closed');
+  assert.match(status(), /Live updates stopped.*2030-01-03 01:02 UTC/u);
+  assert.equal(project(), 'toy-3');
+  assert.equal(next, undefined);
+  offline = false;
+  generation++;
+  await latePoll();
+  assert.match(status(), /Live updates stopped/u);
+  assert.equal(project(), 'toy-3');
+  assert.equal(next, undefined);
+});
+
+test('Cost waits for details and a live redraw keeps all rows, an open row and the search selection', () => {
+  const main = makeNode('main');
+  const data = makeNode('script');
+  const project = makeNode('span');
+  const location = { hash: '#/cost', protocol: 'http:' };
+  const figures = (count: number) =>
+    makeCostModel(Array.from({ length: count }, (_, i) => makeOutcome({ id: 'LIVE.' + i })));
+  data.textContent = JSON.stringify({ ...BASE_FACTS, outcomeCount: 14 });
+  let focused: FakeNode | undefined;
+  let selection: unknown[] = [];
+  const document = {
+    documentElement: { dataset: { theme: 'dark' } },
+    get activeElement() {
+      return focused;
+    },
+    getElementById(id: string) {
+      if (id === 'opening') return null;
+      if (id === 'main') return main;
+      if (id === 'data') return data;
+      return id === 'project' ? project : makeNode('div');
+    },
+    createElement(tag: string) {
+      const node = makeNode(tag);
+      if (tag === 'input')
+        Object.assign(node, {
+          type: 'search',
+          focus() {
+            focused = node;
+          },
+          setSelectionRange(...args: unknown[]) {
+            selection = args;
+          },
+        });
+      return node;
+    },
+    createElementNS: (_ns: string, name: string) => makeNode(name),
+  };
+  const search = () => findAll(main, (node) => node.attrs.type === 'search')[0]!;
+  main.contains = (target) => target === search();
+  main.querySelector = (selector) => (selector === 'input[type="search"]' ? search() : null);
+  const script = /<script>([\s\S]+?)<\/script>/u.exec(renderPage(BASE_FACTS))![1]!;
+  const redraw = runInNewContext(script + '\napplyGeneration', {
+    document,
+    location,
+    URLSearchParams,
+    addEventListener() {},
+    history: {
+      replaceState(_state: unknown, _title: string, hash: string) {
+        location.hash = hash;
+      },
+    },
+  });
+  assert.match(main.textContent, /Loading details/u);
+  assert.doesNotMatch(main.textContent, /No verified outcome yet/u);
+  redraw({ ...BASE_FACTS, cost: figures(14) });
+  focused = search();
+  Object.assign(focused, {
+    value: 'LIVE',
+    selectionStart: 1,
+    selectionEnd: 3,
+    selectionDirection: 'backward',
+  });
+  focused.listeners.input![0]!(null);
+  const more = findAll(
+    main,
+    (node) => node.textContent === 'Show all' && node.tag === 'button',
+  )[0]!;
+  more.listeners.click![0]!(null);
+  const first = findAll(main, (node) => node.attrs.class === 'ui-row')[0]!;
+  first.listeners.click![0]!({ detail: 0, target: { closest: () => first } });
+  const row = () =>
+    findAll(main, (node) => node.attrs['aria-expanded'] === 'true')[0]?.attrs['data-keep'];
+  const opened = row();
+  assert.ok(opened);
+  const before = focused;
+  redraw({ ...BASE_FACTS, cost: figures(15) });
+  assert.match(main.textContent, /15 of 15 shown/u);
+  assert.equal(row(), opened);
+  assert.notEqual(focused, before);
+  assert.equal(focused, search());
+  assert.equal(Reflect.get(search(), 'value'), 'LIVE');
+  assert.deepEqual(selection, [1, 3, 'backward']);
 });
 
 test('Router shows and copies the exact fractional budget per job', () => {

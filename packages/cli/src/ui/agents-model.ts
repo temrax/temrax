@@ -17,6 +17,7 @@ import { CLAUDE_EFFORTS, CODEX_EFFORTS, OPENAI_EFFORTS, providerDataOf } from '@
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
+import { workingDeliverySteps } from '../agents/apply.ts';
 import { IMAGE_ROLE, QA_PROVIDER } from '../agents/hints.ts';
 import { REVIEW_ROUNDS } from '../agents/template.ts';
 import { agentsState } from '../agents.ts';
@@ -29,7 +30,8 @@ import { effortsOf, reviewCoverage } from '../agents/matrix.ts';
 import { keyStates, type KeyState } from '../keys-command.ts';
 import { CliRefusal } from '../outcome.ts';
 import { usualKeyName } from '../keys.ts';
-import type { AgentsReport } from '../agents/text.ts';
+import type { AgentsReport, DeliveryStep } from '../agents/text.ts';
+import type { VerifiedKeyStore } from './verified-keys.ts';
 
 export interface CatalogModel {
   readonly model: string;
@@ -84,10 +86,13 @@ export interface WorkingConfigSummary extends ConfigSummary {
 
 export interface AgentsPageData {
   readonly report: AgentsReport;
+  readonly workingDelivery?: readonly DeliveryStep[] | null;
   readonly standard?: ReturnType<typeof standardOffer>;
   readonly modelLists?: ReturnType<typeof pageLists>;
   readonly keySources: Readonly<Record<string, KeyState['source'] | 'unreadable'>>;
   readonly keyUsers: Readonly<Record<string, readonly string[]>>;
+  /** Live-session-only key names confirmed by their vendor in RAM; never present in static files. */
+  readonly verifiedKeys?: readonly string[];
   readonly inEffectConfig: ConfigSummary | null;
   readonly workingConfig: WorkingConfigSummary | null;
   readonly catalog: {
@@ -103,7 +108,7 @@ export interface AgentsPageData {
   >;
 }
 
-const DEFAULT_CREDENTIAL_NAMES = Object.fromEntries(
+export const DEFAULT_CREDENTIAL_NAMES: Readonly<Record<string, string>> = Object.fromEntries(
   Object.keys(PROVIDERS).map((provider) => [provider, usualKeyName(provider)]),
 );
 
@@ -266,7 +271,11 @@ function standardOffer(config: EffectiveConfig, report: AgentsReport, lists: Lis
   };
 }
 
-export async function agentsModel(repository: GitRepository, host: Host): Promise<AgentsPageData> {
+export async function agentsModel(
+  repository: GitRepository,
+  host: Host,
+  verifiedStore?: VerifiedKeyStore,
+): Promise<AgentsPageData> {
   const { report, main, folder } = await agentsState(
     repository.repository,
     repository.git,
@@ -274,14 +283,36 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
     Object.values(DEFAULT_CREDENTIAL_NAMES),
   );
   const lists = localLists(host);
+  const summary = await keySummary(folder.state === 'read' ? folder.config : null, host);
+  const credentialNames =
+    folder.state === 'read' ? credentialNamesOf(folder.config) : DEFAULT_CREDENTIAL_NAMES;
+  const keyFileCandidates = Object.entries(credentialNames)
+    .filter(([, name]) => summary.keySources[name] === 'key_file')
+    .map(([vendor, name]) => ({ vendor, name }));
+  const verifiedKeys = verifiedStore?.currentMatches(host, keyFileCandidates);
+  const workingDelivery =
+    folder.state === 'read' &&
+    report.workingFolder.state === 'read' &&
+    report.workingFolder.differs !== false
+      ? await workingDeliverySteps(
+          repository.repository,
+          repository.git,
+          host,
+          { branch: report.inEffect.branch, commit: report.inEffect.commit, file: main },
+          report.workingFolder.fingerprint,
+          folder.config,
+        )
+      : null;
   // Keep the configuration files and credential values out of the page.
   return {
     report,
+    ...(workingDelivery ? { workingDelivery } : {}),
     modelLists: pageLists(lists),
     ...(folder.state === 'read' && folder.config.schemaVersion >= 7
       ? { standard: standardOffer(folder.config, report, lists) }
       : {}),
-    ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
+    ...summary,
+    ...(verifiedKeys && verifiedKeys.length > 0 ? { verifiedKeys } : {}),
     inEffectConfig:
       main.state === 'read'
         ? {

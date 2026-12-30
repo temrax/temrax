@@ -33,7 +33,9 @@ For host prerequisites, common first-hour stops, and removal, see
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
-- `ui` collects like `observe` and shows the cost per verified outcome in the browser.
+- `ui` shows the last complete figures in your browser. The live page updates after a commit,
+  a delivery or a collection.
+  Use `ui --file` for a snapshot.
 - `team checkout` and `team check` run the required GitHub Actions workflow configured by `teamCheck`.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
@@ -87,7 +89,7 @@ variable or repository file moves them.
 | `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files          |
 | `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key   |
 | `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log            |
-| `<home>/.temrax/state/ui`             | The page of `temrax ui`, one file per project, replaced by each call                 |
+| `<home>/.temrax/state/ui`             | The last complete snapshot of `temrax ui`, one file per project                      |
 
 The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
 local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
@@ -784,17 +786,21 @@ review; `--no-check` stores it without asking the vendor.
 file or not at all, and the agents of the project that use it. `temrax keys remove openai` takes the
 key out of the file. The key itself stays valid until you withdraw it at the vendor.
 
-- **Only a person gives a key.** It is taken from the question at a terminal and from nowhere else: no
-  option, no pipe and no variable. A call without a terminal, in a CI run or by a coding agent
-  (Claude Code, Codex or Antigravity) is refused with `terminal_required`. Temrax knows an agent by
-  the variables of its client, so type a key only in a terminal that you opened yourself.
-- **What you correct unseen.** Backspace, Delete, the arrows to the left and right, Home and End work as
+- **Only a person gives a key.** Use `temrax keys set` in a terminal you opened yourself or enter the
+  key on the live page you started there with `temrax ui`. The file, an agent, CI and SSH cannot take
+  a key through the page. `temrax keys set` accepts no key from an option, pipe or variable. It refuses
+  a call without a terminal, in CI or from a coding agent with `terminal_required`. Temrax recognises
+  an agent by the variables of its client.
+- **Editing at the terminal.** Backspace, Delete, the arrows to the left and right, Home and End work as
   in your shell, and Esc takes back everything. Other keys, such as Ctrl+Backspace or Ctrl+Z, can
   correct more in one shell than in another. After one of them Temrax stores nothing and says so
   (`key_unreadable`), unless nothing was left on the line.
-- **The key stays where it belongs.** It goes to the fixed address of its vendor, without following a
-  redirect, and into the key file. No output, message, log, session mark, report or page has it or
-  anything about it, such as its length.
+- **Where the key goes.** The live page hides the entry, asks the browser not to save it, clears the
+  field and sends the value only to the local service. Temrax uses the same storage and provider check
+  as `temrax keys set`. It contacts only the vendor's fixed address for that check and follows no
+  redirect. Temrax never returns the key to the page or includes it in output, logs, errors, reports,
+  session marks or saved page data. "Set" means the key was stored. "Works" requires confirmation from
+  the vendor. Neither proves available credit or access to a particular model.
 - **The key file** belongs to you alone, on Windows by an access list of its own. It is replaced in
   one step, and the lines of all other names stay as they are, byte for byte. A link, a folder that
   others may write, a file with other names and one that Temrax cannot change safely are refused before
@@ -1982,11 +1988,15 @@ a trusted executable for the reads that accept it.
 ## `temrax ui`
 
 ```text
-temrax ui [--no-open]
+temrax ui [--file] [--no-open]
 ```
 
-Type `temrax ui` in the project folder. It collects once as `temrax observe` does, writes one HTML
-file to `<home>/.temrax/state/ui/` and opens it in your browser. The page has two areas:
+Run `temrax ui` yourself in a local terminal in the project folder. Leave the terminal open.
+The browser shows the last complete figures and their collection time while Temrax collects
+new ones. After a commit, a delivery or a collection the same tab updates. You can open a snapshot from
+`<home>/.temrax/state/ui/`.
+
+Two areas show what a delivery took.
 
 - **Cost per verified outcome:** what a verified outcome cost, which model at which effort delivers it
   for less (comparing only deliveries with the same kind of check), which changes landed **Verified**,
@@ -2019,14 +2029,36 @@ here.
 A median or an average needs three known values. Below that the page says "too few". The command is
 experimental.
 
-- **The first page can take some minutes** when many sessions are there. The command says so on standard
-  error, and every ten seconds or so that it goes on. While another collection runs, such as the one after a
-  delivery, the page shows what was stored before and says that costs can be missing.
-- **It is a file.** There is no server and no open port. Styles, fonts and data are inside the file, and
-  its content policy forbids every request. The page changes nothing. It shows commands to copy.
-- **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
-  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet, also when that
-  change still waits for its merge on GitHub.
+- **First use.** If there are no figures yet, the page says the first collection is running.
+  A complete collection can take minutes. While another collection runs, the page keeps the
+  earlier figures and their time. A missing cost stays unknown.
+- **Live page.** Only `temrax ui` started by a person in a local interactive terminal can start
+  a temporary service on `127.0.0.1` at a port chosen by the system. The page can talk only to
+  that service. The file shows commands to copy. On the live page you can also save agents, review
+  lists, payment choices, limits and data release settings to `temrax.config.json` in this
+  checkout. The same checks apply as for the corresponding command in the terminal. If the file
+  has changed, read it again before saving. The page says "Not in effect yet" until the change
+  reaches the default branch. You can also refresh local model lists under
+  `<home>/.temrax/state/models/` from the live page ("Look up again"); saving settings stays
+  offline and never queries vendors or clients. If the connection ends, saving and refreshing are
+  disabled. The browser opens a private start file. Its one-time code stays out of program
+  arguments and command output. A browser installed as a snap opens a private copy of the start
+  file in its own folder. Temrax removes the file and any copy when the browser connects, after
+  30 seconds or when the command ends.
+- **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds
+  for a reload. After 90 seconds without contact the service stops. When the computer wakes,
+  the tab has 90 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish
+  writing. A second Ctrl+C ends the command immediately. If you close the tab before there is
+  a saved page, Temrax finishes the first collection and prints the file path.
+- **Reports.** The first successful collection writes its usual report. Automatic updates change the page
+  without creating a report for each update. On normal shutdown Temrax saves the last successful
+  update, if there was one.
+- **File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it and prints
+  its path without opening a browser. To use files on future calls, set `TEMRAX_UI=file` in your
+  user environment. Neither file mode opens a port. The file contains its styles, fonts and data.
+  Its content policy forbids network requests. Run the file command again for a new snapshot.
+- **After delivery**, run `git fetch`. The page tells you when it cannot see the change yet,
+  even if the merge is still waiting on GitHub.
 - **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
   as part of the all-in cost. The row stays until the change lands. When
   somebody merges it by hand under a title without its number after the main branch had moved, nothing shows that
@@ -2039,29 +2071,37 @@ experimental.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
-- **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Where the page is.** The command always names the file, since a browser that was started may still show
-  nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
-  without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
-  example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
-  Windows uses. Windows opens the page with `explorer.exe` from the Windows folder.
-  On Windows and WSL, `opened: true` means the page existed and Explorer started.
-  Explorer exited with code 0 or 1 or was still running after three seconds.
-  The command cannot confirm that the browser displayed the page.
-  WSL passes the path from `wslpath -w` to `explorer.exe`. WSL and Linux skip relative
-  search path entries, the checkout and `node_modules` when looking for desktop programs.
-- **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
-  your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
+- **If a collection fails**, the last complete figures and their time stay visible with the
+  reason. If the live connection ends, the tab tells you to run `temrax ui` again.
+- **Where the page is.** The command names the saved file. Agents, CI, SSH, WSL and sessions
+  without a terminal or a usable desktop get a file. In a Codespace, container or remote shell,
+  use the suggested copy command on your own computer.
+  If the service or browser cannot start, or the tab does not connect within 30 seconds, Temrax
+  closes any listener and names the file. A successful file result exits with 0 even without a
+  browser. You can copy the file to your computer with `scp` from a remote shell or `docker cp`
+  from a container.
+- **File mode on Windows and WSL.** Windows opens the file with `explorer.exe` from the Windows
+  folder. WSL also names the Windows path and passes it from `wslpath -w` to Explorer.
+  `opened: true` means the file existed and Explorer exited with code 0 or 1 or was still running
+  after three seconds. This does not confirm that the browser displayed the file. WSL and Linux
+  skip relative search path entries, the checkout and `node_modules` when looking for desktop
+  programs.
+- **File mode with a snap browser.** A browser installed as a snap, such as Firefox on Ubuntu,
+  may be unable to read hidden folders. When it is your default browser, the command opens a
+  private copy in `~/snap/<snap>/common/temrax/`.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
   opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
 
-The options that name the project and its records are those of `observe`. The command asks no network
-service, also where the host names a GitHub repository for `observe`. In a team project
-`--vcs github --gh <file>` asks GitHub for the account of the caller and for nothing else. A project that stores its journal
-in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
-is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
-refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
-`command`, `exit`, `page` (the file), `opened` (whether a browser was started), `journal` (`collected`,
-`stored` when the page shows an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or
-`null`).
+The project and record options are those of `observe`. The live tab talks only to its own local
+service. Naming a GitHub repository for `observe` does not make `ui` contact GitHub. In a team
+project `--vcs github --gh <file>` asks GitHub only for the caller's account. A project that stores
+its journal in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option
+and a folder that is no project are refused. Whatever else keeps Temrax from reading the project,
+such as a configuration it refuses or a missing Git, gives a page that names the reason.
+
+Standard output holds one JSON line when the result is ready. It gives `command`, `exit`, `page`
+(always the file path), `opened` (the live tab connected or the file launch succeeded), `journal`
+(`collected`, `stored` for an earlier state, `not_set_up` or `unreadable`) and `code` (the reason
+or `null`). A successful result has `exit` 0. The live command stays in the foreground. Ctrl+C
+ends that process with status 130. Messages go to standard error.

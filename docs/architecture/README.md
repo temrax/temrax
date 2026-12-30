@@ -42,6 +42,7 @@ The references in the last column connect related decisions. Their order does no
 | 0015   | [Test bench and acceptance evidence](adr/0015-test-bench.md)                                                | 0012, 0013                   |
 | 0016   | [Self-hosting and control stages](adr/0016-self-hosting-and-stages.md)                                      | 0005, 0009, 0010, 0011, 0014 |
 | 0017   | [Platform scope, lifecycle guarantees and normal installation](adr/0017-platform-scope-and-installation.md) | 0007, 0009, 0010             |
+| 0018   | [Live project page](adr/0018-live-project-page.md)                                                          | 0008, 0009                   |
 
 ## Building blocks and permitted dependencies
 
