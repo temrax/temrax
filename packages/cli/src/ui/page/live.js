@@ -66,11 +66,10 @@ async function connectPage(draw, command) {
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
-  function canRetryAction(path, payload, data, afterLostAnswer = false) {
+  function canRetryAction(path, payload, data) {
     if (path === '/action/agents') return typeof payload?.expect === 'string';
     if (path === '/action/models-refresh') return true;
     if (path === '/action/keys') {
-      if (afterLostAnswer) return false;
       const agents = data?.agents;
       const vendor = payload?.vendor;
       if (!agents || typeof vendor !== 'string' || typeof payload?.expectedName !== 'string')
@@ -135,6 +134,20 @@ async function connectPage(draw, command) {
     }
     const requestGeneration = generation;
     let flushAfter = false;
+    async function finishLostKeyAnswer(code) {
+      const refreshed = await refreshNow(requestGeneration);
+      flushAfter = true;
+      return {
+        status: 0,
+        body: {
+          ok: false,
+          code: refreshed ? code : 'unavailable',
+          message: refreshed
+            ? 'The answer was lost. This is the current state.'
+            : 'The local service did not answer. Reconnecting…',
+        },
+      };
+    }
     async function retryAfterRefresh(requireNewerGeneration) {
       const refreshed = await refreshNow(requestGeneration);
       if (
@@ -144,10 +157,15 @@ async function connectPage(draw, command) {
         (requireNewerGeneration
           ? generation > requestGeneration
           : generation >= requestGeneration) &&
-        canRetryAction(path, payload, latestData, !requireNewerGeneration)
+        canRetryAction(path, payload, latestData)
       ) {
         const result = await sendAction(path, payload, true);
-        if (result.status === 409 && result.body?.code === 'config_changed') flushAfter = true;
+        if (
+          (result.status === 409 && result.body?.code === 'config_changed') ||
+          (path === '/action/keys' && result.status !== 200)
+        ) {
+          flushAfter = true;
+        }
         return { retried: true, result };
       }
       return { retried: false, refreshed };
@@ -194,6 +212,7 @@ async function connectPage(draw, command) {
         };
       }
       if (!body) {
+        if (path === '/action/keys') return await finishLostKeyAnswer('unavailable');
         if (!retried) {
           const attempt = await retryAfterRefresh(false);
           if (attempt.retried) return attempt.result;
@@ -214,30 +233,14 @@ async function connectPage(draw, command) {
           body: {
             ok: false,
             code: 'unavailable',
-            message:
-              path === '/action/keys'
-                ? 'The answer was lost. This is the current state.'
-                : 'The local service gave no answer.',
+            message: 'The local service gave no answer.',
           },
         };
       }
       return { status: response.status, body };
     } catch (error) {
       if (error?.name === 'TimeoutError') {
-        if (path === '/action/keys') {
-          const refreshed = await refreshNow(requestGeneration);
-          flushAfter = true;
-          return {
-            status: 0,
-            body: {
-              ok: false,
-              code: refreshed ? 'timeout' : 'unavailable',
-              message: refreshed
-                ? 'The answer was lost. This is the current state.'
-                : 'The local service did not answer. Reconnecting…',
-            },
-          };
-        }
+        if (path === '/action/keys') return await finishLostKeyAnswer('timeout');
         return {
           status: 0,
           body: {
@@ -247,6 +250,7 @@ async function connectPage(draw, command) {
           },
         };
       }
+      if (path === '/action/keys') return await finishLostKeyAnswer('unavailable');
       if (!retried) {
         const attempt = await retryAfterRefresh(false);
         if (attempt.retried) return attempt.result;
@@ -274,10 +278,7 @@ async function connectPage(draw, command) {
         body: {
           ok: false,
           code: 'unavailable',
-          message:
-            path === '/action/keys'
-              ? 'The answer was lost. This is the current state.'
-              : 'The local service gave no answer.',
+          message: 'The local service gave no answer.',
         },
       };
     } finally {

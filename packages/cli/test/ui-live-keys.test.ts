@@ -1536,6 +1536,7 @@ test('d lost-answer: /action/keys never retries after dropped, truncated, or tim
   let nextTimerId = 1;
   let keyPosts = 0;
   let lastRealKeyStatus: number | null = null;
+  let faultOnKeyPost = 1;
   const observed: { agents: PageData['agents'] | null } = { agents: null };
   type KeyFault = 'none' | 'drop' | 'truncate' | 'timeout';
   let keyFault: KeyFault = 'none';
@@ -1633,11 +1634,11 @@ test('d lost-answer: /action/keys never retries after dropped, truncated, or tim
         headers.set('origin', origin);
         if (path === '/action/keys') {
           keyPosts += 1;
-          const mode = keyFault;
-          const hook = afterKeyWrite;
-          keyFault = 'none';
-          afterKeyWrite = null;
-          if (mode !== 'none') {
+          if (keyFault !== 'none' && keyPosts === faultOnKeyPost) {
+            const mode = keyFault;
+            const hook = afterKeyWrite;
+            keyFault = 'none';
+            afterKeyWrite = null;
             const realRes = await realFetch(origin + path, { ...init, headers });
             lastRealKeyStatus = realRes.status;
             if (hook) await hook();
@@ -1760,4 +1761,53 @@ test('d lost-answer: /action/keys never retries after dropped, truncated, or tim
   assert.equal(staleRetry.status, 200);
   assert.equal(keyPosts, 2, 'stale_generation must still retry /action/keys once');
   assert.ok(readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_A}`));
+  api.publishAgents(staleRetry.body.agents, staleRetry.body.generation as number);
+
+  // 4. stale_generation -> allowed single retry succeeds on disk, then loses its answer (drop, truncate, timeout):
+  // refreshes AFTER the final POST (showing the post-write state, never the pre-write read) and sends NO third POST!
+  for (const mode of ['drop', 'truncate', 'timeout'] as const) {
+    // Seed key A cleanly before each sub-case.
+    const reseed = await api.applyKey({
+      kind: 'set',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+      key: CANARY_A,
+      check: true,
+    });
+    assert.equal(reseed.status, 200, mode);
+    api.publishAgents(reseed.body.agents, reseed.body.generation as number);
+    assert.equal(observed.agents?.keySources.TEMRAX_OPENAI_API_KEY, 'key_file', mode);
+
+    // Bump server generation so POST #1 hits 409 stale_generation; fault POST #2 (the single allowed retry) after Remove succeeds!
+    const bumpAgents = await agentsModel(
+      { repository: project.folder, git },
+      live.host,
+      live.verifiedKeys,
+    );
+    page2.publish(snapOf(bumpAgents));
+    keyPosts = 0;
+    lastRealKeyStatus = null;
+    faultOnKeyPost = 2;
+    keyFault = mode;
+    afterKeyWrite = null;
+
+    const retryLost = await api.applyKey({
+      kind: 'remove',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+    });
+    assert.equal(
+      lastRealKeyStatus,
+      200,
+      `${mode}: retried remove must have completed before fault`,
+    );
+    assert.equal(keyPosts, 2, `${mode}: must send stale POST #1 + retry POST #2 and NO third POST`);
+    assert.equal(api.isConnected(), true, mode);
+    assert.equal(retryLost.body.message, 'The answer was lost. This is the current state.', mode);
+    assert.equal(
+      observed.agents?.keySources.TEMRAX_OPENAI_API_KEY,
+      'not_set',
+      `${mode}: page state must reflect post-write removal, not the pre-write read`,
+    );
+  }
 });
