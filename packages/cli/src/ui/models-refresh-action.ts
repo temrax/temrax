@@ -6,9 +6,10 @@
 import { isCiEnvironment } from '@temrax/router';
 import { startedByClient } from '@temrax/telemetry';
 import { MODEL_SOURCES, VENDOR_MODEL_SOURCES, type ModelSourceKey } from '../agents/model-store.ts';
-import { readFile } from '../agents/read.ts';
 import { lookUpModels, sourceLabel } from '../agents/selection.ts';
 import type { Host } from '../host.ts';
+import { keyConfig, namesOf } from '../key-names.ts';
+import { CliRefusal } from '../outcome.ts';
 
 const ALLOWED_KEYS = new Set(['sources']);
 const SOURCE_SET: ReadonlySet<string> = new Set(MODEL_SOURCES);
@@ -109,8 +110,8 @@ export async function handleModelsRefreshAction(
     };
   }
   try {
-    const file = await readFile({ kind: 'installation', directory: target.repository }, '', '');
-    const config = file.state === 'read' ? file.config : null;
+    const config = await keyConfig(target.repository);
+    namesOf(config);
     const { lists, status } = await lookUpModels(
       target.host,
       target.repository,
@@ -134,7 +135,17 @@ export async function handleModelsRefreshAction(
       };
     });
     return { status: 200, body: { ok: true, results } };
-  } catch {
+  } catch (error) {
+    if (error instanceof CliRefusal) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          code: error.code,
+          message: error.message,
+        },
+      };
+    }
     return {
       status: 400,
       body: {

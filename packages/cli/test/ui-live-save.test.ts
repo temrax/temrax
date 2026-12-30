@@ -560,6 +560,80 @@ test('concurrent snapshot publication during an in-flight action is never rolled
   assert.deepEqual(snap.agents, { stub: 'fresh-agents' });
 });
 
+test('merging nextAgents after a live action preserves stale, problem, and refreshing status', async (t) => {
+  const baseData: PageData = {
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'stale-status-project', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents: null,
+  };
+  const page = await startLivePage(liveShell(), undefined, {
+    async saveAgents() {
+      return {
+        status: 200,
+        body: { ok: true },
+        nextAgents: { stub: 'updated-after-stale' } as unknown as PageData['agents'],
+      };
+    },
+  });
+  t.after(() => page.stop());
+  page.publish(baseData);
+  page.stale('Attempted 14:50 UTC. Collection failed.');
+  page.refreshing();
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const code = url.hash.slice('#open='.length);
+  const headers = { origin, 'content-type': 'application/json' };
+  const { right } = (await (
+    await fetch(origin + '/open', { method: 'POST', headers, body: JSON.stringify({ code }) })
+  ).json()) as { right: string };
+  const auth = { ...headers, authorization: 'Bearer ' + right };
+  const beforeState = (await (
+    await fetch(origin + '/state', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ since: 0 }),
+    })
+  ).json()) as { generation: number; stale: boolean; problem?: string; refreshing: boolean };
+  assert.equal(beforeState.stale, true);
+  assert.equal(beforeState.problem, 'Attempted 14:50 UTC. Collection failed.');
+  assert.equal(beforeState.refreshing, true);
+
+  const saveRes = await fetch(origin + '/action/agents', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ generation: beforeState.generation, payload: { kind: 'set' } }),
+  });
+  assert.equal(saveRes.status, 200);
+  const saved = (await saveRes.json()) as { generation: number };
+  assert.equal(saved.generation, beforeState.generation + 1);
+
+  const afterState = (await (
+    await fetch(origin + '/state', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ since: beforeState.generation }),
+    })
+  ).json()) as { generation: number; stale: boolean; problem?: string; refreshing: boolean };
+  assert.equal(afterState.generation, saved.generation);
+  assert.equal(afterState.stale, true);
+  assert.equal(afterState.problem, 'Attempted 14:50 UTC. Collection failed.');
+  assert.equal(afterState.refreshing, true);
+
+  const snap = (await (
+    await fetch(origin + '/snapshot', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ generation: saved.generation }),
+    })
+  ).json()) as PageData;
+  assert.deepEqual(snap.agents, { stub: 'updated-after-stale' });
+});
+
 test('saving during cached startup (encoded full snapshot) preserves full cost figures', async (t) => {
   const fullCost = { outcomes: [{ delivery: 'PR-42', costUsd: 3.5 }] };
   const overviewOnly: PageData = {

@@ -3,7 +3,7 @@
 // (zero executable paths/secrets), cached-startup cost preservation, offline Save (0 lookups),
 // static-file omission, and live UI button + disconnect disabling.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -413,4 +413,52 @@ test('static HTML renders zero live refresh buttons while live agents page wires
     (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'models-refresh',
   )[0] as { disabled: boolean };
   assert.equal(disabledBtn.disabled, true);
+});
+
+test('POST /action/models-refresh refuses unreadable temrax.config.json or shared key names before any lookup', async (t) => {
+  const broken = makeProject(t, verifyOnly);
+  writeFileSync(join(broken.folder, 'temrax.config.json'), '{ invalid json', 'utf8');
+  let transportCalls = 0;
+  const host: Host = {
+    ...broken.host,
+    environment: { ...broken.host.environment, TEMRAX_OPENAI_API_KEY: CANARY_OPENAI_KEY },
+    transport: async () => {
+      transportCalls += 1;
+      return new Response(JSON.stringify({ data: [{ id: 'gpt-6.1-sol' }], has_more: false }), {
+        status: 200,
+      });
+    },
+  };
+  const brokenRes = await handleModelsRefreshAction(
+    { sources: ['openai'] },
+    { repository: broken.folder, host },
+  );
+  assert.equal(brokenRes.status, 400);
+  assert.equal(brokenRes.body.ok, false);
+  if (!brokenRes.body.ok) assert.equal(brokenRes.body.code, 'configuration_refused');
+  assert.equal(transportCalls, 0);
+
+  const shared = makeProject(t, verifyOnly);
+  const cfgPath = join(shared.folder, 'temrax.config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_ANTHROPIC_API_KEY' }] };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+  const sharedRes = await handleModelsRefreshAction(
+    { sources: ['openai'] },
+    {
+      repository: shared.folder,
+      host: {
+        ...shared.host,
+        environment: { ...shared.host.environment, TEMRAX_ANTHROPIC_API_KEY: CANARY_OPENAI_KEY },
+        transport: async () => {
+          transportCalls += 1;
+          return new Response(JSON.stringify({ data: [], has_more: false }), { status: 200 });
+        },
+      },
+    },
+  );
+  assert.equal(sharedRes.status, 400);
+  assert.equal(sharedRes.body.ok, false);
+  if (!sharedRes.body.ok) assert.equal(sharedRes.body.code, 'key_name_shared');
+  assert.equal(transportCalls, 0);
 });
