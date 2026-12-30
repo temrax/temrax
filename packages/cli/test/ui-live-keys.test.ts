@@ -1517,3 +1517,247 @@ test('P116: secret length check inspects human sentences only while value slices
     /8-char slice leaked/u,
   );
 });
+
+test('d lost-answer: /action/keys never retries after dropped, truncated, or timed-out answers (protecting second-session keys), while stale_generation still retries once', async (t) => {
+  const transport: Host['transport'] = async () =>
+    new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 });
+  const project = makeProject(t, verifyOnly);
+  const live = await openLiveKeysSession(project, { transport });
+  t.after(() => live.page.stop());
+
+  const keyFile = placesOf(live.host.home).keyFile;
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const liveJs = readFileSync(new URL('live.js', pageDir), 'utf8');
+  const realFetch = globalThis.fetch;
+
+  const docEl = { dataset: {} as Record<string, string> };
+  const statusEl = { textContent: '' };
+  const activeTimers = new Map<number, { cb: () => void; ms: number }>();
+  let nextTimerId = 1;
+  let keyPosts = 0;
+  let lastRealKeyStatus: number | null = null;
+  const observed: { agents: PageData['agents'] | null } = { agents: null };
+  type KeyFault = 'none' | 'drop' | 'truncate' | 'timeout';
+  let keyFault: KeyFault = 'none';
+  let afterKeyWrite: (() => Promise<void>) | null = null;
+
+  type KeysLiveApi = {
+    isConnected: () => boolean;
+    applyKey: (p: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    publishAgents: (a: unknown, g: number) => void;
+  };
+  let apiRef: KeysLiveApi | null = null;
+
+  // Open a fresh page session via connectPage against the real local service.
+  const page2 = await startLivePage(
+    liveShell(),
+    undefined,
+    liveActionsFor(live.host, project.folder, git, live.verifiedKeys),
+  );
+  t.after(() => page2.stop());
+  const initialAgents = await agentsModel(
+    { repository: project.folder, git },
+    live.host,
+    live.verifiedKeys,
+  );
+  const snapOf = (agents: PageData['agents']): PageData => ({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'd-lost-answer', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  });
+  page2.publish(snapOf(initialAgents));
+  const url = new URL(page2.address);
+  const origin = url.origin;
+  const openCode = url.hash.slice('#open='.length);
+
+  await runInNewContext(
+    `(async () => {
+      ${liveJs};
+      await connectPage((data, liveApi) => {
+        onUpdate(data.agents);
+        onConnected(liveApi);
+        return (patch) => {
+          if (patch?.agents) onUpdate(patch.agents);
+        };
+      }, 'temrax ui');
+    })()`,
+    {
+      document: {
+        documentElement: docEl,
+        hidden: false,
+        activeElement: null,
+        getElementById: (id: string) =>
+          id === 'live-status' ? statusEl : { textContent: JSON.stringify(snapOf(initialAgents)) },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      },
+      location: { hash: `#open=${openCode}`, reload: () => {} },
+      history: { replaceState: () => {} },
+      sessionStorage: {
+        store: new Map<string, string>(),
+        getItem(k: string) {
+          return this.store.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          this.store.set(k, v);
+        },
+        removeItem(k: string) {
+          this.store.delete(k);
+        },
+      },
+      performance,
+      AbortSignal,
+      addEventListener: () => {},
+      setTimeout: (cb: () => void, ms: number) => {
+        const id = nextTimerId++;
+        activeTimers.set(id, { cb, ms });
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        activeTimers.delete(id);
+      },
+      setInterval: () => 0,
+      requestAnimationFrame: (cb: () => void) => cb(),
+      onConnected: (api: KeysLiveApi) => {
+        apiRef = api;
+      },
+      onUpdate: (agents: PageData['agents']) => {
+        observed.agents = agents;
+      },
+      fetch: async (path: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set('origin', origin);
+        if (path === '/action/keys') {
+          keyPosts += 1;
+          const mode = keyFault;
+          const hook = afterKeyWrite;
+          keyFault = 'none';
+          afterKeyWrite = null;
+          if (mode !== 'none') {
+            const realRes = await realFetch(origin + path, { ...init, headers });
+            lastRealKeyStatus = realRes.status;
+            if (hook) await hook();
+            if (mode === 'drop') throw new TypeError('Failed to fetch');
+            if (mode === 'timeout') {
+              throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: async () => {
+                throw new SyntaxError('Unexpected end of JSON input');
+              },
+            };
+          }
+        }
+        return realFetch(origin + path, { ...init, headers });
+      },
+    },
+  );
+
+  const api = apiRef!;
+  assert.ok(api && api.isConnected());
+
+  // Seed initial CANARY_A key cleanly.
+  const seed = await api.applyKey({
+    kind: 'set',
+    vendor: 'openai',
+    expectedName: 'TEMRAX_OPENAI_API_KEY',
+    key: CANARY_A,
+    check: true,
+  });
+  assert.equal(seed.status, 200);
+  api.publishAgents(seed.body.agents, seed.body.generation as number);
+  assert.ok(readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_A}`));
+
+  // 1. Remove succeeds -> answer dropped -> second session writes CANARY_B -> page must NOT repeat Remove!
+  keyPosts = 0;
+  lastRealKeyStatus = null;
+  keyFault = 'drop';
+  afterKeyWrite = async () => {
+    await new Promise((r) => setTimeout(r, 25));
+    writeFileSync(keyFile, `TEMRAX_OPENAI_API_KEY=${CANARY_B}\n`, 'utf8');
+  };
+  const removeLost = await api.applyKey({
+    kind: 'remove',
+    vendor: 'openai',
+    expectedName: 'TEMRAX_OPENAI_API_KEY',
+  });
+  assert.equal(lastRealKeyStatus, 200, 'initial remove must have completed on disk before drop');
+  assert.equal(keyPosts, 1, 'dropped remove answer must never send a second POST');
+  assert.equal(api.isConnected(), true);
+  assert.equal(removeLost.body.message, 'The answer was lost. This is the current state.');
+  assert.ok(
+    readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_B}`),
+    'second session key must remain stored after dropped remove answer',
+  );
+  assert.equal(observed.agents?.keySources.TEMRAX_OPENAI_API_KEY, 'key_file');
+  // Simulate the 5-second background poll running with the page alone.
+  const pollAfterRemove = [...activeTimers.values()][0];
+  assert.ok(pollAfterRemove);
+  activeTimers.clear();
+  await pollAfterRemove.cb();
+  assert.equal(keyPosts, 1);
+  assert.ok(readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_B}`));
+
+  // 2. Store (set) succeeds -> answer dropped, truncated, or timed out -> second session writes CANARY_B -> never overwritten back to CANARY_A!
+  for (const mode of ['drop', 'truncate', 'timeout'] as const) {
+    keyPosts = 0;
+    lastRealKeyStatus = null;
+    keyFault = mode;
+    afterKeyWrite = async () => {
+      await new Promise((r) => setTimeout(r, 25));
+      writeFileSync(keyFile, `TEMRAX_OPENAI_API_KEY=${CANARY_B}\n`, 'utf8');
+    };
+    const setLost = await api.applyKey({
+      kind: 'set',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+      key: CANARY_A,
+      check: true,
+    });
+    assert.equal(
+      lastRealKeyStatus,
+      200,
+      `${mode}: initial set must have completed on disk before fault`,
+    );
+    assert.equal(keyPosts, 1, `${mode}: lost set answer must never send a second POST`);
+    assert.equal(api.isConnected(), true, mode);
+    assert.equal(setLost.body.message, 'The answer was lost. This is the current state.', mode);
+    assert.ok(
+      readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_B}`),
+      `${mode}: second session key must not be overwritten back to CANARY_A`,
+    );
+    assert.equal(observed.agents?.keySources.TEMRAX_OPENAI_API_KEY, 'key_file', mode);
+    assert.equal(observed.agents?.verifiedKeys, undefined, mode);
+    const pollAfterSet = [...activeTimers.values()][0];
+    assert.ok(pollAfterSet, mode);
+    activeTimers.clear();
+    await pollAfterSet.cb();
+    assert.equal(keyPosts, 1, mode);
+    assert.ok(readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_B}`), mode);
+  }
+
+  // 3. Control: 409 stale_generation (server refused before acting) STILL retries /action/keys once cleanly!
+  const refreshedAgents = await agentsModel(
+    { repository: project.folder, git },
+    live.host,
+    live.verifiedKeys,
+  );
+  page2.publish(snapOf(refreshedAgents));
+  keyPosts = 0;
+  const staleRetry = await api.applyKey({
+    kind: 'set',
+    vendor: 'openai',
+    expectedName: 'TEMRAX_OPENAI_API_KEY',
+    key: CANARY_A,
+    check: true,
+  });
+  assert.equal(staleRetry.status, 200);
+  assert.equal(keyPosts, 2, 'stale_generation must still retry /action/keys once');
+  assert.ok(readFileSync(keyFile, 'utf8').includes(`TEMRAX_OPENAI_API_KEY=${CANARY_A}`));
+});

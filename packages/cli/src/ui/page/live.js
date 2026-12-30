@@ -66,10 +66,11 @@ async function connectPage(draw, command) {
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
-  function canRetryAction(path, payload, data) {
+  function canRetryAction(path, payload, data, afterLostAnswer = false) {
     if (path === '/action/agents') return typeof payload?.expect === 'string';
     if (path === '/action/models-refresh') return true;
     if (path === '/action/keys') {
+      if (afterLostAnswer) return false;
       const agents = data?.agents;
       const vendor = payload?.vendor;
       if (!agents || typeof vendor !== 'string' || typeof payload?.expectedName !== 'string')
@@ -143,7 +144,7 @@ async function connectPage(draw, command) {
         (requireNewerGeneration
           ? generation > requestGeneration
           : generation >= requestGeneration) &&
-        canRetryAction(path, payload, latestData)
+        canRetryAction(path, payload, latestData, !requireNewerGeneration)
       ) {
         const result = await sendAction(path, payload, true);
         if (result.status === 409 && result.body?.code === 'config_changed') flushAfter = true;
@@ -213,13 +214,30 @@ async function connectPage(draw, command) {
           body: {
             ok: false,
             code: 'unavailable',
-            message: 'The local service gave no answer.',
+            message:
+              path === '/action/keys'
+                ? 'The answer was lost. This is the current state.'
+                : 'The local service gave no answer.',
           },
         };
       }
       return { status: response.status, body };
     } catch (error) {
       if (error?.name === 'TimeoutError') {
+        if (path === '/action/keys') {
+          const refreshed = await refreshNow(requestGeneration);
+          flushAfter = true;
+          return {
+            status: 0,
+            body: {
+              ok: false,
+              code: refreshed ? 'timeout' : 'unavailable',
+              message: refreshed
+                ? 'The answer was lost. This is the current state.'
+                : 'The local service did not answer. Reconnecting…',
+            },
+          };
+        }
         return {
           status: 0,
           body: {
@@ -242,6 +260,7 @@ async function connectPage(draw, command) {
             },
           };
         }
+        flushAfter = true;
       } else if (!leaving && !closed) {
         retryUntil ??= performance.now() + 15_000;
         const left = retryUntil - performance.now();
@@ -255,7 +274,10 @@ async function connectPage(draw, command) {
         body: {
           ok: false,
           code: 'unavailable',
-          message: 'The local service gave no answer.',
+          message:
+            path === '/action/keys'
+              ? 'The answer was lost. This is the current state.'
+              : 'The local service gave no answer.',
         },
       };
     } finally {
