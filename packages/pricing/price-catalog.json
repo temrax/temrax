@@ -85,6 +85,27 @@
       "retrievedAt": "2026-11-08",
       "notes": "Standard rates; long context above 272K input tokens. A 30-minute cache write costs 1.25 times the input rate. Reasoning tokens are part of output_tokens and priced at the output rate; the page does not price them separately. Container: 1 GB ($0.03 per 20-minute session, per-minute billing with 5-minute minimum) for container_size small (1 vCPU, 1 GB)."
     },
+    "gpt-6-sol": {
+      "provider": "openai",
+      "inputPerMillion": 2,
+      "outputPerMillion": 10,
+      "reasoningPerMillion": 10,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.2,
+      "cacheWrite30mPerMillion": 2.5,
+      "cacheWrite12hPerMillion": 5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 4,
+        "cachedInputPerMillion": 0.4,
+        "cacheWrite30mPerMillion": 5,
+        "cacheWrite12hPerMillion": 10,
+        "outputPerMillion": 15
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-12-30",
+      "notes": "Standard text rates; long context applies to the full request above 272,000 input tokens. Reasoning tokens are part of output_tokens and priced at the output rate. A small container is 1 GB ($0.03 per 20-minute session)."
+    },
     "gpt-6.1-terra": {
       "provider": "openai",
       "inputPerMillion": 1,
@@ -147,6 +168,48 @@
       "source": "https://developers.openai.com/api/docs/pricing",
       "retrievedAt": "2026-11-08",
       "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate."
+    },
+    "gpt-5.6-terra": {
+      "provider": "openai",
+      "inputPerMillion": 2,
+      "outputPerMillion": 12,
+      "reasoningPerMillion": 12,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.2,
+      "cacheWrite30mPerMillion": 2.5,
+      "cacheWrite12hPerMillion": 5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 4,
+        "cachedInputPerMillion": 0.4,
+        "cacheWrite30mPerMillion": 5,
+        "cacheWrite12hPerMillion": 10,
+        "outputPerMillion": 18
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-12-30",
+      "notes": "Standard text rates; long context applies to the full request above 272,000 input tokens. Reasoning tokens are part of output_tokens and priced at the output rate. A small container is 1 GB ($0.03 per 20-minute session)."
+    },
+    "gpt-5.6-luna": {
+      "provider": "openai",
+      "inputPerMillion": 0.2,
+      "outputPerMillion": 1.2,
+      "reasoningPerMillion": 1.2,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.02,
+      "cacheWrite30mPerMillion": 0.25,
+      "cacheWrite12hPerMillion": 0.5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 0.4,
+        "cachedInputPerMillion": 0.04,
+        "cacheWrite30mPerMillion": 0.5,
+        "cacheWrite12hPerMillion": 1,
+        "outputPerMillion": 1.8
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-12-30",
+      "notes": "Standard text rates; long context applies to the full request above 272,000 input tokens. Reasoning tokens are part of output_tokens and priced at the output rate. A small container is 1 GB ($0.03 per 20-minute session)."
     },
     "claude-fable-5-2": {
       "provider": "anthropic",
