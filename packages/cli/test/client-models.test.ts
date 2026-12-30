@@ -773,6 +773,7 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
       fetchedAt: initial.fetchedAt,
       keptPrevious: true,
       count: 1,
+      detail: 'Codex (~/fake-codex.exe) timed out while checking sign-in status.',
     },
   ]);
   assert.equal(readFileSync(filePath, 'utf8'), beforeBytes);
@@ -811,6 +812,7 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
       fetchedAt: null,
       keptPrevious: false,
       count: null,
+      detail: 'Codex (~/fake-codex.exe) is not signed in.',
     },
   ]);
   assert.equal(existsSync(filePath), false);
@@ -1057,4 +1059,268 @@ test('resolveClientExecutable refuses binaries inside repository checkout and fo
   });
   assert.equal(forced.state, 'refreshed');
   assert.equal(claudeRunner.calls.length, 6);
+});
+
+test('architect cures 1-3: strict env allow-list, exit-0 sign-in refusal, and >2 MiB output truncation', async (t) => {
+  // Cure (1): strict allow-list keeps startup/profile/locale/proxy vars and drops every key,
+  // custom credential, base URL override, preload hook, or unlisted variable.
+  const cleaned = sanitizedLookupEnvironment({
+    PATH: '/usr/bin',
+    HOME: '/home/example',
+    USERPROFILE: '/profile/example',
+    APPDATA: '/profile/example/roaming',
+    LOCALAPPDATA: '/profile/example/local',
+    TEMP: '/tmp',
+    SYSTEMROOT: '/sys/root',
+    LANG: 'en_US.UTF-8',
+    HTTPS_PROXY: 'http://proxy.local:8080',
+    NO_PROXY: 'localhost',
+    CODEX_HOME: '/example/codex-home',
+    TEMRAX_PROJECT_KEY: 'secret-1',
+    TEMRAX_OPENAI_API_KEY: 'secret-2',
+    ANTHROPIC_AUTH_TOKEN: 'secret-3',
+    CODEX_API_KEY: 'secret-4',
+    ANTHROPIC_BASE_URL: 'https://proxy.invalid',
+    OPENAI_BASE_URL: 'https://proxy.invalid',
+    GOOGLE_GEMINI_BASE_URL: 'https://proxy.invalid',
+    NODE_OPTIONS: '--require=/tmp/preload.js',
+    BASH_ENV: '/tmp/hook.sh',
+    LD_PRELOAD: '/tmp/lib.so',
+    DYLD_INSERT_LIBRARIES: '/tmp/lib.dylib',
+    ARBITRARY_CUSTOM_SECRET: 'never-forward',
+  });
+  assert.deepEqual(cleaned, {
+    PATH: '/usr/bin',
+    HOME: '/home/example',
+    USERPROFILE: '/profile/example',
+    APPDATA: '/profile/example/roaming',
+    LOCALAPPDATA: '/profile/example/local',
+    TEMP: '/tmp',
+    SYSTEMROOT: '/sys/root',
+    LANG: 'en_US.UTF-8',
+    HTTPS_PROXY: 'http://proxy.local:8080',
+    NO_PROXY: 'localhost',
+    CODEX_HOME: '/example/codex-home',
+  });
+
+  // Cure (2): exit 0 with "Not logged in" or empty output never counts as signed_in.
+  for (const [label, fn] of [
+    ['antigravity', lookupAntigravityModels],
+    ['codex', lookupCodexModels],
+  ] as const) {
+    let calledList = false;
+    const maskedOut = makeRunner({
+      run: (call) => {
+        if (call.args[0] === 'login') {
+          return {
+            started: true,
+            exitCode: 0,
+            stdout: 'Not logged in\n',
+            stderr: '',
+            timedOut: false,
+          };
+        }
+        calledList = true;
+        throw new Error(`${label}: must not list when exit-0 says Not logged in`);
+      },
+      protocol: () => {
+        calledList = true;
+        throw new Error(`${label}: must not run protocol when exit-0 says Not logged in`);
+      },
+    });
+    const rMasked = await fn('/bin/client', isolatedEnv(), maskedOut.runner, 2_000);
+    assert.equal(rMasked.status, 'not_signed_in', `${label} exit-0 Not logged in`);
+    assert.equal(calledList, false);
+
+    const emptyOut = makeRunner({
+      run: (call) => {
+        if (call.args[0] === 'login') {
+          return { started: true, exitCode: 0, stdout: '   \n', stderr: '', timedOut: false };
+        }
+        calledList = true;
+        throw new Error(`${label}: must not list on empty exit-0 status`);
+      },
+      protocol: () => {
+        calledList = true;
+        throw new Error(`${label}: must not run protocol on empty exit-0 status`);
+      },
+    });
+    const rEmpty = await fn('/bin/client', isolatedEnv(), emptyOut.runner, 2_000);
+    assert.equal(rEmpty.status, 'unavailable', `${label} exit-0 empty output`);
+    assert.equal(calledList, false);
+  }
+
+  // Cure (3): truncated >2 MiB output is rejected as malformed (never stored as complete).
+  const home = makeTempDir(t);
+  const host = {
+    home,
+    platform: process.platform,
+    environment: isolatedEnv(),
+    now: () => new Date('2026-12-30T03:50:00.000Z'),
+  };
+  const fakeExe = join(home, 'agy.exe');
+  writeFileSync(fakeExe, 'stub', { mode: 0o755 });
+  const prevSnap: ModelListSnapshot = {
+    schemaVersion: 1,
+    source: 'antigravity',
+    fetchedAt: '2026-12-20T00:00:00.000Z',
+    models: [{ name: 'kept-model', efforts: ['high'], effortBasis: 'source' }],
+  };
+  writeModelSnapshot(host, prevSnap);
+
+  const truncAgy = makeRunner({
+    run: (call) => {
+      if (call.args[0] === 'login') {
+        return { started: true, exitCode: 0, stdout: 'Logged in\n', stderr: '', timedOut: false };
+      }
+      return {
+        started: true,
+        exitCode: 0,
+        stdout: 'gemini-4-neon-high\tGemini Neon (High)\n',
+        stderr: '',
+        timedOut: false,
+        truncated: true,
+      };
+    },
+  });
+  const truncOut = await ensureClientModels(host, 'antigravity', {
+    executables: { antigravity: fakeExe },
+    runner: truncAgy.runner,
+    force: true,
+  });
+  assert.equal(truncOut.state, 'preserved');
+  if (truncOut.state === 'preserved') assert.equal(truncOut.reason, 'malformed');
+  assert.deepEqual(readModelSnapshot(host, 'antigravity')?.models, prevSnap.models);
+
+  // Real runner >2 MiB stdout sets truncated=true.
+  const bigDir = makeTempDir(t);
+  const bigScript = join(bigDir, 'big.mjs');
+  writeFileSync(
+    bigScript,
+    "const line = 'gemini-4-neon-high\\tGemini Neon (High)\\n'; process.stdout.write(line.repeat(70000));\n",
+  );
+  const bigRes = await defaultClientLookupRunner.run({
+    executable: process.execPath,
+    args: [bigScript],
+    cwd: bigDir,
+    timeoutMs: 8_000,
+    environment: isolatedEnv(),
+  });
+  assert.equal(bigRes.started, true);
+  assert.equal(bigRes.truncated, true);
+});
+
+test('architect cures 4-6: async EPIPE does not crash, AbortSignal/interrupt stops wedged child, and failure detail names step and program', async (t) => {
+  const dir = makeTempDir(t);
+
+  // Cure (4): child exits immediately before reading a large initial stdin write (async EPIPE).
+  const quickExit = join(dir, 'quick-exit.mjs');
+  writeFileSync(quickExit, 'process.exit(0);\n');
+  const epipeRes = await defaultClientLookupRunner.runProtocol(
+    {
+      executable: process.execPath,
+      args: [quickExit],
+      cwd: dir,
+      timeoutMs: 5_000,
+      environment: isolatedEnv(),
+    },
+    'x'.repeat(256 * 1024) + '\n',
+    () => undefined,
+  );
+  assert.equal(epipeRes.started, true);
+
+  // Cure (5): AbortSignal stops a wedged child cleanly and does not leak it.
+  const wedgedPidFile = join(dir, 'wedged.pid');
+  const wedgedScript = join(dir, 'wedged.mjs');
+  writeFileSync(
+    wedgedScript,
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(wedgedPidFile)}, String(process.pid));`,
+      'setInterval(() => {}, 60000);',
+    ].join('\n') + '\n',
+  );
+  const controller = new AbortController();
+  const runPromise = defaultClientLookupRunner.run({
+    executable: process.execPath,
+    args: [wedgedScript],
+    cwd: dir,
+    timeoutMs: 10_000,
+    environment: isolatedEnv(),
+    signal: controller.signal,
+  });
+  for (let i = 0; i < 60 && !existsSync(wedgedPidFile); i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(existsSync(wedgedPidFile), true);
+  const wedgedPid = Number(readFileSync(wedgedPidFile, 'utf8').trim());
+  controller.abort();
+  const abortRes = await runPromise;
+  assert.equal(abortRes.started, true);
+  assert.equal(abortRes.exitCode, null);
+  let wedgedAlive = true;
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      process.kill(wedgedPid, 0);
+      await new Promise((r) => setTimeout(r, 50));
+    } catch {
+      wedgedAlive = false;
+      break;
+    }
+  }
+  assert.equal(wedgedAlive, false, `aborted child pid ${wedgedPid} must be terminated`);
+
+  // Cure (6): failure reason names both the program (with abbreviated location/known version) and
+  // the failed step, without leaking the raw host home path.
+  const home = makeTempDir(t);
+  const binDir = join(home, '.local', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const claudeExe = join(binDir, 'claude.exe');
+  writeFileSync(claudeExe, 'stub', { mode: 0o755 });
+  const host = {
+    home,
+    platform: process.platform,
+    environment: isolatedEnv(),
+    now: () => new Date('2026-12-30T04:00:00.000Z'),
+  };
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'claude-code',
+    fetchedAt: '2026-12-20T00:00:00.000Z',
+    models: [{ name: 'claude-opus-4-6', efforts: ['high'], effortBasis: 'source' }],
+    program: {
+      label: 'Claude Code 2.1.348',
+      version: '2.1.348',
+      path: '~/.local/bin/claude.exe',
+    },
+  });
+  const noAnswerRunner = makeRunner({
+    run: () => ({
+      started: true,
+      exitCode: 0,
+      stdout: JSON.stringify({ loggedIn: true, apiProvider: 'firstParty' }),
+      stderr: '',
+      timedOut: false,
+    }),
+    protocol: () => ({
+      started: true,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+    }),
+  });
+  const failedSummary = await refreshClientModels(host, {
+    clients: ['claude-code'],
+    executables: { 'claude-code': claudeExe },
+    runner: noAnswerRunner.runner,
+    force: true,
+  });
+  assert.equal(failedSummary[0]!.status, 'unavailable');
+  assert.equal(failedSummary[0]!.keptPrevious, true);
+  assert.equal(
+    failedSummary[0]!.detail,
+    'Claude Code 2.1.348 (~/.local/bin/claude.exe) did not answer the question for its models.',
+  );
+  assert.equal(failedSummary[0]!.detail!.includes(home), false);
 });
