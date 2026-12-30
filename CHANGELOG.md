@@ -17,6 +17,9 @@ enforced), the non-promises, the qualified environments and the gaps.
   the stop message explains the required format.
 - DEFINE now tells agents that move from planning to building to record
   the `implementer` role. Run `temrax init` to refresh the instructions.
+- At the end of a delivery through a pull request on GitHub, Temrax now
+  removes only its own worktree entries. A worktree on a disconnected
+  drive keeps its staged changes. The same fix applies to `temrax verify confirm`.
 
 The guarantees, non-promises, qualified environments and gaps are the same
 as in [1.6.1](#161).
