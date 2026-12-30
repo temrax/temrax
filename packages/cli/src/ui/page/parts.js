@@ -82,12 +82,11 @@ function note(title, ...children) {
 
 /** When the page was made and whether its figures are fresh. */
 function standing() {
+  // The live status above the figures also covers a stopped service.
+  if (document.documentElement?.dataset?.connection) return [setupDay(), undecidableShared()];
+  const command = globalThis.location?.protocol === 'file:' ? 'temrax ui --file' : 'temrax ui';
   const { state, code: reason, lastCollection } = DATA.journal;
-  const line = muted(
-    `Generated ${utc(DATA.generatedAt)} UTC · run `,
-    code('temrax ui'),
-    ' to refresh',
-  );
+  const line = muted(`Generated ${utc(DATA.generatedAt)} UTC · run `, code(command), ' to refresh');
   if (state !== 'stored') return [line, setupDay(), undecidableShared()];
   if (reason === 'busy')
     return [
@@ -98,7 +97,7 @@ function standing() {
           ? 'Nothing was stored before, so costs are missing here. '
           : `These figures are from ${utc(lastCollection)} UTC. `,
         'Run ',
-        code('temrax ui'),
+        code(command),
         ' again in some minutes.',
       ]),
       undecidableShared(),
