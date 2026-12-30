@@ -10,6 +10,17 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.6.2
+
+- The instructions explain criterion names where agents first see the criterion
+  line. If Temrax cannot read a line, it now explains why and shows the
+  expected format.
+- DEFINE tells an agent that moves from planning to building to record its
+  role as an author. Run `temrax init` to refresh the instructions.
+
+The guarantees, non-promises, qualified environments and gaps are the same
+as in [1.6.1](#161).
+
 ## 1.6.1
 
 We tagged 1.6.0 but did not publish it to npm. Version 1.6.1 includes all

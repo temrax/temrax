@@ -1,6 +1,6 @@
 {
   "name": "@temrax/telemetry",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Local telemetry readers for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -30,8 +30,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.1",
-    "@temrax/schema": "workspace:1.6.1"
+    "@temrax/core": "workspace:1.6.2",
+    "@temrax/schema": "workspace:1.6.2"
   },
   "publishConfig": {
     "access": "public",
