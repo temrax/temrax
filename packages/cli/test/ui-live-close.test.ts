@@ -30,6 +30,8 @@ const resources = () =>
     .filter((name) => /^(?:MessagePort|FSEventWrap|TCPServerWrap|Timeout|ProcessWrap)$/u.test(name))
     .sort();
 
+const watcherCount = (names: string[]) => names.filter((name) => name === 'FSEventWrap').length;
+
 function readerProject(t: TestContext) {
   const world = makeWorld(t);
   const { repository, store } = observed(world, { schemaVersion: 2 });
@@ -137,6 +139,8 @@ for (const saved of [true, false]) {
       assert.equal(existsSync(file), false);
       assert.equal(process.listenerCount('SIGINT'), interrupts);
       await assert.rejects(fetch(origin));
+      // Windows can finish closing watchers on a later I/O turn. waitFor has its own timers.
+      await t.waitFor(() => assert.equal(watcherCount(resources()), watcherCount(before)));
       await setImmediate();
       assert.deepEqual(resources(), before);
     },
