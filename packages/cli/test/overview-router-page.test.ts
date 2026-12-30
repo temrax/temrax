@@ -2751,6 +2751,7 @@ test('the live shell displays three complete observations and recovers from a mi
   };
   let generation = 1;
   let offline = false;
+  let stall = false;
   let problem = '';
   let tick = 0;
   let next: (() => Promise<void>) | undefined;
@@ -2768,9 +2769,16 @@ test('the live shell displays three complete observations and recovers from a mi
     setTimeout: (callback: () => Promise<void>) => {
       next = callback;
     },
+    clearTimeout() {
+      next = undefined;
+    },
     setInterval() {},
     addEventListener() {},
     fetch: async (path: string) => {
+      if (stall) {
+        tick += 15_000;
+        throw Error('request timed out');
+      }
       if (offline) throw Error('no connection');
       const cost = makeCostModel([makeOutcome({ id: 'LIVE.' + generation })]);
       const data = {
@@ -2816,13 +2824,29 @@ test('the live shell displays three complete observations and recovers from a mi
   assert.equal(project(), 'toy-3');
   assert.equal(snapshots, 3);
   assert.match(status(), /2030-01-03 01:02 UTC/u);
+  stall = true;
+  await next();
+  assert.match(status(), /Reconnecting/u);
+  assert.equal(project(), 'toy-3');
+  stall = false;
+  tick += 1_000;
+  await next();
+  assert.match(status(), /Live[.]/u);
   offline = true;
   await next();
+  const latePoll = next;
   tick += 15_000;
   await next();
   assert.equal(root.dataset.connection, 'closed');
   assert.match(status(), /Live updates stopped.*2030-01-03 01:02 UTC/u);
   assert.equal(project(), 'toy-3');
+  assert.equal(next, undefined);
+  offline = false;
+  generation++;
+  await latePoll();
+  assert.match(status(), /Live updates stopped/u);
+  assert.equal(project(), 'toy-3');
+  assert.equal(next, undefined);
 });
 
 test('Cost waits for details and a live redraw keeps all rows, an open row and the search selection', () => {

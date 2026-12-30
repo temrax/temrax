@@ -25,6 +25,8 @@ async function connectPage(draw, command) {
     if (status.textContent !== next) status.textContent = next;
   }
   function disconnect(reason) {
+    leaving = true;
+    clearTimeout(timer);
     document.documentElement.dataset.connection = 'closed';
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
     const report = () => message(reason || 'Live updates stopped. Run ' + command + ' again.');
@@ -59,10 +61,10 @@ async function connectPage(draw, command) {
     collectedAt = typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : '';
   }
   async function readGeneration() {
+    if (leaving) return;
     const state = await post('/state', { since: generation });
     if (leaving) return;
     if (state.stopped) {
-      leaving = true;
       disconnect(state.stopped);
       return;
     }
@@ -95,7 +97,6 @@ async function connectPage(draw, command) {
     return !generation && performance.now() < fastUntil ? waitingMs : refreshMs;
   }
   async function poll() {
-    const started = performance.now();
     try {
       const delay = await readGeneration();
       retryUntil = undefined;
@@ -103,7 +104,7 @@ async function connectPage(draw, command) {
     } catch {
       if (leaving) return;
       // Retry authenticated reads only. A single-use launch must never be repeated.
-      retryUntil ??= started + 15_000;
+      retryUntil ??= performance.now() + 15_000;
       const left = retryUntil - performance.now();
       if (left <= 0) return disconnect();
       message('Reconnecting…');
