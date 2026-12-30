@@ -1,5 +1,6 @@
 // `temrax ui`: one local HTML file with what this computer recorded about the project, opened in the
 // browser. No server, no port and no request. The page never writes.
+import { observerProgram } from '@temrax/observer';
 import { observedSite } from './project-identity.ts';
 import { publicHost } from './github-site.ts';
 import type { Host } from './host.ts';
@@ -13,9 +14,11 @@ import {
 import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { agentsModel } from './ui/agents-model.ts';
 import { whereToOpen } from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
+import { overviewSummary } from './ui/overview-model.ts';
 import type { PageData } from './ui/page.ts';
 import { firstPage, lastPage, publishPage, type PageSnapshot } from './ui/last-page.ts';
 import { planChanges } from './ui/plan-changes.ts';
@@ -78,6 +81,21 @@ async function readJournalOf(
   return { account: opened.account, view, journal: { state, code, message: null, lastCollection } };
 }
 
+/** Reads agent and router data for Overview, Agents and Smart API Router without failing `ui`. */
+async function readAgentsOf(
+  repository: string,
+  gitOption: string | undefined,
+  host: Host,
+): Promise<PageData['agents']> {
+  const git = gitOption ?? observerProgram(repository, 'git');
+  if (git === undefined) return null;
+  try {
+    return await agentsModel({ repository, git }, host);
+  } catch {
+    return null;
+  }
+}
+
 /** The browser opens once. The caller can also consume each complete observation as a whole. */
 export async function ui(
   argv: readonly string[],
@@ -120,6 +138,9 @@ export async function ui(
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
   const history = await configHistory(project.repository, bases);
   const plans = view === null ? undefined : await planChanges(project.repository, view);
+  const cost = view === null ? null : costModel(view, history, plans);
+  const overview = overviewSummary(cost);
+  const agents = await readAgentsOf(project.repository, options.value('--git'), host);
   if (options.flag('--no-open') && journal.state !== 'collected' && !previous) {
     const associated = { ...project, account: async () => account ?? null };
     previous = await lastPage(host, associated, argv);
@@ -140,7 +161,9 @@ export async function ui(
         ...(githubHost === publicHost ? {} : { githubHost }),
       },
       journal,
-      cost: view === null ? null : costModel(view, history, plans),
+      overview,
+      cost,
+      agents,
     },
     previous,
   );

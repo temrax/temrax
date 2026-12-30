@@ -21,9 +21,9 @@ const muted = (...children) => h('p', { class: 'tx-muted' }, children);
 /** `2026-12-22 14:06`, in UTC like every time on the page. */
 const utc = (at) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
 
-const nothing = () => [
+const nothing = (label = 'none recorded') => [
   h('span', { class: 'tx-muted', 'aria-hidden': true }, '–'),
-  h('span', { class: 'tx-sr' }, 'none recorded'),
+  h('span', { class: 'tx-sr' }, label),
 ];
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const tag = (text) => h('span', { class: 'ui-tag' }, text);

@@ -909,7 +909,7 @@ function figure({ count, value }, whole, show) {
 }
 /** Show the sample beside each time, even when every verified outcome was timed. */
 function verifiedMedian({ verifiedTime: { count, value }, verified }) {
-  if (!verified) return nothing();
+  if (!verified) return nothing('no verified outcomes');
   return [
     count === 0 ? unknown() : value === null ? tooFew() : lasted(value),
     sub(`${count} of ${verified} timed`),

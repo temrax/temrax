@@ -92,6 +92,8 @@ const NO_RESULT =
 const NO_JOB_TIME = 'No job record with a start and an end was found on this computer.';
 const NO_SESSION_TIME =
   'No start and end of the work is recorded. Its session file was not found here or holds no times.';
+const NO_SESSION_DURATION =
+  'The session recorded timestamps, but no working duration of its turns.';
 const FROM_GITHUB =
   'This time comes from GitHub. Temrax asks there only when temrax observe runs with --github-repository.';
 const LOCAL_GATE = 'The gate on this computer notes when it decided, not when it began.';
@@ -111,7 +113,7 @@ const PAYMENTS = { api: 'API', subscription: 'subscription' };
 function whyUnpaid({ client, cost }) {
   if (cost === null) return NO_RESULT;
   if (client === 'claude-code')
-    return 'The session file does not say it. Older versions of Claude Code do not write it, and no version writes it for a helper.';
+    return 'The session file does not say what the work was paid by. Older versions of Claude Code do not write it, and no version writes it for a helper.';
   if (client === 'codex') return 'The session file of Codex names no plan.';
   if (client === 'antigravity') return 'Antigravity does not say what a conversation was paid by.';
   return 'The result of the run does not say what it was paid by.';
@@ -189,10 +191,13 @@ function totalOfLines(outcome) {
   if (outcome.cost.valued === 0 || isMeasured(outcome)) return amountCell(outcome.cost, true);
   const [amount, partial] = amountCell(outcome.cost, false);
   const none = unrecorded(outcome, openRoles(outcome), 'priced');
+  const unconfirmed = none.length > 0 && none.every((role) => unconfirmedRole(outcome, role));
   return [
     h('span', null, amount, missingWord(' recorded')),
     partial,
-    none.length === 0 ? null : sub(`without ${names(none)}`),
+    none.length === 0
+      ? null
+      : sub(unconfirmed ? `${names(none)} use not recorded` : `without ${names(none)}`),
   ];
 }
 function costByRole(outcome) {
@@ -236,9 +241,10 @@ function costByRole(outcome) {
       { foot: ['Total', '', '', '', '', totalOfLines(outcome), ''] },
     ),
     muted(
-      'A run is one session or one job. Regardless of billing plan, cost is shown as the API equivalent. A range reflects pricing bounds; ≤ marks an upper bound and is omitted when part of the cost is missing. ',
+      'A run is one session or one job. Regardless of billing plan, cost is shown as the API equivalent. A range reflects pricing bounds; ≤ marks an upper bound and is omitted when part of the cost is missing.',
+      isMeasured(outcome) ? null : ' Shares are of the recorded cost only.',
       lines.some(({ role, entry }) => role === 'architect' && entry !== null)
-        ? 'The architect’s share is an estimate from time windows.'
+        ? ' The architect’s share is an estimate from time windows.'
         : null,
     ),
   );
@@ -515,7 +521,15 @@ function roleTimes(outcome, long, at) {
     const seconds = whole ? outcome.sessionSeconds[role] : entry.seconds;
     const known = seconds !== null && seconds !== undefined;
     const partly = !whole && known && entry.timed < entry.runs;
-    const why = known && !partly ? null : whole ? NO_SESSION_TIME : NO_JOB_TIME;
+    const hasMoment = entry.from !== null || entry.to !== null;
+    const why =
+      known && !partly
+        ? null
+        : whole
+          ? hasMoment
+            ? NO_SESSION_DURATION
+            : NO_SESSION_TIME
+          : NO_JOB_TIME;
     const time = [
       long(seconds, why),
       partly ? knownFor(entry.timed, entry.runs) : null,
