@@ -758,6 +758,6 @@ test('agent write refusals append Nothing was written once, name --help on unkno
   );
   assert.equal(oldSchema.exit, EXIT.refused);
   const oldSchemaMsg = (JSON.parse(oldSchema.text) as { message: string }).message;
-  assert.match(oldSchemaMsg, /Run temrax init to upgrade it/u);
+  assert.match(oldSchemaMsg, /Run temrax init on an untouched setup, or update schemaVersion/u);
   assert.equal(oldSchemaMsg.match(/Nothing was written\./gu)?.length, 1);
 });

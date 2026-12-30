@@ -951,7 +951,7 @@ function readOwnFile(file: string): string {
   if (!stat.isFile() || stat.nlink !== 1)
     throw new CliRefusal(
       'config_refused',
-      `${OWN_FILE} is a link or no file. Replace it with a regular file (or run temrax init) and try again.`,
+      `${OWN_FILE} is a link or no file. Replace it with a regular file and try again.`,
     );
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
@@ -1109,7 +1109,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
   if (file.schemaVersion < 7)
     throw new CliRefusal(
       'config_refused',
-      `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init to upgrade it, then try again.`,
+      `${OWN_FILE} needs schemaVersion 7 or newer first. Run temrax init on an untouched setup, or update schemaVersion in ${OWN_FILE} by hand, then try again.`,
     );
 
   const next = applyAgentEdits(file, config, parsed.edits, parsed.router);
