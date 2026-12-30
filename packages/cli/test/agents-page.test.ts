@@ -4,8 +4,9 @@
 // or innerHTML, no leaked API key values, zero key input fields, grouping & review-row exclusion,
 // and executable `temrax agents set` / `temrax keys set` commands.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -616,6 +617,72 @@ async function copied(project: ReturnType<typeof makeProject>, command: string) 
   return result.text;
 }
 
+for (const state of ['unborn', 'unpublished', 'no-origin', 'unknown-head']) {
+  test(`a copied command repeated with --expect gives the next Git steps on ${state}`, async (t) => {
+    const project = makeProject(t, example());
+    const git = (...args: string[]) =>
+      execFileSync(gitPath(), args, { cwd: project.folder, stdio: 'pipe' });
+    const bare = join(project.root, 'empty.git');
+    if (state === 'unborn') {
+      const folder = join(project.root, 'new');
+      git('init', '--initial-branch', 'trunk', folder);
+      project.folder = folder;
+      writeFileSync(join(folder, 'temrax.config.json'), JSON.stringify(verifyOnly));
+    } else if (state === 'unknown-head') project.recordMain('--delete');
+    else {
+      git('remote', 'remove', 'origin');
+      git('init', '--bare', '--initial-branch', 'trunk', bare);
+      if (state === 'unpublished') git('remote', 'add', 'origin', bare);
+    }
+    const { workingFolder } = (await readPage(project)).report;
+    assert.equal(workingFolder.state, 'read');
+    const fp = workingFolder.fingerprint;
+    const command =
+      state === 'unborn'
+        ? helpers.agBuildApplyCommand(
+            { setup: 'review', writers: ['claude'], reviewers: [], pay: 'subscription' },
+            fp,
+          )
+        : state === 'unknown-head'
+          ? helpers.rtBuildCommand(
+              helpers.rtChanges({ budget: 0, shares: {} }, { budget: 15, shares: {} }),
+              fp,
+            )
+          : helpers.agBuildReviewCommand(
+              [{ author: vendor('anthropic'), by: vendor('google') }],
+              fp,
+            );
+    assert.ok(command);
+    assert.ok(command.endsWith('--expect ' + fp));
+    const first = await copied(project, command);
+    assert.match(first, /Written: temrax\.config\.json/u);
+    const written = configText(project);
+    const file = join(project.folder, 'temrax.config.json');
+    const inode = statSync(file, { bigint: true }).ino;
+    if (state === 'unknown-head') {
+      assert.match(
+        first,
+        /git fetch origin\n  git remote set-head origin --auto\nThen run this command again/u,
+      );
+      git('fetch', 'origin');
+      git('remote', 'set-head', 'origin', '--auto');
+    } else if (state !== 'unborn') {
+      assert.match(first, /run this command again for the pull-request steps/u);
+      if (state === 'no-origin') git('remote', 'add', 'origin', bare);
+      git('push', '-u', 'origin', 'trunk');
+      git('remote', 'set-head', 'origin', 'trunk');
+    }
+    const again = await copied(project, command);
+    assert.match(again, /Nothing was written/u);
+    assert.match(
+      again,
+      state === 'unborn' ? /git add .*temrax\.config\.json/u : /git switch -c temrax-agents/u,
+    );
+    assert.equal(configText(project), written);
+    assert.equal(statSync(file, { bigint: true }).ino, inode);
+  });
+}
+
 test('vendor rules, model overrides and a stale preview use the same file as the command', async (t) => {
   const project = makeProject(t, verifyOnly);
   const empty = await readPage(project);
@@ -656,7 +723,14 @@ test('vendor rules, model overrides and a stale preview use the same file as the
   );
   await copied(project, ring);
   const applied = configText(project);
-  const stale = await project.run(...splitCommand(ring).slice(1), '--repository', project.folder);
+  assert.match(await copied(project, ring), /Nothing was written/u);
+  assert.equal(configText(project), applied);
+  const different = ring.replace('--by openai', '--by google');
+  const stale = await project.run(
+    ...splitCommand(different).slice(1),
+    '--repository',
+    project.folder,
+  );
   assert.notEqual(stale.exit, EXIT.passed);
   assert.match(stale.text, /config_changed/u);
   assert.equal(configText(project), applied);

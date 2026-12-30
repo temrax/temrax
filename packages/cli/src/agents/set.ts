@@ -17,7 +17,7 @@ import { configuredKeyNames, usualKeyName } from '../keys.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
-import { deliveryPlanFor, splitTokens, tokenItemsOf } from './apply.ts';
+import { deliveryPlanFor, expectedEdit, splitTokens, tokenItemsOf } from './apply.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { canRunQaProvider, IMAGE_ROLE } from './hints.ts';
 import { changesOf, editJson } from './json-edit.ts';
@@ -1215,8 +1215,7 @@ export async function executeSetAgents(
   const root = checkout(host, fakeOptions);
   const git = gitExecutable(host, fakeOptions);
   const text = readOwnConfigFile(join(root, OWN_FILE));
-  if (parsed.expect !== undefined && parsed.expect !== fingerprintOf(text))
-    throw configChangedRefusal();
+  const request = expectedEdit(text, parsed.expect);
 
   const config = accepted(
     text,
@@ -1256,7 +1255,13 @@ export async function executeSetAgents(
   if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
   const { lists, details } = policy.localModelsOnly
     ? { lists: localLists(host), details: new Map<ModelSourceKey, string>() }
-    : await lookUpModels(host, root, config, needed, false);
+    : await lookUpModels(
+        host,
+        root,
+        config,
+        request.stale ? new Set<ModelSourceKey>() : needed,
+        false,
+      );
   const selection: Selection = {
     lists,
     unchecked: parsed.unchecked,
@@ -1291,7 +1296,7 @@ export async function executeSetAgents(
       ? file
       : applyAgentEdits(file, config, effectiveEdits, parsed.router, selection);
   for (const message of selection.messages) extraNotices.push({ check: false, text: message });
-  const changes = changesOf(file, next);
+  const changes = request.changes(file, next);
   const edited = changes.length === 0 ? text : editJson(text, { ...next }, { keepOneLine: true });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = await readComputer(host, configuredKeyNames(nextConfig));
