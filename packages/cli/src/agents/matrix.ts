@@ -75,6 +75,8 @@ export interface AgentEntry extends Profile {
   readonly place: number;
   /** What needs this agent before it merges, or `null` when nothing does. */
   readonly required: RequiredReview['paths'] | null;
+  /** A QA agent can also review changes on an independent set of paths. */
+  readonly reviewPaths?: RequiredReview['paths'];
   readonly access: Access;
   /** Whether the price catalog knows the model. Without a price its cost is unknown. */
   readonly priced: boolean;
@@ -157,6 +159,8 @@ export interface AgentMatrix {
   /** Whether a merge waits for the tests and the gate. `observing` only records what they say. */
   readonly gate: 'required' | 'observing';
   readonly setup: 'verify' | 'review' | 'qa' | 'review-and-qa';
+  /** A tagged review still applies when no profile has been assigned to its role. */
+  readonly taggedReview?: { readonly role: string; readonly tags: readonly string[] };
   /** The whole matrix: the agents a client starts and those Temrax starts. */
   readonly matrix: readonly MatrixRow[];
   /** The agents Temrax starts, with what it needs to start them. */
@@ -292,6 +296,18 @@ function accessOf(
   return { ...known, ready: isShown ? true : null, check, code: null };
 }
 
+/** The full review scope for the terminal and the page. A tag can require a review on its own. */
+export function reviewCoverage(config: EffectiveConfig) {
+  const { required, second, familyMode } = reviewSettings(config);
+  const scope: RequiredReview['paths'] | null =
+    required.length === 0
+      ? null
+      : required.some(({ paths }) => paths === 'repository')
+        ? 'repository'
+        : [...new Set(required.flatMap(({ paths }) => paths))];
+  return { required, second, familyMode, scope };
+}
+
 function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[] {
   const workers = new Set(workSettings(config).roles);
   const plans = qaRequired(config);
@@ -313,7 +329,8 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
         : role === IMAGE_ROLE
           ? 'image'
           : 'review';
-    const required = plan ?? reviews.find((entry) => entry.role === role);
+    const review = reviews.find((entry) => entry.role === role);
+    const required = plan ?? review;
     // A review and an image check try their list in order. The other jobs take the first profile only.
     const single = duty === 'qa' || duty === 'work';
     return (single ? profiles.slice(0, 1) : profiles).map((id, index) => {
@@ -327,6 +344,7 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
         writtenBy,
         place: index + 1,
         required: required?.paths ?? null,
+        ...(plan && review ? { reviewPaths: review.paths } : {}),
         risks: role === second.role ? second.tags : [],
         access,
         priced: priceEntry(bundledCatalog, profile.model) !== null,
@@ -511,7 +529,8 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
  * may receive, and what would stop a review. The same input gives the same answer.
  */
 export function describeAgents(config: EffectiveConfig, computer: Computer): AgentMatrix {
-  const review = reviewSettings(config).required.length > 0;
+  const { required, second, familyMode, scope } = reviewCoverage(config);
+  const review = scope !== null || second.tags.length > 0;
   const plans = qaRequired(config).map(({ role }) => role);
   const { maxBudgetUsd, budgetPolicy = 'stop', timeoutMs } = config.router;
   const agents = routedAgents(config, computer);
@@ -530,6 +549,7 @@ export function describeAgents(config: EffectiveConfig, computer: Computer): Age
       : plans.length > 0
         ? 'qa'
         : 'verify',
+    ...(second.tags.length ? { taggedReview: second } : {}),
     matrix: rowsOf(config, agents),
     agents,
     pairings: pairingsOf(config),
@@ -542,7 +562,6 @@ export function describeAgents(config: EffectiveConfig, computer: Computer): Age
     })),
     limits: { maxBudgetUsd, budgetPolicy, timeoutMs },
   } as const;
-  const { required, second, familyMode } = reviewSettings(config);
   const hasSetup =
     required.length <= 1 &&
     plans.length <= 1 &&

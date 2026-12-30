@@ -6,7 +6,6 @@ import {
   fromVersion8,
   operationSettings,
   ownerMerges,
-  reviewSettings,
   writtenByEntries,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
@@ -23,7 +22,7 @@ import { localLists, sourceLabel } from '../agents/selection.ts';
 import type { Lists } from '../agents/selection.ts';
 import { MODEL_SOURCES } from '../agents/model-store.ts';
 import { PROVIDERS, providerOf } from '../agents/computer.ts';
-import { effortsOf } from '../agents/matrix.ts';
+import { effortsOf, reviewCoverage } from '../agents/matrix.ts';
 import { keyStates, type KeyState } from '../keys-command.ts';
 import { CliRefusal } from '../outcome.ts';
 import { usualKeyName } from '../keys.ts';
@@ -104,11 +103,11 @@ function credentialNamesOf(config: EffectiveConfig): Record<string, string> {
 }
 
 function baseSummary(config: EffectiveConfig): ConfigSummary {
-  const { required, second, familyMode } = reviewSettings(config);
+  const { required, second, familyMode, scope: reviewScope } = reviewCoverage(config);
   const qaRequired = fromVersion8(config) ? (config.qa?.required ?? []) : [];
   const imageId = config.router.assignments.find(({ role }) => role === IMAGE_ROLE)?.profiles[0];
   const image = config.models.find(({ id }) => id === imageId);
-  const scope = required[0]?.paths ?? qaRequired[0]?.paths ?? null;
+  const scope = reviewScope ?? qaRequired[0]?.paths ?? null;
   return {
     schemaVersion: config.schemaVersion,
     operationMode: operationSettings(config).mode,

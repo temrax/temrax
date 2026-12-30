@@ -9,6 +9,8 @@ import { runInNewContext } from 'node:vm';
 import { ownerMerges, resolveConfig } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { providerDataOf } from '@temrax/router';
+import { applyTemplate } from '../src/agents/template.ts';
+import { agentsText } from '../src/agents/text.ts';
 import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
@@ -719,6 +721,73 @@ test('Smart API Router shows Set/Not set, no budget set (never 0 USD), accurate 
   assert.match(boxText.update, /Not in effect yet\./u);
   assert.match(boxText.update, /exact Git lines it prints for this checkout/u);
   assert.doesNotMatch(boxText.update, /git commit/u);
+});
+
+async function reviewDisplays(t: test.TestContext, file: object) {
+  const project = makeProject(t, file);
+  const agents = await agentsModel({ repository: project.folder, git: gitPath() }, project.host);
+  const show = (expression: string) =>
+    textOf(renderInVm({ ...BASE_FACTS, agents }, expression).result).replace(/\s+/gu, ' ');
+  return {
+    overview: show('ovInEffectCard(DATA.agents)'),
+    terminal: agentsText(agents.report, false),
+    table: () => show('agMatrixPanel(DATA.agents)'),
+  };
+}
+
+test('review coverage names a tagged reviewer even without a first review', async (t) => {
+  const file = example();
+  file.review.required = [];
+  file.review.second = { role: 'review', tags: ['security'] };
+  const tagged = await reviewDisplays(t, file);
+  assert.match(tagged.overview, /Reviews\s*changes tagged security by review/u);
+  assert.match(tagged.terminal, /review\s+\S+\s+reviews changes tagged security/u);
+  assert.doesNotMatch(tagged.terminal, /No model reviews/u);
+  file.review.second.role = 'audit';
+  const unassigned = await reviewDisplays(t, file);
+  assert.match(unassigned.terminal, /Changes tagged security need a review by audit\./u);
+  file.review.second.tags = [];
+  const none = await reviewDisplays(t, file);
+  assert.match(none.overview, /Reviews\s*off/u);
+  assert.match(none.terminal, /No model reviews/u);
+});
+
+test('review coverage combines paths and includes a repository-wide audit', async (t) => {
+  const file = example();
+  file.router.assignments.push({ ...file.router.assignments[0], role: 'audit' });
+  file.review.familyPolicy.push({ role: 'audit', policy: 'other-family' });
+  file.review.required = [
+    { role: 'review', paths: ['a'] },
+    { role: 'audit', paths: 'repository' },
+  ];
+  const all = await reviewDisplays(t, file);
+  assert.match(all.overview, /Reviews\s*every change/u);
+  assert.match(all.terminal, /audit\s+\S+\s+reviews every change/u);
+  file.review.required[1].paths = ['a', 'b'];
+  assert.match((await reviewDisplays(t, file)).overview, /Reviews\s*2 paths/u);
+});
+
+test('review coverage shows both duties of a shared QA and review agent', async (t) => {
+  const role = 'qa-engineer';
+  const template = applyTemplate(
+    { ...example(), schemaVersion: 11 },
+    {
+      setup: 'review-and-qa',
+      writers: ['claude', 'gpt'],
+      pay: 'subscription',
+    },
+  );
+  const file = {
+    ...template,
+    review: { ...template.review, required: [{ role, paths: ['a'] }] },
+    qa: { required: [{ role, paths: ['b'] }] },
+  };
+  const shared = await reviewDisplays(t, file);
+  assert.match(
+    shared.terminal,
+    /qa-engineer\s+\S+\s+plans tests for changes under b and reviews changes under a/u,
+  );
+  assert.match(shared.table(), /qa-engineer\s*QA on b · Review on a/u);
 });
 
 test('every command printed by Smart API Router executes cleanly, stale --expect writes nothing, and key values never leak', async (t) => {

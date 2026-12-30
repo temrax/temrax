@@ -775,12 +775,17 @@ function ovInEffectCard(agentsData) {
     const hasWrittenBy =
       (matrix.agents ?? []).some((entry) => entry.writtenBy !== null) ||
       (matrix.pairings ?? []).some((pairing) => pairing.chosenBy !== null);
-    const reviewText =
-      matrix.setup === 'verify' || matrix.setup === 'qa'
-        ? 'off'
-        : scope === 'repository' || scope === null || scope === undefined
-          ? 'every change'
-          : plural(scope.length, 'path');
+    const reviews = [];
+    if (matrix.setup !== 'verify' && matrix.setup !== 'qa' && cfg?.firstReviews?.length !== 0) {
+      reviews.push(
+        !scope || scope === 'repository' ? 'every change' : plural(scope.length, 'path'),
+      );
+    }
+    if (matrix.taggedReview) {
+      const { tags, role } = matrix.taggedReview;
+      reviews.push(`changes tagged ${tags.join(', ')} by ${role}`);
+    }
+    const reviewText = reviews.join(' and ') || 'off';
     items.push(['Reviews', hasWrittenBy ? [reviewText, ' ', tag('by vendor')] : reviewText]);
 
     const { agentCount, placeCount, reviewCount } = ovInEffectCounts(matrix);
