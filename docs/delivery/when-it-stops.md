@@ -120,16 +120,17 @@ preset your CI runs.
 - **`result_differs`:** `The tests are green, but a reported value differs from the expected one: ... Nothing was merged.`
   Fix the code, test, or expected value (if the same number was formatted differently, report it as
   written in the criterion).
-- **`assignment_missing`:** A required review is missing for this commit. Run the
-  `temrax review run --request-file <file>` command printed in `next` (keep the request file outside
-  the checkout, UTF-8, 1–65536 bytes, no secrets; on `history_incomplete`, run
-  `git fetch --unshallow` first).
+- **`assignment_missing`:** Follow `hint` to get the required QA plan or review, then run
+  `temrax deliver` again. If the hint calls for `temrax review run --request-file <file>`, put the
+  user's exact words in a UTF-8 file outside the checkout (1–65536 bytes, no secrets). On
+  `history_incomplete`, run `git fetch --unshallow` first.
 - **`base_changed`, `verify_stale`, or `stale_base`:** Run `git fetch origin`, merge the default
   branch (for example `git merge origin/main`), push, and run delivery again.
-- **`record_stale`:** After upgrading Temrax locally, update the Temrax version in the merge-queue
-  workflow too and submit again.
-- **`push_failed` or `update_unconfirmed`:** Check the remote target branch on GitHub before
-  retrying so you do not push an already-landed commit twice.
+- **`record_stale`:** Changing a criterion can invalidate a review. Follow `hint` to renew the
+  required review or QA plan, then run `temrax deliver` again. If the merge queue uses an older
+  version of Temrax than you do locally, update the workflow to match and submit again.
+- **`push_failed` or `update_unconfirmed`:** Check the target branch on the remote named in the
+  message. If your commit has already landed, do not push it again.
 - **`wrapper_changed`:** Deliver build-wrapper changes (`mvnw`, `gradlew`) in their own pull
   request, separate from other code changes.
 - **`pull_refused` or `github_unavailable`:** Check that the local remote, `GH_TOKEN`/`GITHUB_TOKEN`,
