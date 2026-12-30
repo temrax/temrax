@@ -101,7 +101,7 @@ const SOURCES = (project: ReturnType<typeof observed>) => [
   ...['--main', MAIN, '--delivery-pattern', PATTERN],
 ];
 
-test('one call collects once and shows what the report says, without a network', async (t) => {
+test('file mode collects once and shows the report without a network', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, { schemaVersion: 2 });
   // The project got a reviewer after its change had landed.

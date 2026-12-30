@@ -412,9 +412,10 @@ A change to `review.second.tags` alone on the base escapes the comparison in
 - `temrax observe` and `temrax ui` read the full first-parent history of the
   main line without a time cut-off. On a very large repository (`microsoft/vscode`,
   ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
-  the initial full collection took 153 s while subsequent `observe` and `ui`
-  runs took 32–33 s. A verified change can still have an unknown, partial, or upper-bound cost or
-  duration when local records, session marks, model prices, or GitHub timings are missing.
+  the initial full collection took 153 s and subsequent `observe` and `ui` runs took 32–33 s
+  in that trial. Those times measure collection. The page can show an earlier complete result
+  while collection continues. A verified change can still have an unknown, partial, or upper-bound
+  cost or duration when local records, session marks, model prices, or GitHub timings are missing.
 
 ## Process and capacity limits
 

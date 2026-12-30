@@ -1,7 +1,9 @@
 # Remove Temrax from a project
 
-Temrax installs no Git hook, changes no Git setting, starts no service and pushes no refs of its
-own. Existing merges stay on the default branch, whether you or Temrax made them. Removing Temrax means three things: the files of `temrax init` in the repository,
+Temrax installs no Git hook, changes no Git setting and pushes no refs of its own. If `temrax ui`
+is still running, press Ctrl+C in its terminal before removing Temrax. It leaves no permanent service.
+Existing merges stay on the default branch, whether you or Temrax made them. To remove Temrax,
+clean up the files of `temrax init` in the repository,
 a few refs in your clone, and one folder in your home (plus, on Windows, the personal-host mark if
 you set it).
 
@@ -157,8 +159,9 @@ them.
 
 `<home>/.temrax` holds the process helper, the records of verifications, the output of failed test
 commands, the cost journal and, if you created it, the key file `keys.env`. The output of test
-commands can contain private data of your project. Nothing runs in the background: after a delivery
-a collection runs for a few seconds and ends by itself.
+commands can contain private data of your project. After a GitHub delivery a background collection
+can run briefly and end by itself. The live page runs in the foreground until you close its tab
+or press Ctrl+C.
 
 On Linux and macOS (or Git Bash on Windows):
 

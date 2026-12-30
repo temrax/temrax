@@ -128,8 +128,9 @@ npx temrax observe
 npx temrax ui --no-open
 ```
 
-Drop `--no-open` to open the local HTML page in your browser. `observe` and `ui` distinguish the
-same repository path across different hosts, ports, and nested groups (while matching HTTPS and SSH
+Use `npx temrax ui --file` to open the snapshot in your browser. For live updates, run
+`npx temrax ui` yourself in a local terminal. `observe` and `ui` distinguish the same repository
+path across different hosts, ports, and nested groups (while matching HTTPS and SSH
 addresses on the same host and port), omit any username from displayed URLs, and do not generate
 GitHub pull-request links for non-GitHub hosts.
 
