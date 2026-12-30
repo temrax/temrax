@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { deriveRequired } from '@temrax/gate';
@@ -23,16 +24,21 @@ import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
-import { IMAGE_ROLE } from './hints.ts';
+import { canRunQaProvider, IMAGE_ROLE } from './hints.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentEntry, AgentMatrix, Author } from './matrix.ts';
 import {
   baseKnowsCriteria,
   checkout,
+  currentBranch,
   fingerprintOf,
   freeBranch,
+  hasOriginRemote,
   headInBase,
   isCommitted,
+  isNonGithubOrigin,
+  isUnpushedOrigin,
+  readFile,
   readMain,
 } from './read.ts';
 import {
@@ -42,6 +48,7 @@ import {
   OWN_FILE,
   qaRoleOf,
   reviewRoleOf,
+  routeAfter,
   sameUnit,
   secondRolesOf,
   SETUPS,
@@ -73,7 +80,7 @@ const APPLY_OPTIONS = {
  * What `temrax init` left here: what Git takes, and what it ignores. File by file, because a folder
  * can hold what somebody else put there.
  */
-async function setupFilesFor(
+export async function setupFilesFor(
   root: string,
   git: string,
   host: Host,
@@ -101,6 +108,150 @@ async function setupFilesFor(
   // The commands are there for the configuration, so it goes along with a word about the change.
   const taken = safe.filter((path) => path === OWN_FILE || !foreign.includes(path));
   return { taken, ignored, unsafe, foreign };
+}
+
+/**
+ * Decides the next Git step (`setup`, `wait`, or `pr`) and setup/foreign/ignored notices shared
+ * across `agents apply`, `agents review`, and `agents set`.
+ */
+export async function deliveryPlanFor(
+  root: string,
+  git: string,
+  host: Host,
+  commands: readonly TestCommandConfig[],
+  own: Parameters<typeof foreignChangesIn>[5],
+): Promise<{
+  readonly main: Awaited<ReturnType<typeof readMain>>;
+  readonly next: Applied['next'];
+  readonly notices: readonly Notice[];
+}> {
+  // Git is asked before the write, so a question it cannot answer leaves the file as it was.
+  const main = await readMain(root, git);
+  const head = await resolveCommit({ repository: root, git }, 'HEAD');
+  const isFirst = head === null || !(await isCommitted(root, head, git));
+  // The rules on the base also cover a local setup that has not been committed yet.
+  const base = main.file;
+  const canDeliver = base.state === 'read';
+  const assignments = canDeliver
+    ? deriveRequired({ config: base.config, changed: [OWN_FILE], contract: null }).assignments
+    : [];
+  const files = await projectFiles(host, root);
+  const branch = main.file.state === 'unknown' ? currentBranch(root, git) : null;
+  const safeBranch = branch !== null && shellWord(branch) !== null ? branch : null;
+  const hasOrigin = main.file.state === 'unknown' ? hasOriginRemote(root, git) : true;
+  const unpushedOrigin =
+    head !== null &&
+    main.file.state === 'unknown' &&
+    safeBranch !== null &&
+    isUnpushedOrigin(root, git);
+  const localOnlyWithCommits =
+    head !== null && main.file.state === 'unknown' && safeBranch !== null && !hasOrigin;
+  const unpushedWithCommits = unpushedOrigin || localOnlyWithCommits;
+  const firstPush =
+    main.file.state === 'unknown' && safeBranch !== null
+      ? head === null || localOnlyWithCommits
+        ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin }
+        : unpushedOrigin
+          ? { branch: safeBranch, pushBeforeSetup: true, hasOrigin: true }
+          : undefined
+      : undefined;
+  const setup =
+    isFirst &&
+    ((head === null && main.file.state === 'unknown') ||
+      unpushedWithCommits ||
+      main.file.state === 'missing' ||
+      (canDeliver && assignments.length === 0))
+      ? await setupFilesFor(root, git, host, files, commands, own)
+      : null;
+  const { ignored: left = [], unsafe = [] } = setup ?? {};
+  // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
+  const settingsOnlyCriteria =
+    (await headInBase(root, head, main.commit, git)) &&
+    (await baseKnowsCriteria(root, main.commit, git));
+  let next: Applied['next'];
+  if (setup)
+    next = {
+      kind: 'setup',
+      files: setup.taken,
+      knowsCriteria: settingsOnlyCriteria,
+      ...(firstPush ? { firstPush } : {}),
+    };
+  else if (unpushedWithCommits && safeBranch !== null) {
+    // Setup is already committed locally on `HEAD`, but `origin` still holds no pushed branch (or no remote).
+    const headConfig = await readFile(
+      { kind: 'base', repository: root, commit: head!, gitExecutable: git },
+      '',
+      '',
+    );
+    const matchesHead =
+      headConfig.state === 'read' && headConfig.fingerprint === fingerprintOf(own.edited);
+    const headRequiresPr =
+      headConfig.state === 'read' &&
+      deriveRequired({ config: headConfig.config, changed: [OWN_FILE], contract: null }).assignments
+        .length > 0;
+    next = {
+      kind: 'setup',
+      files: matchesHead || headRequiresPr ? [] : [OWN_FILE],
+      knowsCriteria: settingsOnlyCriteria,
+      firstPush: {
+        branch: safeBranch,
+        pushBeforeSetup: hasOrigin,
+        hasOrigin,
+        committedSetup: headRequiresPr ? 'needs-pr' : 'direct',
+      },
+    };
+  } else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
+  else {
+    next = {
+      kind: 'pr',
+      branch: await freeBranch(root, git),
+      isReviewed: assignments.some(({ qa }) => qa !== 'only'),
+      needsQa: assignments.some(({ qa }) => qa !== undefined),
+      knowsCriteria: settingsOnlyCriteria,
+      github: !(await isNonGithubOrigin(root, git, host.home)),
+    };
+  }
+  const commitsOwnFile =
+    canDeliver || (next.kind === 'setup' && setup === null && next.files.includes(OWN_FILE));
+  const changed =
+    setup?.foreign ??
+    (commitsOwnFile ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
+  const foreign = changed.filter((path) => path !== OWN_FILE);
+  const notices: Notice[] = [
+    ...(left.length > 0
+      ? [
+          {
+            check: false,
+            text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
+          },
+        ]
+      : []),
+    ...(foreign.length < changed.length
+      ? [
+          {
+            check: false,
+            text: `${OWN_FILE} already held changes that are not committed and that temrax init does not write by itself, or another version of it is staged. The commands below commit the whole file as it is in the folder, so look at it first.`,
+          },
+        ]
+      : []),
+    ...(foreign.length > 0
+      ? [
+          {
+            check: true,
+            text: `A change that is not from temrax init is in ${foreign.join(', ')}, so the commands below leave that out. Look at it and commit it as well: the setup needs these files.`,
+          },
+        ]
+      : []),
+    ...(unsafe.length > 0
+      ? [
+          {
+            check: true,
+            text: `A shell or Git could read a name in another way, so the commands below leave this out: ${unsafe.join(', ')}. Add it yourself.`,
+          },
+        ]
+      : []),
+  ];
+  return { main, next, notices };
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -254,12 +405,12 @@ function choiceOf(
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
-  const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
+  const { payment } = routeAfter(file, { setup, pay });
   const checker = imageOf(image, config, payment);
   if (
     payment === 'api' &&
     file.router?.maxBudgetUsd === 0 &&
-    (setup !== 'verify' || checker !== undefined)
+    (setup !== 'verify' || checksPictures)
   )
     throw new CliRefusal(
       'budget_exceeded',
@@ -268,8 +419,18 @@ function choiceOf(
   if (setup === 'verify') return { setup, writers: [], pay, image: checker };
   const given = options.value('--qa');
   const plan = given === undefined ? undefined : unitOf('--qa', given, config, payment);
-  if (plan && plan.provider !== 'anthropic')
+  if (plan && !canRunQaProvider(plan.provider))
     throw invalid('--qa', 'a model of Anthropic, because only those write a QA plan');
+  if (
+    setup === 'review-and-qa' &&
+    checker &&
+    qaRoleOf(file) === IMAGE_ROLE &&
+    !canRunQaProvider(checker.provider)
+  )
+    throw invalid(
+      '--image',
+      `a model of Anthropic first for ${IMAGE_ROLE}, because only Anthropic models write a QA plan`,
+    );
   return {
     setup,
     writers: writersOf(options, file),
@@ -362,8 +523,36 @@ function checkSetup(
       ((active.includes(entry.agent) && !known.has(placeOf(entry))) ||
         named(entry).some((unit) => sameUnit(unit, entry))),
   );
+  // A single hint can stand for several authors. Check the requested author even
+  // when the explanation for the whole role has not changed.
+  const newlyWaiting = pairings.some(
+    ({ agent, author, code }) =>
+      agent === role &&
+      isAuthor(author, agent) &&
+      code === 'first_review_missing' &&
+      !before.pairings.some(
+        (old) =>
+          old.agent === agent &&
+          old.code === code &&
+          old.author.family === author.family &&
+          old.author.model === author.model,
+      ),
+  );
+  const priorHints = option === '--by' ? before.hints : [];
+  // The first grant changes how an unrelated missing permission is classified.
+  // Only the code may differ. The vendor, operation and advice must still match.
+  const alreadyBlocked = (hint: AgentMatrix['hints'][number]) =>
+    priorHints.some((old) =>
+      old.code === 'provider_data_missing' && hint.code === 'provider_data_unreleased'
+        ? isDeepStrictEqual({ ...old, code: hint.code }, hint)
+        : isDeepStrictEqual(old, hint),
+    );
   const stop =
-    hints.find(({ level }) => level === 'blocking') ??
+    hints.find(
+      (hint) =>
+        hint.level === 'blocking' &&
+        ((newlyWaiting && hint.code === 'first_review_missing') || !alreadyBlocked(hint)),
+    ) ??
     (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)
     throw new CliRefusal(
@@ -552,6 +741,20 @@ const changedMeanwhile = () =>
     `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
   );
 
+/** A copied command may be repeated to get the next Git steps. An old
+ * fingerprint permits only an exact no-op and must never start a lookup. */
+export function expectedEdit(text: string, expected: string | undefined) {
+  const stale = expected !== undefined && expected !== fingerprintOf(text);
+  return {
+    stale,
+    changes(file: ConfigFile, next: ConfigFile) {
+      const changes = changesOf(file, next);
+      if (stale && changes.length > 0) throw changedMeanwhile();
+      return changes;
+    },
+  };
+}
+
 /**
  * Changes the file in the working folder as planned. It is written once and only when the reader of
  * Temrax accepts it, every author has a reviewer and nobody else changed it.
@@ -568,7 +771,7 @@ export async function changeAgents(
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
   const text = readOwnFile(join(root, OWN_FILE));
-  if (expected !== undefined && expected !== fingerprintOf(text)) throw changedMeanwhile();
+  const request = expectedEdit(text, expected);
 
   const config = accepted(
     text,
@@ -585,7 +788,7 @@ export async function changeAgents(
       'agent_routed',
       `Temrax would start the agent ${twice.agent} itself, and the section agents names it for ${twice.client} already. Give it another name there or take it out. Nothing was written.`,
     );
-  const changes = changesOf(file, plan.next);
+  const changes = request.changes(file, plan.next);
   const edited = changes.length === 0 ? text : editJson(text, { ...plan.next });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = await readComputer(host, configuredKeyNames(nextConfig));
@@ -597,18 +800,7 @@ export async function changeAgents(
     scope === undefined || scope === 'repository'
       ? []
       : scope.filter((path) => !existsSync(join(root, path)));
-  // Git is asked before the write, so a question it cannot answer leaves the file as it was.
-  const main = await readMain(root, git);
-  const head = await resolveCommit({ repository: root, git }, 'HEAD');
-  const isFirst = head === null || !(await isCommitted(root, head, git));
-  // The rules on the base also cover a local setup that has not been committed yet.
-  const base = main.file;
-  const canDeliver = base.state === 'read';
-  const assignments = canDeliver
-    ? deriveRequired({ config: base.config, changed: [OWN_FILE], contract: null }).assignments
-    : [];
   const commands = plan.next.evidence?.stack?.commands ?? [];
-  const files = await projectFiles(host, root);
   /** What this command makes of another version of the file, or `null` when it refuses that one. */
   const edit = (version: string) => {
     try {
@@ -620,37 +812,11 @@ export async function changeAgents(
       throw error;
     }
   };
-  const own = { edited, edit };
-  const setup =
-    isFirst && (main.file.state === 'missing' || (canDeliver && assignments.length === 0))
-      ? await setupFilesFor(root, git, host, files, commands, own)
-      : null;
-  const { ignored: left = [], unsafe = [] } = setup ?? {};
-  const changed =
-    setup?.foreign ??
-    (canDeliver ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
-  const foreign = changed.filter((path) => path !== OWN_FILE);
-  // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
-  const settingsOnlyCriteria =
-    (await headInBase(root, head, main.commit, git)) &&
-    (await baseKnowsCriteria(root, main.commit, git));
-  let next: Applied['next'];
-  if (setup)
-    next = {
-      kind: 'setup',
-      files: setup.taken,
-      knowsCriteria: settingsOnlyCriteria,
-    };
-  else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
-  else {
-    next = {
-      kind: 'pr',
-      branch: await freeBranch(root, git),
-      isReviewed: assignments.some(({ qa }) => qa !== 'only'),
-      needsQa: assignments.some(({ qa }) => qa !== undefined),
-      knowsCriteria: settingsOnlyCriteria,
-    };
-  }
+  const {
+    main,
+    next,
+    notices: deliveryNotices,
+  } = await deliveryPlanFor(root, git, host, commands, { edited, edit });
 
   if (changes.length > 0) replaceFile(root, text, edited);
   host.write(
@@ -659,38 +825,7 @@ export async function changeAgents(
       notices: [
         ...(plan.notices?.(after.matrix) ?? []),
         ...noticesOf(before, after, unknown),
-        ...(left.length > 0
-          ? [
-              {
-                check: false,
-                text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
-              },
-            ]
-          : []),
-        ...(foreign.length < changed.length
-          ? [
-              {
-                check: false,
-                text: `${OWN_FILE} already held changes that are not committed and that temrax init does not write by itself, or another version of it is staged. The commands below commit the whole file as it is in the folder, so look at it first.`,
-              },
-            ]
-          : []),
-        ...(foreign.length > 0
-          ? [
-              {
-                check: true,
-                text: `A change that is not from temrax init is in ${foreign.join(', ')}, so the commands below leave that out. Look at it and commit it as well: the setup needs these files.`,
-              },
-            ]
-          : []),
-        ...(unsafe.length > 0
-          ? [
-              {
-                check: true,
-                text: `A shell or Git could read a name in another way, so the commands below leave this out: ${unsafe.join(', ')}. Add it yourself.`,
-              },
-            ]
-          : []),
+        ...deliveryNotices,
       ],
       matrix: after.matrix,
       fingerprint: fingerprintOf(edited),

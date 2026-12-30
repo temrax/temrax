@@ -426,7 +426,7 @@ test('the page says since when it reads, and that another collection is still ru
     drawn('standing()', { ...FACTS, journal: { ...FACTS.journal, ...journal }, cost });
   assert.match(
     standing({}, { setup }),
-    /\nTemrax was set up on 2026-06-10 UTC\. Sessions last used before 2026-06-09 UTC are not read\.$/u,
+    /\nTemrax was set up on 2026-06-10 UTC\. Sessions last used before 2026-06-09 10:00 UTC are not read\.$/u,
   );
   assert.doesNotMatch(standing({}), /set up/u);
   assert.doesNotMatch(standing({}, null), /set up/u);

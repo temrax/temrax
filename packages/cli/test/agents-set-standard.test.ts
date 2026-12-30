@@ -15,10 +15,13 @@ import { resolveConfig } from '@temrax/core/config';
 import { writeModelSnapshot } from '../src/agents/model-store.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
 import { setAgents } from '../src/agents/set.ts';
+import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import { example, makeProject, verifyOnly } from './support/agents-world.ts';
-import { gitPath } from './support/world.ts';
+import { project as initProject } from './support/init-project.ts';
+import { commitAll } from './support/test-command.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
@@ -330,23 +333,210 @@ test('the offer needs a writable schema and explains data use before each option
   project.write(verifyOnly);
   const page = await agentsModel(repository, project.host);
   assert.ok(page.standard);
-  const script = readFileSync(new URL('../src/ui/page/agents.js', import.meta.url), 'utf8');
-  const rows = runInNewContext(script + '; agOptionalAgents(offer,"abc",page)', {
+  const scripts = ['overview', 'agents']
+    .map((name) => readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'))
+    .join('\n');
+  const upgrade = runInNewContext(scripts + '; agEmptyPanel(old)', {
+    old,
+    note: (...parts: string[]) => parts.join(' '),
+  });
+  assert.match(
+    upgrade,
+    /schemaVersion 7.*temrax init.*update schemaVersion in temrax\.config\.json/u,
+  );
+  assert.doesNotMatch(upgrade, /agents apply/u);
+  const rows = runInNewContext(scripts + '; agOptionalAgents(offer,"abc",page)', {
     offer: page.standard,
     page,
     h: (_tag: string, _props: unknown, ...children: unknown[]) => children,
     muted: String,
     code: String,
-    agShellQuote: String,
-    agActionBar: ({ commandText }: { commandText: string }) => commandText,
+    command: String,
   })
     .flat(Infinity)
     .join(' ');
   assert.doesNotMatch(rows, /does not share data|--agent qa-engineer/u);
   assert.match(rows, /qa-engineer.*Anthropic.*security\.providerData.*review-and-qa/u);
+  assert.match(
+    rows,
+    /base and candidate files.*OpenAI.*Anthropic.*waits for review and a plan.*temrax qa/u,
+  );
   assert.match(rows, /image-checker.*OpenAI.*security\.providerData.*--image gpt-6\.1-terra:max/u);
   assert.match(
     rows,
     /harness-architect.*Anthropic.*security\.providerData.*--agent harness-architect/u,
   );
+});
+
+async function harnessCommand(folder: string, host: Project['host']) {
+  const page = await agentsModel({ repository: folder, git: gitPath() }, host);
+  const working = page.report.workingFolder;
+  assert.ok(working.state === 'read' && page.standard);
+  const scripts = ['overview', 'agents'].map((name) =>
+    readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'),
+  );
+  const commands: string[] = [];
+  runInNewContext(scripts.join('\n') + '; agOptionalAgents(offer, working.fingerprint, page)', {
+    offer: page.standard,
+    working,
+    page,
+    h: () => null,
+    muted: String,
+    code: String,
+    command: (text: string) => commands.push(text),
+  });
+  const printed = commands.find((text) => text.includes('--agent harness-architect'));
+  assert.ok(printed);
+  assert.match(printed, / --share "anthropic:[^"]*review[^"]*:base,candidate(:attachments)?"/u);
+  return [
+    ...printed.replaceAll('"', '').split(' ').slice(1),
+    '--repository',
+    folder,
+    '--git',
+    gitPath(),
+  ];
+}
+
+test('the printed harness command grants review on both sides only with explicit sharing after init', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const files = { 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) };
+  const project = initProject(t, files);
+  assert.equal((await project.init()).exit, EXIT.passed);
+  const { folder } = project;
+  const args = await harnessCommand(folder, host);
+  const without = initProject(t, files);
+  assert.equal((await without.init()).exit, EXIT.passed);
+  const plain = await harnessCommand(without.folder, host);
+  plain.splice(plain.indexOf('--share'), 2);
+  assert.equal(await run(plain, host), EXIT.passed);
+  assert.equal(
+    JSON.parse(readFileSync(join(without.folder, 'temrax.config.json'), 'utf8')).security
+      ?.providerData,
+    undefined,
+  );
+
+  assert.equal(await run(args, host), EXIT.passed);
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(folder, 'temrax.config.json'), 'utf8')).security.providerData,
+    [
+      {
+        provider: 'anthropic',
+        operations: ['review'],
+        sides: ['base', 'candidate'],
+        attachments: false,
+      },
+    ],
+  );
+  const base = commitAll(folder, {});
+  const candidate = commitAll(folder, { 'example.js': 'export const value = 1;\n' });
+  const prompt = join(root, 'prompt.txt');
+  writeFileSync(prompt, 'Assess the proposed harness change.');
+  // The job must reach the client probe. No real client or network is available.
+  await run(
+    [
+      'route',
+      '--role',
+      'harness-architect',
+      '--repository',
+      folder,
+      '--git',
+      gitPath(),
+      '--base',
+      base,
+      '--candidate',
+      candidate,
+      '--prompt-file',
+      prompt,
+      '--result',
+      join(root, 'result.json'),
+      '--route',
+      'subscription-only',
+      '--claude',
+      join(root, 'missing-client'),
+    ],
+    host,
+  );
+  assert.equal(JSON.parse(lines.at(-1)!).cause, 'probe_failed');
+});
+
+test('the printed harness command keeps QA, attachments and excluded paths', async (t) => {
+  const prior = {
+    provider: 'anthropic',
+    operations: ['qa'],
+    sides: ['base'],
+    attachments: true,
+    exclude: ['private/**'],
+  };
+  const project = makeProject(t, {
+    ...verifyOnly,
+    schemaVersion: 10,
+    security: { providerData: [prior] },
+  });
+  const args = await harnessCommand(project.folder, project.host);
+  assert.equal(await run(args, project.host), EXIT.passed);
+  assert.deepEqual(fileOf(project).security.providerData, [
+    { ...prior, operations: ['qa', 'review'], sides: ['base', 'candidate'] },
+  ]);
+});
+
+test('optional router commands prefix provider when existing profiles share the model name across vendors', async (t) => {
+  const project = makeProject(t, {
+    ...verifyOnly,
+    schemaVersion: 10,
+    models: [
+      {
+        id: 'other',
+        provider: 'openai',
+        family: 'gpt',
+        model: 'claude-fable-5-2',
+        effort: 'xhigh',
+      },
+      {
+        id: 'chosen',
+        provider: 'anthropic',
+        family: 'claude',
+        model: 'claude-fable-5-2',
+        effort: 'xhigh',
+      },
+    ],
+  });
+  const page = await agentsModel({ repository: project.folder, git: gitPath() }, project.host);
+  const working = page.report.workingFolder;
+  assert.ok(working.state === 'read' && page.standard);
+  const scripts = ['overview', 'agents'].map((name) =>
+    readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'),
+  );
+  const actions: { commandText: string; savePayload: unknown }[] = [];
+  runInNewContext(
+    scripts.join('\n') +
+      '; agActionBar = capture; agOptionalAgents(offer, working.fingerprint, page)',
+    {
+      offer: page.standard,
+      working,
+      page,
+      h: () => null,
+      muted: String,
+      code: String,
+      capture: (action: { commandText: string; savePayload: unknown }) =>
+        actions.push(structuredClone(action)),
+    },
+  );
+  const harness = actions.find((entry) => entry.commandText.includes('--agent harness-architect'));
+  assert.ok(harness);
+  assert.match(harness.commandText, /--models anthropic\/claude-fable-5-2:xhigh/u);
+  assert.deepEqual((harness.savePayload as { edits: unknown[] }).edits, [
+    { agent: 'harness-architect', models: ['anthropic/claude-fable-5-2:xhigh'] },
+  ]);
+  const args = [
+    ...harness.commandText.replaceAll('"', '').split(' ').slice(1),
+    '--repository',
+    project.folder,
+    '--git',
+    gitPath(),
+  ];
+  assert.equal(await run(args, project.host), EXIT.passed);
+  const assigned = fileOf(project).router.assignments.find(
+    (entry: { role: string }) => entry.role === 'harness-architect',
+  );
+  assert.deepEqual(assigned?.profiles, ['chosen']);
 });

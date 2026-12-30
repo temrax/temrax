@@ -145,20 +145,20 @@ export const optionalRouterAgents = [
   {
     agent: 'qa-engineer',
     description:
-      'A QA plan uses subscription or API credit. Setup allows Anthropic to receive the task and permitted base files through security.providerData. Delivery waits for a plan on the required paths.',
+      'With review-and-qa, Anthropic receives the task and permitted base files for the plan. Each reviewer’s provider receives permitted base and candidate files through security.providerData. The default reviewers depend on who writes the change (OpenAI for Claude Code, Anthropic for Codex). Delivery waits for review and a plan on the required paths. Both use subscription or API credit.',
     guide:
-      'See “temrax agents apply” in the CLI guide for review-and-qa. It also sets up review. QA uses the rules on the default branch.',
+      'See “temrax agents apply” in the CLI README for review-and-qa, or “temrax qa” for a plan alone. QA uses the rules on the default branch.',
   },
   {
     agent: 'image-checker',
     model: 'gpt-6.1-terra:max',
     description:
-      'This command permits OpenAI to receive base files and attachments for review through security.providerData. An image check sends the selected pictures and questions, uses subscription or API credit and waits for the answer.',
+      'An image check sends the selected pictures and questions, uses subscription or API credit and waits for the answer.',
   },
   {
     agent: 'harness-architect',
     model: 'claude-fable-5-2:xhigh',
     description:
-      'This route can grant Anthropic access to base and candidate files for review through security.providerData when data sharing or checks are configured. A harness request uses subscription or API credit. Only the requested job waits for the answer.',
+      'This command permits Anthropic to receive base and candidate files for review through security.providerData. A harness request uses subscription or API credit. Only the requested job waits for the answer.',
   },
 ] as const;

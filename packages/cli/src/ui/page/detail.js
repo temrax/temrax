@@ -9,7 +9,7 @@ function identifier(text, what) {
     try {
       await navigator.clipboard.writeText(text);
       button.textContent = 'Copied';
-      answer.textContent = '';
+      answer.textContent = 'Copied.';
     } catch {
       shown.textContent = text;
       getSelection().selectAllChildren(shown);
@@ -134,7 +134,7 @@ function paidCell(entry) {
 
 /** Why something is not recorded, each reason once with everything it holds for. */
 function reasonList(reasons) {
-  const groups = Map.groupBy(
+  const groups = groupBy(
     reasons.filter(({ why }) => why !== null),
     ({ why }) => why,
   );
@@ -462,7 +462,7 @@ function measurementOfRow(outcome) {
       ? h(
           'p',
           null,
-          `Work on this change began before Temrax was set up. What ended before ${day(COST.setup.since)} UTC is not part of its cost.`,
+          `Work on this change began before Temrax was set up. What ended before ${utc(COST.setup.since)} UTC is not part of its cost.`,
         )
       : null,
     reasonList(unknown),
