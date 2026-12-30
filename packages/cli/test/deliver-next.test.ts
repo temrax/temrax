@@ -113,3 +113,39 @@ test('an unpublished branch on another Git host needs its own commit before a pu
     }
   }
 });
+
+test('uncommitted work stops merge and push advice when another host moved main', async (t) => {
+  const { world, branch, invoke } = await gitHostSetup(t);
+  const newer = world.commitOn(world.base, { 'more.txt': 'new\n' }, 'Advance main');
+  git(world.work, ['switch', branch]);
+  const missing = 'c'.repeat(40);
+  const check = async (targetTip: string) => {
+    const remote = makeFakeRemote({
+      defaultBranch: 'main',
+      targetTip,
+      branchName: branch,
+      branchTip: world.head,
+    });
+    const result = await invoke({
+      ...world.host,
+      gitPush: () => remote.runner,
+      execution: () => assert.fail('unexpected test run'),
+    });
+    assert.equal(remote.pushInvocations.length, 0);
+    return result;
+  };
+  writeFileSync(join(world.work, 'notes.txt'), 'work in progress\n');
+  for (const tip of [missing, newer]) {
+    await t.test(tip === missing ? 'unfetched' : 'diverged', async () => {
+      const { exit, answer } = await check(tip);
+      assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+      assert.equal(answer.reason, 'dirty_tree');
+      assert.doesNotMatch(answer.hint, /git merge|push your branch/iu);
+    });
+  }
+  writeFileSync(join(world.work, '.git', 'shallow'), world.base + '\n');
+  const shallow = await check(missing);
+  assert.equal(shallow.exit, EXIT.refused);
+  assert.equal(shallow.answer.refusal, 'base_changed');
+  assert.match(shallow.answer.message, /git fetch --unshallow/u);
+});
