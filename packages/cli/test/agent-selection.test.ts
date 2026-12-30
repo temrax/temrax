@@ -496,3 +496,50 @@ test('an existing model and effort may move within their cell beside a new choic
     ['older', 'old', 'fresh'],
   );
 });
+
+test('a vendor-confirmed level wins over the adapter even with --unchecked', async (t) => {
+  const p = makeProject(t, verifyOnly);
+  const host = {
+    ...p.host,
+    environment: { ...p.host.environment, TEMRAX_ANTHROPIC_API_KEY: KEY_VALUE },
+    transport: async () =>
+      Response.json({
+        data: [
+          {
+            id: 'claude-future',
+            capabilities: {
+              effort: {
+                supported: true,
+                low: { supported: true },
+                medium: { supported: true },
+                high: { supported: true },
+                max: { supported: true },
+                xhigh: { supported: false },
+              },
+            },
+          },
+        ],
+        has_more: false,
+      }),
+  };
+  const before = config(p);
+  const choose = (effort: string) =>
+    run(
+      [
+        'agents',
+        'set',
+        '--repository',
+        p.folder,
+        '--agent',
+        'helper',
+        '--models',
+        'anthropic/claude-future:' + effort,
+        '--unchecked',
+      ],
+      host,
+    );
+  assert.equal(await choose('xhigh'), EXIT.refused);
+  assert.match(p.lines.at(-1)!, /one of the efforts low, medium, high, max/u);
+  assert.equal(config(p), before);
+  assert.equal(await choose('high'), EXIT.passed);
+});

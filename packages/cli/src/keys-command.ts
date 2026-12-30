@@ -107,6 +107,17 @@ const environmentNote = (host: Host, name: string) =>
     ? [`The variable ${name} of your shell comes first, as long as it is set.`]
     : [];
 
+function clearPreviousList(host: Host, vendor: Vendor): string[] {
+  try {
+    deleteModelSnapshot(host, vendor);
+    return [];
+  } catch {
+    return [
+      `The previous model list of ${labelOf(vendor)} could not be removed. It belongs to the earlier key. Check ~/.temrax/state/models and run temrax agents models --refresh before choosing models.`,
+    ];
+  }
+}
+
 async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const vendor = vendorOf(argv[0]);
   const options = optionsOf(argv.slice(1), SET_OPTIONS);
@@ -185,16 +196,10 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       cacheNotes.push(
         `The model list of ${label} could not be saved; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
       );
+      cacheNotes.push(...clearPreviousList(host, vendor));
     }
   } else {
-    try {
-      deleteModelSnapshot(host, vendor);
-    } catch {
-      // Snapshot cleanup failure never discards a stored key or prints its value.
-      cacheNotes.push(
-        `The previous model list of ${label} could not be removed; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
-      );
-    }
+    cacheNotes.push(...clearPreviousList(host, vendor));
   }
   host.write(
     [
@@ -212,19 +217,14 @@ async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = optionsOf(argv.slice(1), REMOVE_OPTIONS);
   const name = await ownName(vendor, options, host);
   const wasThere = await changeKeyFile(host, name, null);
-  if (!inEnvironment(host, name)) {
-    try {
-      deleteModelSnapshot(host, vendor);
-    } catch {
-      // Snapshot cleanup failure never hides key removal.
-    }
-  }
+  const cacheNotes = inEnvironment(host, name) ? [] : clearPreviousList(host, vendor);
   host.write(
     [
       wasThere
         ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
         : `${KEY_FILE} holds no ${name}.`,
       ...environmentNote(host, name),
+      ...cacheNotes,
     ].join('\n'),
   );
   return EXIT.passed;
