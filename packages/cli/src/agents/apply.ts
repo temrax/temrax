@@ -12,11 +12,12 @@ import { deriveRequired } from '@temrax/gate';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { enforcingCovers, resolveCommit } from '@temrax/verify';
+import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { configuredKeyNames } from '../keys.ts';
 import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
-import { diagnoseMissingOrigin } from '../origin-default.ts';
+import { diagnoseMissingOrigin, missingOriginNextStep } from '../origin-default.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { projectFiles } from '../commands/setup.ts';
@@ -137,6 +138,7 @@ export async function deliveryPlanFor(
     ? deriveRequired({ config: base.config, changed: [OWN_FILE], contract: null }).assignments
     : [];
   const files = await projectFiles(host, root);
+  const missingOrigin = main.file.state === 'unknown' ? diagnoseMissingOrigin(root, git) : null;
   const branch = main.file.state === 'unknown' ? currentBranch(root, git) : null;
   const safeBranch = branch !== null && shellWord(branch) !== null ? branch : null;
   const hasOrigin = main.file.state === 'unknown' ? hasOriginRemote(root, git) : true;
@@ -149,8 +151,8 @@ export async function deliveryPlanFor(
     head !== null && main.file.state === 'unknown' && safeBranch !== null && !hasOrigin;
   const unpushedWithCommits = unpushedOrigin || localOnlyWithCommits;
   const firstPush =
-    main.file.state === 'unknown' && safeBranch !== null
-      ? head === null || localOnlyWithCommits
+    main.file.state === 'unknown' && safeBranch !== null && head !== null
+      ? localOnlyWithCommits
         ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin }
         : unpushedOrigin
           ? { branch: safeBranch, pushBeforeSetup: true, hasOrigin: true }
@@ -158,8 +160,8 @@ export async function deliveryPlanFor(
       : undefined;
   const setup =
     isFirst &&
-    ((head === null && main.file.state === 'unknown') ||
-      unpushedWithCommits ||
+    missingOrigin?.kind !== 'no_commits' &&
+    (unpushedWithCommits ||
       main.file.state === 'missing' ||
       (canDeliver && assignments.length === 0))
       ? await setupFilesFor(root, git, host, files, commands, own)
@@ -202,12 +204,15 @@ export async function deliveryPlanFor(
       },
     };
   } else if (main.file.state !== 'read') {
-    const missing =
-      main.file.state === 'unknown' ? diagnoseMissingOrigin(root, git).kind : undefined;
-    next =
-      main.file.state === 'unknown' && (missing === 'no_commits' || missing === 'no_origin')
-        ? { kind: 'wait', reason: main.file.state, cause: main.file.cause, next: main.file.next }
-        : { kind: 'wait', reason: main.file.state };
+    if (
+      missingOrigin !== null &&
+      (missingOrigin.kind === 'no_commits' || missingOrigin.kind === 'no_origin')
+    ) {
+      const advice = missingOriginNextStep(missingOrigin, temraxCommand('init'));
+      next = { kind: 'wait', reason: main.file.state, cause: advice.cause, next: advice.next };
+    } else {
+      next = { kind: 'wait', reason: main.file.state };
+    }
   } else {
     next = {
       kind: 'pr',

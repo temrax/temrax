@@ -244,7 +244,10 @@ test('keys set emits one wait line on slow vendor check and stays silent on fast
   });
   await started.promise;
   t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS);
-  assert.equal(slowWorld.output.stderr, 'Waiting for api.openai.com, at most 15 seconds.\n');
+  assert.equal(
+    slowWorld.output.stderr,
+    'Waiting for api.openai.com, up to 15 seconds for each answer.\n',
+  );
   gate.resolve(new Response(okBody, { status: 200 }));
   assert.equal(await slowExitPromise, EXIT.passed);
   assert.match(slowWorld.lines.at(-1) ?? '', /Connected: OpenAI accepts this key\./u);

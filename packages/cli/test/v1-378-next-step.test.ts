@@ -4,8 +4,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { NETWORK_WAIT_NOTICE_MS } from '../src/network-wait.ts';
+import { diagnoseMissingOrigin, missingOriginNextStep } from '../src/origin-default.ts';
 import { EXIT } from '../src/outcome.ts';
-import { makeHost, gitPath } from './support/world.ts';
+import { makeHost, makeWorld, gitPath } from './support/world.ts';
 
 const CONFIG_JSON = `${JSON.stringify(
   {
@@ -433,4 +435,158 @@ test('V1.378 P88: agents models --refresh asks all configured vendors in paralle
     /Looking up model lists from Claude Code, Codex, Antigravity \(waiting at most 10 seconds per client\)\./u,
   );
   assert.doesNotMatch(err2, /OpenAI API/u);
+});
+
+test('V1.378 R1 Finding 1: shell-unsafe branch names are omitted and shellWord quotes safe non-plain branches', (t) => {
+  const w = makeTempWorkspace(t);
+  const unsafeRepo = join(w.root, 'unsafe-branch');
+  mkdirSync(unsafeRepo, { recursive: true });
+  git(unsafeRepo, ['init', '-b', 'topic-$(id)']);
+
+  const unsafeDiag = diagnoseMissingOrigin(unsafeRepo, gitPath());
+  assert.equal(unsafeDiag.kind, 'no_commits');
+  assert.equal(unsafeDiag.branch, null);
+  const unsafeStep = missingOriginNextStep(unsafeDiag);
+  assert.ok(!unsafeStep.next.includes('$(id)'), unsafeStep.next);
+  assert.ok(!unsafeStep.next.includes('topic-'), unsafeStep.next);
+  assert.match(unsafeStep.next, /push your branch/u);
+
+  // Defense in depth: passing an unsafe branch directly into missingOriginNextStep also omits it.
+  const directUnsafe = missingOriginNextStep({
+    kind: 'no_origin',
+    hasConfig: true,
+    hasOrigin: false,
+    branch: 'topic-$(id)',
+  });
+  assert.ok(!directUnsafe.next.includes('$(id)'), directUnsafe.next);
+  assert.match(directUnsafe.next, /push your branch/u);
+
+  // Safe non-plain branch name is quoted via shellWord without nested double quotes.
+  const quotedStep = missingOriginNextStep({
+    kind: 'no_commits',
+    hasConfig: true,
+    hasOrigin: true,
+    branch: 'topic(1)',
+  });
+  assert.ok(quotedStep.next.includes('git push -u origin "topic(1)"'), quotedStep.next);
+  assert.ok(!quotedStep.next.includes('""'), quotedStep.next);
+});
+
+test('V1.378 R1 Finding 2: agents apply on a normal unborn main uses the unified no_commits advice', async (t) => {
+  const w = makeTempWorkspace(t);
+  const bare = join(w.root, 'unborn-origin.git');
+  const repo = join(w.root, 'unborn-repo');
+  mkdirSync(bare, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  git(bare, ['init', '--bare', '-b', 'main']);
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['remote', 'add', 'origin', bare]);
+  writeProjectFiles(repo, true);
+
+  const applyRes = await w.runCmd(repo, [
+    'agents',
+    'apply',
+    '--setup',
+    'review',
+    '--writers',
+    'claude',
+  ]);
+  assert.equal(applyRes.exit, EXIT.passed, applyRes.stdout);
+  assert.match(
+    applyRes.stdout,
+    /This repository has no commits yet\. Add your project files, review "git status", make the first commit, push the main branch with "git push -u origin main" and run "git remote set-head origin --auto"\./u,
+  );
+  assert.doesNotMatch(applyRes.stdout, /git add .*temrax\.config\.json/u);
+  assert.doesNotMatch(applyRes.stdout, /git remote set-head origin main/u);
+});
+
+test('V1.378 R1 Finding 3: keys set attaches wait notice to each bounded page request and prints at most once', async (t) => {
+  const key = 'openai-paginated-wait-key-1';
+  const page1 = JSON.stringify({ data: [{ id: 'gpt-5' }], has_more: true, last_id: 'gpt-5' });
+  const page2 = JSON.stringify({ data: [{ id: 'gpt-6' }], has_more: false });
+
+  // Case A: two pages each taking 2s (4s total > 3s, each request < 3s) -> 0 bytes on stderr.
+  {
+    const w = makeWorld(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const p1Start = Promise.withResolvers<void>();
+    const p1Gate = Promise.withResolvers<Response>();
+    const p2Start = Promise.withResolvers<void>();
+    const p2Gate = Promise.withResolvers<Response>();
+    let call = 0;
+    const done = run(['keys', 'set', 'openai'], {
+      ...w.host,
+      terminal: () => ({ show() {}, ask: async () => null, askHidden: async () => key }),
+      transport() {
+        call += 1;
+        if (call === 1) {
+          p1Start.resolve();
+          return p1Gate.promise;
+        }
+        p2Start.resolve();
+        return p2Gate.promise;
+      },
+    });
+    await Promise.race([
+      p1Start.promise,
+      done.then((code) => {
+        assert.fail(`keys set exited early (${code}): ${w.lines.at(-1)}`);
+      }),
+    ]);
+    t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS - 1000);
+    assert.equal(w.output.stderr, '');
+    p1Gate.resolve(new Response(page1, { status: 200 }));
+    await p2Start.promise;
+    t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS - 1000);
+    assert.equal(w.output.stderr, '');
+    p2Gate.resolve(new Response(page2, { status: 200 }));
+    assert.equal(await done, EXIT.passed);
+    assert.equal(w.output.stderr, '');
+    t.mock.timers.reset();
+  }
+
+  // Case B: two slow pages (each >= 3s) -> exactly ONE wait line naming 15s per answer.
+  {
+    const w = makeWorld(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const p1Start = Promise.withResolvers<void>();
+    const p1Gate = Promise.withResolvers<Response>();
+    const p2Start = Promise.withResolvers<void>();
+    const p2Gate = Promise.withResolvers<Response>();
+    let call = 0;
+    const done = run(['keys', 'set', 'openai'], {
+      ...w.host,
+      terminal: () => ({ show() {}, ask: async () => null, askHidden: async () => key }),
+      transport() {
+        call += 1;
+        if (call === 1) {
+          p1Start.resolve();
+          return p1Gate.promise;
+        }
+        p2Start.resolve();
+        return p2Gate.promise;
+      },
+    });
+    await Promise.race([
+      p1Start.promise,
+      done.then((code) => {
+        assert.fail(`keys set exited early (${code}): ${w.lines.at(-1)}`);
+      }),
+    ]);
+    t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS);
+    assert.equal(
+      w.output.stderr,
+      'Waiting for api.openai.com, up to 15 seconds for each answer.\n',
+    );
+    p1Gate.resolve(new Response(page1, { status: 200 }));
+    await p2Start.promise;
+    t.mock.timers.tick(NETWORK_WAIT_NOTICE_MS);
+    assert.equal(
+      w.output.stderr,
+      'Waiting for api.openai.com, up to 15 seconds for each answer.\n',
+    );
+    p2Gate.resolve(new Response(page2, { status: 200 }));
+    assert.equal(await done, EXIT.passed);
+    t.mock.timers.reset();
+  }
 });

@@ -168,11 +168,27 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   let fetchedModels: readonly VendorModel[] | null = null;
   if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
   else {
-    const answer = await waitForNetwork(host, VENDOR_HOSTS[vendor], KEY_CHECK_WAIT_SECONDS, () =>
-      fetchVendorModels(vendor, key, host.transport, {
-        nowMs: (host.now?.() ?? new Date()).getTime(),
-      }),
-    );
+    let noticed = false;
+    const targetHost = VENDOR_HOSTS[vendor];
+    const transport: typeof host.transport = (url, init) =>
+      noticed
+        ? host.transport(url, init)
+        : waitForNetwork(
+            host,
+            targetHost,
+            KEY_CHECK_WAIT_SECONDS,
+            () => host.transport(url, init),
+            undefined,
+            {
+              message: `Waiting for ${targetHost}, up to ${KEY_CHECK_WAIT_SECONDS} seconds for each answer.`,
+              onNotice: () => {
+                noticed = true;
+              },
+            },
+          );
+    const answer = await fetchVendorModels(vendor, key, transport, {
+      nowMs: (host.now?.() ?? new Date()).getTime(),
+    });
     const { state, host: address, status } = answer;
     if (state === 'refused') {
       host.write(

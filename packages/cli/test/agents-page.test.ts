@@ -659,7 +659,9 @@ for (const state of ['unborn', 'unpublished', 'no-origin', 'unknown-head']) {
     assert.match(again, /Nothing was written/u);
     assert.match(
       again,
-      state === 'unborn' ? /git add .*temrax\.config\.json/u : /git switch -c temrax-agents/u,
+      state === 'unborn'
+        ? /This repository has no commits yet\. Add your project files, review "git status", make the first commit, connect "origin" with "git remote add origin <repository-url>", push the main branch with "git push -u origin trunk", and run "git remote set-head origin --auto"\./u
+        : /git switch -c temrax-agents/u,
     );
     assert.equal(configText(project), written);
     assert.equal(statSync(file, { bigint: true }).ino, inode);

@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitEnvironment, gitSettings, resolveCommit } from '@temrax/verify';
+import { shellWord } from './shell-word.ts';
 
 const COMMIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-const SAFE_BRANCH = /^[^\0\r\n\t "']+$/u;
 
 export type MissingOriginKind =
   'no_commits' | 'no_origin' | 'unfetched_origin' | 'unknown_default_branch';
@@ -44,7 +44,7 @@ export function diagnoseMissingOrigin(repository: string, git: string): MissingO
   if (readGit(repository, git, 'rev-parse', '--is-inside-work-tree') !== 'true')
     return { kind: 'unknown_default_branch', hasConfig, hasOrigin: true, branch: null };
   const rawBranch = readGit(repository, git, 'symbolic-ref', '--quiet', '--short', 'HEAD');
-  const branch = rawBranch && SAFE_BRANCH.test(rawBranch) ? rawBranch : null;
+  const branch = rawBranch && shellWord(rawBranch) !== null ? rawBranch : null;
   const originUrl = readGit(
     repository,
     git,
@@ -75,12 +75,24 @@ export function missingOriginNextStep(
   diagnosis: MissingOriginDiagnosis,
   initCommand = 'temrax init',
 ): { readonly cause: string; readonly next: string } {
-  const pushBranch = diagnosis.branch ?? '<branch>';
+  const quotedBranch = diagnosis.branch ? shellWord(diagnosis.branch) : null;
+  const pushMain =
+    quotedBranch === null
+      ? 'push your branch to "origin"'
+      : quotedBranch.includes('"')
+        ? `push the main branch (git push -u origin ${quotedBranch})`
+        : `push the main branch with "git push -u origin ${quotedBranch}"`;
+  const pushDefault =
+    quotedBranch === null
+      ? 'push your branch to "origin"'
+      : quotedBranch.includes('"')
+        ? `push the default branch (git push -u origin ${quotedBranch})`
+        : `push the default branch with "git push -u origin ${quotedBranch}"`;
   switch (diagnosis.kind) {
     case 'no_commits': {
       const remoteStep = diagnosis.hasOrigin
-        ? `push the main branch with "git push -u origin ${pushBranch}" and run "git remote set-head origin --auto"`
-        : `connect "origin" with "git remote add origin <repository-url>", push the main branch with "git push -u origin ${pushBranch}", and run "git remote set-head origin --auto"`;
+        ? `${pushMain} and run "git remote set-head origin --auto"`
+        : `connect "origin" with "git remote add origin <repository-url>", ${pushMain}, and run "git remote set-head origin --auto"`;
       const initStep = diagnosis.hasConfig ? '' : `, then run "${initCommand}"`;
       return {
         cause: 'This repository has no commits yet.',
@@ -90,7 +102,7 @@ export function missingOriginNextStep(
     case 'no_origin':
       return {
         cause: 'This repository has no "origin" remote.',
-        next: `Connect it with "git remote add origin <repository-url>", push the default branch with "git push -u origin ${pushBranch}", and run "git remote set-head origin --auto".`,
+        next: `Connect it with "git remote add origin <repository-url>", ${pushDefault}, and run "git remote set-head origin --auto".`,
       };
     case 'unfetched_origin':
       return {
