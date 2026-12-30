@@ -2448,7 +2448,9 @@ function agCrossModelPanel(agentsData) {
       muted(
         config.firstReviews.length
           ? 'A model rule takes priority over the vendor rule. Only a model from the same vendor can replace an unavailable reviewer. '
-          : 'No review is required. ',
+          : config.secondReviewTags.length
+            ? ''
+            : 'No review is required. ',
         config.secondReviewTags.length
           ? 'A second review applies to ' + config.secondReviewTags.join(', ') + '.'
           : 'No risk tags require a second review.',

@@ -732,6 +732,7 @@ async function reviewDisplays(t: test.TestContext, file: object) {
     overview: show('ovInEffectCard(DATA.agents)'),
     terminal: agentsText(agents.report, false),
     table: () => show('agMatrixPanel(DATA.agents)'),
+    reviews: () => show('agCrossModelPanel(DATA.agents)'),
   };
 }
 
@@ -743,6 +744,9 @@ test('review coverage names a tagged reviewer even without a first review', asyn
   assert.match(tagged.overview, /Reviews\s*changes tagged security by review/u);
   assert.match(tagged.terminal, /review\s+\S+\s+reviews changes tagged security/u);
   assert.doesNotMatch(tagged.terminal, /No model reviews/u);
+  const reviews = tagged.reviews();
+  assert.match(reviews, /A second review applies to security\./u);
+  assert.doesNotMatch(reviews, /No review is required/u);
   file.review.second.role = 'audit';
   const unassigned = await reviewDisplays(t, file);
   assert.match(unassigned.terminal, /Changes tagged security need a review by audit\./u);
@@ -750,6 +754,7 @@ test('review coverage names a tagged reviewer even without a first review', asyn
   const none = await reviewDisplays(t, file);
   assert.match(none.overview, /Reviews\s*off/u);
   assert.match(none.terminal, /No model reviews/u);
+  assert.match(none.reviews(), /No review is required\. No risk tags require a second review\./u);
 });
 
 test('review coverage combines paths and includes a repository-wide audit', async (t) => {
