@@ -36,6 +36,9 @@ and withholds values over 200 characters, multi-line values, or secrets. Literal
 values—including two literal lines in one write—leave a criterion open; if test input contains `'item-count=2'`, write
 `'item-count=' + count + '\n'`.
 
+The C# example uses invariant formatting so a decimal point stays a point on every machine.
+In the C example, `%s` expects a null-terminated string. For an `int`, use `%d` instead.
+
 <!-- prettier-ignore -->
 | Tool | One line at the end of the test |
 | --- | --- |
@@ -49,7 +52,7 @@ values—including two literal lines in one write—leave a criterion open; if t
 | Python `unittest` (without pytest) | `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()` |
 | Maven, older Gradle, JUnit 4, TestNG (Java 8+) | `if (System.getenv("TEMRAX_PROOF") != null) Files.write(Paths.get(System.getenv("TEMRAX_PROOF")), ("balance-after=" + x + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);` |
 | Maven, older Gradle, JUnit 4, TestNG (Kotlin) | `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }` |
-| .NET (C#) | `if (Environment.GetEnvironmentVariable("TEMRAX_PROOF") is string p) File.AppendAllText(p, $"balance-after={x}\n");` |
+| .NET (C#) | `if (Environment.GetEnvironmentVariable("TEMRAX_PROOF") is string p) File.AppendAllText(p, FormattableString.Invariant($"balance-after={x}\n"));` |
 | Rust (`cargo-nextest`) | `if let Ok(p) = std::env::var("TEMRAX_PROOF") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap(), "balance-after={x}").unwrap(); }` |
 | C++ (CTest) | `if (const char* p = std::getenv("TEMRAX_PROOF")) { std::ofstream(p, std::ios::app) << "balance-after=" << x << '\n'; }` |
 | C (CTest) | `const char *p = getenv("TEMRAX_PROOF"); if (p) { FILE *f = fopen(p, "ab"); if (f) { fprintf(f, "balance-after=%s\n", x); fclose(f); } }` |
