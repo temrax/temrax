@@ -15,6 +15,11 @@ Records have their own integer versions. A newer writer does not change the
 meaning of an older record. Reject an unknown version on a protective path and
 report a gap when reading it for measurement.
 
+If Temrax is installed both in the project and globally, compare `temrax --version` and
+`npx --offline temrax --version` in the same terminal before saving settings. The commands
+can pick different versions. `temrax doctor` does not warn about a mismatch. Version 1.5.0
+refuses configuration version 11.
+
 After a return to 1.5.0, `temrax observe` can count more deliveries as Verified under the
 older rule, but the records stay intact and 1.6.0 shows the original classifications again.
 
