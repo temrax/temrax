@@ -1144,18 +1144,20 @@ function drawRouter() {
           ]),
     ];
   }
-  const editable = report.workingFolder.state === 'read';
+  const needsUpgrade = agNeedsSchemaUpgrade(agentsData);
+  const editable = report.workingFolder.state === 'read' && !needsUpgrade;
   const base = rtBaseline(agentsData);
   const current = rtCurrent(agentsData);
   const changes = rtChanges(base, current);
 
   return [
     head,
+    needsUpgrade ? agSchemaUpgradeNote() : null,
     rtKeysPanel(agentsData),
     rtPaymentAndLimits(agentsData, current, editable),
     rtSharesPanel(agentsData, current, editable),
     rtDeliveryPanel(agentsData, current, editable),
-    rtPendingPanel(agentsData, base, current, changes),
+    editable ? rtPendingPanel(agentsData, base, current, changes) : null,
   ];
 }
 

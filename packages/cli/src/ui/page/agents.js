@@ -1470,7 +1470,7 @@ function agMatrixPanel(agentsData) {
   const active = workingMatrix ?? mainMatrix;
   const compare =
     mainMatrix !== null && workingMatrix !== null && report.workingFolder.agentsDiffer === true;
-  const editable = workingMatrix !== null && !AG_STATE.stale;
+  const editable = workingMatrix !== null && !AG_STATE.stale && !agNeedsSchemaUpgrade(agentsData);
   const branch = agDefaultBranch(agentsData);
 
   const dutyByAgent = new Map();
@@ -2464,12 +2464,20 @@ function agInitSetup(agentsData) {
   return AG_STATE.setup;
 }
 
+function agNeedsSchemaUpgrade(agentsData) {
+  const version = agentsData?.workingConfig?.schemaVersion;
+  return typeof version === 'number' && version < 7;
+}
+
+function agSchemaUpgradeNote() {
+  return note(
+    'temrax.config.json needs schemaVersion 7 or newer first.',
+    'Run temrax init on an untouched setup, or update schemaVersion in temrax.config.json by hand, then try again.',
+  );
+}
+
 function agEmptyPanel(agentsData) {
-  if (agentsData.workingConfig?.schemaVersion < 7)
-    return note(
-      'temrax.config.json needs schemaVersion 7 or newer first.',
-      'Run temrax init on an untouched setup, or update schemaVersion in temrax.config.json by hand, then try again.',
-    );
+  if (agNeedsSchemaUpgrade(agentsData)) return agSchemaUpgradeNote();
   const s = agInitSetup(agentsData);
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
@@ -2955,7 +2963,14 @@ function agSkippedCells(offer) {
 function agStandardPanel(data) {
   const working = data.report.workingFolder;
   const offer = data.standard;
-  if (!offer || AG_STATE.stale || working.state !== 'read' || !working.fingerprint) return null;
+  if (
+    !offer ||
+    AG_STATE.stale ||
+    working.state !== 'read' ||
+    !working.fingerprint ||
+    agNeedsSchemaUpgrade(data)
+  )
+    return null;
   if (
     offer.hasMatrix &&
     !offer.edits.length &&
@@ -3081,6 +3096,7 @@ function drawAgents() {
     ];
   return [
     head,
+    agNeedsSchemaUpgrade(agentsData) ? agSchemaUpgradeNote() : null,
     agMatrixPanel(agentsData),
     agExamples(agentsData),
     agStandardPanel(agentsData),

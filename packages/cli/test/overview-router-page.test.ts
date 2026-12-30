@@ -1988,6 +1988,23 @@ test('Router preserves candidate-only release, shows sub-minute timeout as secon
   );
   assert.match(refusedText, /Router settings not available/u);
   assert.doesNotMatch(refusedText, /Subscription only|30 minutes/u);
+
+  // Populated schemaVersion < 7 shows the upgrade note and hides Edit controls on both Agents and Router.
+  const v6Populated = {
+    ...base,
+    inEffectConfig: { ...base.inEffectConfig, schemaVersion: 6 },
+    workingConfig: { ...base.workingConfig, schemaVersion: 6 },
+  };
+  const v6Text = renderInVm(
+    { ...BASE_FACTS, agents: v6Populated as unknown as PageData['agents'] },
+    `({
+      agents: drawAgents().flat(Infinity).filter(Boolean).map((n) => n.textContent).join('\\n'),
+      router: drawRouter().flat(Infinity).filter(Boolean).map((n) => n.textContent).join('\\n'),
+    })`,
+  ).result as { agents: string; router: string };
+  assert.match(v6Text.agents, /schemaVersion 7 or newer first.*temrax init.*update schemaVersion/u);
+  assert.doesNotMatch(v6Text.agents, /Edit agents/u);
+  assert.match(v6Text.router, /schemaVersion 7 or newer first.*temrax init.*update schemaVersion/u);
 });
 
 test('Agents prefixes duplicate-vendor model names, limits QA/work router replacements without dropping existing ones, shows client code-review, and refuses non-Anthropic first QA model', () => {
