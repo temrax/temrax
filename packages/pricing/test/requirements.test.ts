@@ -461,3 +461,71 @@ test('REQ-PRICE-002: a catalogued subscription attempt has a known API equivalen
     note: 'MODEL_NOT_IN_CATALOG',
   });
 });
+
+test('REQ-PRICE-001: gpt-6-sol, gpt-5.6-terra and gpt-5.6-luna match published short and long rates while orchestrator slugs stay unpriced', () => {
+  // Short at 272,000 input: 112k plain, 100k cached, 40k 30m write, 20k 12h write, 10k output.
+  // Long at 300,000 input: 140k plain, 100k cached, 40k 30m write, 20k 12h write, 10k output.
+  // gpt-6-sol short:     224k + 20k + 100k + 100k + 100k = 544,000 micro-USD ($0.544).
+  // gpt-6-sol long:      560k + 40k + 200k + 200k + 150k = 1,150,000 micro-USD ($1.15).
+  // gpt-5.6-terra short: 224k + 20k + 100k + 100k + 120k = 564,000 micro-USD ($0.564).
+  // gpt-5.6-terra long:  560k + 40k + 200k + 200k + 180k = 1,180,000 micro-USD ($1.18).
+  // gpt-5.6-luna short:  22.4k + 2k + 10k + 10k + 12k = 56,400 micro-USD ($0.0564).
+  // gpt-5.6-luna long:   56k + 4k + 20k + 20k + 18k = 118,000 micro-USD ($0.118).
+  const shortUsage = tokens(272_000, 10_000, 100_000, 40_000, 20_000);
+  const longUsage = tokens(300_000, 10_000, 100_000, 40_000, 20_000);
+  for (const [model, shortUsd, longUsd, longMinNano, longMaxNano] of [
+    ['gpt-6-sol', 0.544, 1.15, 1_050_000_000n, 1_350_000_000n],
+    ['gpt-5.6-terra', 0.564, 1.18, 1_080_000_000n, 1_380_000_000n],
+    ['gpt-5.6-luna', 0.0564, 0.118, 108_000_000n, 138_000_000n],
+  ] as const) {
+    const item = priceEntry(bundledCatalog, model);
+    assert.equal(item?.provider, 'openai');
+    assert.equal(item.source, 'https://developers.openai.com/api/docs/pricing');
+    assert.equal(item.retrievedAt, '2026-12-30');
+    assert.deepEqual(attemptCost(shortUsage, item, 'api'), {
+      apiEquivalentUsd: shortUsd,
+      apiEquivalentMethod: 'exact',
+      amountPaidUsd: shortUsd,
+      note: null,
+    });
+    assert.deepEqual(attemptCost(longUsage, item, 'api'), {
+      apiEquivalentUsd: longUsd,
+      apiEquivalentMethod: 'upper',
+      amountPaidUsd: null,
+      note: null,
+    });
+    assert.deepEqual(
+      valueResponse(bundledCatalog, {
+        provider: 'openai',
+        model,
+        tokens: {
+          input: 300_000,
+          cachedInput: 100_000,
+          cacheWrite: 60_000,
+          output: 10_000,
+          reasoning: 0,
+        },
+      }),
+      {
+        status: 'valued',
+        basis: 'response',
+        method: 'interval',
+        minNano: longMinNano,
+        maxNano: longMaxNano,
+        tier: 'long_context',
+        catalogDate: '2026-12-30',
+      },
+    );
+  }
+  for (const orchestrator of ['gemini-pro-orchestrator', 'gemini-pro-orchestrator-neon']) {
+    assert.equal(priceEntry(bundledCatalog, orchestrator), null);
+    assert.deepEqual(
+      valueResponse(bundledCatalog, {
+        provider: 'google',
+        model: orchestrator,
+        tokens: { input: 1000, cachedInput: 0, cacheWrite: 0, output: 100, reasoning: 0 },
+      }),
+      { status: 'gap', reason: 'model_not_in_catalog' },
+    );
+  }
+});
