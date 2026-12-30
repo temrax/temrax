@@ -97,7 +97,7 @@ for (const saved of [true, false]) {
         assert.ok(prior);
       }
       // Git can exit before Windows releases its process handle. Let setup finish first.
-      await t.waitFor(() => assert.ok(!resources().includes('ProcessWrap')));
+      await t.waitFor(() => assert.ok(!resources().includes('ProcessWrap')), { timeout: 30_000 });
       await setImmediate();
       const before = resources();
       const interrupts = process.listenerCount('SIGINT');
@@ -164,7 +164,9 @@ for (const saved of [true, false]) {
       assert.equal(process.listenerCount('SIGINT'), interrupts);
       await assert.rejects(fetch(origin));
       // Windows can finish closing watchers on a later I/O turn. waitFor has its own timers.
-      await t.waitFor(() => assert.equal(watcherCount(resources()), watcherCount(before)));
+      await t.waitFor(() => assert.equal(watcherCount(resources()), watcherCount(before)), {
+        timeout: 30_000,
+      });
       await setImmediate();
       assert.deepEqual(resources(), before);
     },

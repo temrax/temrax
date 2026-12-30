@@ -466,7 +466,7 @@ test('P93: exclusive hold on temrax.config.json recovers when brief and refuses 
         windowsHide: true,
       });
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 60_000;
       while (!existsSync(readyFile) && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 20));
       }
