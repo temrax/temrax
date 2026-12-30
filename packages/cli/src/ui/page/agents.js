@@ -2101,24 +2101,48 @@ function agExamplePrompts(data) {
       }
     }
   }
-  const first = choices.find((choice) => choice.agent === 'implementer') ?? choices[0];
-  // Prefer an actual change for the implementer and keep that client's own names.
+  // Use the first choice in the selected cell as the default. Another role
+  // can point to the very same model and effort, so compare the pair itself.
+  const targets = new Map();
+  for (const entry of choices) {
+    const id = agCellKey(entry.agent, entry.client);
+    if (!targets.has(id)) targets.set(id, entry);
+  }
+  const cases = [...targets.values()].map((target) => {
+    const alternative = choices.find(
+      (candidate) =>
+        candidate.client === target.client &&
+        (candidate.model !== target.model || candidate.effort !== target.effort),
+    );
+    return { ...target, ...alternative, agent: target.agent, changed: Boolean(alternative) };
+  });
+  const preferred = cases.filter((choice) => choice.agent === 'implementer');
+  const alternatives = [...preferred, ...cases].filter((choice) => choice.changed);
+  const first = alternatives[0] ?? preferred[0] ?? cases[0];
   const next =
-    choices.find((choice) => choice.client !== first.client && choice.agent !== 'implementer') ??
-    choices.find((choice) => choice.agent !== 'implementer') ??
+    alternatives.find((choice) => choice.client !== first.client) ??
+    alternatives.find((choice) => choice.model !== first.model || choice.effort !== first.effort) ??
     first;
-  const model = (choice) => choice?.model ?? '<model>';
-  const effort = (choice) => choice?.effort ?? '<effort>';
+  const request = (choice) =>
+    `use ${choice?.model ?? '<model>'} at ${choice?.effort ?? '<effort>'} effort for the ${choice?.agent ?? 'implementer'} in ${choice?.label ?? '<client>'}.`;
+  const hint = (choice) =>
+    !choice
+      ? 'Replace the placeholders with your client, model and effort. '
+      : choice.changed
+        ? ''
+        : 'This example uses the current choice. Adapt it to another available model or effort. ';
   return [
     [
       'For one task',
-      `Fix the stock check. For this task only, use ${model(first)} at ${effort(first)} effort for the ${first?.agent ?? 'implementer'} in ${first?.label ?? '<client>'}.`,
-      'Ask the client agent to make this choice for one task. Temrax leaves the matrix unchanged.',
+      'Fix the stock check. For this task only, ' + request(first),
+      hint(first) +
+        'Ask the client agent to make this choice for one task. Temrax leaves the matrix unchanged.',
     ],
     [
       'From now on',
-      `From now on, use ${model(next)} at ${effort(next)} effort for the implementer in ${next?.label ?? '<client>'}.`,
-      'Ask your agent to change this cell with temrax agents set. The new default takes effect when the change reaches your default branch.',
+      'From now on, ' + request(next),
+      hint(next) +
+        'Ask your agent to change this cell with temrax agents set. The new default takes effect when the change reaches your default branch.',
     ],
     [
       'What a prompt cannot do',

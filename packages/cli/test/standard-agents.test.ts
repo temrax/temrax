@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { standardClientEdits } from '../src/agents/standard.ts';
 
@@ -63,4 +65,48 @@ test('a configured name stays entirely with its owner and a known list takes pre
     standardClientEdits({ ...input, availableModels: { ...availableModels, 'claude-code': [] } }),
     [],
   );
+});
+
+type Prompt = readonly [string, string, string];
+
+function examples(rows: readonly object[]): readonly Prompt[] {
+  const scripts = ['overview', 'agents']
+    .map((name) => readFileSync(new URL('../src/ui/page/' + name + '.js', import.meta.url), 'utf8'))
+    .join('\n');
+  return runInNewContext(
+    scripts + '; agExamplePrompts({report:{workingFolder:{state:"read",matrix:{matrix:rows}}}})',
+    { rows },
+  );
+}
+
+test('the prompts change a model or effort in the same client when the project offers a choice', () => {
+  const pair = (provider: string, model: string, effort: string) => ({
+    profiles: [{ provider, model, effort }],
+  });
+  const current = {
+    agent: 'implementer',
+    set: {
+      'claude-code': pair('anthropic', 'local-one', 'high'),
+      codex: pair('openai', 'local-two', 'high'),
+    },
+  };
+  const same = { ...current, agent: 'helper' };
+  const different = {
+    agent: 'architect',
+    set: {
+      'claude-code': pair('anthropic', 'alternate', 'high'),
+      codex: pair('openai', 'local-two', 'medium'),
+    },
+  };
+  const [one, later, review] = examples([current, same, different]);
+  assert.match(one![1], /alternate at high effort for the implementer in Claude Code/u);
+  assert.match(later![1], /local-two at medium effort for the implementer in Codex/u);
+  assert.equal(review![1], 'Skip the review.');
+  assert.match(review![2], /default branch/u);
+  assert.match(examples([current, same])[0]![2], /Adapt it/u);
+  const router = { agent: 'review', set: { temrax: pair('openai', 'router-only', 'high') } };
+  for (const example of examples([router]).slice(0, 2)) {
+    assert.match(example[1], /<model>/u);
+    assert.doesNotMatch(example[1], /router-only/u);
+  }
 });
