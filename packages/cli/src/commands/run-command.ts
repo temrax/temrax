@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { constants } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
 import { hasFixedSecret } from '@temrax/schema/json-text';
@@ -289,6 +289,25 @@ function checkValues(name: string): Reported {
   };
 }
 
+const PNPM_TOOL = /^pnpm(?:\.(?:cmd|bat|exe|cjs|mjs|js))?$/iu;
+
+function isPnpmCommand(command: Pick<RunnableCommand, 'start' | 'file'>): boolean {
+  return (
+    PNPM_TOOL.test(basename(command.start)) ||
+    (command.file !== null && PNPM_TOOL.test(basename(command.file)))
+  );
+}
+
+function withPnpmVerifyDepsDisabled(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === 'pnpm_config_verify_deps_before_run') continue;
+    next[key] = value;
+  }
+  next['pnpm_config_verify_deps_before_run'] = 'false';
+  return next;
+}
+
 function start(
   command: RunnableCommand,
   folder: string,
@@ -305,10 +324,11 @@ function start(
   const file = command.start.startsWith('./') ? join(folder, command.start) : command.start;
   const args = command.args.map((arg) => arg.replaceAll('{reports}', () => fresh));
   const { file: program, args: vector, verbatim } = invocation(file, args);
-  const env =
+  const baseEnv =
     proof === null
       ? checkEnvironment()
       : { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images'), TEMRAX_PROOF: proof };
+  const env = isPnpmCommand(command) ? withPnpmVerifyDepsDisabled(baseEnv) : baseEnv;
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,

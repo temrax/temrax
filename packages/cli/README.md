@@ -492,7 +492,7 @@ Use the Responses API or pass `--route subscription-only --codex <absolute execu
 personal host (`--codex-home <absolute directory>` for a separate login; `--launcher` accepts only
 `native`, and WSL or other providers give `route_unsupported`). Native Codex probes its read
 profile with a synthetic picture before its first strict image job (`AUDIT_VERSION` 4,
-`PROBE_CRITERIA_VERSION` 10). The viewer tool remains disabled.
+`PROBE_CRITERIA_VERSION` 11). The viewer tool remains disabled.
 
 Pictures can be untracked: up to eight static PNG, JPEG, or WebP files (including optional
 `--before`), at most 5 MiB each. Number the pictures from 1 in argument order; with `--before`,
@@ -582,8 +582,13 @@ can write these down too:
 - `agent` is a name of your choice. Each agent stands once for a client.
 - `profiles` names entries of `models`, the first choice first. `callerModel` puts the model of the
   session that calls the agent before them.
-- It is a statement, not a rule. Temrax starts, checks and blocks nothing because of it. The
-  instructions that `temrax init` installs tell an agent to take model and effort from here.
+- Temrax does not start client agents or enforce their model choices. The installed instructions
+  give your prompt precedence over the model and effort listed here.
+  A choice for one task leaves the matrix unchanged. To save a default, ask the agent to use
+  `temrax agents set` with `--client` in a separate change. If the client cannot write the file,
+  run the command yourself. The new default applies once the change reaches the default branch.
+- The default branch determines whether a delivery needs review and who may review it.
+  A prompt cannot change either decision.
 - An agent in `router.assignments` is not repeated here (`agent_routed`): Temrax starts it itself.
 
 `temrax agents` then shows one table with every agent, a column for each client and one for the Smart API
@@ -714,6 +719,49 @@ model of its own family. When models with different lists wrote one change, the 
 It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
 the release of project data, the time and, over an API key, a budget. A project without a review turns
 it on first (`role_unassigned`).
+
+## `temrax agents set`
+
+```text
+temrax agents set --standard [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+temrax agents set [--agent <name> [--client claude-code|codex|antigravity]
+                   --models <model>:<effort>[,...] | --remove]...
+                  [--pay subscription|api] [--budget <usd>] [--at-budget stop|warn]
+                  [--timeout <minutes>]
+                  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...
+                  [--image on|off|<model>:<effort>] [--merge default|owner]
+                  [--collect-after-delivery on|off]
+                  [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Changes one or more cells of the whole agent matrix (`agents` and `router.assignments`), Smart API
+Router settings (payment, per-job limits, provider data releases, image checker), merge handover
+(`operation.merge`), or background observation collection (`observation.collectAfterDelivery`) in
+`temrax.config.json` of the working folder. Works on configuration versions 7 through 11 (including
+files with several review agents or `review.writtenBy` lists).
+
+- Use `--standard` alone to add the standard client agents (`architect`, `define-author`,
+  `implementer`, `implementer-risk`, `implementer-protective`, `implementer-mechanical`,
+  `advisor-risk`, `advisor-protective`, `co-author-protective`, `helper`, `runner`) only for coding
+  clients found on this computer and models available to each client. Existing entries in `agents`
+  or `router.assignments` are never overwritten, router agents (`qa-engineer`, `image-checker`,
+  `harness-architect`) and reviews are never turned on, and a computer with no supported client is
+  refused (`client_missing`) without writing.
+- Repeat `--agent ...` to change several cells in one atomic write.
+- Omit `--client` to edit an agent started by the Smart API Router (`router.assignments`); pass
+  `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
+  try the caller's model before fallbacks.
+- For a model outside the price catalog, prefix its provider: `<provider>/<model>:<effort>`.
+- Use `--pay`, `--budget`, `--at-budget`, `--timeout`, `--share`, and `--image` to adjust payment
+  routing, per-job limits, provider data releases, or the OpenAI image checker.
+- Use `--merge owner` (single-user projects only; upgrades `schemaVersion` to `11`) to reserve the
+  final merge for the owner, or `--merge default` to return to direct delivery.
+- Use `--collect-after-delivery on|off` (configuration version 10 or newer) to toggle post-delivery
+  background observation collection on GitHub.
+- `--expect` checks the 12-character fingerprint from `temrax agents` and writes nothing if the file
+  changed meanwhile (`config_changed`). Unrelated sections stay byte for byte, no API key value
+  ever enters the command or file, and notices mark when a review ends, a provider may receive more
+  project data, or direct merges turn back on.
 
 ## `temrax keys`
 
@@ -901,7 +949,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    there is no longer reserved, running, asked to stop or starting; it inspects the job directory
    every 5 seconds as the supervisor's own start does, and says on standard error when it waits,
    when it starts and when it gives up. An inspection counts only when it ends within the bound.
-   Not found free within the bound, the job is blocked (`native_slot_occupied`) before any call. A record that cannot be read does not wait: the
+   Not found free within the bound, the job is blocked (`slot_occupied`) before any call. A record that cannot be read does not wait: the
    supervisor decides at the start as before. The wait is not a queue: two jobs that wait for the
    same end may still meet, and the later one is then refused at its start as before.
 
@@ -1363,8 +1411,8 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `wsl.environment`                     | The distribution runs WSL2 with Windows interop disabled (no enabled Windows binary format, no interop variable)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `jobs.verify`                         | No job directory of a verification holds a job without a confirmed end; otherwise the detail names each folder that blocks its checkout (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `jobs.verify`                         | No job directory of a verification holds a job without a confirmed end; otherwise the detail names each folder that blocks its checkout                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                                                                                                                                                               |
 | `host.personal`                       | Passes for a host marked personal (`marked`, with its providers and time), an unmarked host (`unmarked`) and a CI run (`ci`); a record at the mark's place that the router does not read as a mark blocks (`mark_refused`, the reader's reason in the detail, an operator step)                                                                                                                                                                                                                                                                                                                     |
 | `profile.<client>.<launcher>`         | With `--probe-profiles`: a probe on the subscription of a provider the personal-host mark does not cover, and every subscription probe in a CI run, is not run (`subscription_not_personal`, no launch); otherwise the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key), a failed one forgets any pass of that key (`forgotten`)                          |

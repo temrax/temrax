@@ -30,7 +30,10 @@ test('the shared project procedure fits 500 words, including its headings', asyn
       .split('## ' + name + '\n')[1]
       ?.split('## ')[0]
       ?.replace(/\s+/gu, ' ') ?? '';
-  assert.match(block, /model and\s+effort from `agents` in\s+`temrax\.config\.json`, if set/u);
+  assert.doesNotMatch(
+    block,
+    /model and\s+effort from `agents` in\s+`temrax\.config\.json`, if set/u,
+  );
   const ship = section('SHIP');
   assert.match(
     ship,
@@ -80,9 +83,19 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     /`verified` landed nothing\. If offered, run `next\.merge` once, unless the merge stays with the user\. Report GitHub's answer\. Never force it\./u,
   );
   assert.ok(ship.includes('In a team, start with the authorized contract.'));
-  assert.ok(
-    ship.includes(
+  const priority =
+    "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.";
+  assert.ok(ship.includes(priority));
+  assert.equal(
+    previousProcedures.at(-1),
+    procedure.replace(
+      priority,
       "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+    ),
+  );
+  assert.ok(
+    skill.includes(
+      'Save client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
     ),
   );
   assert.ok(ship.includes('Teams follow the configured approval and queue rules.'));

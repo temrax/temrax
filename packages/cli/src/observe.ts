@@ -51,6 +51,7 @@ import {
   DECISION_STORE,
   measurementLine,
   originDefault,
+  lastSuccessfulCollection,
   readCollectionState,
   readCommitDeliveries,
   checkKnownCommits,
@@ -343,7 +344,7 @@ const currentCheckout = (command: 'observe' | 'ui') => (): string => {
 // Reads the request from the command line; every refusal happens before anything is read or written.
 // What the command needs before it reads the configuration: the repository (from its option, the
 // host's `TEMRAX_OBS_REPOSITORY` or `current`) and the configuration folder.
-async function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
+function observationLocation(host: Host, options: ParsedOptions, current?: () => string) {
   const variable = `${observationVariablePrefix}REPOSITORY`;
   const named = host.environment[variable] || undefined;
   const given = options.value('--repository');
@@ -381,6 +382,13 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
       'source_refused',
       'the folder of option --config-dir is a link or no folder',
     );
+  return base;
+}
+
+async function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
+  const base = observationLocation(host, options, current);
+  const { repository } = base;
+  const main = options.value('--main');
   let chosenMain = main;
   let mainNote: string | null = null;
   if (chosenMain === undefined) {
@@ -418,11 +426,61 @@ async function projectName(host: Host, repository: string) {
     if (!(error instanceof GitReadFailure)) throw error;
     throw unreadableProject(repository);
   }
+  return await originName(host, repository, main);
+}
+
+async function originName(host: Host, repository: string, main: string) {
   const origin = await hostedOrigin(repository);
   if (!origin) return nameOf(host, main);
   const { host: server, port, path } = origin;
   const name = server + (port ? ':' + port : '') + '/' + path;
   return { ...nameOf(host, main, name), name };
+}
+
+function selectedPattern(options: ParsedOptions) {
+  const deliveryPattern = options.value('--delivery-pattern') ?? null;
+  try {
+    if (deliveryPattern?.length === 0 || (deliveryPattern?.length ?? 0) > 200)
+      throw new SyntaxError();
+    if (deliveryPattern !== null) new RegExp(deliveryPattern, 'u');
+  } catch {
+    throw new CliRefusal(
+      'invalid_option',
+      'option --delivery-pattern takes a pattern of 1 to 200 characters',
+    );
+  }
+  return deliveryPattern;
+}
+
+/**
+ * Resolve only the address of an earlier page. A selection with external tools or further sources
+ * waits for the ordinary option and account checks. Even a matching address never skips those checks.
+ */
+export async function previousPageProject(host: Host, options: ParsedOptions) {
+  for (const [name, kind] of Object.entries(SOURCE_OPTIONS)) {
+    if (['--repository', '--main', '--root', '--stream', '--delivery-pattern'].includes(name))
+      continue;
+    if (kind === 'list' ? options.values(name).length : options.value(name) !== undefined)
+      return null;
+  }
+  if (options.value('--gh') !== undefined) return null;
+  choice(options, '--stream', STREAMS, 'operational');
+  selectedPattern(options);
+  const { repository } = observationLocation(host, options, currentCheckout('ui'));
+  const root = folderOption(host, options, '--root', null, '');
+  if (root.given && (rootState(host.platform, root.path) !== 'folder' || insideCheckout(root.path)))
+    return null;
+  const main = options.value('--main');
+  if (main !== undefined) {
+    const git = observationGit(host, options, repository);
+    if (!(await resolveCommit({ repository, git }, main))) return null;
+  }
+  // In a main checkout, listing all linked worktrees can take longer than opening the page.
+  const direct = lstatSync(join(repository, '.git'), { throwIfNoEntry: false })?.isDirectory();
+  const { folder } = direct
+    ? await originName(host, repository, realpathSync.native(repository))
+    : await projectName(host, repository);
+  return { repository, folder, account: () => observerAccount(host, options, repository) };
 }
 
 /** The main folder of a checkout where Git cannot tell it: a worktree has a file that names it. */
@@ -480,17 +538,7 @@ async function besideOwnRoot(
   const { state, routerResults: keptRuns } = placesOf(realHome(host.home));
   const { main } = base;
   // Without a pattern a delivery is named by its pull request number.
-  const deliveryPattern = options.value('--delivery-pattern') ?? null;
-  try {
-    if (deliveryPattern?.length === 0 || (deliveryPattern?.length ?? 0) > 200)
-      throw new SyntaxError();
-    if (deliveryPattern !== null) new RegExp(deliveryPattern, 'u');
-  } catch {
-    throw new CliRefusal(
-      'invalid_option',
-      'option --delivery-pattern takes a pattern of 1 to 200 characters',
-    );
-  }
+  const deliveryPattern = selectedPattern(options);
   const expected = options.values('--expect');
   if (
     !expected.every((name) => ADAPTER_ID.test(name)) ||
@@ -2742,6 +2790,8 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     repository: base.repository,
     /** Refuses a wrong option. */
     check: () => checkOptions(host, options, base),
+    // A saved team page still needs an account check if the configuration cannot be opened.
+    account: () => observerAccount(host, options, base.repository),
     /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
       if (!read || !(await workingGit(host, options, base.repository)))
@@ -2820,6 +2870,7 @@ export async function observedProject(host: Host, options: ParsedOptions) {
           );
         },
         state: () => readCollectionState(request.root, settings, request.stream),
+        lastSuccess: () => lastSuccessfulCollection(request.root, settings, request.stream),
       };
     },
   };

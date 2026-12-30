@@ -8,6 +8,7 @@ import { VerifyRefusal } from '@temrax/verify';
 /** Which part failed: the reader of the pair's objects, its end, the view, a Git read, or unknown. */
 export const failureCauses = Object.freeze([
   'git_read_failed',
+  'slot_occupied',
   'end_unconfirmed',
   'view_refused',
   'git_failed',
@@ -17,6 +18,7 @@ export const failureCauses = Object.freeze([
 export const failureClasses = Object.freeze([
   // The reader of the pair's objects as the supervisor ran it.
   'not_started',
+  'slot_occupied',
   'end_unconfirmed',
   'output_unreadable',
   // The supervisor confirmed the reader's end but not all of its output.

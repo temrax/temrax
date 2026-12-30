@@ -425,6 +425,7 @@ export function expectedFiles(directory: string, manifest: Manifest): string[] {
     } else if (file.startsWith('ui/page/')) files.add('dist/src/' + file);
   const pins = PLATFORM_PINS.get(manifest.name);
   if (pins && 'darwin' in pins) files.add('dist/keeper');
+  if (pins && 'runtime' in pins) files.add('dist/THIRD-PARTY-NOTICES.txt');
   for (const entry of manifest.files ?? [])
     if (pins !== undefined && 'runtime' in pins && entry === RUNTIME_FOLDER)
       for (const file of pins.runtime.files) files.add(`${RUNTIME_FOLDER}/${file.name}`);
@@ -616,7 +617,7 @@ async function darwinBuild() {
   }
 }
 
-async function preparePlatform(
+export async function preparePlatform(
   entry: WorkspacePackage,
   pins: PlatformPins,
   build: () => ReturnType<typeof darwinBuild>,
@@ -631,6 +632,18 @@ async function preparePlatform(
     const built = await build();
     writeFileSync(join(output, 'keeper'), built[pins.darwin], { flag: 'wx', mode: 0o755 });
     writeFileSync(join(output, 'NOTICE'), '\n' + built.license, { flag: 'a' });
+  } else {
+    const supplement = 'THIRD-PARTY-NOTICES.txt';
+    cpSync(join(entry.directory, supplement), join(output, supplement));
+    writeFileSync(
+      join(output, 'NOTICE'),
+      '\nThe Windows helper includes CPython ' +
+        pins.runtime.version +
+        ' and third-party components. See runtime/LICENSE.txt and dist/' +
+        supplement +
+        ' for the applicable terms.\n',
+      { flag: 'a' },
+    );
   }
   const problems = platformContentProblems(entry.directory, pins);
   if (problems.length > 0) throw new Error(`${entry.manifest.name}:\n${problems.join('\n')}`);
@@ -658,6 +671,20 @@ function buildLine(build: BuildRecord | PlatformRecord): string {
   return `built with TypeScript ${build.builtWith}; ${how}`;
 }
 
+export function packTarball(entry: WorkspacePackage, tarballs: string, staging: string) {
+  // dist was just built and recorded; packing must not rebuild it behind the record.
+  run(
+    'pnpm',
+    ['pack', '--config.ignore-scripts=true', '--pack-destination', tarballs],
+    entry.directory,
+  );
+  const { name, version } = entry.manifest;
+  const tarball = tarballName(name, version);
+  if (!existsSync(join(tarballs, tarball))) throw new Error(`pnpm did not write ${tarball}`);
+  const extracted = extract(join(tarballs, tarball), name, staging);
+  return { tarball, extracted };
+}
+
 export async function pack(out: string): Promise<ReleaseManifest> {
   const { set, engine } = releaseState();
   const problems = checkManifests(set, engine);
@@ -675,16 +702,8 @@ export async function pack(out: string): Promise<ReleaseManifest> {
       pins === undefined
         ? await buildPackage(entry.directory)
         : await preparePlatform(entry, pins, buildMac);
-    // dist was just built and recorded; packing must not rebuild it behind the record.
-    run(
-      'pnpm',
-      ['pack', '--config.ignore-scripts=true', '--pack-destination', tarballs],
-      entry.directory,
-    );
     const { name, version } = entry.manifest;
-    const tarball = tarballName(name, version);
-    if (!existsSync(join(tarballs, tarball))) throw new Error(`pnpm did not write ${tarball}`);
-    const extracted = extract(join(tarballs, tarball), name, staging);
+    const { tarball, extracted } = packTarball(entry, tarballs, staging);
     const failures = checkPacked(extracted, entry, version);
     if (failures.length > 0) throw new Error('Packed package:\n' + failures.join('\n'));
     packed.push({

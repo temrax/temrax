@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { constants, copyFileSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkedHelper, manifestDigest, provisionHelper } from '../artifact.ts';
+import { manifestDigest, provisionHelper, recordedHelper } from '../artifact.ts';
 import type { ArtifactRecord, HelperArtifact, HelperBuilder } from '../artifact.ts';
 import { callCause, classifyHelper } from '../helper.ts';
 import {
@@ -115,8 +115,8 @@ const previousDigest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed90
 
 export function checkedWindowsHelper(record: ArtifactRecord): string {
   if (basename(dirname(record.path)) !== previousVersionFolder)
-    return checkedHelper(record, windowsBuilder);
-  return checkedHelper(record, {
+    return recordedHelper(record, windowsBuilder);
+  return recordedHelper(record, {
     ...windowsBuilder,
     files: [...pinned.map((file) => file.name), ...(KEEPER_RUNTIME.omitted ?? [])],
     authorised: [previousDigest],

@@ -243,7 +243,7 @@ async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {
   return EXIT.passed;
 }
 
-interface KeyState {
+export interface KeyState {
   readonly vendor: Vendor;
   readonly name: string;
   readonly source: 'environment' | 'key_file' | 'not_set';
@@ -323,6 +323,8 @@ function listText(states: readonly KeyState[]): string {
     `Connect a vendor with temrax keys set <${VENDORS.join('|')}>. The key itself is never shown.`,
   ].join('\n');
 }
+
+export { statesOf as keyStates };
 
 export async function keys(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'set') return set(argv.slice(1), host);

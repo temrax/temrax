@@ -1,5 +1,5 @@
 // What the areas share: the words for codes, the filters and the table of outcomes.
-const COST = DATA.cost;
+let COST = DATA.cost;
 const RESULTS = {
   verified: ['tx-ok', '✓', 'Verified'],
   proof_open: ['tx-warn', '!', 'Checks passed, proof open'],
@@ -796,17 +796,17 @@ function foldedRows(id, { head, cells, inner }, row) {
   toggle(OPENED.has(id));
   return [row({ head: button, cells }), ...rows];
 }
-const headings = {
+const headings = () => ({
   tests: 'Verified · checked by tests',
   'tests + review': 'Verified · checked by tests and a second model',
   'no test': 'Verified · no test involved',
   'earlier tests': (COST?.proofsStarted ? 'Before 1.6.0 · checks' : 'Checks') + ' passed by tests',
   'earlier tests + review':
     (COST?.proofsStarted ? 'Before 1.6.0 · checks' : 'Checks') + ' passed by tests and review',
-};
+});
 const reviewHeading = (level, columns) => ({
   group: true,
-  head: headings[level] ?? 'Not verified or still open · unranked',
+  head: headings()[level] ?? 'Not verified or still open · unranked',
   cells: Array(columns - 1).fill(''),
 });
 
@@ -909,7 +909,7 @@ function figure({ count, value }, whole, show) {
 }
 /** Show the sample beside each time, even when every verified outcome was timed. */
 function verifiedMedian({ verifiedTime: { count, value }, verified }) {
-  if (!verified) return nothing();
+  if (!verified) return nothing('no verified outcomes');
   return [
     count === 0 ? unknown() : value === null ? tooFew() : lasted(value),
     sub(`${count} of ${verified} timed`),

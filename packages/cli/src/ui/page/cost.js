@@ -218,6 +218,7 @@ function rolePanel({ outcomes }) {
     title: 'Cost by role, model and effort',
     lead: [
       'An outcome counts for each setup that worked on it. Tests and the gate use no tokens, so they have no cost here.',
+      outcomes.some((item) => !isMeasured(item)) ? ' Shares are of the recorded cost only.' : null,
       roles.some(({ role }) => role === 'architect')
         ? ' The architect’s share is an estimate from time windows.'
         : null,
@@ -272,7 +273,11 @@ function lacking(item) {
   const sure = item.work.every((entry) => entry.priced === entry.runs);
   if (sure && roles.join() === 'review' && mayLackReviews(item))
     return sub('reviews may be missing');
-  if (roles.length > 0) return lackingFor(item, roles, 'cost', 'priced');
+  if (roles.length > 0) {
+    const confirmed = roles.filter((role) => !unconfirmedRole(item, role));
+    if (confirmed.length === 0) return sub(`not recorded whether ${names(roles)} ran`);
+    return lackingFor(item, confirmed, 'cost', 'priced');
+  }
   const missing = Object.keys(item.missing);
   return missing.length === 0 ? null : sub(plural(missing.length, 'kind'), ' of record missing');
 }

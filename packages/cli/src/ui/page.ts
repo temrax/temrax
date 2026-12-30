@@ -2,11 +2,15 @@
 // its content policy forbids every request. Data goes in as JSON and is drawn as text.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import type { AgentsPageData } from './agents-model.ts';
 import type { CostModel } from './cost-model.ts';
+import type { OverviewSummary } from './overview-model.ts';
 
 export interface PageData {
   readonly format: 'temrax-ui/1';
   readonly generatedAt: string;
+  readonly collectedAt?: string | null;
+  readonly collectionStartedAt?: string;
   readonly project: {
     readonly name: string;
     /** `owner/name` on GitHub, for the links to pull requests. */
@@ -18,12 +22,14 @@ export interface PageData {
    * was; `not_set_up`: the main line holds no configuration yet; `unreadable`: nothing was read.
    */
   readonly journal: {
-    readonly state: 'collected' | 'stored' | 'not_set_up' | 'unreadable';
+    readonly state: 'collected' | 'stored' | 'not_set_up' | 'unreadable' | 'loading';
     readonly code: string | null;
     readonly message: string | null;
     readonly lastCollection: string | null;
   };
+  readonly overview?: OverviewSummary | null;
   readonly cost: CostModel | null;
+  readonly agents?: AgentsPageData | null;
 }
 
 const asset = (name: string) => readFileSync(new URL(`./page/${name}`, import.meta.url));
@@ -38,10 +44,29 @@ const hash = (content: string) =>
 const STYLES = ['brand/brand.css', 'brand/temrax-ui.css', 'page.css'];
 const SCRIPTS = [
   ...['parts.js', 'figures.js', 'outcomes.js', 'detail.js'],
-  ...['cost.js', 'performance.js', 'page.js'],
+  ...['overview.js', 'cost.js', 'performance.js', 'agents.js', 'router.js', 'page.js'],
 ];
 
-export function renderPage(data: PageData): string {
+/** The body is kept verbatim across a refresh. Never allow a tag in this inert block. */
+export const encodePage = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+
+export interface FilePage extends PageData {
+  readonly statusFor?: string | undefined;
+  readonly saved?: { readonly team: boolean; readonly digest: string };
+}
+
+export const openingOf = (data: FilePage) => ({
+  ...data,
+  cost: null,
+  outcomeCount: data.cost?.outcomes.length ?? 0,
+});
+
+// Readers of the file still find one application/json block, with the entire observation.
+export const openingTag = '<script type="application/vnd.temrax.opening+json" id="opening">';
+export const dataTag = '<script type="application/json" id="data">';
+
+/** Only inert JSON goes between these two parts. The script can draw a summary before reading details. */
+export function pageFrame(opening: ReturnType<typeof openingOf> | null) {
   const fonts = text('brand/fonts.css').replace(
     /url\("(fonts\/[A-Za-z-]+\.woff2)"\)/gu,
     (_, name: string) => `url("${dataUrl('font/woff2', `brand/${name}`)}")`,
@@ -57,9 +82,7 @@ export function renderPage(data: PageData): string {
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');
-  // `<` never stands in the data, so no value can end the block or start a tag.
-  const json = JSON.stringify(data).replaceAll('<', '\\u003c');
-  return `<!doctype html>
+  const before = `<!doctype html>
 <html lang="en" class="tx" data-theme="dark">
 <head>
 <meta charset="utf-8">
@@ -68,7 +91,7 @@ export function renderPage(data: PageData): string {
 <meta name="referrer" content="no-referrer">
 <title>Temrax</title>
 <link rel="icon" href="${svg('favicon')}" type="image/svg+xml">
-<!-- Inter and JetBrains Mono: SIL Open Font License 1.1, https://openfontlicense.org -->
+<!-- Temrax page, copyright The Temrax authors, Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0 · Inter © 2016 The Inter Project Authors · JetBrains Mono © 2020 The JetBrains Mono Project Authors · SIL Open Font License 1.1 · https://openfontlicense.org/ -->
 <style>${style}</style>
 </head>
 <body>
@@ -85,9 +108,19 @@ export function renderPage(data: PageData): string {
 </header>
 <main class="tx-wrap tx-stack" id="main" tabindex="-1"><noscript>This page needs JavaScript to draw its figures. It loads nothing from the network.</noscript></main>
 <footer class="ui-foot tx-wrap tx-muted">This page is a file on your computer. It sends nothing and stores nothing in the browser.</footer>
-<script type="application/json" id="data">${json}</script>
-<script>${script}</script>
-</body>
-</html>
 `;
+  const run = `<script>${script}</script>`;
+  const end = '\n</body>\n</html>\n';
+  if (opening) {
+    return {
+      before: `${before}${openingTag}${encodePage(opening)}</script>\n${run}${dataTag}`,
+      after: '</script>' + end,
+    };
+  }
+  return { before: before + dataTag, after: `</script>\n${run}${end}` };
+}
+
+export function renderPage(data: FilePage): string {
+  const frame = pageFrame(data.saved && data.cost ? openingOf(data) : null);
+  return frame.before + encodePage(data) + frame.after;
 }

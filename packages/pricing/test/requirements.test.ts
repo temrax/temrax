@@ -15,6 +15,7 @@ import {
   catalogSchema,
   parseCatalog,
   priceEntry,
+  valueResponse,
   type Usage,
 } from '../src/index.ts';
 
@@ -143,6 +144,71 @@ test('REQ-PRICE-001: Claude Opus 5.6 and Sonnet 5.6 are priced from the bundled 
     const cost = attemptCost(usage, priceEntry(bundledCatalog, model), 'subscription');
     assert.equal(cost.apiEquivalentUsd, usd);
   }
+});
+
+test('REQ-PRICE-001: gpt-5.6-sol and gpt-6-luna match published short and long rates', () => {
+  // Short at 272,000 input: 112k plain, 100k cached, 40k 30m write, 20k 12h write, 10k output.
+  // Long at 300,000 input: 140k plain, 100k cached, 40k 30m write, 20k 12h write, 10k output.
+  // gpt-5.6-sol short: 560k + 50k + 250k + 250k + 300k = 1,410,000 micro-USD ($1.41).
+  // gpt-5.6-sol long:  1,400k + 100k + 500k + 500k + 450k = 2,950,000 micro-USD ($2.95).
+  // gpt-6-luna short:  11.2k + 1k + 5k + 5k + 5k = 27,200 micro-USD ($0.0272).
+  // gpt-6-luna long:   28k + 2k + 10k + 10k + 7.5k = 57,500 micro-USD ($0.0575).
+  const shortUsage = tokens(272_000, 10_000, 100_000, 40_000, 20_000);
+  const longUsage = tokens(300_000, 10_000, 100_000, 40_000, 20_000);
+  for (const [model, shortUsd, longUsd, longMinNano, longMaxNano] of [
+    ['gpt-5.6-sol', 1.41, 2.95, 2_700_000_000n, 3_450_000_000n],
+    ['gpt-6-luna', 0.0272, 0.0575, 52_500_000n, 67_500_000n],
+  ] as const) {
+    const item = priceEntry(bundledCatalog, model);
+    assert.equal(item?.provider, 'openai');
+    assert.equal(item.source, 'https://developers.openai.com/api/docs/pricing');
+    assert.equal(item.retrievedAt, '2026-12-30');
+    assert.deepEqual(attemptCost(shortUsage, item, 'api'), {
+      apiEquivalentUsd: shortUsd,
+      apiEquivalentMethod: 'exact',
+      amountPaidUsd: shortUsd,
+      note: null,
+    });
+    assert.deepEqual(attemptCost(longUsage, item, 'api'), {
+      apiEquivalentUsd: longUsd,
+      apiEquivalentMethod: 'upper',
+      amountPaidUsd: null,
+      note: null,
+    });
+    assert.deepEqual(
+      valueResponse(bundledCatalog, {
+        provider: 'openai',
+        model,
+        tokens: {
+          input: 300_000,
+          cachedInput: 100_000,
+          cacheWrite: 60_000,
+          output: 10_000,
+          reasoning: 0,
+        },
+      }),
+      {
+        status: 'valued',
+        basis: 'response',
+        method: 'interval',
+        minNano: longMinNano,
+        maxNano: longMaxNano,
+        tier: 'long_context',
+        catalogDate: '2026-12-30',
+      },
+    );
+  }
+  // Haiku 5.5 above 100,000 tokens still reports unknown instead of guessing cache rates.
+  const haiku = priceEntry(bundledCatalog, 'claude-haiku-5-5');
+  assert.equal(attemptCost(tokens(100_001, 100, 50_000, 0), haiku, 'api').note, 'PROMPT_THRESHOLD');
+  assert.deepEqual(
+    valueResponse(bundledCatalog, {
+      provider: 'anthropic',
+      model: 'claude-haiku-5-5',
+      tokens: { input: 100_001, cachedInput: 50_000, cacheWrite: 0, output: 100, reasoning: 0 },
+    }),
+    { status: 'gap', reason: 'missing_rate' },
+  );
 });
 
 test('REQ-PRICE-001: the JSON Schema states the fields the reader accepts', () => {
@@ -394,4 +460,72 @@ test('REQ-PRICE-002: a catalogued subscription attempt has a known API equivalen
     amountPaidUsd: null,
     note: 'MODEL_NOT_IN_CATALOG',
   });
+});
+
+test('REQ-PRICE-001: gpt-6-sol, gpt-5.6-terra and gpt-5.6-luna match published short and long rates while orchestrator slugs stay unpriced', () => {
+  // Short at 272,000 input: 112k plain, 100k cached, 40k 30m write, 20k 12h write, 10k output.
+  // Long at 300,000 input: 140k plain, 100k cached, 40k 30m write, 20k 12h write, 10k output.
+  // gpt-6-sol short:     224k + 20k + 100k + 100k + 100k = 544,000 micro-USD ($0.544).
+  // gpt-6-sol long:      560k + 40k + 200k + 200k + 150k = 1,150,000 micro-USD ($1.15).
+  // gpt-5.6-terra short: 224k + 20k + 100k + 100k + 120k = 564,000 micro-USD ($0.564).
+  // gpt-5.6-terra long:  560k + 40k + 200k + 200k + 180k = 1,180,000 micro-USD ($1.18).
+  // gpt-5.6-luna short:  22.4k + 2k + 10k + 10k + 12k = 56,400 micro-USD ($0.0564).
+  // gpt-5.6-luna long:   56k + 4k + 20k + 20k + 18k = 118,000 micro-USD ($0.118).
+  const shortUsage = tokens(272_000, 10_000, 100_000, 40_000, 20_000);
+  const longUsage = tokens(300_000, 10_000, 100_000, 40_000, 20_000);
+  for (const [model, shortUsd, longUsd, longMinNano, longMaxNano] of [
+    ['gpt-6-sol', 0.544, 1.15, 1_050_000_000n, 1_350_000_000n],
+    ['gpt-5.6-terra', 0.564, 1.18, 1_080_000_000n, 1_380_000_000n],
+    ['gpt-5.6-luna', 0.0564, 0.118, 108_000_000n, 138_000_000n],
+  ] as const) {
+    const item = priceEntry(bundledCatalog, model);
+    assert.equal(item?.provider, 'openai');
+    assert.equal(item.source, 'https://developers.openai.com/api/docs/pricing');
+    assert.equal(item.retrievedAt, '2026-12-30');
+    assert.deepEqual(attemptCost(shortUsage, item, 'api'), {
+      apiEquivalentUsd: shortUsd,
+      apiEquivalentMethod: 'exact',
+      amountPaidUsd: shortUsd,
+      note: null,
+    });
+    assert.deepEqual(attemptCost(longUsage, item, 'api'), {
+      apiEquivalentUsd: longUsd,
+      apiEquivalentMethod: 'upper',
+      amountPaidUsd: null,
+      note: null,
+    });
+    assert.deepEqual(
+      valueResponse(bundledCatalog, {
+        provider: 'openai',
+        model,
+        tokens: {
+          input: 300_000,
+          cachedInput: 100_000,
+          cacheWrite: 60_000,
+          output: 10_000,
+          reasoning: 0,
+        },
+      }),
+      {
+        status: 'valued',
+        basis: 'response',
+        method: 'interval',
+        minNano: longMinNano,
+        maxNano: longMaxNano,
+        tier: 'long_context',
+        catalogDate: '2026-12-30',
+      },
+    );
+  }
+  for (const orchestrator of ['gemini-pro-orchestrator', 'gemini-pro-orchestrator-neon']) {
+    assert.equal(priceEntry(bundledCatalog, orchestrator), null);
+    assert.deepEqual(
+      valueResponse(bundledCatalog, {
+        provider: 'google',
+        model: orchestrator,
+        tokens: { input: 1000, cachedInput: 0, cacheWrite: 0, output: 100, reasoning: 0 },
+      }),
+      { status: 'gap', reason: 'model_not_in_catalog' },
+    );
+  }
 });

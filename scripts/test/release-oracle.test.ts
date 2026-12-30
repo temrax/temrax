@@ -978,7 +978,7 @@ for (const row of releaseRows) {
 }
 
 const SUITE_HEAD =
-  '    needs: build\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: read\n';
+  '    needs: build\n    runs-on: ubuntu-latest\n    timeout-minutes: 25\n    permissions:\n      contents: read\n';
 
 const candidateWorkflowRows: readonly MutationRow[] = [
   {
@@ -1095,14 +1095,14 @@ const sharedRows: readonly SharedRow[] = [
     why: 'suite timeout differs in release.yml',
     side: 'release',
     from: SUITE_HEAD,
-    to: SUITE_HEAD.replace('timeout-minutes: 15', 'timeout-minutes: 20'),
+    to: SUITE_HEAD.replace('timeout-minutes: 25', 'timeout-minutes: 20'),
     accepted: false,
   },
   {
     why: 'suite timeout differs in release-candidate.yml',
     side: 'candidate',
     from: SUITE_HEAD,
-    to: SUITE_HEAD.replace('timeout-minutes: 15', 'timeout-minutes: 20'),
+    to: SUITE_HEAD.replace('timeout-minutes: 25', 'timeout-minutes: 20'),
     accepted: false,
   },
   {
