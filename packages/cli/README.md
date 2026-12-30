@@ -24,9 +24,9 @@ For host prerequisites, common first-hour stops, and removal, see
   message unchanged) and adds a `"proof"` field.
 - `image` checks static pictures directly or from test runs with `image check`.
 - `qa` plans tests for a pull request from its merge base and order.
-- `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
-  `agents apply` turns review on or off in `temrax.config.json`, and `agents review` sets who reviews whose
-  work.
+- `agents` shows who works here, who reviews whom and what would stop a review.
+  `agents models` lists the available models and effort levels. `agents set` changes the choices
+  in `temrax.config.json`. `agents apply` turns review on or off and `agents review` assigns reviewers.
 - `keys` shows which vendors are connected by an API key, `keys set` asks for one hidden in the terminal
   and `keys remove` takes one out.
 - `route` runs one router job standalone and writes its `result.json`.
@@ -50,8 +50,9 @@ For host prerequisites, common first-hour stops, and removal, see
 Started with a Node.js before 24.12, every command names the version it needs on standard error and
 exits 3. Only `temrax observe hook` stays silent and exits 0.
 
-Help prints plain text, and so do `agents` without `--json`, `agents apply`, `agents review` and `keys`
-without `--json`. Every other command, and every refusal, writes one JSON line to standard output.
+Help, `agents apply`, `agents review`, `agents set` and `agents models` print plain text.
+So do `agents` and `keys` without `--json`. Every other command, and every refusal, writes one
+JSON line to standard output.
 Options are an allow-list: `--name value` or `--name` for a flag; positional arguments but for the vendor
 of `keys set` and `keys remove`, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
@@ -549,8 +550,9 @@ In effect on origin/main (6691591c68ae, as last fetched):
   unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
   provider (`--caller-provider`) uses the subscription alone.
 - **On this computer** compares the agent with the clients found, the subscriptions you allowed with
-  `temrax host` and the keys that are set. It does not check whether a client is signed in. Before a
-  client reviews, Temrax checks with invented files that its model reads only what it may. Temrax
+  `temrax host` and the keys that are set. This table does not check sign-in.
+  A [model refresh](#temrax-agents-models) checks it before asking the client for models.
+  Before a client reviews, Temrax checks with invented files that its model reads only what it may. Temrax
   remembers that a model of Codex passed at this effort, for seven days or as long as
   `router.qualificationMaxAgeDays` says, and only then calls it `ready`. Below the table stands with
   which version of Codex it passed. After an update of Codex the next job checks once more.
@@ -597,6 +599,32 @@ harness, QA, implementer, advisor, co-author, helper, runner, review and image. 
 with QA whatever its name. Another agent of Temrax without such a word stands where its job does, for
 example with review, and an agent of a client at the end in the order of the file. With `--json` the same table is
 `matrix` in `inEffect` and `workingFolder`.
+
+## `temrax agents models`
+
+```text
+temrax agents models [--refresh] [--repository <checkout>]
+```
+
+Run this in your project folder. Without `--refresh` the command reads only the local lists. Each
+client and each API vendor has its own list in `~/.temrax/state/models/`. Check the date and
+the source before choosing a model. After seven days the command shows the list's age.
+You can still use it or refresh it.
+
+Use `temrax agents models --refresh` to ask the installed clients and configured vendors again.
+Temrax asks a client for models only after it confirms that you are signed in. An unclear answer,
+a timeout or an incomplete response leaves the last complete list and its date in place.
+Temrax removes the list on confirmed sign-out, uninstall or a missing key. A local write
+failure affects only that source. If a file is locked, an old list can remain even after
+sign-out. Check the storage folder and refresh again before choosing a model.
+
+If the project file cannot be read (`configuration_refused`), correct it before refreshing.
+For `key_name_shared`, check the [vendor key names](#temrax-keys).
+
+A complete empty list offers no models. With no list yet, Temrax marks names as unchecked.
+If the vendor confirms specific effort levels, choose one of them. Use `:none` when the
+source confirms that there is no effort setting. If a vendor reports support without saying
+which levels are available, Temrax uses the adapter's levels and marks them as unconfirmed.
 
 ## `temrax agents apply`
 
@@ -678,7 +706,7 @@ some gets none in the general list.
 ```text
 temrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]
                      [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]
-                     [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+                     [--unchecked] [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
 Says who reviews whose work, for each vendor or for one model. Without it every change goes to the
@@ -701,6 +729,12 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
   From then on `temrax agents apply` refuses the file. The first `--second` also writes the list for every other
   work, and later calls leave that one as it is.
 - `--expect` works as in `temrax agents apply`.
+
+For an explicit model in `--by` or `--second`, Temrax checks the vendor's saved list after
+checking the file fingerprint. This command never starts a lookup. A saved model and effort
+can stay in the same list for the same author, including beside a new fallback. Moving the
+choice to another author or from first to second review counts as a new choice. Use
+`--unchecked` to save an unlisted name. Effort checks still apply.
 
 The command writes `review.writtenBy`, which needs configuration version 10 or newer:
 
@@ -730,7 +764,7 @@ temrax agents set [--agent <name> [--client claude-code|codex|antigravity]
                   [--timeout <minutes>]
                   [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...
                   [--image on|off|<model>:<effort>] [--merge default|owner]
-                  [--collect-after-delivery on|off]
+                  [--collect-after-delivery on|off] [--unchecked]
                   [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
@@ -747,6 +781,13 @@ files with several review agents or `review.writtenBy` lists).
   or `router.assignments` are never overwritten, router agents (`qa-engineer`, `image-checker`,
   `harness-architect`) and reviews are never turned on, and a computer with no supported client is
   refused (`client_missing`) without writing.
+- When a needed list is missing, the first edit tries to look it up. Client columns use that
+  client's list. Router and image choices use the vendor's list. See [model lists](#temrax-agents-models).
+- You can reorder saved choices or add a fallback even if the list no longer offers a saved
+  model or effort. Changing the effort or copying a choice into another cell triggers a new check.
+- If a list omits a new name, check the suggested spelling or refresh the list. To keep the
+  name anyway, repeat the command with `--unchecked`. It still checks effort levels. With
+  `--standard`, Temrax skips a cell with an unavailable choice and tells you how to refresh.
 - Repeat `--agent ...` to change several cells in one atomic write.
 - Omit `--client` to edit an agent started by the Smart API Router (`router.assignments`); pass
   `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
@@ -810,6 +851,16 @@ key out of the file. The key itself stays valid until you withdraw it at the ven
 - **The name** is the one that `temrax.config.json` in the project folder has for the vendor in
   `credentials.names`. Without one, and outside a project, it is `TEMRAX_ANTHROPIC_API_KEY`,
   `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`, as `temrax agents apply --pay api` writes it.
+
+Give each vendor its own name. If two vendors share one or you assign another vendor's usual
+name, key management and the vendor lookup stop with `key_name_shared`. Correct
+`credentials.names` in the project file before trying again.
+
+When the stored key takes effect, `keys set` saves its complete model list. With `--no-check`,
+an unconfirmed answer or a failed save, it clears the previous list. `keys remove` also clears
+the list. A key set in the shell takes priority, so changing the stored key then leaves the
+active list alone. If an old list cannot be removed, fix the storage problem and run
+`temrax agents models --refresh` before choosing a model.
 
 A key alone changes no payment. `temrax agents apply --pay api` lets the project use it.
 
