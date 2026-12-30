@@ -2,6 +2,7 @@
 // browser. No server, no port and no request. The page never writes.
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { observerProgram } from '@temrax/observer';
 import { observedSite } from './project-identity.ts';
 import { publicHost } from './github-site.ts';
 import type { Host } from './host.ts';
@@ -10,9 +11,11 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
+import { agentsModel } from './ui/agents-model.ts';
 import { whereToOpen } from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
+import { overviewSummary } from './ui/overview-model.ts';
 import { renderPage, type PageData } from './ui/page.ts';
 import { claimPageFolder, replacePage } from './ui/page-file.ts';
 import { planChanges } from './ui/plan-changes.ts';
@@ -82,6 +85,21 @@ async function writePage(host: Host, name: string, html: string): Promise<string
   return await replacePage(folder, `${name}.html`, html, host.platform);
 }
 
+/** Reads agent and router data for Overview, Agents and Smart API Router without failing `ui`. */
+async function readAgentsOf(
+  repository: string,
+  gitOption: string | undefined,
+  host: Host,
+): Promise<PageData['agents']> {
+  const git = gitOption ?? observerProgram(repository, 'git');
+  if (git === undefined) return null;
+  try {
+    return await agentsModel({ repository, git }, host);
+  } catch {
+    return null;
+  }
+}
+
 export async function ui(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
   const project = await observedProject(host, options);
@@ -98,6 +116,9 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
   const history = await configHistory(project.repository, bases);
   const plans = view === null ? undefined : await planChanges(project.repository, view);
+  const cost = view === null ? null : costModel(view, history, plans);
+  const overview = overviewSummary(cost);
+  const agents = await readAgentsOf(project.repository, options.value('--git'), host);
   const page = await writePage(
     host,
     project.folder,
@@ -110,7 +131,9 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
         ...(githubHost === publicHost ? {} : { githubHost }),
       },
       journal,
-      cost: view === null ? null : costModel(view, history, plans),
+      overview,
+      cost,
+      agents,
     }),
   );
   const opened =
