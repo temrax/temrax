@@ -673,6 +673,16 @@ export function dirtyTreeHint(status: DirtyTreeStatus): string {
   return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run the same command again.`;
 }
 
+export function treeDifferenceHint(
+  reason: 'dirty_tree' | 'dirty_tree_line_endings',
+  status: DirtyTreeStatus | null,
+): string {
+  if (reason === 'dirty_tree_line_endings') {
+    return 'Line endings differ from the committed bytes and the Git checkout rules. Check git ls-files --eol, the committed text and eol attributes, core.autocrlf and core.eol.';
+  }
+  return dirtyTreeHint(status ?? { trackedOrStaged: [], untracked: [] });
+}
+
 function staleTrackedHint(paths: readonly string[], duringRun: boolean): string {
   const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
   const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
@@ -704,15 +714,12 @@ function runView(
       verification.admission === null || verification.admission.outcome === 'admitted'
         ? null
         : verification.admission,
-    ...(verification.result.reason === 'dirty_tree_line_endings'
+    ...(verification.result.reason === 'dirty_tree_line_endings' ||
+    verification.result.reason === 'dirty_tree'
       ? {
-          hint: 'Line endings differ from the committed bytes and the Git checkout rules. Check git ls-files --eol, the committed text and eol attributes, core.autocrlf and core.eol.',
+          hint: treeDifferenceHint(verification.result.reason, dirty),
         }
-      : verification.result.reason === 'dirty_tree'
-        ? {
-            hint: dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] }),
-          }
-        : {}),
+      : {}),
     counts: verification.result.counts,
     reuse: run?.outcome === 'executed' ? run.reuse.state : null,
     obligations:

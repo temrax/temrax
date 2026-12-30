@@ -474,3 +474,107 @@ test('R1.6: non-GitHub first-contact refusals and deliver helpers use active npx
     assert.doesNotMatch(text, /(?:^|[\s"])temrax deliver\b/u, text);
   }
 });
+
+test('R1.4 EOL: line-ending-only checkout difference stops with dirty_tree_line_endings and the verify hint on GitHub and non-GitHub hosts', async (t) => {
+  const dir = realpathSync.native(tempDir(t, 'r1-4-eol-'));
+
+  // 1. GitHub origin with LF commit and CRLF working tree under core.autocrlf=false.
+  const ghRepo = join(dir, 'gh-eol');
+  mkdirSync(ghRepo);
+  git(ghRepo, ['init', '--quiet', '--initial-branch', 'main']);
+  git(ghRepo, ['config', 'core.autocrlf', 'false']);
+  writeFileSync(join(ghRepo, 'notes.txt'), 'first line\nsecond line\n');
+  git(ghRepo, ['add', 'notes.txt']);
+  git(ghRepo, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Initial LF commit',
+  ]);
+  git(ghRepo, ['remote', 'add', 'origin', 'https://github.com/example-org/eol-demo.git']);
+  git(ghRepo, ['switch', '--quiet', '-c', 'feat/eol']);
+  writeFileSync(join(ghRepo, 'notes.txt'), 'first line\nsecond line\nthird line\n');
+  git(ghRepo, ['add', 'notes.txt']);
+  git(ghRepo, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Feature LF commit',
+  ]);
+  const ghHead = git(ghRepo, ['rev-parse', 'HEAD']).trim();
+
+  // Overwrite only line endings (LF -> CRLF).
+  writeFileSync(join(ghRepo, 'notes.txt'), 'first line\r\nsecond line\r\nthird line\r\n');
+
+  const { host, lines } = makeHost(t);
+  const ghTarget = {
+    repo: { repository: ghRepo, git: gitPath() },
+    gh: 'gh',
+    name: 'example-org/eol-demo',
+    githubHost: 'github.com',
+    hostBranch: undefined,
+    branch: 'feat/eol',
+    head: ghHead,
+  };
+  assert.equal(
+    await deliverProject(
+      { ...host, github: () => assert.fail('must stop before contacting GitHub') },
+      ghTarget,
+    ),
+    EXIT.domainBlocked,
+  );
+  const ghAnswer = JSON.parse(lines.at(-1)!);
+  const expectedEolHint =
+    'Line endings differ from the committed bytes and the Git checkout rules. Check git ls-files --eol, the committed text and eol attributes, core.autocrlf and core.eol.';
+  assert.equal(ghAnswer.outcome, 'blocked', JSON.stringify(ghAnswer));
+  assert.equal(ghAnswer.stage, 'admission', JSON.stringify(ghAnswer));
+  assert.equal(ghAnswer.reason, 'dirty_tree_line_endings', JSON.stringify(ghAnswer));
+  assert.equal(ghAnswer.hint, expectedEolHint);
+
+  // 2. Non-GitHub origin with LF commit and CRLF working tree under core.autocrlf=false.
+  const nonGh = await gitHostSetup(t, { origin: 'https://gitlab.example/team/eol-demo.git' });
+  git(nonGh.world.work, ['config', 'core.autocrlf', 'false']);
+  const nonGhFile = join(nonGh.world.work, 'notes.txt');
+  writeFileSync(nonGhFile, 'first line\nsecond line\n');
+  git(nonGh.world.work, ['add', 'notes.txt']);
+  git(nonGh.world.work, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Add LF notes',
+  ]);
+  writeFileSync(nonGhFile, 'first line\r\nsecond line\r\n');
+  const nonGhEol = await nonGh.invoke({
+    ...nonGh.world.host,
+    gitPush: () => assert.fail('must stop before contacting non-GitHub remote'),
+  });
+  assert.equal(nonGhEol.exit, EXIT.domainBlocked, JSON.stringify(nonGhEol.answer));
+  assert.equal(nonGhEol.answer.stage, 'admission', JSON.stringify(nonGhEol.answer));
+  assert.equal(nonGhEol.answer.reason, 'dirty_tree_line_endings', JSON.stringify(nonGhEol.answer));
+  assert.equal(nonGhEol.answer.hint, expectedEolHint);
+
+  // Counter-case: actual content change still reports dirty_tree with git status hint.
+  writeFileSync(join(ghRepo, 'notes.txt'), 'first line\r\nmodified\r\nthird line\r\n');
+  assert.equal(
+    await deliverProject(
+      { ...host, github: () => assert.fail('must stop before contacting GitHub') },
+      ghTarget,
+    ),
+    EXIT.domainBlocked,
+  );
+  const contentAnswer = JSON.parse(lines.at(-1)!);
+  assert.equal(contentAnswer.reason, 'dirty_tree', JSON.stringify(contentAnswer));
+  assert.match(String(contentAnswer.hint ?? ''), /Run "git status"/u);
+});

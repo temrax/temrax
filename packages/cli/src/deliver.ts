@@ -37,7 +37,7 @@ import {
   githubCheckout,
   gitSettings,
   isAncestor,
-  isWorkingTreeClean,
+  workingTreeDifference,
   changedPaths,
   mergeBase,
   repositoryHead,
@@ -86,7 +86,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
-import { dirtyTreeHint, safeDirtyTreeStatus, verifyMerge } from './verify.ts';
+import { safeDirtyTreeStatus, treeDifferenceHint, verifyMerge } from './verify.ts';
 import {
   prepareProof,
   withGateProof,
@@ -1017,21 +1017,27 @@ function missingBaseMessage(repo: GitRepository, target: string, host: string) {
   return targetBranchMovedMessage(target, host);
 }
 
-/** Blocks delivery with `dirty_tree` before any branch or pull-request check when uncommitted edits exist. */
+/** Blocks delivery before any branch or pull-request check when the checkout differs from HEAD. */
 async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
-  if (await isWorkingTreeClean(repo, head)) return false;
-  const dirty = await safeDirtyTreeStatus(repo);
-  const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
-  const hint =
-    (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
-    dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] });
+  const difference = await workingTreeDifference(repo, head);
+  if (difference === null) return false;
+  let hint: string;
+  if (difference === 'dirty_tree_line_endings') {
+    hint = treeDifferenceHint(difference, null);
+  } else {
+    const dirty = await safeDirtyTreeStatus(repo);
+    const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
+    hint =
+      (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
+      treeDifferenceHint(difference, dirty);
+  }
   host.write(
     JSON.stringify({
       command: 'deliver',
       exit: EXIT.domainBlocked,
       outcome: 'blocked',
       stage: 'admission',
-      reason: 'dirty_tree',
+      reason: difference,
       hint,
     }),
   );
