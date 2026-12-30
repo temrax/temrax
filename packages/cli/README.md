@@ -2032,7 +2032,9 @@ experimental.
   a temporary service on `127.0.0.1` at a port chosen by the system. The page can talk only to
   that service. It shows commands to copy. It changes nothing in the project. The browser opens
   a private start file. Its one-time code stays out of program arguments and command output.
-  Temrax removes the file when the browser connects, after 30 seconds or when the command ends.
+  A browser installed as a snap opens a private copy of the start file in its own folder.
+  Temrax removes the file and any copy when the browser connects, after 30 seconds or when
+  the command ends.
 - **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds
   for a reload. After 90 seconds without contact the service stops. When the computer wakes,
   the tab has 15 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish

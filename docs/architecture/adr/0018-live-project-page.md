@@ -18,8 +18,10 @@ as work continues, the browser needs a way to receive new figures from the runni
    stdio and the supervisor still uses a local channel bound to the user.
 2. Give only the tab opened by this command access to the report. An empty page contains no project
    data. Require a short-lived, single-use code to connect and a new access right for each start.
-   Pass the browser a private HTML file that redirects to the service. Keep the code out of
-   program arguments, logs and output. Delete the file on exchange, after 30 seconds or on exit.
+   Pass the browser a private HTML file that redirects to the service. For a snap browser, open
+   a private copy with the same name in the browser's accessible folder. Keep the code out of
+   program arguments, logs and output. Delete the file and any copy on exchange, after 30 seconds
+   or on exit.
    Clear abandoned start files on the next launch. Keep the access right in the tab for reloads.
    Require it for reads as well. The page may contact only its own service. Other pages may
    neither embed the live page nor read its data.
