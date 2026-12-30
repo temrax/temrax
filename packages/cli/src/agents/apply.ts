@@ -136,16 +136,20 @@ export async function deliveryPlanFor(
   const files = await projectFiles(host, root);
   const branch = main.file.state === 'unknown' ? currentBranch(root, git) : null;
   const safeBranch = branch !== null && shellWord(branch) !== null ? branch : null;
-  const unpushedWithCommits =
+  const hasOrigin = main.file.state === 'unknown' ? hasOriginRemote(root, git) : true;
+  const unpushedOrigin =
     head !== null &&
     main.file.state === 'unknown' &&
     safeBranch !== null &&
     isUnpushedOrigin(root, git);
+  const localOnlyWithCommits =
+    head !== null && main.file.state === 'unknown' && safeBranch !== null && !hasOrigin;
+  const unpushedWithCommits = unpushedOrigin || localOnlyWithCommits;
   const firstPush =
     main.file.state === 'unknown' && safeBranch !== null
-      ? head === null
-        ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin: hasOriginRemote(root, git) }
-        : unpushedWithCommits
+      ? head === null || localOnlyWithCommits
+        ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin }
+        : unpushedOrigin
           ? { branch: safeBranch, pushBeforeSetup: true, hasOrigin: true }
           : undefined
       : undefined;
@@ -158,10 +162,6 @@ export async function deliveryPlanFor(
       ? await setupFilesFor(root, git, host, files, commands, own)
       : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
-  const changed =
-    setup?.foreign ??
-    (canDeliver ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
-  const foreign = changed.filter((path) => path !== OWN_FILE);
   // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
   const settingsOnlyCriteria =
     (await headInBase(root, head, main.commit, git)) &&
@@ -175,7 +175,7 @@ export async function deliveryPlanFor(
       ...(firstPush ? { firstPush } : {}),
     };
   else if (unpushedWithCommits && safeBranch !== null) {
-    // Setup is already committed locally on `HEAD`, but `origin` still holds zero pushed refs.
+    // Setup is already committed locally on `HEAD`, but `origin` still holds no pushed branch (or no remote).
     const headConfig = await readFile(
       { kind: 'base', repository: root, commit: head!, gitExecutable: git },
       '',
@@ -193,8 +193,8 @@ export async function deliveryPlanFor(
       knowsCriteria: settingsOnlyCriteria,
       firstPush: {
         branch: safeBranch,
-        pushBeforeSetup: true,
-        hasOrigin: true,
+        pushBeforeSetup: hasOrigin,
+        hasOrigin,
         committedSetup: headRequiresPr ? 'needs-pr' : 'direct',
       },
     };
@@ -209,6 +209,12 @@ export async function deliveryPlanFor(
       github: !(await isNonGithubOrigin(root, git, host.home)),
     };
   }
+  const commitsOwnFile =
+    canDeliver || (next.kind === 'setup' && setup === null && next.files.includes(OWN_FILE));
+  const changed =
+    setup?.foreign ??
+    (commitsOwnFile ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
+  const foreign = changed.filter((path) => path !== OWN_FILE);
   const notices: Notice[] = [
     ...(left.length > 0
       ? [
