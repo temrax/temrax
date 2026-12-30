@@ -2370,6 +2370,85 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
     },
   ]);
 
+  // Root Directory.Build.props with $(MSBuildProjectDirectory) resolves against project directories only,
+  // never the unrelated root directory.
+  const sharedPropsProjectDir = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(),
+    'Directory.Build.props':
+      '<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)/config/unit.runsettings</RunSettingsFilePath></PropertyGroup></Project>',
+    'Shop.Tests/config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Near</TestCaseFilter>'),
+    'config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Unrelated</TestCaseFilter>'),
+  });
+  assert.deepEqual(sharedPropsProjectDir.notRun, [
+    {
+      folder: 'Shop.Tests/config',
+      file: 'Shop.Tests/config/unit.runsettings',
+      reason: 'filters tests through TestCaseFilter (Kind=Near)',
+    },
+  ]);
+  const sharedPropsUnfiltered = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(),
+    'Directory.Build.props':
+      '<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)/config/unit.runsettings</RunSettingsFilePath></PropertyGroup></Project>',
+    'Shop.Tests/config/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
+    'config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Unrelated</TestCaseFilter>'),
+  });
+  assert.equal(sharedPropsUnfiltered.notRun, undefined);
+
+  // Nested SolutionDir, property-prefixed suffix ($(CustomRoot)config/unit.runsettings),
+  // and Directory.Build.props scoped only to projects inheriting from it.
+  const nestedSolution = configured({
+    'server/Shop.sln':
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shop.Tests", "Shop.Tests\\Shop.Tests.csproj", "{1}"\nEndProject\n',
+    'server/Shop.Tests/Cart.cs': cs['Shop.Tests/Cart.cs'],
+    'server/Shop.Tests/Shop.Tests.csproj': proj(
+      '<RunSettingsFilePath>$(SolutionDir)config/unit.runsettings</RunSettingsFilePath>',
+    ),
+    'server/config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Server</TestCaseFilter>'),
+    'config/unit.runsettings': runSettings('<TestCaseFilter>Kind=RootWrong</TestCaseFilter>'),
+  });
+  assert.deepEqual(nestedSolution.notRun, [
+    {
+      folder: 'server/config',
+      file: 'server/config/unit.runsettings',
+      reason: 'filters tests through TestCaseFilter (Kind=Server)',
+    },
+  ]);
+
+  const propNoSlash = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(
+      '<RunSettingsFilePath>$(CustomRoot)config/unit.runsettings</RunSettingsFilePath>',
+    ),
+    'Shop.Tests/unit.runsettings': runSettings(
+      '<TestCaseFilter>Kind=WrongSibling</TestCaseFilter>',
+    ),
+    'Shop.Tests/config/unit.runsettings': runSettings(
+      '<TestCaseFilter>Kind=MatchedConfig</TestCaseFilter>',
+    ),
+  });
+  assert.deepEqual(propNoSlash.notRun, [
+    {
+      folder: 'Shop.Tests/config',
+      file: 'Shop.Tests/config/unit.runsettings',
+      reason: 'filters tests through TestCaseFilter (Kind=MatchedConfig)',
+    },
+  ]);
+
+  const siblingPropsScope = configured({
+    'A/Tests/Cart.cs': cs['Shop.Tests/Cart.cs'],
+    'A/Tests/A.Tests.csproj': proj(),
+    'A/Directory.Build.props':
+      '<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)/unit.runsettings</RunSettingsFilePath></PropertyGroup></Project>',
+    'A/Tests/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
+    'B/Tests/Cart.cs': cs['Shop.Tests/Cart.cs'],
+    'B/Tests/B.Tests.csproj': proj(),
+    'B/Tests/unit.runsettings': runSettings('<TestCaseFilter>Kind=UnrelatedB</TestCaseFilter>'),
+  });
+  assert.equal(siblingPropsScope.notRun, undefined);
+
   // Quiet twins: plain project, empty/commented filter, referenced .runsettings without filter, unreferenced .runsettings.
   for (const files of [
     { ...cs, 'Shop.Tests/Shop.Tests.csproj': proj() },

@@ -1771,13 +1771,16 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
   };
 
   const inScopeProjectDirs = new Set<string>();
+  const solutionDirs = new Set<string>();
   for (const file of scanPaths) {
+    if (projectPath(file) && /\.slnx?$/iu.test(file)) solutionDirs.add(posix.dirname(file));
     if (!inScopeHost(file) || directoryBuildFile.test(posix.basename(file))) continue;
     inScopeProjectDirs.add(posix.dirname(file));
   }
 
   const trailingLiteralSuffix = (ref: string): string | null => {
-    const parts = ref.split('/');
+    const afterProp = ref.includes('$(') ? ref.slice(ref.lastIndexOf(')') + 1) : ref;
+    const parts = afterProp.replace(/^\/+/u, '').split('/');
     const kept: string[] = [];
     for (let i = parts.length - 1; i >= 0; i -= 1) {
       const part = parts[i]!.trim();
@@ -1793,24 +1796,36 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
     if (!ref.toLowerCase().endsWith('.runsettings')) return;
     const hostDir = posix.dirname(hostFile);
     const isShared = directoryBuildFile.test(posix.basename(hostFile));
+    const inheritingDirs = [...inScopeProjectDirs].filter(
+      (dir) => hostDir === '.' || dir === hostDir || dir.startsWith(`${hostDir}/`),
+    );
     const bases =
-      isShared && inScopeProjectDirs.size > 0 && !/\$\(MSBuildThisFileDirectory\)/iu.test(ref)
-        ? [...inScopeProjectDirs, hostDir]
+      isShared && inheritingDirs.length > 0 && !/\$\(MSBuildThisFileDirectory\)/iu.test(ref)
+        ? inheritingDirs
         : [hostDir];
+    const usesSolutionDir = /\$\(SolutionDir\)/iu.test(ref);
+    const slnRoots = usesSolutionDir ? [...solutionDirs] : [''];
     let resolvedAny = false;
     for (const base of bases) {
-      const expanded = ref
-        .replace(/\$\(MSBuildThisFileDirectory\)\/?/giu, hostDir === '.' ? '' : `${hostDir}/`)
-        .replace(/\$\(MSBuildProjectDirectory\)\/?/giu, base === '.' ? '' : `${base}/`)
-        .replace(/\$\(SolutionDir\)\/?/giu, '');
-      if (/\$\([^)]+\)/u.test(expanded) || /^(?:\/|[A-Za-z]:)/u.test(expanded)) continue;
-      const usesDirVar =
-        /\$\((?:MSBuildThisFileDirectory|MSBuildProjectDirectory|SolutionDir)\)/iu.test(ref);
-      const joined = usesDirVar ? expanded : posix.join(base, expanded);
-      const normalized = posix.normalize(joined).replace(/^\.\//u, '');
-      if (normalized && !normalized.startsWith('../') && normalized !== '..') {
-        referencedPaths.add(normalized.toLowerCase());
-        resolvedAny = true;
+      for (const slnDir of slnRoots) {
+        let expanded = ref
+          .replace(/\$\(MSBuildThisFileDirectory\)\/?/giu, hostDir === '.' ? '' : `${hostDir}/`)
+          .replace(/\$\(MSBuildProjectDirectory\)\/?/giu, base === '.' ? '' : `${base}/`);
+        if (usesSolutionDir) {
+          expanded = expanded.replace(
+            /\$\(SolutionDir\)\/?/giu,
+            slnDir === '.' ? '' : `${slnDir}/`,
+          );
+        }
+        if (/\$\([^)]+\)/u.test(expanded) || /^(?:\/|[A-Za-z]:)/u.test(expanded)) continue;
+        const usesDirVar =
+          /\$\((?:MSBuildThisFileDirectory|MSBuildProjectDirectory|SolutionDir)\)/iu.test(ref);
+        const joined = usesDirVar ? expanded : posix.join(base, expanded);
+        const normalized = posix.normalize(joined).replace(/^\.\//u, '');
+        if (normalized && !normalized.startsWith('../') && normalized !== '..') {
+          referencedPaths.add(normalized.toLowerCase());
+          resolvedAny = true;
+        }
       }
     }
     if (!resolvedAny) {

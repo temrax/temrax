@@ -867,7 +867,18 @@ function analyzeTestOptions(
     presetOff: [...d.map(toNotRun), ...o.map(toNotRun), ...n],
   });
   if (blockedViaVariable.length > 0) {
-    return resultOf([], [...blockedViaVariable, ...other], []);
+    return {
+      deciding: [],
+      other: [...blockedViaVariable, ...other],
+      notRun: [],
+      presetOff: [
+        ...deciding,
+        ...decidingAdditions,
+        ...blockedViaVariable,
+        ...other,
+        ...otherAdditions,
+      ].map(toNotRun),
+    };
   }
   if (some) return resultOf([], [], additions.map(toNotRun));
   if (deciding.length === 1) {
