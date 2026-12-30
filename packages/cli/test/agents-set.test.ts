@@ -186,6 +186,34 @@ function wholeMatrixConfig() {
   };
 }
 
+test('an explicit share inherits the union of exclusions only for a new vendor', async (t) => {
+  const file = wholeMatrixConfig();
+  const exclude = [
+    ['internal/**', 'shared/**'],
+    ['shared/**', 'private/**'],
+  ];
+  const providerData = file.security.providerData.map((entry, i) => ({
+    ...entry,
+    exclude: exclude[i],
+  }));
+  const project = makeProject(t, { ...file, security: { ...file.security, providerData } });
+  const text = await runSet(project, '--share', 'google:review:base,candidate:no-attachments');
+  const saved = fileOf(project).security.providerData;
+  assert.deepEqual(saved[2].exclude, ['internal/**', 'shared/**', 'private/**']);
+  assert.deepEqual(saved.slice(0, 2), providerData);
+  assert.match(text, /Google.*3 exclusion patterns/u);
+  assert.ok(text.includes('without internal/**, shared/**, private/**'));
+
+  const edited = await runSet(project, '--share', 'openai:review:base:no-attachments');
+  assert.deepEqual(fileOf(project).security.providerData[1].exclude, ['shared/**', 'private/**']);
+  assert.doesNotMatch(edited, /inherited/u);
+
+  project.write(file);
+  const plain = await runSet(project, '--share', 'google:review:base,candidate:no-attachments');
+  assert.equal(fileOf(project).security.providerData[2].exclude, undefined);
+  assert.doesNotMatch(plain, /inherited/u);
+});
+
 test('temrax agents set edits client and router cells atomically and preserves unrelated sections and writtenBy', async (t) => {
   const project = makeProject(t, wholeMatrixConfig());
   const beforeText = textOf(project);
