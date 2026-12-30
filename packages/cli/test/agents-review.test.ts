@@ -110,6 +110,34 @@ test('agents review keeps an existing QA stop visible while changing reviewers',
   assert.equal(textOf(project), before);
 });
 
+test('review edits grant access to named first, fallback and second reviewers but not to QA', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  await written(project, 'apply', '--setup', 'review-and-qa', '--writers', 'claude');
+  const file = fileOf(project);
+  file.security.providerData = [];
+  project.write(file);
+  const args = ['--written-by', 'anthropic', '--by', `${ASTRA},${NEON}`, '--second', OPUS];
+  const ungranted = /Anthropic may not receive project data for qa/u;
+  assert.match((await project.show()).text, ungranted);
+  assert.match(await written(project, 'review', ...args), ungranted);
+  const byProvider = () =>
+    fileOf(project).security.providerData.sort((a: { provider: string }, b: { provider: string }) =>
+      a.provider.localeCompare(b.provider),
+    );
+  const access = (provider: string) => ({
+    provider,
+    operations: ['review'],
+    sides: ['base', 'candidate'],
+    attachments: false,
+  });
+  assert.deepEqual(byProvider(), [access('anthropic'), access('google'), access('openai')]);
+  const before = textOf(project);
+  await written(project, 'review', ...args);
+  assert.equal(textOf(project), before);
+  await written(project, 'apply', '--setup', 'review-and-qa', '--writers', 'claude');
+  assert.deepEqual(byProvider()[0], { ...access('anthropic'), operations: ['review', 'qa'] });
+});
+
 test('a whole matrix of reviewers for three vendors and one model chooses exactly these agents', async (t) => {
   const project = await reviewed(t);
   const others = ['--by', `${OPUS},${FABLE},${NEON}`, '--second', `${ASTRA},${OPUS},${CARBON}`];

@@ -26,7 +26,7 @@ import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentMatrix } from './matrix.ts';
 import { checkout, fingerprintOf } from './read.ts';
-import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
+import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE, remainingSides } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
 import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
 import { VENDOR_MODEL_SOURCES } from './model-store.ts';
@@ -665,12 +665,11 @@ function ensureReleases(
     if (ended.length === 0 && !imageEnded) return [release];
     const operations = release.operations.filter((op) => !ended.some((e) => e === op));
     if (operations.length === 0) return [];
-    const qaOnly = operations.every((op) => op === 'qa');
     return [
       {
         ...release,
         operations,
-        sides: qaOnly ? ['base'] : release.sides,
+        sides: remainingSides(release, operations),
         attachments: imageEnded ? false : release.attachments,
       },
     ];
