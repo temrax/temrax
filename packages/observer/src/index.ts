@@ -68,7 +68,11 @@ export {
   type StoredDecision,
   type StoredDecisions,
 } from './decision-commits.ts';
-export { readCollectionState, type CollectionState } from './collection-state.ts';
+export {
+  lastSuccessfulCollection,
+  readCollectionState,
+  type CollectionState,
+} from './collection-state.ts';
 export {
   branchHistory,
   type BranchHistory,
