@@ -245,24 +245,27 @@ async function connectPage(draw, command) {
       placeholder: `Paste ${label} API key (hidden)`,
     });
     input.addEventListener?.('blur', () => flushPending());
-    const feedbackSlot = h('div', { class: 'ui-ag-live-feedback' });
-    const renderFeedback = (fb) => {
-      if (!fb) return;
-      feedbackSlot.replaceChildren(
-        h(
-          'div',
-          {
-            class: `tx-note ${fb.kind === 'error' ? 'tx-error' : fb.kind === 'warn' ? 'tx-warn' : ''}`,
-            role: 'status',
-          },
-          ...String(fb.message)
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => h('p', null, line)),
-        ),
-      );
-    };
-    if (feedback && feedback.vendor === vendor) renderFeedback(feedback);
+    const activeFeedback = feedback && feedback.vendor === vendor ? feedback : null;
+    const isBusy = activeFeedback?.kind === 'busy';
+    const feedbackSlot = h(
+      'div',
+      { class: 'ui-ag-live-feedback' },
+      activeFeedback
+        ? activeFeedback.kind === 'busy'
+          ? h('p', { class: 'tx-muted', role: 'status' }, activeFeedback.message)
+          : h(
+              'div',
+              {
+                class: `tx-note ${activeFeedback.kind === 'error' ? 'tx-error' : activeFeedback.kind === 'warn' ? 'tx-warn' : ''}`,
+                role: 'status',
+              },
+              ...String(activeFeedback.message)
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => h('p', null, line)),
+            )
+        : null,
+    );
 
     const saveCheckBtn = h(
       'button',
@@ -270,7 +273,7 @@ async function connectPage(draw, command) {
         class: 'tx-btn tx-primary',
         type: 'button',
         'data-live-action': 'key-set',
-        disabled: !liveApi.isConnected(),
+        disabled: !liveApi.isConnected() || isBusy,
       },
       'Save and check',
     );
@@ -280,7 +283,7 @@ async function connectPage(draw, command) {
         class: 'tx-btn',
         type: 'button',
         'data-live-action': 'key-set-nocheck',
-        disabled: !liveApi.isConnected(),
+        disabled: !liveApi.isConnected() || isBusy,
       },
       'Save without checking',
     );
@@ -291,7 +294,7 @@ async function connectPage(draw, command) {
             class: 'tx-btn',
             type: 'button',
             'data-live-action': 'key-remove',
-            disabled: !liveApi.isConnected(),
+            disabled: !liveApi.isConnected() || isBusy,
           },
           'Remove from key file',
         )
@@ -302,17 +305,12 @@ async function connectPage(draw, command) {
       const value = input.value;
       // Clear the hidden field immediately before sending so the key never lingers in DOM state.
       input.value = '';
-      onFeedback?.(null);
-      saveCheckBtn.disabled = true;
-      saveOnlyBtn.disabled = true;
-      if (removeBtn) removeBtn.disabled = true;
-      feedbackSlot.replaceChildren(
-        h(
-          'p',
-          { class: 'tx-muted', role: 'status' },
-          check ? 'Checking and storing key…' : 'Storing key…',
-        ),
-      );
+      onFeedback?.({
+        vendor,
+        kind: 'busy',
+        message: check ? 'Checking and storing key…' : 'Storing key…',
+      });
+      show?.();
       let response;
       keyActionInFlight += 1;
       try {
@@ -338,20 +336,16 @@ async function connectPage(draw, command) {
         } else if (!flushPending()) show?.();
         return;
       }
-      saveCheckBtn.disabled = !liveApi.isConnected();
-      saveOnlyBtn.disabled = !liveApi.isConnected();
-      if (removeBtn) removeBtn.disabled = !liveApi.isConnected();
-      const refusal = {
+      onFeedback?.({
         vendor,
         kind: 'error',
         message: response.body?.message || 'The key was not stored.',
-      };
-      onFeedback?.(refusal);
+      });
       if (response.body?.agents) {
         liveApi.publishAgents(response.body.agents, response.body.generation);
         flushPending();
       } else if (!flushPending()) {
-        renderFeedback(refusal);
+        show?.();
       }
     }
 
@@ -361,10 +355,12 @@ async function connectPage(draw, command) {
       removeBtn.addEventListener('click', async () => {
         if (!liveApi.isConnected()) return;
         input.value = '';
-        onFeedback?.(null);
-        saveCheckBtn.disabled = true;
-        saveOnlyBtn.disabled = true;
-        removeBtn.disabled = true;
+        onFeedback?.({
+          vendor,
+          kind: 'busy',
+          message: 'Removing key…',
+        });
+        show?.();
         let response;
         keyActionInFlight += 1;
         try {
@@ -388,20 +384,16 @@ async function connectPage(draw, command) {
           } else if (!flushPending()) show?.();
           return;
         }
-        saveCheckBtn.disabled = !liveApi.isConnected();
-        saveOnlyBtn.disabled = !liveApi.isConnected();
-        removeBtn.disabled = !liveApi.isConnected();
-        const refusal = {
+        onFeedback?.({
           vendor,
           kind: 'error',
           message: response.body?.message || 'Could not remove the key.',
-        };
-        onFeedback?.(refusal);
+        });
         if (response.body?.agents) {
           liveApi.publishAgents(response.body.agents, response.body.generation);
           flushPending();
         } else if (!flushPending()) {
-          renderFeedback(refusal);
+          show?.();
         }
       });
     }

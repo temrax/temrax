@@ -492,6 +492,9 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
          onRedraw();
          setPanel(rtKeysPanel(currentAgents));
        };
+       function show() {
+         redraw();
+       }
        redraw();
        return (patch) => {
          if (patch?.agents) currentAgents = patch.agents;
@@ -516,9 +519,6 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
       setInterval: () => 0,
       performance: { now: () => 0 },
       AbortSignal,
-      show: () => {
-        redrawCount += 1;
-      },
       onRedraw: () => {
         redrawCount += 1;
       },
@@ -597,7 +597,6 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
     status: 422,
     body: { ok: false, code: 'key_refused', message: 'Not connected: OpenAI refuses this key.' },
   };
-  const redrawsBeforeSubmit = redrawCount;
   const saveBtn = findAll(
     panelResult,
     (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'key-set',
@@ -606,12 +605,13 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
   await actionStartedGate;
   assert.equal(input.value, '');
   assert.equal(valueAtSendTime, '');
-  // Background poll arrives WHILE vendor check is still in flight (even though input.value is already '').
+  // Submitting triggers a state-driven busy redraw; subsequent background polls stay deferred while keyActionInFlight > 0.
+  const redrawsAfterSubmit = redrawCount;
+  assert.match(JSON.stringify(panelResult), /Checking and storing key…/u);
   pollGen = 2;
   pollHolder.fn?.();
   for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
-  // Redraw MUST have been deferred during the in-flight key check so feedbackSlot was never detached.
-  assert.equal(redrawCount, redrawsBeforeSubmit);
+  assert.equal(redrawCount, redrawsAfterSubmit);
   // Release the 422 refusal -> feedback saved via onFeedback, flushPending() redraws with refusal visible!
   (releaseAction as (() => void) | null)?.();
   for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
@@ -625,7 +625,7 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
       check: true,
     },
   });
-  assert.ok(redrawCount > redrawsBeforeSubmit);
+  assert.ok(redrawCount > redrawsAfterSubmit);
   assert.match(JSON.stringify(panelResult), /Not connected: OpenAI refuses this key\./u);
 
   // packages/cli/README.md no longer claims keys come "from nowhere else".
@@ -1232,4 +1232,216 @@ test('P90 #1 and c point 7 on keys: exact Connect wording, sequential Agents -> 
   assert.equal(kRefused.status, 409, JSON.stringify(kRefused));
   assert.equal(vendorCalls, 1, 'changed expectedName must not retry or call vendor');
   assert.doesNotMatch(readFileSync(placesOf(host.home).keyFile, 'utf8'), new RegExp(CANARY_B, 'u'));
+});
+
+test('d pre2: key feedback survives concurrent Look up again redraws in both arrival orders (refused and stored-not-checked)', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'router.js', 'agents.js', 'live.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+    value: '',
+    disabled: false,
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+      if (k === 'disabled') this.disabled = true;
+    },
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      (this.listeners[type] ??= []).push(fn);
+    },
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+  const findAll = (root: unknown, pred: (n: Record<string, unknown>) => boolean) => {
+    const out: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        for (const c of n) walk(c);
+        return;
+      }
+      const rec = n as Record<string, unknown>;
+      if (pred(rec)) out.push(rec);
+      if (Array.isArray(rec.children)) for (const c of rec.children) walk(c);
+    };
+    walk(root);
+    return out;
+  };
+
+  for (const order of ['refresh-first', 'key-first'] as const) {
+    for (const outcome of ['refused-422', 'stored-unchecked-200'] as const) {
+      let currentPanel: unknown = null;
+      let resolveKey!: (res: unknown) => void;
+      let resolveRefresh!: (res: unknown) => void;
+      const dataEl = {
+        textContent: JSON.stringify({
+          format: 'temrax-ui/1',
+          generatedAt: '2030-01-01T00:00:00.000Z',
+          project: { name: 'd-pre2-order' },
+          journal: { state: 'collected' },
+          cost: null,
+          agents,
+        }),
+      };
+      const renderHolder: { fn: (() => void) | null } = { fn: null };
+      const vm = await runInNewContext(
+        `(async () => {
+          let LIVE = null;
+          ${source};
+          function renderPanel() {
+            setPanel(rtKeysPanel(DATA.agents));
+          }
+          setRender(renderPanel);
+          RT_STATE.keyFor = 'openai';
+          await connectPage((data, liveApi) => {
+            Object.assign(DATA, data);
+            LIVE = liveApi;
+            renderPanel();
+            return (patch) => {
+              Object.assign(DATA, patch);
+              renderPanel();
+            };
+          }, 'temrax ui');
+          return {
+            startRefresh: () => agRunModelsRefresh(),
+          };
+        })()`,
+        {
+          document: {
+            documentElement: { dataset: {} as Record<string, string> },
+            hidden: false,
+            activeElement: null,
+            getElementById: (id: string) => (id === 'live-status' ? { textContent: '' } : dataEl),
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            createElement: makeNode,
+          },
+          location: { hash: '', reload: () => {} },
+          history: { replaceState: () => {} },
+          sessionStorage: {
+            getItem: (k: string) => (k === 'temrax-ui' ? 'r'.repeat(43) : null),
+            setItem: () => {},
+            removeItem: () => {},
+          },
+          performance,
+          AbortSignal,
+          addEventListener: () => {},
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+          setInterval: () => 0,
+          requestAnimationFrame: (cb: () => void) => cb(),
+          setPanel: (p: unknown) => {
+            currentPanel = p;
+          },
+          setRender: (fn: () => void) => {
+            renderHolder.fn = fn;
+          },
+          show: () => renderHolder.fn?.(),
+          standing: () => null,
+          addArea: () => {},
+          arrow: () => null,
+          fetch: async (path: string) => {
+            if (path === '/state') {
+              return {
+                ok: true,
+                status: 200,
+                json: async () => ({ generation: 1, stale: false, refreshing: false }),
+              };
+            }
+            if (path === '/snapshot') {
+              return { ok: true, status: 200, json: async () => JSON.parse(dataEl.textContent) };
+            }
+            if (path === '/action/models-refresh') {
+              const res = await new Promise<{ status: number; body: unknown }>((resolve) => {
+                resolveRefresh = resolve as (r: unknown) => void;
+              });
+              return { ok: res.status === 200, status: res.status, json: async () => res.body };
+            }
+            if (path === '/action/keys') {
+              const res = await new Promise<{ status: number; body: unknown }>((resolve) => {
+                resolveKey = resolve as (r: unknown) => void;
+              });
+              return { ok: res.status === 200, status: res.status, json: async () => res.body };
+            }
+            throw new Error(`unexpected path ${path}`);
+          },
+        },
+      );
+
+      // Start "Look up again" AND submit key concurrently.
+      const refreshPromise = vm.startRefresh();
+      const input = findAll(currentPanel, (n) => n.tag === 'input')[0] as { value: string };
+      input.value = CANARY_A;
+      const btnAttr = outcome === 'refused-422' ? 'key-set' : 'key-set-nocheck';
+      const btn = findAll(
+        currentPanel,
+        (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === btnAttr,
+      )[0] as { listeners: Record<string, (() => void)[]> };
+      for (const fn of btn.listeners.click ?? []) fn();
+      await new Promise((r) => setImmediate(r));
+
+      const keyResponse =
+        outcome === 'refused-422'
+          ? {
+              status: 422,
+              body: {
+                ok: false,
+                code: 'key_refused',
+                message: 'Not connected: OpenAI refuses this key.',
+              },
+            }
+          : {
+              status: 200,
+              body: {
+                ok: true,
+                vendor: 'openai',
+                name: 'TEMRAX_OPENAI_API_KEY',
+                state: 'set',
+                environmentOverrides: false,
+                message:
+                  'OpenAI was not asked about this key.\nTEMRAX_OPENAI_API_KEY is in ~/.temrax/keys.env, which only you can read.',
+              },
+            };
+      const refreshResponse = {
+        status: 200,
+        body: { ok: true, generation: 2, results: [], agents },
+      };
+
+      if (order === 'refresh-first') {
+        resolveRefresh(refreshResponse);
+        await refreshPromise;
+        // Drawer was replaced by Look up again's publishAgents while key request is still in flight; busy state stays visible on the NEW drawer.
+        assert.match(
+          JSON.stringify(currentPanel),
+          outcome === 'refused-422' ? /Checking and storing key…/u : /Storing key…/u,
+          `${order}/${outcome}`,
+        );
+        resolveKey(keyResponse);
+        for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
+      } else {
+        resolveKey(keyResponse);
+        for (let i = 0; i < 15; i += 1) await new Promise((r) => setImmediate(r));
+        resolveRefresh(refreshResponse);
+        await refreshPromise;
+      }
+
+      const rendered = JSON.stringify(currentPanel);
+      if (outcome === 'refused-422') {
+        assert.match(rendered, /Not connected: OpenAI refuses this key\./u, `${order}/${outcome}`);
+      } else {
+        assert.match(rendered, /OpenAI was not asked about this key\./u, `${order}/${outcome}`);
+      }
+    }
+  }
 });
