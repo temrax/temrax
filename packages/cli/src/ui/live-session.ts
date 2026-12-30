@@ -2,13 +2,14 @@
 import { startedByClient } from '@temrax/telemetry';
 import { isCiEnvironment } from '@temrax/router';
 import { observerProgram } from '@temrax/observer';
-import { type FSWatcher, watch } from 'node:fs';
+import { type FSWatcher, lstatSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
-import { agentsModel } from './agents-model.ts';
+import { placesOf, realHome } from '../places.ts';
+import { agentsModel, DEFAULT_CREDENTIAL_NAMES } from './agents-model.ts';
 import { remoteFileHint } from './browser.ts';
 import { handleKeyAction } from './key-action.ts';
 import type { PageSnapshot, PreviousPage } from './last-page.ts';
@@ -123,11 +124,35 @@ function watchProject(
   };
 }
 
+function statToken(path: string): string {
+  try {
+    const info = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+    if (!info) return 'missing';
+    const kind = info.isSymbolicLink()
+      ? 'symlink'
+      : info.isDirectory()
+        ? 'dir'
+        : info.isFile()
+          ? 'file'
+          : 'other';
+    return `${kind}:${info.ino}:${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch {
+    return 'error';
+  }
+}
+
+/** Stat-only signature of `~/.temrax` and `~/.temrax/keys.env` (never reads or returns contents). */
+function keyFileSignature(host: Host): string {
+  const { root, keyFile } = placesOf(realHome(host.home));
+  return `${statToken(root)}|${statToken(keyFile)}`;
+}
+
 function withVerifiedKeys(data: PageData, host: Host, verifiedKeys: VerifiedKeyStore): PageData {
   if (!data.agents) return data;
-  const candidates = Object.entries(data.agents.keySources)
-    .filter(([, source]) => source === 'key_file')
-    .map(([name]) => name);
+  const credentialNames = data.agents.workingConfig?.credentialNames ?? DEFAULT_CREDENTIAL_NAMES;
+  const candidates = Object.entries(credentialNames)
+    .filter(([, name]) => data.agents!.keySources[name] === 'key_file')
+    .map(([vendor, name]) => ({ vendor, name }));
   const matched = verifiedKeys.currentMatches(host, candidates);
   if (matched.length === 0) {
     if (!data.agents.verifiedKeys) return data;
@@ -290,16 +315,24 @@ export function liveActionsFor(
   gitOption?: string,
   verifiedKeys: VerifiedKeyStore = createVerifiedKeyStore(),
 ): LiveActions {
+  let lastKeySig = keyFileSignature(host);
   const refreshAgents = async () => {
     const git = gitOption ?? observerProgram(repository, 'git');
     if (git === undefined) return null;
+    const sig = keyFileSignature(host);
     try {
-      return await agentsModel({ repository, git }, host, verifiedKeys);
+      const agents = await agentsModel({ repository, git }, host, verifiedKeys);
+      lastKeySig = sig;
+      return agents;
     } catch {
       return null;
     }
   };
   return {
+    syncKeyStatus() {
+      if (keyFileSignature(host) === lastKeySig) return null;
+      return refreshAgents();
+    },
     async saveAgents(payload) {
       const git = gitOption ?? observerProgram(repository, 'git');
       if (git === undefined) {

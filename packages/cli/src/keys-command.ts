@@ -247,6 +247,35 @@ function assertExpectedKeyName(vendor: Vendor, actual: string, expected?: string
   }
 }
 
+const isUnattendedAgent = (environment: Host['environment']) =>
+  isCiEnvironment(environment) ||
+  startedByClient(environment) ||
+  Boolean(environment.CODEX_SANDBOX);
+
+/** Shared removal core called by both `temrax keys remove` and the live UI page. */
+async function removeStoredKey(
+  vendor: Vendor,
+  name: string,
+  host: Host,
+): Promise<RemoveKeyOutcome> {
+  const removed = await changeKeyFile(host, name, null);
+  const environmentOverrides = inEnvironment(host, name);
+  const cacheNotes = environmentOverrides ? [] : clearPreviousList(host, vendor);
+  return {
+    vendor,
+    name,
+    removed,
+    environmentOverrides,
+    lines: [
+      removed
+        ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
+        : `${KEY_FILE} holds no ${name}.`,
+      ...environmentNote(host, name),
+      ...cacheNotes,
+    ],
+  };
+}
+
 /**
  * Shared personal key storage path used by both `temrax keys set` and the live interactive
  * `temrax ui` service. Never accepts keys from CI or coding agents, never echoes the value or its
@@ -262,11 +291,7 @@ export async function storePersonalKey(input: {
   readonly host: Host;
 }): Promise<StoreKeyOutcome> {
   const vendor = vendorOf(input.vendor);
-  if (
-    isCiEnvironment(input.host.environment) ||
-    startedByClient(input.host.environment) ||
-    Boolean(input.host.environment.CODEX_SANDBOX)
-  )
+  if (isUnattendedAgent(input.host.environment))
     throw new CliRefusal(
       'terminal_required',
       `A person has to type this key: run temrax keys set ${vendor} in a terminal of your own.`,
@@ -278,7 +303,7 @@ export async function storePersonalKey(input: {
   return commitKeyValue(vendor, name, input.value, input.check ?? true, input.host);
 }
 
-/** Shared personal key removal path used by both `temrax keys remove` and live `temrax ui`. */
+/** Shared personal key removal path used by the live `temrax ui` page. */
 export async function removePersonalKey(input: {
   readonly vendor: string;
   readonly expectedName?: string;
@@ -286,11 +311,7 @@ export async function removePersonalKey(input: {
   readonly host: Host;
 }): Promise<RemoveKeyOutcome> {
   const vendor = vendorOf(input.vendor);
-  if (
-    isCiEnvironment(input.host.environment) ||
-    startedByClient(input.host.environment) ||
-    Boolean(input.host.environment.CODEX_SANDBOX)
-  )
+  if (isUnattendedAgent(input.host.environment))
     throw new CliRefusal(
       'terminal_required',
       `A person has to run this change: run temrax keys remove ${vendor} in a terminal of your own.`,
@@ -299,22 +320,7 @@ export async function removePersonalKey(input: {
   const name = namesOf(config).find((entry) => entry.vendor === vendor)!.name;
   assertExpectedKeyName(vendor, name, input.expectedName);
   checkKeyFile(input.host, name);
-  const removed = await changeKeyFile(input.host, name, null);
-  const environmentOverrides = inEnvironment(input.host, name);
-  const cacheNotes = environmentOverrides ? [] : clearPreviousList(input.host, vendor);
-  return {
-    vendor,
-    name,
-    removed,
-    environmentOverrides,
-    lines: [
-      removed
-        ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
-        : `${KEY_FILE} holds no ${name}.`,
-      ...environmentNote(input.host, name),
-      ...cacheNotes,
-    ],
-  };
+  return removeStoredKey(vendor, name, input.host);
 }
 
 async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
@@ -324,7 +330,7 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (options.value('--repository') !== undefined) folderOf(options, host);
   const label = labelOf(vendor);
   // A CI run and an agent can have a terminal too, but no person sits at it.
-  const isUnattended = isCiEnvironment(host.environment) || startedByClient(host.environment);
+  const isUnattended = isUnattendedAgent(host.environment);
   const terminal = isUnattended ? null : host.terminal?.();
   if (!terminal?.askHidden)
     throw new CliRefusal(
@@ -347,17 +353,8 @@ async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {
   const vendor = vendorOf(argv[0]);
   const options = optionsOf(argv.slice(1), REMOVE_OPTIONS);
   const name = await ownName(vendor, options, host);
-  const wasThere = await changeKeyFile(host, name, null);
-  const cacheNotes = inEnvironment(host, name) ? [] : clearPreviousList(host, vendor);
-  host.write(
-    [
-      wasThere
-        ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
-        : `${KEY_FILE} holds no ${name}.`,
-      ...environmentNote(host, name),
-      ...cacheNotes,
-    ].join('\n'),
-  );
+  const outcome = await removeStoredKey(vendor, name, host);
+  host.write(outcome.lines.join('\n'));
   return EXIT.passed;
 }
 

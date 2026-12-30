@@ -148,7 +148,7 @@ export async function handleKeyAction(
       };
     }
     if (outcome.status === 'works' && !outcome.environmentOverrides)
-      target.verifiedKeys.remember(outcome.name, body.key);
+      target.verifiedKeys.remember(outcome.vendor, outcome.name, body.key);
     else target.verifiedKeys.forget(outcome.name);
     return {
       status: 200,

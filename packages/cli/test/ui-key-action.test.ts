@@ -73,9 +73,10 @@ test('handleKeyAction writes byte-for-byte identical keys.env to temrax keys set
   assert.equal(res.body.ok, true);
   assert.equal(res.body.state, 'works');
   assert.equal(res.body.name, 'TEMRAX_OPENAI_API_KEY');
-  assert.deepEqual(verifiedKeys.currentMatches(ui.host, ['TEMRAX_OPENAI_API_KEY']), [
-    'TEMRAX_OPENAI_API_KEY',
-  ]);
+  assert.deepEqual(
+    verifiedKeys.currentMatches(ui.host, [{ vendor: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }]),
+    ['TEMRAX_OPENAI_API_KEY'],
+  );
 
   const cliBytes = readFileSync(placesOf(cli.home).keyFile, 'latin1');
   const uiBytes = readFileSync(placesOf(ui.home).keyFile, 'latin1');
@@ -99,7 +100,12 @@ test('Works only when vendor confirms, Set when vendor does not answer, unstored
   assert.equal(offlineRes.status, 200);
   assert.equal(offlineRes.body.ok, true);
   assert.equal(offlineRes.body.state, 'set');
-  assert.deepEqual(offlineVerified.currentMatches(offline.host, ['TEMRAX_GOOGLE_API_KEY']), []);
+  assert.deepEqual(
+    offlineVerified.currentMatches(offline.host, [
+      { vendor: 'google', name: 'TEMRAX_GOOGLE_API_KEY' },
+    ]),
+    [],
+  );
   assert.ok(
     readFileSync(placesOf(offline.home).keyFile, 'latin1').includes(
       `TEMRAX_GOOGLE_API_KEY=${canary}`,
@@ -118,7 +124,12 @@ test('Works only when vendor confirms, Set when vendor does not answer, unstored
   assert.equal(refusedRes.body.ok, false);
   assert.equal(refusedRes.body.code, 'key_refused');
   assert.ok(!existsSync(placesOf(refused.home).keyFile));
-  assert.deepEqual(refusedVerified.currentMatches(refused.host, ['TEMRAX_OPENAI_API_KEY']), []);
+  assert.deepEqual(
+    refusedVerified.currentMatches(refused.host, [
+      { vendor: 'openai', name: 'TEMRAX_OPENAI_API_KEY' },
+    ]),
+    [],
+  );
   assertNoSecretLeak(JSON.stringify(refusedRes), canary);
 });
 
@@ -373,7 +384,7 @@ test('handleKeyAction remove clears stored key and live verified status while ke
     'latin1',
   );
   const verifiedKeys = createVerifiedKeyStore();
-  verifiedKeys.remember('TEMRAX_OPENAI_API_KEY', KEY_VALUE);
+  verifiedKeys.remember('openai', 'TEMRAX_OPENAI_API_KEY', KEY_VALUE);
 
   const res = await handleKeyAction(
     { kind: 'remove', vendor: 'openai', expectedName: 'TEMRAX_OPENAI_API_KEY' },
@@ -382,7 +393,10 @@ test('handleKeyAction remove clears stored key and live verified status while ke
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.state, 'not_set');
-  assert.deepEqual(verifiedKeys.currentMatches(ui.host, ['TEMRAX_OPENAI_API_KEY']), []);
+  assert.deepEqual(
+    verifiedKeys.currentMatches(ui.host, [{ vendor: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }]),
+    [],
+  );
   assert.equal(readFileSync(keyFile, 'latin1'), 'TEMRAX_GOOGLE_API_KEY=keep-google\n');
 });
 
@@ -404,7 +418,12 @@ test('shell environment override never marks an unchecked env var as verified Wo
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.environmentOverrides, true);
-  assert.deepEqual(verifiedKeys.currentMatches(ui.host, ['TEMRAX_ANTHROPIC_API_KEY']), []);
+  assert.deepEqual(
+    verifiedKeys.currentMatches(ui.host, [
+      { vendor: 'anthropic', name: 'TEMRAX_ANTHROPIC_API_KEY' },
+    ]),
+    [],
+  );
 });
 
 test('unattended CI, agent, sandbox, and SSH sessions return 403 terminal_required before parsing payload', async (t) => {

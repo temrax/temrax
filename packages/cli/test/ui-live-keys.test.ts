@@ -2,7 +2,7 @@
 // against the real local loopback service (`startLivePage` + `liveActionsFor`) with invented keys
 // and recorded vendor mock answers.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -183,7 +183,12 @@ test('live POST /action/keys matches keys.env, leaks zero traces, distinguishes 
   assertNoSecretTrace(refusedText, CANARY_B);
   assert.doesNotMatch(refusedText, /--no-check/u);
   assert.match(refusedText, /Save without checking/u);
-  assert.deepEqual(live.verifiedKeys.currentMatches(live.host, ['TEMRAX_OPENAI_API_KEY']), []);
+  assert.deepEqual(
+    live.verifiedKeys.currentMatches(live.host, [
+      { vendor: 'openai', name: 'TEMRAX_OPENAI_API_KEY' },
+    ]),
+    [],
+  );
 
   // 4. Vendor confirmed (200) -> state: 'works', verifiedKeys in live snapshot ONLY, byte-for-byte keys.env parity, zero trace.
   vendorMode = 'ok';
@@ -626,4 +631,236 @@ test('live key input passes expectedName, renders "Set, not checked yet" when un
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /from nowhere else/u);
   assert.match(readme, /enter the\s+key on the live page/u);
+});
+
+test('d1: external edit to ~/.temrax/keys.env while project is quiet clears Works on next /state poll', async (t) => {
+  const transport: Host['transport'] = async () =>
+    new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 });
+  const project = makeProject(t, verifyOnly);
+  const live = await openLiveKeysSession(project, { transport });
+  t.after(() => live.page.stop());
+
+  const setRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: live.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_OPENAI_API_KEY',
+        key: CANARY_A,
+        check: true,
+      },
+    }),
+  });
+  assert.equal(setRes.status, 200);
+  const setBody = (await setRes.json()) as {
+    generation: number;
+    agents: { verifiedKeys?: string[] };
+  };
+  assert.deepEqual(setBody.agents.verifiedKeys, ['TEMRAX_OPENAI_API_KEY']);
+
+  // Keep repository completely quiet; replace ~/.temrax/keys.env directly on disk with unchecked key B.
+  const keyFile = placesOf(live.host.home).keyFile;
+  await new Promise((r) => setTimeout(r, 25));
+  writeFileSync(keyFile, `TEMRAX_OPENAI_API_KEY=${CANARY_B}\n`, 'utf8');
+
+  const stateRes = await fetch(live.origin + '/state', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({ since: setBody.generation }),
+  });
+  assert.equal(stateRes.status, 200);
+  const stateText = await stateRes.text();
+  assertNoSecretTrace(stateText, CANARY_A);
+  assertNoSecretTrace(stateText, CANARY_B);
+  const nextState = JSON.parse(stateText) as { generation: number };
+  assert.ok(
+    nextState.generation > setBody.generation,
+    `expected generation > ${setBody.generation}, got ${nextState.generation}`,
+  );
+  const snapRes = await fetch(live.origin + '/snapshot', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({ generation: nextState.generation }),
+  });
+  assert.equal(snapRes.status, 200);
+  const snapText = await snapRes.text();
+  assertNoSecretTrace(snapText, CANARY_A);
+  assertNoSecretTrace(snapText, CANARY_B);
+  const snap = JSON.parse(snapText) as PageData;
+  assert.equal(snap.agents?.keySources.TEMRAX_OPENAI_API_KEY, 'key_file');
+  assert.equal(snap.agents?.verifiedKeys, undefined);
+
+  // Another /state poll without further key-file edits stays at the exact same generation.
+  const quietRes = await fetch(live.origin + '/state', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({ since: nextState.generation }),
+  });
+  assert.equal(quietRes.status, 200);
+  const quietState = (await quietRes.json()) as { generation: number };
+  assert.equal(quietState.generation, nextState.generation);
+
+  // Externally removing ~/.temrax/keys.env while the project is quiet updates keySources to not_set.
+  rmSync(keyFile, { force: true });
+  const removedRes = await fetch(live.origin + '/state', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({ since: nextState.generation }),
+  });
+  assert.equal(removedRes.status, 200);
+  const removedState = (await removedRes.json()) as { generation: number };
+  assert.ok(removedState.generation > nextState.generation);
+  const removedSnapRes = await fetch(live.origin + '/snapshot', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({ generation: removedState.generation }),
+  });
+  assert.equal(removedSnapRes.status, 200);
+  const removedSnap = (await removedSnapRes.json()) as PageData;
+  assert.equal(removedSnap.agents?.keySources.TEMRAX_OPENAI_API_KEY, 'not_set');
+  assert.equal(removedSnap.agents?.verifiedKeys, undefined);
+});
+
+test('d2: reassigning a confirmed custom key name to another vendor drops Works for the new vendor', async (t) => {
+  const transport: Host['transport'] = async () =>
+    new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 });
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.schemaVersion = 10;
+  cfg.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_CUSTOM_SHARED' }] };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+
+  const live = await openLiveKeysSession(project, { transport });
+  t.after(() => live.page.stop());
+
+  const setRes = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: JSON.stringify({
+      generation: live.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_CUSTOM_SHARED',
+        key: CANARY_A,
+        check: true,
+      },
+    }),
+  });
+  assert.equal(setRes.status, 200);
+  const setBody = (await setRes.json()) as { agents: { verifiedKeys?: string[] } };
+  assert.deepEqual(setBody.agents.verifiedKeys, ['TEMRAX_CUSTOM_SHARED']);
+
+  // Reassign TEMRAX_CUSTOM_SHARED from openai to google in temrax.config.json without changing keys.env.
+  cfg.credentials = {
+    names: [
+      { provider: 'openai', name: 'TEMRAX_OPENAI_SECOND' },
+      { provider: 'google', name: 'TEMRAX_CUSTOM_SHARED' },
+    ],
+  };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+  const refreshed = await agentsModel(
+    { repository: project.folder, git },
+    live.host,
+    live.verifiedKeys,
+  );
+  assert.equal(refreshed.keySources.TEMRAX_CUSTOM_SHARED, 'key_file');
+  assert.equal(
+    refreshed.verifiedKeys,
+    undefined,
+    'Google must never inherit Works confirmation from OpenAI',
+  );
+});
+
+test('d3: terminal keys set refuses CODEX_SANDBOX while terminal keys remove shares removal and stays allowed', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const keyFile = placesOf(project.host.home).keyFile;
+  let prompted = false;
+  const sandboxHost: Host = {
+    ...project.host,
+    environment: { ...project.host.environment, CODEX_SANDBOX: '1' },
+    terminal: () => ({
+      show: () => {},
+      ask: async () => null,
+      askHidden: async () => {
+        prompted = true;
+        return CANARY_A;
+      },
+    }),
+    write: () => {},
+  };
+
+  await assert.rejects(
+    () => keys(['set', 'openai', '--repository', project.folder], sandboxHost),
+    (error: unknown) =>
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code: string }).code === 'terminal_required',
+  );
+  assert.equal(prompted, false, 'terminal keys set must refuse CODEX_SANDBOX before prompting');
+
+  // Seed key file via non-sandbox live store, then confirm terminal keys remove works under CODEX_SANDBOX too.
+  const normalHost: Host = {
+    ...project.host,
+    transport: async () => new Response('{"data":[]}', { status: 200 }),
+    terminal: () => ({
+      show: () => {},
+      ask: async () => null,
+      askHidden: async () => CANARY_A,
+    }),
+    write: () => {},
+  };
+  assert.equal(
+    await keys(['set', 'openai', '--no-check', '--repository', project.folder], normalHost),
+    EXIT.passed,
+  );
+  assert.match(readFileSync(keyFile, 'utf8'), /TEMRAX_OPENAI_API_KEY=/u);
+
+  const lines: string[] = [];
+  const removeExit = await keys(['remove', 'openai', '--repository', project.folder], {
+    ...sandboxHost,
+    write: (line) => lines.push(line),
+  });
+  assert.equal(removeExit, EXIT.passed);
+  assert.match(
+    lines.join('\n'),
+    /TEMRAX_OPENAI_API_KEY is no longer in ~\/\.temrax\/keys\.env\. The key itself stays valid until you withdraw it at OpenAI\./u,
+  );
+});
+
+test('d5: POST /action/keys rejects bodies larger than 8 KiB with 403 empty body and zero side effects', async (t) => {
+  let vendorCalls = 0;
+  const transport: Host['transport'] = async () => {
+    vendorCalls += 1;
+    return new Response('{"data":[]}', { status: 200 });
+  };
+  const project = makeProject(t, verifyOnly);
+  const live = await openLiveKeysSession(project, { transport });
+  t.after(() => live.page.stop());
+
+  const oversized = JSON.stringify({
+    generation: live.generation,
+    payload: {
+      kind: 'set',
+      vendor: 'openai',
+      expectedName: 'TEMRAX_OPENAI_API_KEY',
+      key: 'k'.repeat(9_000),
+      check: true,
+    },
+  });
+  assert.ok(Buffer.byteLength(oversized, 'utf8') > 8 * 1024);
+  const res = await fetch(live.origin + '/action/keys', {
+    method: 'POST',
+    headers: live.auth,
+    body: oversized,
+  });
+  assert.equal(res.status, 403);
+  assert.equal((await res.text()).length, 0);
+  assert.equal(vendorCalls, 0);
+  assert.equal(existsSync(placesOf(live.host.home).keyFile), false);
 });

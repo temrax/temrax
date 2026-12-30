@@ -29,6 +29,11 @@ export interface LiveActions {
   readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
   readonly refreshModels?: (payload: unknown) => Promise<LiveActionOutcome>;
   readonly applyKey?: (payload: unknown) => Promise<LiveActionOutcome>;
+  /**
+   * Stat-only check for external `~/.temrax/keys.env` changes while the project is quiet.
+   * Returns `null` synchronously when metadata is unchanged, or a fresh agents slice when changed.
+   */
+  readonly syncKeyStatus?: () => Promise<PageData['agents'] | null> | null;
 }
 
 export interface LivePage {
@@ -138,6 +143,8 @@ export async function startLivePage(
   let connected = false;
   let stopping = false;
   let actionQueue: Promise<void> = Promise.resolve();
+  let actionInFlight = 0;
+  let keySync: Promise<void> | null = null;
   let lastTick = clock();
   let deadline = lastTick + START_MS;
 
@@ -157,7 +164,15 @@ export async function startLivePage(
   }
 
   function serializeAction<T>(work: () => Promise<T>): Promise<T> {
-    const run = actionQueue.then(work, work);
+    const execute = async () => {
+      actionInFlight += 1;
+      try {
+        return await work();
+      } finally {
+        actionInFlight -= 1;
+      }
+    };
+    const run = actionQueue.then(execute, execute);
     actionQueue = run.then(
       () => undefined,
       () => undefined,
@@ -250,6 +265,44 @@ export async function startLivePage(
         return;
       }
       deadline = now + ABSENT_MS;
+      if (current && actionInFlight === 0 && actions?.syncKeyStatus) {
+        const pendingSync =
+          keySync ??
+          (() => {
+            const startGeneration = current.generation;
+            const refresh = actions.syncKeyStatus!();
+            if (!refresh) return null;
+            const task = refresh
+              .then((nextAgents) => {
+                if (stopping || !current || actionInFlight > 0 || !nextAgents) return;
+                const baseData: PageData = current.encodedFull
+                  ? (JSON.parse(current.full.toString('utf8')) as PageData)
+                  : current.data;
+                if (current.generation !== startGeneration) {
+                  if (!baseData.agents) return;
+                  const { verifiedKeys: _dropped, ...restAgents } = baseData.agents;
+                  publishAgentsUpdate({
+                    ...baseData,
+                    agents: {
+                      ...restAgents,
+                      keySources: nextAgents.keySources,
+                      keyUsers: nextAgents.keyUsers,
+                      ...(nextAgents.verifiedKeys ? { verifiedKeys: nextAgents.verifiedKeys } : {}),
+                    },
+                  });
+                  return;
+                }
+                publishAgentsUpdate({ ...baseData, agents: nextAgents });
+              })
+              .catch(() => undefined)
+              .finally(() => {
+                if (keySync === task) keySync = null;
+              });
+            keySync = task;
+            return task;
+          })();
+        if (pendingSync) await pendingSync;
+      }
       const generation = current?.generation ?? 0;
       json({
         generation,

@@ -103,7 +103,7 @@ export interface AgentsPageData {
   >;
 }
 
-const DEFAULT_CREDENTIAL_NAMES = Object.fromEntries(
+export const DEFAULT_CREDENTIAL_NAMES: Readonly<Record<string, string>> = Object.fromEntries(
   Object.keys(PROVIDERS).map((provider) => [provider, usualKeyName(provider)]),
 );
 
@@ -268,10 +268,12 @@ export async function agentsModel(
   );
   const lists = localLists(host);
   const summary = await keySummary(folder.state === 'read' ? folder.config : null, host);
-  const keyFileNames = Object.entries(summary.keySources)
-    .filter(([, source]) => source === 'key_file')
-    .map(([name]) => name);
-  const verifiedKeys = verifiedStore?.currentMatches(host, keyFileNames);
+  const credentialNames =
+    folder.state === 'read' ? credentialNamesOf(folder.config) : DEFAULT_CREDENTIAL_NAMES;
+  const keyFileCandidates = Object.entries(credentialNames)
+    .filter(([, name]) => summary.keySources[name] === 'key_file')
+    .map(([vendor, name]) => ({ vendor, name }));
+  const verifiedKeys = verifiedStore?.currentMatches(host, keyFileCandidates);
   const workingDelivery =
     folder.state === 'read' && report.workingFolder.state === 'read' && report.workingFolder.differs
       ? await workingDeliverySteps(
