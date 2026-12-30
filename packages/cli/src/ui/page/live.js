@@ -9,10 +9,26 @@ async function connectPage(draw, command) {
   let collectedAt = '';
   let right;
   let update;
+  let pendingSnapshot = null;
   let leaving = false;
   let closed = false;
   let timer;
   let retryUntil;
+
+  function hasActiveInteraction() {
+    if (document.querySelector?.('[data-confirmation="required"]')) return true;
+    for (const el of document.querySelectorAll?.('input[type="password"]') ?? []) {
+      if (el.value || document.activeElement === el) return true;
+    }
+    return false;
+  }
+  function flushPending() {
+    if (!pendingSnapshot || hasActiveInteraction()) return;
+    const next = pendingSnapshot;
+    pendingSnapshot = null;
+    if (!update) update = draw(next, liveApi);
+    else update(next);
+  }
 
   function message(text) {
     if (!collectedAt) {
@@ -55,7 +71,8 @@ async function connectPage(draw, command) {
         redirect: 'error',
         signal: AbortSignal.timeout(30_000),
       });
-      if (response.status === 403) {
+      const body = await response.json().catch(() => null);
+      if (response.status === 403 && !body?.code) {
         disconnect();
         return {
           status: 403,
@@ -66,7 +83,6 @@ async function connectPage(draw, command) {
           },
         };
       }
-      const body = await response.json().catch(() => null);
       return {
         status: response.status,
         body: body ?? {
@@ -75,7 +91,17 @@ async function connectPage(draw, command) {
           message: 'The local service gave no answer.',
         },
       };
-    } catch {
+    } catch (error) {
+      if (error?.name === 'TimeoutError') {
+        return {
+          status: 0,
+          body: {
+            ok: false,
+            code: 'timeout',
+            message: 'The request timed out. Check the page state and try again.',
+          },
+        };
+      }
       disconnect();
       return {
         status: 0,
@@ -90,9 +116,11 @@ async function connectPage(draw, command) {
   const liveApi = {
     isConnected: () => !closed && !leaving && Boolean(right) && generation > 0,
     saveAgents: (payload) => sendAction('/action/agents', payload),
+    flushPending,
     publishAgents(agents, nextGeneration) {
       if (Number.isSafeInteger(nextGeneration) && nextGeneration > generation)
         generation = nextGeneration;
+      if (pendingSnapshot && agents) pendingSnapshot = { ...pendingSnapshot, agents };
       if (agents && update) update({ agents });
     },
   };
@@ -117,11 +145,16 @@ async function connectPage(draw, command) {
     return response.json();
   }
   function present(data) {
-    if (!update) update = draw(data, liveApi);
-    else update(data);
     // Rendering may have happened much later. Never substitute it for a missing collection time.
     const at = data.collectedAt;
     collectedAt = typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : '';
+    if (update && hasActiveInteraction()) {
+      pendingSnapshot = data;
+      return;
+    }
+    pendingSnapshot = null;
+    if (!update) update = draw(data, liveApi);
+    else update(data);
   }
   async function readGeneration() {
     const state = await post('/state', { since: generation });

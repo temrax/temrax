@@ -20,12 +20,12 @@ export interface Shell {
 export interface LiveActionOutcome {
   readonly status: 200 | 400 | 403 | 409 | 422;
   readonly body: Record<string, unknown>;
-  /** Fresh full publication to advance the live generation atomically with this response. */
-  readonly nextData?: PageData;
+  /** Fresh agents slice merged onto the live snapshot after the action settles (never rolls back cost/overview). */
+  readonly nextAgents?: PageData['agents'];
 }
 
 export interface LiveActions {
-  readonly saveAgents?: (payload: unknown, currentData: PageData) => Promise<LiveActionOutcome>;
+  readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
 }
 
 export interface LivePage {
@@ -263,9 +263,12 @@ export async function startLivePage(
           );
           return;
         }
-        const outcome = await actions!.saveAgents!(payload, current.data);
-        if (stopping) return refuse(response);
-        const nextGeneration = outcome.nextData ? publish(outcome.nextData) : current.generation;
+        const outcome = await actions!.saveAgents!(payload);
+        if (stopping || !current) return refuse(response);
+        const nextGeneration =
+          outcome.nextAgents !== undefined
+            ? publish({ ...current.data, agents: outcome.nextAgents })
+            : current.generation;
         json({ ...outcome.body, generation: nextGeneration }, outcome.status);
       });
     } else {

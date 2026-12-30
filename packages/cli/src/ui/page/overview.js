@@ -324,6 +324,7 @@ function agActionBar({ commandText, lead, savePayload = null, onSaved = null }) 
       if (typeof onSaved === 'function') onSaved();
       if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
       else show();
+      live.flushPending?.();
       return;
     }
     if (response.status === 409 && response.body?.code === 'confirmation_required') {
@@ -344,7 +345,10 @@ function agActionBar({ commandText, lead, savePayload = null, onSaved = null }) 
         {
           class: 'tx-btn',
           type: 'button',
-          onclick: () => statusSlot.replaceChildren(),
+          onclick: () => {
+            statusSlot.replaceChildren();
+            live.flushPending?.();
+          },
         },
         'Cancel',
       );

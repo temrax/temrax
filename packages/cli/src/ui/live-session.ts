@@ -239,7 +239,7 @@ function watchPublications(
 /** Closed configuration save action bound to the fixed repository of this live `temrax ui` run. */
 export function liveActionsFor(host: Host, repository: string, gitOption?: string): LiveActions {
   return {
-    async saveAgents(payload, currentData) {
+    async saveAgents(payload) {
       const git = gitOption ?? observerProgram(repository, 'git');
       if (git === undefined) {
         return {
@@ -261,7 +261,7 @@ export function liveActionsFor(host: Host, repository: string, gitOption?: strin
           return {
             status: result.status,
             body: { ...result.body, agents },
-            nextData: { ...currentData, agents },
+            nextAgents: agents,
           };
         } catch {
           // Return the write/conflict answer even if reading back agents data fails.

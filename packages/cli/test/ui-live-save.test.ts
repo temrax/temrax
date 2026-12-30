@@ -478,3 +478,74 @@ test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agA
   )[0]!;
   assert.equal(closedBtn.disabled, true);
 });
+
+test('M3: concurrent snapshot publication during an in-flight action is never rolled back by nextAgents', async (t) => {
+  let releaseAction: (() => void) | null = null;
+  const started = new Promise<void>((resolve) => {
+    releaseAction = resolve;
+  });
+  let finishAction!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    finishAction = resolve;
+  });
+  const baseData: PageData = {
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'old-figures-project', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents: null,
+  };
+  const page = await startLivePage(liveShell(), undefined, {
+    async saveAgents() {
+      releaseAction?.();
+      await gate;
+      return {
+        status: 200,
+        body: { ok: true },
+        nextAgents: { stub: 'fresh-agents' } as unknown as PageData['agents'],
+      };
+    },
+  });
+  t.after(() => page.stop());
+  page.publish(baseData);
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const code = url.hash.slice('#open='.length);
+  const headers = { origin, 'content-type': 'application/json' };
+  const { right } = (await (
+    await fetch(origin + '/open', { method: 'POST', headers, body: JSON.stringify({ code }) })
+  ).json()) as { right: string };
+  const auth = { ...headers, authorization: 'Bearer ' + right };
+  const { generation } = (await (
+    await fetch(origin + '/state', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ since: 0 }),
+    })
+  ).json()) as { generation: number };
+
+  const inFlight = fetch(origin + '/action/agents', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ generation, payload: { kind: 'set' } }),
+  });
+  await started;
+  // Background collection publishes newer project/cost figures while the action is still awaiting.
+  page.publish({ ...baseData, project: { name: 'fresh-figures-project', github: null } });
+  finishAction();
+  const res = await inFlight;
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { generation: number };
+  const snap = (await (
+    await fetch(origin + '/snapshot', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ generation: body.generation }),
+    })
+  ).json()) as PageData;
+  assert.equal(snap.project.name, 'fresh-figures-project');
+  assert.deepEqual(snap.agents, { stub: 'fresh-agents' });
+});
