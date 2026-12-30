@@ -130,6 +130,10 @@ preset your CI runs.
   `temrax deliver` again. If the hint calls for `temrax review run --request-file <file>`, put the
   user's exact words in a UTF-8 file outside the checkout (1–65536 bytes, no secrets). On
   `history_incomplete`, run `git fetch --unshallow` first.
+- On **`merge_conflict`**, commit local edits, run `git fetch origin`, then merge the default
+  branch into yours (for example `git merge origin/main`). Resolve the conflicts and run
+  `git add -- <file>` for each resolved file. Run `git commit`, `git push` and `temrax deliver`
+  again.
 - **`base_changed`, `verify_stale`, or `stale_base`:** Run `git fetch origin`, merge the default
   branch (for example `git merge origin/main`), push, and run delivery again.
 - **`record_stale`:** Changing a criterion can invalidate a review. Follow `hint` to renew the

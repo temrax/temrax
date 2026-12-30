@@ -95,8 +95,10 @@ inline POSIX prefixes in npm/pnpm/Yarn 1 scripts (without ever reading `.env*` c
   line).
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Because Node ignores `--test-reporter` placed after positional file
-  or glob arguments, unwrapped `node --test <paths>` scripts keep direct `node` execution (and
-  wrapped ones refuse).
+  or glob arguments, Temrax runs unwrapped `node --test <paths>` scripts directly with `node`.
+  A wrapper around the main script can block setup if it prevents Temrax from placing the report
+  options before the paths. If the main suite can run, an extra script with this problem appears
+  under `notRun`.
 
 ## Config-only setups, workspaces, chains and task runners
 
@@ -181,7 +183,9 @@ precedence) support:
   `--project` flags and names every omitted project under `notRun`; `test:coverage` replaces the
   base command when the runner config sets coverage thresholds; uncovered runnable suites
   (`test:integration`, `test:e2e`, or sibling `test:*` scripts in packages without a root `test`
-  script) are emitted as additional commands.
+  script) are emitted as additional commands. An unfiltered `node --test` script can cover a
+  second one when each of its extra patterns matches tracked files and the first script already
+  selects all of those files.
 - **Multiple lockfiles:** When a repository contains more than one lockfile, Temrax picks the
   package manager declared in `packageManager` or `devEngines.packageManager` (otherwise `pnpm`
   when `pnpm-workspace.yaml` and `pnpm-lock.yaml` exist, else `npm`), writes explicit test commands

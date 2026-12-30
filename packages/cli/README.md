@@ -1845,10 +1845,12 @@ Several checkouts can verify at the same time. In one checkout a second verifica
 verification of this checkout left a job whose end nobody can prove. The message names its folder. See
 [one verification per checkout](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md#command).
 
-The step environment is a fixed list of variable names per platform (`stepEnvironment` in
-`src/verify-plan.ts`: the system, temporary-folder and search-path variables, no credential name), each taken once from the
-CLI's environment (`environment_ambiguous` for two spellings with different values); nothing else
-reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
+Each verification step inherits a fixed set of variables for its platform, including the search
+path, temporary folder and time zone (`TZ` on both Windows and POSIX). The lists in
+`src/verify-plan.ts` contain no credential names. On Windows, two spellings with different
+values for the same variable cause `environment_ambiguous`.
+
+State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
 store), `journal/<store key>` (one per approval store: the repository's common Git directory, the
 approval ref and the store's first commit, so a project cloned anew at the same place starts afresh), `results/<run pseudonym>/verify-result.json` (the recorded result, for
 `temrax observe --verify-results`) with `output-<command>.log` beside it for a test command that did
