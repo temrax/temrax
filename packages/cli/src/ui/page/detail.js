@@ -204,7 +204,7 @@ function totalOfLines(outcome) {
   ];
 }
 function costByRole(outcome) {
-  const whole = sizeOf(totalOf([outcome.cost]));
+  const whole = totalOf([outcome.cost]);
   const lines = linesOf(outcome, MATRIX);
   // A line is a bound for its own runs, unless records of this change are missing.
   const sure = Object.keys(outcome.missing).length === 0;
@@ -238,7 +238,8 @@ function costByRole(outcome) {
             amountCell(entry.cost, sure && entry.priced === entry.runs),
             isPartlyPriced(entry) ? knownFor(entry.priced, entry.runs) : null,
           ],
-          percent(sizeOf(totalOf([entry.cost])), whole) ?? missingWord('unknown'),
+          sharePercent(totalOf([entry.cost]), whole) ??
+            (whole.method === 'lower' ? nothing('unknown') : missingWord('unknown')),
         ];
       }),
       { foot: ['Total', '', '', '', '', totalOfLines(outcome), ''] },
