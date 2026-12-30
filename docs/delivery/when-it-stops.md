@@ -144,10 +144,30 @@ preset your CI runs.
   proxy (`HTTPS_PROXY` on HTTP 407), or organization SSO (`gh repo view <owner>/<repo>` on HTTP 403)
   matches GitHub; rate limits keep your work and saved verification intact.
 
+## When the live page or an agent command stops
+
+- **`stale_generation`** means the page updated while you were choosing. Check the current
+  settings and try the action again.
+- **`config_changed`** means someone updated `temrax.config.json`. Read the latest file, keep
+  the other changes and repeat your choice on the updated page. In the terminal, run
+  `temrax agents` and use the new command.
+- **`config_unwritable`** means Temrax could not lock or write the file. Check the project
+  file permissions and close programs locking it. For a lock error, check that Temrax can create and
+  protect `~/.temrax/state/config-locks/` for your account. Then try again.
+- **`busy` while saving** means another command is updating this checkout. Let it finish,
+  then check the latest file before trying again.
+- **`confirmation_required`** asks you to review the warnings. Choose **Confirm and save**
+  only if you want those changes. Otherwise cancel and revise your choices.
+- **`key_name_changed`** means the name for this vendor changed. Check `credentials.names`
+  and reopen the entry for that vendor before trying again.
+- **`key_name_shared`** means two vendors would use the same name. Give each vendor its own
+  name in `credentials.names`. Check model entries and the other vendors' default names too.
+  Keep key values out of the project.
+
 ## More help
 
 - Ten most common first-hour stops: [When the first check stops](first-check.md)
-- Full list of pre-run refusal codes: [Refusals before anything runs](../design/test-commands.md#refusals-before-anything-runs)
+- [Project test commands that stop before running](../design/test-commands.md#refusals-before-anything-runs)
 - Image check stops and limits: [Image checks](../image-checks.md)
 - Known platform and language limits: [Open gaps](gaps.md)
 - Removing Temrax cleanly from a project: [Remove Temrax from a project](remove.md)

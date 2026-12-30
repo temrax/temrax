@@ -267,7 +267,11 @@ says so at once. `hint` then holds one sentence with the cure, for a test script
 a project without a test, a test tool or compiler that is not installed or that no lockfile names, or
 a command that is not on PATH.
 
-Run it again to check the installation or to update files that a newer version installs.
+If you installed Temrax both globally and in this project, compare `temrax --version` and
+`npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
+configuration version 11 written by 1.6.0.
+
+Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
 An instruction section from an earlier version (between `<!-- temrax:start -->` and
 `<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
@@ -682,8 +686,9 @@ experimental. It does not consult the local model lists or accept `--unchecked`.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
   the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
-- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
-  stops when the file has changed since then (`config_changed`).
+- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder".
+  If the file has changed, the command refuses a new write (`config_changed`). If the requested
+  settings are already there, it writes nothing and shows the next Git steps.
 
 The file needs `schemaVersion` 7 or newer. An option you leave out keeps what the file says. The writers are then
 the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none.
@@ -828,8 +833,9 @@ files with several review agents or `review.writtenBy` lists).
   final merge for the owner, or `--merge default` to return to direct delivery.
 - Use `--collect-after-delivery on|off` (configuration version 10 or newer) to toggle post-delivery
   background observation collection on GitHub.
-- `--expect` checks the 12-character fingerprint from `temrax agents` and writes nothing if the file
-  changed meanwhile (`config_changed`). Unrelated sections stay byte for byte, no API key value
+- `--expect` checks the 12-character fingerprint from `temrax agents`. If the file has changed,
+  the command refuses a new write (`config_changed`). If the requested settings are already there,
+  it writes nothing and shows the next Git steps. Unrelated sections stay byte for byte. No API key value
   ever enters the command or file, and notices mark when a review ends, a provider may receive more
   project data, or direct merges turn back on.
 

@@ -482,7 +482,8 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   and Rust, C# fill-only context, and metadata-only `listing` entries for remaining paths). Known
   limits for later: paths beyond the fill budget appear only as metadata in `listing` (not file
   bodies); required items (changed files and mandatory entries) or omissions exceeding 50,000
-  entries or 64 MiB still refuse with `view_too_large`; Go module discovery caps at 200 `go.mod`
+  entries or 64 MiB can stop the job with `view_refused`. Split the change so the required files
+  and the list of omissions fit. Go module discovery caps at 200 `go.mod`
   files; binary files with ASCII case collisions can still overflow budgets; excluded directories
   deeper than 64 levels stop traversal; provider prompt limits still apply; and existing pending
   pull requests in Go, Java, Kotlin, or Rust require one fresh approval once newly resolved direct
