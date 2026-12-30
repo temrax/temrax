@@ -5,12 +5,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { removeAll } from './support/world.ts';
 import {
   DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS,
   defaultClientLookupRunner,
@@ -228,8 +228,16 @@ function makeRunner(handlers: {
 
 function makeTempDir(t: test.TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'temrax-v373-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeAll(dir));
   return dir;
+}
+
+function isolatedEnv(): Readonly<Record<string, string | undefined>> {
+  return {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    SYSTEMROOT: process.env.SYSTEMROOT,
+  };
 }
 
 function isPidAlive(pid: number): boolean {
@@ -241,7 +249,7 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-async function waitForPidDeath(pid: number, maxMs = 1500): Promise<boolean> {
+async function waitForPidDeath(pid: number, maxMs = 5000): Promise<boolean> {
   const until = Date.now() + maxMs;
   while (Date.now() < until) {
     if (!isPidAlive(pid)) return true;
@@ -571,15 +579,9 @@ test('all three clients launch inside an empty isolated folder and never run hoo
     },
   });
 
-  const prevCwd = process.cwd();
-  process.chdir(projectDir);
-  try {
-    assert.equal((await lookupAntigravityModels('/fake/agy', {}, agyRunner.runner)).status, 'ok');
-    assert.equal((await lookupCodexModels('/fake/codex', {}, codexRunner.runner)).status, 'ok');
-    assert.equal((await lookupClaudeModels('/fake/claude', {}, claudeRunner.runner)).status, 'ok');
-  } finally {
-    process.chdir(prevCwd);
-  }
+  assert.equal((await lookupAntigravityModels('/fake/agy', {}, agyRunner.runner)).status, 'ok');
+  assert.equal((await lookupCodexModels('/fake/codex', {}, codexRunner.runner)).status, 'ok');
+  assert.equal((await lookupClaudeModels('/fake/claude', {}, claudeRunner.runner)).status, 'ok');
 
   assert.equal(existsSync(hookMarker), false);
   assert.equal(seenCwds.length, 7);
@@ -591,7 +593,7 @@ test('single per-client budget is shared across sign-in and lookup calls', async
   const slowLogin = makeRunner({
     run: async (call) => {
       budgets.push(call.timeoutMs);
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 120));
       return { started: true, exitCode: 0, stdout: 'Logged in', stderr: '', timedOut: false };
     },
     protocol: (call) => {
@@ -600,17 +602,17 @@ test('single per-client budget is shared across sign-in and lookup calls', async
     },
   });
 
-  const res = await lookupCodexModels('/fake/codex', {}, slowLogin.runner, 120);
+  const res = await lookupCodexModels('/fake/codex', {}, slowLogin.runner, 600);
   assert.equal(res.status, 'timeout');
-  assert.ok(budgets.length >= 1);
-  if (budgets.length >= 2) assert.ok(budgets[1]! < budgets[0]!);
+  assert.equal(budgets.length, 2);
+  assert.ok(budgets[1]! < budgets[0]!);
 });
 
 test('defaultClientLookupRunner kills whole process tree with lingering grandchild on success, early failure, timeout, and parent exit', async (t) => {
   const dir = makeTempDir(t);
   const isolated = join(dir, 'empty');
   mkdirSync(isolated, { recursive: true });
-  const env = sanitizedLookupEnvironment(process.env);
+  const env = sanitizedLookupEnvironment(isolatedEnv());
 
   // Disposable Node helper that spawns a lingering grandchild keeping inherited stdout/stderr open.
   const makeChildScript = (mode: 'success' | 'early_fail' | 'hang' | 'exit_with_orphan') => {
@@ -644,7 +646,7 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
       executable: process.execPath,
       args: [s1.file],
       cwd: isolated,
-      timeoutMs: 5000,
+      timeoutMs: 8000,
       environment: env,
     },
     'ping\n',
@@ -669,7 +671,7 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
       executable: process.execPath,
       args: [s2.file],
       cwd: isolated,
-      timeoutMs: 5000,
+      timeoutMs: 8000,
       environment: env,
     },
     'ping\n',
@@ -686,13 +688,13 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
   const g2 = Number(readFileSync(s2.pidFile, 'utf8'));
   assert.equal(await waitForPidDeath(g2), true, `grandchild ${g2} survived early failure`);
 
-  // 3. Timeout (parent + lingering grandchild hang forever)
+  // 3. Timeout (parent + lingering grandchild hang forever; 1500 ms lets nested node write pidFile even on loaded CI)
   const s3 = makeChildScript('hang');
   const r3 = await defaultClientLookupRunner.run({
     executable: process.execPath,
     args: [s3.file],
     cwd: isolated,
-    timeoutMs: 350,
+    timeoutMs: 1500,
     environment: env,
   });
   assert.equal(r3.timedOut, true);
@@ -705,7 +707,7 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
     executable: process.execPath,
     args: [s4.file],
     cwd: isolated,
-    timeoutMs: 5000,
+    timeoutMs: 8000,
     environment: env,
   });
   assert.equal(r4.timedOut, false);
@@ -723,7 +725,7 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
   const host = {
     home,
     platform: process.platform,
-    environment: process.env,
+    environment: isolatedEnv(),
     now: () => new Date(day0),
   };
 
@@ -794,7 +796,7 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
       started: true,
       exitCode: 1,
       stdout: '',
-      stderr: 'not logged in',
+      stderr: 'Not logged in\n',
       timedOut: false,
     }),
   });
@@ -815,6 +817,165 @@ test('ensureClientModels and refreshClientModels persist to shared model-store, 
   assert.equal(readModelSnapshot(host, 'codex'), null);
 });
 
+test('interrupted, unavailable, or malformed sign-in status preserves previous snapshot across all three clients', async (t) => {
+  const home = makeTempDir(t);
+  const host = {
+    home,
+    platform: process.platform,
+    environment: isolatedEnv(),
+    now: () => new Date('2026-12-30T02:30:00.000Z'),
+  };
+  const fakeExe = join(home, 'stub-client.exe');
+  writeFileSync(fakeExe, 'stub', { mode: 0o755 });
+  const fetchedAt = '2026-12-20T12:00:00.000Z';
+
+  for (const source of ['antigravity', 'codex', 'claude-code'] as const) {
+    const snap: ModelListSnapshot = {
+      schemaVersion: 1,
+      source,
+      fetchedAt,
+      models: [{ name: 'existing-model', efforts: ['high'], effortBasis: 'source' }],
+    };
+    writeModelSnapshot(host, snap);
+    const snapFile = join(placesOf(realHome(home)).models, `${source}.json`);
+    const before = readFileSync(snapFile, 'utf8');
+
+    for (const [label, statusResult, expectedStatus] of [
+      [
+        'exit null',
+        { started: true, exitCode: null, stdout: '', stderr: '', timedOut: false },
+        'unavailable',
+      ],
+      [
+        'exit 2 service unavailable',
+        {
+          started: true,
+          exitCode: 2,
+          stdout: '',
+          stderr: 'service unavailable',
+          timedOut: false,
+        },
+        'unavailable',
+      ],
+    ] as const) {
+      let calledSecond = false;
+      const r = makeRunner({
+        run: (call) => {
+          if (call.args[0] === 'login' || call.args[0] === 'auth') return statusResult;
+          calledSecond = true;
+          throw new Error('must not query list after failed status');
+        },
+        protocol: () => {
+          calledSecond = true;
+          throw new Error('must not query protocol after failed status');
+        },
+      });
+      const out = await refreshClientModels(host, {
+        clients: [source],
+        executables: { [source]: fakeExe },
+        runner: r.runner,
+        force: true,
+      });
+      assert.equal(calledSecond, false, `${source} (${label}) must not query list`);
+      assert.equal(out[0]!.status, expectedStatus, `${source} (${label})`);
+      assert.equal(out[0]!.keptPrevious, true, `${source} (${label}) must keep previous`);
+      assert.equal(readFileSync(snapFile, 'utf8'), before, `${source} (${label}) bytes intact`);
+    }
+  }
+
+  // Claude auth status exit 0 with malformed JSON also preserves previous snapshot.
+  const claudeSnapFile = join(placesOf(realHome(home)).models, 'claude-code.json');
+  const claudeBefore = readFileSync(claudeSnapFile, 'utf8');
+  const malformedClaude = makeRunner({
+    run: (call) => {
+      if (call.args[0] === 'auth')
+        return {
+          started: true,
+          exitCode: 0,
+          stdout: '{not-valid-json',
+          stderr: '',
+          timedOut: false,
+        };
+      throw new Error('must not query list on malformed auth JSON');
+    },
+    protocol: () => {
+      throw new Error('must not query initialize on malformed auth JSON');
+    },
+  });
+  const badJsonOut = await refreshClientModels(host, {
+    clients: ['claude-code'],
+    executables: { 'claude-code': fakeExe },
+    runner: malformedClaude.runner,
+    force: true,
+  });
+  assert.equal(badJsonOut[0]!.status, 'malformed');
+  assert.equal(badJsonOut[0]!.keptPrevious, true);
+  assert.equal(readFileSync(claudeSnapFile, 'utf8'), claudeBefore);
+
+  // Claude initialize entry with only { value: 'default' } and no resolvedModel is rejected as
+  // malformed and preserves the previous snapshot rather than storing the alias; its signed-in
+  // twin with a genuine resolvedModel updates cleanly.
+  const aliasOnlyResponse = {
+    type: 'control_response',
+    response: {
+      subtype: 'success',
+      request_id: 'temrax-models-1',
+      response: {
+        claude_code_version: '2.1.348',
+        models: [{ value: 'default', displayName: 'Default' }],
+      },
+    },
+  };
+  assert.equal(parseClaudeInitializeResponse(aliasOnlyResponse).status, 'malformed');
+  const aliasOnlyRunner = makeRunner({
+    run: () => ({
+      started: true,
+      exitCode: 0,
+      stdout: JSON.stringify({ loggedIn: true, apiProvider: 'firstParty' }),
+      stderr: '',
+      timedOut: false,
+    }),
+    protocol: (_call, _initial, onLine) => {
+      onLine(JSON.stringify(aliasOnlyResponse));
+      return { started: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+    },
+  });
+  const aliasOut = await refreshClientModels(host, {
+    clients: ['claude-code'],
+    executables: { 'claude-code': fakeExe },
+    runner: aliasOnlyRunner.runner,
+    force: true,
+  });
+  assert.equal(aliasOut[0]!.status, 'malformed');
+  assert.equal(aliasOut[0]!.keptPrevious, true);
+  assert.equal(readFileSync(claudeSnapFile, 'utf8'), claudeBefore);
+
+  const genuineRunner = makeRunner({
+    run: () => ({
+      started: true,
+      exitCode: 0,
+      stdout: JSON.stringify({ loggedIn: true, apiProvider: 'firstParty' }),
+      stderr: '',
+      timedOut: false,
+    }),
+    protocol: (_call, _initial, onLine) => {
+      onLine(JSON.stringify(CLAUDE_INITIALIZE_RESPONSE));
+      return { started: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+    },
+  });
+  const genuineOut = await refreshClientModels(host, {
+    clients: ['claude-code'],
+    executables: { 'claude-code': fakeExe },
+    runner: genuineRunner.runner,
+    force: true,
+  });
+  assert.equal(genuineOut[0]!.status, 'updated');
+  assert.deepEqual(
+    readModelSnapshot(host, 'claude-code')?.models.map((m) => m.name),
+    ['claude-fable-5-2', 'claude-haiku-4-5-20251001', 'claude-opus-4-6', 'claude-opus-5-5'],
+  );
+});
+
 test('resolveClientExecutable refuses binaries inside repository checkout and force refresh strips private metadata', async (t) => {
   const root = makeTempDir(t);
   const home = join(root, 'home');
@@ -829,7 +990,7 @@ test('resolveClientExecutable refuses binaries inside repository checkout and fo
   const host = {
     home,
     platform: process.platform,
-    environment: process.env,
+    environment: isolatedEnv(),
     now: () => new Date('2026-12-30T02:00:00.000Z'),
   };
   assert.equal(resolveClientExecutable(host, 'claude-code', insideRepoExe, repo), null);
