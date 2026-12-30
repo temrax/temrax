@@ -135,6 +135,9 @@ preset your CI runs.
   (for example `git merge origin/main`), push your branch, and run `temrax deliver` again.
 - **`push_failed` or `update_unconfirmed` during a push.** Check the target branch on the
   remote named in the message. If your commit has already landed, do not push it again.
+- If `temrax deliver` was interrupted and now says that the branch has no commits ahead of `main`,
+  run `git fetch origin` and compare. If `origin/main` already holds your commit, it has landed.
+  It has no recorded proof, so Temrax does not count it as Verified.
 - **`wrapper_changed`:** Deliver build-wrapper changes (`mvnw`, `gradlew`) in their own pull
   request, separate from other code changes.
 - **`pull_refused` or `github_unavailable`:** Check that the local remote, `GH_TOKEN`/`GITHUB_TOKEN`,
