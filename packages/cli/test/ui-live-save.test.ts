@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { fingerprintOf } from '../src/agents/read.ts';
+import { deliverySteps, type Applied } from '../src/agents/text.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import { startLivePage } from '../src/ui/live-service.ts';
 import { liveActionsFor } from '../src/ui/live-session.ts';
@@ -3790,4 +3791,347 @@ test('c P108: dropped/truncated action answers and keep-alive replays read state
   assert.equal(docEl.dataset.connection, 'closed');
   assert.equal(activeTimers.size, 0, 'disconnect must leave zero active poll timers');
   assert.match(statusEl.textContent, /Live updates stopped/u);
+});
+
+test('r2-f1: unexpected error in a live action handler returns JSON 500 with code unavailable and keeps the page connected', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const agents = await agentsModel({ repository: project.folder, git }, project.host);
+  const initial: PageData = {
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'invented-live-r2-f1', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  };
+  let failSave = true;
+  const page = await startLivePage(liveShell(), undefined, {
+    saveAgents: async () => {
+      if (failSave) throw new Error('git_failed: /private/host/path/secret-detail');
+      return { status: 200, body: { ok: true, changed: false } };
+    },
+    refreshModels: async () => {
+      throw new Error('unexpected_refresh_boom: /private/host/path');
+    },
+    applyKey: async () => {
+      throw new Error('unexpected_key_boom: sk-never-leak-this');
+    },
+  });
+  t.after(() => page.stop());
+  page.publish(initial);
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const code = url.hash.slice('#open='.length);
+  const headers = { origin, 'content-type': 'application/json' };
+  const openRes = await fetch(origin + '/open', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ code }),
+  });
+  assert.equal(openRes.status, 200);
+  const { right } = (await openRes.json()) as { right: string };
+  const auth = { ...headers, authorization: 'Bearer ' + right };
+  const stateRes = await fetch(origin + '/state', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ since: 0 }),
+  });
+  assert.equal(stateRes.status, 200);
+  const { generation } = (await stateRes.json()) as { generation: number };
+
+  for (const endpoint of ['/action/agents', '/action/models-refresh', '/action/keys']) {
+    const res = await fetch(origin + endpoint, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ generation, payload: {} }),
+    });
+    assert.equal(res.status, 500, `${endpoint} must return 500 JSON, not bare 403`);
+    const raw = await res.text();
+    assert.doesNotMatch(raw, /\/private\/host\/path|sk-never-leak-this|git_failed/u);
+    const body = JSON.parse(raw) as {
+      ok: boolean;
+      code: string;
+      message: string;
+      generation: number;
+    };
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'unavailable');
+    assert.equal(body.generation, generation);
+    assert.ok(body.message.length > 0);
+  }
+
+  // Service and authenticated session stay alive after handler throws.
+  failSave = false;
+  const afterState = await fetch(origin + '/state', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ since: generation }),
+  });
+  assert.equal(afterState.status, 200);
+  const followUp = await fetch(origin + '/action/agents', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ generation, payload: {} }),
+  });
+  assert.equal(followUp.status, 200);
+  const followBody = (await followUp.json()) as { ok: boolean };
+  assert.equal(followBody.ok, true);
+
+  // Verify live.js keeps the page connected on that HTTP 500 JSON response (never disconnects).
+  failSave = true;
+  const page2 = await startLivePage(liveShell(), undefined, {
+    saveAgents: async () => {
+      if (failSave) throw new Error('unexpected_save_crash');
+      return { status: 200, body: { ok: true, changed: false } };
+    },
+  });
+  t.after(() => page2.stop());
+  page2.publish(initial);
+  const liveUrl = new URL(page2.address);
+  const statusEl = { textContent: '' };
+  const docEl = { dataset: {} as Record<string, string> };
+  const timers = new Map<number, () => Promise<void> | void>();
+  let nextTimer = 1;
+  type LiveApi = {
+    saveAgents: (payload: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    isConnected: () => boolean;
+  };
+  let liveApiRef: LiveApi | null = null;
+  const liveJs = readFileSync(new URL('../src/ui/page/live.js', import.meta.url), 'utf8');
+  await runInNewContext(
+    `(async () => {
+      ${liveJs};
+      await connectPage((_data, liveApi) => {
+        onConnected(liveApi);
+        return () => {};
+      }, 'temrax ui');
+    })()`,
+    {
+      location: { protocol: 'http:', hash: liveUrl.hash, origin: liveUrl.origin },
+      history: { replaceState() {} },
+      document: {
+        documentElement: docEl,
+        hidden: false,
+        getElementById(id: string) {
+          return id === 'live-status' ? statusEl : null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      sessionStorage: {
+        store: new Map<string, string>(),
+        getItem(k: string) {
+          return this.store.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          this.store.set(k, v);
+        },
+        removeItem(k: string) {
+          this.store.delete(k);
+        },
+      },
+      addEventListener() {},
+      onConnected(api: LiveApi) {
+        liveApiRef = api;
+      },
+      fetch: (input: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set('origin', liveUrl.origin);
+        return fetch(input.startsWith('/') ? liveUrl.origin + input : input, {
+          ...init,
+          headers,
+        });
+      },
+      AbortSignal,
+      performance,
+      setTimeout(fn: () => Promise<void> | void) {
+        const id = nextTimer++;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimeout(id: number) {
+        timers.delete(id);
+      },
+    },
+  );
+  assert.equal(docEl.dataset.connection, 'live');
+  assert.ok(liveApiRef);
+  const api = liveApiRef as LiveApi;
+  const liveErr = await api.saveAgents({});
+  assert.equal(liveErr.status, 500);
+  assert.equal(liveErr.body.code, 'unavailable');
+  assert.equal(api.isConnected(), true, 'HTTP 500 JSON must keep live page connected');
+  assert.equal(docEl.dataset.connection, 'live');
+  assert.doesNotMatch(statusEl.textContent, /Live updates stopped/u);
+
+  failSave = false;
+  const liveOk = await api.saveAgents({});
+  assert.equal(liveOk.status, 200);
+  assert.equal(liveOk.body.ok, true);
+});
+
+test('r2-f2: feature-branch delivery steps omit gh pr create when pushed and mention updating an open PR when unpushed', async (t) => {
+  const baseApplied = (next: Applied['next']): Applied => ({
+    changes: [],
+    notices: [],
+    matrix: {
+      schemaVersion: 10,
+      gate: 'required',
+      setup: 'verify',
+      matrix: [],
+      agents: [],
+      pairings: [],
+      shares: [],
+      limits: { maxBudgetUsd: 0, budgetPolicy: 'stop', timeoutMs: 0 },
+      hints: [],
+    },
+    fingerprint: 'fp1234',
+    main: 'origin/main',
+    inEffect: false,
+    next,
+  });
+
+  // 1. Pushed feature branch: gh pr create is omitted completely.
+  const pushedSteps = deliverySteps(
+    baseApplied({
+      kind: 'pr',
+      branch: 'feat/settings',
+      isReviewed: false,
+      needsQa: false,
+      knowsCriteria: true,
+      github: true,
+      committed: true,
+      pushed: true,
+      onBranch: true,
+    }),
+  );
+  const pushedCmds = pushedSteps.filter((s) => s.kind === 'command').map((s) => s.text);
+  const pushedAll = pushedSteps.map((s) => s.text).join('\n');
+  assert.equal(
+    pushedCmds.some((c) => c.includes('gh pr create')),
+    false,
+    pushedAll,
+  );
+  assert.doesNotMatch(pushedAll, /gh pr create/u);
+  assert.deepEqual(pushedCmds, ['temrax deliver']);
+
+  // 2. Unpushed feature branch (GitHub): no bare command `gh pr create --fill`, prose mentions updating open PR.
+  const unpushedGh = deliverySteps(
+    baseApplied({
+      kind: 'pr',
+      branch: 'feat/settings',
+      isReviewed: false,
+      needsQa: false,
+      knowsCriteria: true,
+      github: true,
+      committed: false,
+      pushed: false,
+      onBranch: true,
+    }),
+  );
+  const unpushedGhCmds = unpushedGh.filter((s) => s.kind === 'command').map((s) => s.text);
+  const unpushedGhProse = unpushedGh
+    .filter((s) => s.kind === 'text')
+    .map((s) => s.text)
+    .join('\n');
+  assert.equal(unpushedGhCmds.includes('gh pr create --fill'), false, unpushedGhCmds.join('\n'));
+  assert.match(unpushedGhProse, /or update the open pull request/u);
+  assert.ok(unpushedGhCmds.includes('temrax deliver'));
+
+  // 3. Unpushed feature branch (non-GitHub): prose mentions updating open PR.
+  const unpushedOther = deliverySteps(
+    baseApplied({
+      kind: 'pr',
+      branch: 'feat/settings',
+      isReviewed: false,
+      needsQa: false,
+      knowsCriteria: true,
+      github: false,
+      committed: true,
+      pushed: false,
+      onBranch: true,
+    }),
+  );
+  assert.match(
+    unpushedOther
+      .filter((s) => s.kind === 'text')
+      .map((s) => s.text)
+      .join('\n'),
+    /or update the open pull request/u,
+  );
+
+  // 4. Counterpart — fresh branch from main (`onBranch: false`): still emits command `gh pr create --fill`.
+  const freshBranch = deliverySteps(
+    baseApplied({
+      kind: 'pr',
+      branch: 'temrax-agents',
+      isReviewed: false,
+      needsQa: false,
+      knowsCriteria: true,
+      github: true,
+      committed: false,
+      pushed: false,
+      onBranch: false,
+    }),
+  );
+  assert.ok(
+    freshBranch.some((s) => s.kind === 'command' && s.text === 'gh pr create --fill'),
+    JSON.stringify(freshBranch),
+  );
+
+  // 5. Real Git feature branch via agentsModel: pushed omits gh pr create; committed-unpushed says "or update the open pull request".
+  const project = makeProject(t, verifyOnly);
+  const runGit = (...args: string[]) =>
+    execFileSync(git, args, {
+      cwd: project.folder,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+  runGit('branch', '-M', 'main');
+  const mainHead = runGit('rev-parse', 'HEAD').trim();
+  runGit('remote', 'set-url', 'origin', 'https://github.com/example/repo.git');
+  runGit('update-ref', 'refs/remotes/origin/main', mainHead);
+  runGit('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  runGit('switch', '-c', 'feat/work-pr');
+  const setRes = await project.run(
+    'agents',
+    'set',
+    '--timeout',
+    '25',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(setRes.exit, 0, setRes.text);
+  runGit('add', 'temrax.config.json');
+  runGit('commit', '-m', 'Update timeout on feature branch');
+
+  const unpushedModel = await agentsModel({ repository: project.folder, git }, project.host);
+  const unpushedReal = unpushedModel.workingDelivery ?? [];
+  assert.equal(
+    unpushedReal.some((s) => s.kind === 'command' && s.text === 'gh pr create --fill'),
+    false,
+    JSON.stringify(unpushedReal),
+  );
+  assert.match(unpushedReal.map((s) => s.text).join('\n'), /or update the open pull request/u);
+
+  // Simulate pushed state by pointing refs/remotes/origin/feat/work-pr to HEAD.
+  const head = runGit('rev-parse', 'HEAD').trim();
+  runGit('update-ref', 'refs/remotes/origin/feat/work-pr', head);
+  const pushedModel = await agentsModel({ repository: project.folder, git }, project.host);
+  const pushedReal = pushedModel.workingDelivery ?? [];
+  assert.equal(
+    pushedReal.some((s) => s.text.includes('gh pr create')),
+    false,
+    JSON.stringify(pushedReal),
+  );
+  assert.ok(pushedReal.some((s) => s.kind === 'command' && s.text === 'temrax deliver'));
 });

@@ -400,9 +400,22 @@ const delivery = (
     ...(progress.pushed
       ? []
       : [word !== null ? cmd(`git push -u origin ${word}`) : cmd('git push')]),
-    github
-      ? cmd('gh pr create --fill')
-      : prose('Open a pull request for this branch at your Git host.', true),
+    ...(progress.onBranch && progress.pushed
+      ? []
+      : progress.onBranch
+        ? [
+            prose(
+              github
+                ? 'Open a pull request (gh pr create --fill) if none is open yet, or update the open pull request.'
+                : 'Open a pull request for this branch at your Git host, or update the open pull request.',
+              true,
+            ),
+          ]
+        : [
+            github
+              ? cmd('gh pr create --fill')
+              : prose('Open a pull request for this branch at your Git host.', true),
+          ]),
     ...(needsQa ? [cmd('temrax qa')] : []),
     cmd('temrax deliver'),
   ];

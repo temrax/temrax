@@ -400,7 +400,23 @@ export async function startLivePage(
           );
           return;
         }
-        const outcome = await handler(payload);
+        let outcome: LiveActionOutcome;
+        try {
+          outcome = await handler(payload);
+        } catch {
+          deadline = Math.max(deadline, contactTime() + ABSENT_MS);
+          if (stopping || !current) return refuse(response);
+          json(
+            {
+              ok: false,
+              code: 'unavailable',
+              message: 'The local service could not complete this action. Try again.',
+              generation: current.generation,
+            },
+            500,
+          );
+          return;
+        }
         deadline = Math.max(deadline, contactTime() + ABSENT_MS);
         if (stopping || !current) return refuse(response);
         const baseData = currentData();
