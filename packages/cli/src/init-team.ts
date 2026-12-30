@@ -9,6 +9,7 @@ import { githubCheckout } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { installedProgram } from './deliver.ts';
 import { refuseTeamHost, singleUserOnly } from './github-site.ts';
+import { GITHUB_WAIT_SECONDS, waitForNetwork } from './network-wait.ts';
 import {
   applyLineEnding,
   existingLineEnding,
@@ -182,17 +183,19 @@ export async function readTeamRepository(
     };
   }
   try {
-    const answer = await runner.run(
-      [
-        'api',
-        '--hostname',
-        githubHost,
-        `repos/${name}`,
-        '--jq',
-        '{id,private,owner:{login:.owner.login,type:.owner.type}}',
-      ],
-      null,
-      16384,
+    const answer = await waitForNetwork(host, githubHost, GITHUB_WAIT_SECONDS, () =>
+      runner.run(
+        [
+          'api',
+          '--hostname',
+          githubHost,
+          `repos/${name}`,
+          '--jq',
+          '{id,private,owner:{login:.owner.login,type:.owner.type}}',
+        ],
+        null,
+        16384,
+      ),
     );
     if (answer.exit === 0) {
       const parsed = JSON.parse(
@@ -218,17 +221,19 @@ export async function readTeamRepository(
       let plan: string | null = null;
       if (ownerType === 'Organization' && ownerLogin) {
         try {
-          const orgAnswer = await runner.run(
-            [
-              'api',
-              '--hostname',
-              githubHost,
-              `orgs/${ownerLogin}`,
-              '--jq',
-              '{plan:(.plan.name // null)}',
-            ],
-            null,
-            16384,
+          const orgAnswer = await waitForNetwork(host, githubHost, GITHUB_WAIT_SECONDS, () =>
+            runner.run(
+              [
+                'api',
+                '--hostname',
+                githubHost,
+                `orgs/${ownerLogin}`,
+                '--jq',
+                '{plan:(.plan.name // null)}',
+              ],
+              null,
+              16384,
+            ),
           );
           if (orgAnswer.exit === 0) {
             const orgParsed = JSON.parse(

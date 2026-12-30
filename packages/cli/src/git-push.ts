@@ -24,6 +24,7 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import type { Host } from './host.ts';
+import { waitForNetwork, type NetworkWaitHost } from './network-wait.ts';
 import { CliRefusal } from './outcome.ts';
 
 const moduleFile = fileURLToPath(import.meta.url);
@@ -711,7 +712,7 @@ export function parseExactRefTip(stdout: string, target: string): string | null 
 
 /** Discovers the remote default branch, its exact tip, and whether `branch` is pushed. */
 export async function inspectRemoteBranches(
-  host: Pick<Host, 'home' | 'environment' | 'gitPush'>,
+  host: Pick<Host, 'home' | 'environment' | 'gitPush'> & NetworkWaitHost,
   repo: GitRepository,
   origin: PushOrigin,
   branch: string,
@@ -724,17 +725,19 @@ export async function inspectRemoteBranches(
       origin.protocol === 'ssh'
         ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
         : undefined;
-    return runner.run({
-      args: pushTransportArgs(
-        room,
-        origin.protocol,
-        ['ls-remote', '--symref', '--', origin.url, 'HEAD', `refs/heads/${branch}`],
-        sshCommand,
-      ),
-      cwd: room,
-      env,
-      timeoutMs: TRANSPORT_TIMEOUT_MS,
-    });
+    return waitForNetwork(host, origin.displayHost, TRANSPORT_TIMEOUT_MS / 1_000, () =>
+      runner.run({
+        args: pushTransportArgs(
+          room,
+          origin.protocol,
+          ['ls-remote', '--symref', '--', origin.url, 'HEAD', `refs/heads/${branch}`],
+          sshCommand,
+        ),
+        cwd: room,
+        env,
+        timeoutMs: TRANSPORT_TIMEOUT_MS,
+      }),
+    );
   });
   if (result.exit !== 0) {
     if (isAuthError(`${result.stdout}\n${result.stderr}`)) {
@@ -806,7 +809,7 @@ export type ConditionalPushOutcome =
  * Never retries a write.
  */
 export async function pushConditionally(
-  host: Pick<Host, 'home' | 'environment' | 'gitPush'>,
+  host: Pick<Host, 'home' | 'environment' | 'gitPush'> & NetworkWaitHost,
   repo: GitRepository,
   origin: PushOrigin,
   update: { readonly target: string; readonly base: string; readonly head: string },
@@ -822,27 +825,33 @@ export async function pushConditionally(
       origin.protocol === 'ssh'
         ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
         : undefined;
-    const pushResult = await runner.run({
-      args: pushTransportArgs(
-        room,
-        origin.protocol,
-        [
-          'push',
-          '--porcelain',
-          '--no-verify',
-          '--no-follow-tags',
-          '--no-recurse-submodules',
-          `--force-with-lease=refs/heads/${update.target}:${update.base}`,
-          '--',
-          origin.url,
-          `${update.head}:refs/heads/${update.target}`,
-        ],
-        sshCommand,
-      ),
-      cwd: room,
-      env,
-      timeoutMs: TRANSPORT_TIMEOUT_MS,
-    });
+    const pushResult = await waitForNetwork(
+      host,
+      origin.displayHost,
+      TRANSPORT_TIMEOUT_MS / 1_000,
+      () =>
+        runner.run({
+          args: pushTransportArgs(
+            room,
+            origin.protocol,
+            [
+              'push',
+              '--porcelain',
+              '--no-verify',
+              '--no-follow-tags',
+              '--no-recurse-submodules',
+              `--force-with-lease=refs/heads/${update.target}:${update.base}`,
+              '--',
+              origin.url,
+              `${update.head}:refs/heads/${update.target}`,
+            ],
+            sshCommand,
+          ),
+          cwd: room,
+          env,
+          timeoutMs: TRANSPORT_TIMEOUT_MS,
+        }),
+    );
     const combined = `${pushResult.stdout}\n${pushResult.stderr}`;
     const porcelain = parsePorcelainPushStatus(pushResult.stdout, update.target);
     if (pushResult.exit !== 0 || porcelain === 'rejected') {
@@ -852,7 +861,7 @@ export async function pushConditionally(
         REF_UPDATE_RACE_SIGNAL.test(combined) &&
         !WRITE_ACCESS_REFUSAL.test(combined)
       ) {
-        const moved = await targetTipMoved(runner, room, origin, update, env, sshCommand);
+        const moved = await targetTipMoved(host, runner, room, origin, update, env, sshCommand);
         if (moved) return { outcome: 'refused', kind: 'stale_base' };
       }
       return kind === 'push_failed'
@@ -865,17 +874,23 @@ export async function pushConditionally(
     if (porcelain !== 'updated') {
       return { outcome: 'unconfirmed' };
     }
-    const confirmResult = await runner.run({
-      args: pushTransportArgs(
-        room,
-        origin.protocol,
-        ['ls-remote', '--symref', '--', origin.url, `refs/heads/${update.target}`, 'HEAD'],
-        sshCommand,
-      ),
-      cwd: room,
-      env,
-      timeoutMs: TRANSPORT_TIMEOUT_MS,
-    });
+    const confirmResult = await waitForNetwork(
+      host,
+      origin.displayHost,
+      TRANSPORT_TIMEOUT_MS / 1_000,
+      () =>
+        runner.run({
+          args: pushTransportArgs(
+            room,
+            origin.protocol,
+            ['ls-remote', '--symref', '--', origin.url, `refs/heads/${update.target}`, 'HEAD'],
+            sshCommand,
+          ),
+          cwd: room,
+          env,
+          timeoutMs: TRANSPORT_TIMEOUT_MS,
+        }),
+    );
     if (confirmResult.exit !== 0) return { outcome: 'unconfirmed' };
     // Read the default branch and the exact ref from the same advertisement.
     const current = parseLsRemoteBranchState(confirmResult.stdout, update.target);
@@ -897,6 +912,7 @@ export async function pushConditionally(
  * Covers server-side race rejections whose text varies across Git hosts without ever guessing.
  */
 async function targetTipMoved(
+  host: NetworkWaitHost,
   runner: GitPushRunner,
   room: string,
   origin: PushOrigin,
@@ -904,17 +920,19 @@ async function targetTipMoved(
   env: NodeJS.ProcessEnv,
   sshCommand: string | undefined,
 ): Promise<boolean> {
-  const check = await runner.run({
-    args: pushTransportArgs(
-      room,
-      origin.protocol,
-      ['ls-remote', '--symref', '--', origin.url, `refs/heads/${update.target}`, 'HEAD'],
-      sshCommand,
-    ),
-    cwd: room,
-    env,
-    timeoutMs: TRANSPORT_TIMEOUT_MS,
-  });
+  const check = await waitForNetwork(host, origin.displayHost, TRANSPORT_TIMEOUT_MS / 1_000, () =>
+    runner.run({
+      args: pushTransportArgs(
+        room,
+        origin.protocol,
+        ['ls-remote', '--symref', '--', origin.url, `refs/heads/${update.target}`, 'HEAD'],
+        sshCommand,
+      ),
+      cwd: room,
+      env,
+      timeoutMs: TRANSPORT_TIMEOUT_MS,
+    }),
+  );
   if (check.exit !== 0) return false;
   const current = parseLsRemoteBranchState(check.stdout, update.target);
   return (
