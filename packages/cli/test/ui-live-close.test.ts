@@ -96,6 +96,9 @@ for (const saved of [true, false]) {
         prior = await lastPage(host, source, args);
         assert.ok(prior);
       }
+      // Git can exit before Windows releases its process handle. Let setup finish first.
+      await t.waitFor(() => assert.ok(!resources().includes('ProcessWrap')));
+      await setImmediate();
       const before = resources();
       const interrupts = process.listenerCount('SIGINT');
       let service: LivePage;
