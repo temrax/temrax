@@ -2139,14 +2139,14 @@ function agExamplePrompts(data) {
     ],
     [
       'From now on',
-      'From now on, ' + request(next) + ' Make this a separate change.',
+      'From now on, ' + request(next) + ' Save it with `temrax agents set` as a separate change.',
       hint(next) +
         'Your agent changes this one cell with temrax agents set, in a change of its own. It counts once that change is on your default branch. If your client may not write the file, run the command yourself.',
     ],
     [
       'What a prompt cannot do',
       'Skip the review.',
-      'The default branch decides whether a review is required and who reviews. Delivery still requires that review.',
+      'The default branch decides whether a review is required and who reviews. If one is required, delivery still asks for it.',
       false,
     ],
   ];
