@@ -463,6 +463,16 @@ function profileSlug(unit: Unit): string {
   return base.slice(0, 58);
 }
 
+const keepList = <T>(
+  before: readonly T[] | undefined,
+  after: readonly T[] | undefined,
+): readonly T[] | undefined => {
+  if (after && after.length > 0) return after;
+  // Preserve an unrelated explicit empty list (`[]`) already present before this edit.
+  if (before !== undefined && before.length === 0) return before;
+  return undefined;
+};
+
 function tidy(before: ConfigFile, after: ConfigFile): ConfigFile {
   const plain = JSON.parse(JSON.stringify(after)) as Record<string, unknown>;
   const old = before as unknown as Record<string, unknown>;
@@ -626,7 +636,7 @@ function ensureReleases(
     else releases.push(nextEntry);
   }
 
-  return releases.length > 0 ? releases : undefined;
+  return keepList(before.security?.providerData, releases);
 }
 
 const EMPTY_ROUTER_EDITS: RouterEdits = { shares: [] };
@@ -803,19 +813,20 @@ export function applyAgentEdits(
     file.review || (familyPolicy && familyPolicy.length > 0)
       ? {
           ...file.review,
-          required: reviewRequired && reviewRequired.length > 0 ? reviewRequired : undefined,
-          familyPolicy: familyPolicy && familyPolicy.length > 0 ? familyPolicy : undefined,
-          writtenBy: writtenBy && writtenBy.length > 0 ? writtenBy : undefined,
+          required: keepList(file.review?.required, reviewRequired),
+          familyPolicy: keepList(file.review?.familyPolicy, familyPolicy),
+          writtenBy: keepList(file.review?.writtenBy, writtenBy),
         }
       : undefined;
   const reviewEnded =
     (file.review?.required?.length ?? 0) > 0 && (reviewRequired?.length ?? 0) === 0;
+  const nextQaRequired = keepList(file.qa?.required, qaRequired);
   const nextQa =
-    qaRequired && qaRequired.length > 0 ? { ...file.qa, required: qaRequired } : undefined;
+    nextQaRequired !== undefined ? { ...file.qa, required: nextQaRequired } : undefined;
   const nextWork = file.work
     ? {
         ...file.work,
-        roles: workRoles && workRoles.length > 0 ? workRoles : undefined,
+        roles: keepList(file.work.roles, workRoles),
       }
     : undefined;
 
@@ -842,7 +853,7 @@ export function applyAgentEdits(
           ...(routerEdits.timeoutMinutes !== undefined
             ? { timeoutMs: routerEdits.timeoutMinutes * 60_000 }
             : {}),
-          assignments: assignments.length > 0 ? assignments : undefined,
+          assignments: keepList(file.router?.assignments, assignments),
         }
       : undefined;
 
@@ -877,15 +888,16 @@ export function applyAgentEdits(
           collectAfterDelivery: routerEdits.collectAfterDelivery,
         };
 
+  const nextAgents = keepList(file.agents, clientList);
   const draft: ConfigFile = {
     ...file,
     schemaVersion: nextSchemaVersion,
     ...(nextOperation !== undefined ? { operation: nextOperation } : {}),
     ...(nextObservation !== undefined ? { observation: nextObservation } : {}),
     router: nextRouter,
-    models: prunedModels.length > 0 ? prunedModels : undefined,
-    ...(clientList.length > 0
-      ? { agents: clientList }
+    models: keepList(file.models, prunedModels),
+    ...(nextAgents !== undefined
+      ? { agents: nextAgents }
       : file.agents !== undefined
         ? { agents: undefined }
         : {}),
@@ -1090,7 +1102,7 @@ export async function setAgents(argv: readonly string[], host: Host): Promise<Ex
 
   const next = applyAgentEdits(file, config, parsed.edits, parsed.router);
   const changes = changesOf(file, next);
-  const edited = changes.length === 0 ? text : editJson(text, { ...next });
+  const edited = changes.length === 0 ? text : editJson(text, { ...next }, { keepOneLine: true });
   const nextConfig = accepted(edited, 'Temrax would not accept the new file.');
   const computer = await readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer), file };

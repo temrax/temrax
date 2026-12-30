@@ -98,7 +98,7 @@ function editValue(
   const parts = partsOf(text);
   if (entries.length === 0 || parts.length === 0) return print(after, layout, depth);
   // What stands on one line stays on it.
-  const isOneLine = !text.includes('\n');
+  const isOneLine = !text.trim().includes('\n');
   const separator = isOneLine ? ', ' : `,${layout.newline}${layout.unit.repeat(depth + 1)}`;
   const edited = entries.map(([name, value], place) => {
     const index = parts.findIndex((part) => part.name === name);
@@ -114,15 +114,19 @@ function editValue(
   return text.slice(0, parts[0]!.start) + edited.join('') + text.slice(parts.at(-1)!.end);
 }
 
-/** The text of a JSON object with the values of `after`. Only a text on one line is laid out anew. */
-export function editJson(text: string, after: Readonly<Record<string, unknown>>): string {
+/** The text of a JSON object with the values of `after`. Only a text on one line is laid out anew unless `keepOneLine` is set. */
+export function editJson(
+  text: string,
+  after: Readonly<Record<string, unknown>>,
+  options: { readonly keepOneLine?: boolean } = {},
+): string {
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
   // The members of the file stand furthest left.
   const [unit] = [...text.matchAll(/^([ \t]+)"/gmu)]
     .map(([, indent]) => indent!)
     .sort((a, b) => a.length - b.length);
   const edited =
-    unit === undefined && !text.trim().includes('\n')
+    !options.keepOneLine && unit === undefined && !text.trim().includes('\n')
       ? print(after, { newline, unit: '  ' }, 0) + newline
       : editValue(text, JSON.parse(text), after, { newline, unit: unit ?? '' }, 0);
   if (!isDeepStrictEqual(JSON.parse(edited), after)) throw new Error('the edited text differs');

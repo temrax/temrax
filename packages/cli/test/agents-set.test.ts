@@ -11,8 +11,10 @@ import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { providerDataOf } from '@temrax/router';
 import { agentsReport, agentsState } from '../src/agents.ts';
+import { editJson } from '../src/agents/json-edit.ts';
 import { describeAgents } from '../src/agents/matrix.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
+import { applyAgentEdits } from '../src/agents/set.ts';
 import { EXIT } from '../src/outcome.ts';
 import { criterionLine } from '../src/procedure.ts';
 import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
@@ -617,4 +619,62 @@ test('temrax agents set matches agents apply criteria commit lines across base a
   const onFeature = await runSet(project, '--timeout', '35');
   assert.match(onFeature, /git commit -m "Set who reviews changes" temrax\.config\.json/u);
   assert.doesNotMatch(onFeature, /Criterion none/u);
+});
+
+test('temrax agents set preserves unrelated explicit empty lists and single-line compact formatting on v10 and v11', async (t) => {
+  const emptyListCases: readonly {
+    readonly name: string;
+    readonly patch: Record<string, unknown>;
+  }[] = [
+    { name: 'models:[]', patch: { models: [] } },
+    { name: 'qa.required:[]', patch: { qa: { required: [] } } },
+    { name: 'review.writtenBy:[]', patch: { review: { writtenBy: [] } } },
+    { name: 'work.roles:[]', patch: { work: { roles: [] } } },
+    { name: 'agents:[]', patch: { agents: [] } },
+    { name: 'security.providerData:[]', patch: { security: { providerData: [] } } },
+    { name: 'router.assignments:[]', patch: { router: { maxBudgetUsd: 10, assignments: [] } } },
+  ];
+
+  for (const schemaVersion of [10, 11] as const) {
+    for (const item of emptyListCases) {
+      const doc: Record<string, unknown> = {
+        schemaVersion,
+        operation:
+          schemaVersion === 11 ? { mode: 'single-user', merge: 'owner' } : { mode: 'single-user' },
+        router: { maxBudgetUsd: 10 },
+        ...item.patch,
+      };
+      const before = `${JSON.stringify(doc, null, 2)}\n`;
+      const config = resolveConfig({ project: before });
+      const next = applyAgentEdits(JSON.parse(before), config, [], { budget: 12, shares: [] });
+      const after = editJson(before, { ...next }, { keepOneLine: true });
+      assert.equal(
+        after,
+        before.replace('"maxBudgetUsd": 10', '"maxBudgetUsd": 12'),
+        `v${schemaVersion} ${item.name} pretty`,
+      );
+      resolveConfig({ project: after });
+
+      // Single-line compact config keeps compact formatting and edits only the changed value.
+      const compact = `${JSON.stringify(doc)}\n`;
+      const afterCompact = editJson(compact, { ...next }, { keepOneLine: true });
+      assert.equal(
+        afterCompact,
+        compact.replace('"maxBudgetUsd":10', '"maxBudgetUsd":12'),
+        `v${schemaVersion} ${item.name} compact`,
+      );
+      resolveConfig({ project: afterCompact });
+    }
+  }
+
+  // End-to-end CLI check on a single-line compact v10 file with an explicit empty list.
+  const compactProject = makeProject(t, verifyOnly);
+  const compactText =
+    '{"schemaVersion":10,"router":{"maxBudgetUsd":10,"assignments":[]},"qa":{"required":[]},"models":[]}\n';
+  writeFileSync(join(compactProject.folder, 'temrax.config.json'), compactText, 'utf8');
+  await runSet(compactProject, '--budget', '12');
+  assert.equal(
+    textOf(compactProject),
+    '{"schemaVersion":10,"router":{"maxBudgetUsd":12,"assignments":[]},"qa":{"required":[]},"models":[]}\n',
+  );
 });
