@@ -282,7 +282,9 @@ test(
       if (occupied) {
         assert.equal(exit, EXIT.jobBlocked);
         assert.equal(line.status, 'job_blocked');
-        assert.equal(line.cause, 'native_slot_occupied');
+        assert.equal(line.cause, 'slot_occupied');
+        assert.match(String(line.message), /stayed occupied/u);
+        assert.ok(!String(line.message).includes(pull.world.home));
         assert.deepEqual(record.probes, []);
         assert.deepEqual(record.probeExceptions, []);
         assert.equal(reviewCalls(pull.stub).length, 0);

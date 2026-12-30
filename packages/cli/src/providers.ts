@@ -53,6 +53,7 @@ export interface AdapterInput {
   // The host's allowance, read once by the command: a subscription adapter is registered only for
   // a provider it covers.
   readonly personalHost: PersonalHostAllowance | null;
+  readonly onWait?: ((message: string) => void) | undefined;
 }
 
 export interface Adapters {
@@ -144,6 +145,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
     (native ??= nativeLauncher({
       slot: input.nativeJobDirectory,
       codexHome: input.settings.codexHome,
+      onWait: input.onWait,
     }));
   if (providers.has('google')) {
     adapters.push(geminiApiProvider({ transport: input.transport }));

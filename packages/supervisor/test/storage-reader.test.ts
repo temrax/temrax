@@ -1,10 +1,11 @@
 import { freshHelperStore } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
-import { chmodSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Worker, type MessagePort } from 'node:worker_threads';
 import { checkedHelper, provisionHelper, type HelperBuilder } from '../src/artifact.ts';
 import { HelperFailure } from '../src/helper.ts';
@@ -234,3 +235,82 @@ test('a partial Windows folder answer cannot authorize a helper', onlyWindows, (
   }
   assert.equal(check(), artifact.path);
 });
+
+test('Windows folder check succeeds in WScript batch mode (//B)', onlyWindows, (t) => {
+  freshHelperStore(t);
+  const artifact = provision();
+  const check = () => checkedHelper(artifact, windowsBuilder);
+  const original = childProcess.execFileSync;
+  let seen = '';
+  const batch = t.mock.method(
+    childProcess,
+    'execFileSync',
+    function (
+      this: unknown,
+      file: string,
+      args?: readonly string[],
+      options?: Parameters<typeof childProcess.execFileSync>[2],
+    ) {
+      if (basename(String(file)).toLowerCase() === 'cscript.exe' && Array.isArray(args)) {
+        const out = original.call(this, file, ['//B', ...args], options);
+        seen = String(out);
+        return out;
+      }
+      return original.call(this, file, args, options);
+    },
+  );
+  syncBuiltinESMExports();
+  try {
+    assert.equal(check(), artifact.path);
+    assert.equal(seen, 'checked 3\r\n');
+  } finally {
+    batch.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test(
+  'Windows folder check refuses when check-storage.js does not match its pinned digest',
+  onlyWindows,
+  (t) => {
+    freshHelperStore(t);
+    const artifact = provision();
+    const check = () => checkedHelper(artifact, windowsBuilder);
+    const scriptPath = fileURLToPath(import.meta.resolve('#windows-storage'));
+    const originalRead = fs.readFileSync;
+    const originalExec = childProcess.execFileSync;
+    let cscriptCalls = 0;
+    const readMock = t.mock.method(
+      fs,
+      'readFileSync',
+      function (this: unknown, target: Parameters<typeof fs.readFileSync>[0], ...rest: unknown[]) {
+        if (String(target) === scriptPath) return Buffer.from('tampered check-storage.js\n');
+        return (originalRead as (...a: unknown[]) => unknown).apply(this, [target, ...rest]);
+      },
+    );
+    const execMock = t.mock.method(
+      childProcess,
+      'execFileSync',
+      function (this: unknown, file: string, ...rest: unknown[]) {
+        if (basename(String(file)).toLowerCase() === 'cscript.exe') cscriptCalls += 1;
+        return (originalExec as (...a: unknown[]) => unknown).apply(this, [file, ...rest]);
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        check,
+        (error) =>
+          error instanceof HelperFailure &&
+          error.record.cause.call === 'owner-check' &&
+          error.record.cause.detail === 'storage-check-changed',
+      );
+      assert.equal(cscriptCalls, 0);
+    } finally {
+      execMock.mock.restore();
+      readMock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(check(), artifact.path);
+  },
+);
