@@ -162,7 +162,7 @@ A custom provider gateway is not supported yet.
 **Live page.** Only `temrax ui` started by a person in a local interactive terminal can listen on
 a network port. The page can contact only its own service on `127.0.0.1`. Other pages cannot read
 the report. Closing the tab gives you 15 seconds to reload it. After 90 seconds without contact
-the service stops. When the computer wakes, the tab has 15 seconds to reconnect. Ctrl+C closes
+the service stops. When the computer wakes, the tab has 90 seconds to reconnect. Ctrl+C closes
 the listener and lets a pending write finish. A second Ctrl+C ends the command immediately.
 If you close the tab before the first page is ready, the command finishes that collection
 and prints the file path. Press Ctrl+C to cancel it.

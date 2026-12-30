@@ -1,7 +1,8 @@
 // The service is started only by the local command. All figures belong to disposable projects.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import fs, { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'node:net';
 import test from 'node:test';
@@ -194,6 +195,51 @@ test('a refused local port still gives the file and explains how to open it', as
   assert.doesNotMatch(world.output.stderr, /not for display/u);
 });
 
+test('a held page stays intact and ui names it until the next successful write', async (t) => {
+  const world = makeWorld(t);
+  const { repository, store } = observed(world, { schemaVersion: 2 });
+  const args = [
+    'ui',
+    '--no-open',
+    '--repository',
+    repository,
+    '--root',
+    store,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+  ];
+  assert.equal(await run(args, world.host), 0);
+  const { page } = JSON.parse(world.lines.pop()!);
+  const saved = readFileSync(page);
+  const rename = fs.renameSync;
+  let held = true;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (held && to === page) throw Object.assign(new Error('private detail'), { code: 'EPERM' });
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.equal(await run(args, world.host), 3);
+  const result = JSON.parse(world.lines.pop()!);
+  assert.equal(result.refusal, 'page_unwritable');
+  assert.ok(result.message.includes(basename(page)));
+  assert.match(result.message, /another program.*[Cc]lose.*temrax ui again/iu);
+  assert.ok(!result.message.includes(dirname(page)));
+  assert.doesNotMatch(result.message, /private detail/u);
+  assert.deepEqual(readFileSync(page), saved);
+  assert.ok(!readdirSync(dirname(page)).some((entry) => entry.endsWith('.tmp')));
+
+  held = false;
+  assert.equal(await run(args, world.host), 0);
+  assert.equal(JSON.parse(world.lines.pop()!).page, page);
+  assert.equal(dataOf(readFileSync(page, 'utf8')).journal.state, 'collected');
+});
+
 const first: PageData = {
   format: 'temrax-ui/1',
   generatedAt: '2030-01-01T00:00:00.000Z',
@@ -203,6 +249,7 @@ const first: PageData = {
 };
 
 test('one launch admits one tab and only its own origin can read the complete figures', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   let now = 0;
   const page = await startLivePage(liveShell(), () => now);
   t.after(() => page.stop());
@@ -266,6 +313,17 @@ test('one launch admits one tab and only its own origin can read the complete fi
   now += 120_000;
   assert.deepEqual(await state(1), { generation: 1, stale: false, refreshing: false });
   assert.deepEqual(await (await snapshot(1)).json(), first);
+  // On another wake the timer runs first. A background tab may not poll for a minute.
+  now += 3_600_000;
+  t.mock.timers.tick(1_000);
+  const seconds = (count: number) => {
+    for (let i = 0; i < count; i++) {
+      now += 1_000;
+      t.mock.timers.tick(1_000);
+    }
+  };
+  seconds(60);
+  assert.deepEqual(await state(1), { generation: 1, stale: false, refreshing: false });
   page.refreshing();
   assert.deepEqual(await state(1), { generation: 1, stale: false, refreshing: true });
   page.stale();
@@ -312,6 +370,11 @@ test('one launch admits one tab and only its own origin can read the complete fi
   assert.deepEqual(await (await snapshot(3)).json(), complete);
   assert.equal((await post('/close', {}, auth)).status, 200);
   assert.deepEqual(await state(3), { generation: 3, stale: false, refreshing: false });
+  seconds(89);
+  assert.deepEqual(await state(3), { generation: 3, stale: false, refreshing: false });
+  seconds(90);
+  await page.closed;
+  await assert.rejects(fetch(origin));
   await page.stop();
   await page.closed;
 });
