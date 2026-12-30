@@ -2,13 +2,15 @@
 // private to the user and checked alike before use (record 0009 decision 11).
 import { execFileSync } from 'node:child_process';
 import type { ExecFileSyncOptions } from 'node:child_process';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callCause, classifyHelper } from '../helper.ts';
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
+const DIRECTORY_CHECK_DIGEST = '1f74d22d8ddf0b82a86edb5080ca6d734bd8ac7deacd18efb75bdbf87da608c0';
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
 const quiet = (windows: string) =>
   ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
@@ -137,6 +139,25 @@ export function checkOwnedFolders(
     if (allowed === true) continue;
     if (allowed === false || index !== 0)
       throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
+
+    try {
+      if (!lstatSync(directoryCheck).isFile()) throw new Error('storage-check-changed');
+      const scriptBytes = readFileSync(directoryCheck);
+      if (createHash('sha256').update(scriptBytes).digest('hex') !== DIRECTORY_CHECK_DIGEST)
+        throw new Error('storage-check-changed');
+    } catch (error) {
+      throw classifyHelper(
+        callCause(
+          'owner-check',
+          directoryCheck,
+          { error },
+          error instanceof Error && error.message === 'storage-check-changed'
+            ? 'storage-check-changed'
+            : null,
+        ),
+        since,
+      );
+    }
 
     const answer = step(
       'owner-check',

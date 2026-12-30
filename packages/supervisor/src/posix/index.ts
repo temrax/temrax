@@ -29,8 +29,8 @@ import {
   validateCommand,
 } from './state.ts';
 import type { Command, Ticket } from './state.ts';
-export { cancel, inspect, reap, recover } from './state.ts';
-export type { Command, State, Ticket } from './state.ts';
+export { cancel, generationSince, inspect, reap, recover } from './state.ts';
+export type { Command, OccupiedDetail, State, Ticket } from './state.ts';
 
 /**
  * Starts a job in the job directory `slot` under the request ID `requestId` (a fresh one when

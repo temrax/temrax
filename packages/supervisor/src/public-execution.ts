@@ -1,5 +1,11 @@
-export { nativeExecution, isSupervised, UnconfirmedEnd } from './execution.ts';
-export type { Execution, ExecutionCommand, ExecutionResult } from './execution.ts';
+export { nativeExecution, isSupervised, SlotOccupied, UnconfirmedEnd } from './execution.ts';
+export type {
+  Execution,
+  ExecutionCommand,
+  ExecutionOptions,
+  ExecutionResult,
+  SlotOccupation,
+} from './execution.ts';
 export { HelperFailure } from './helper.ts';
 export type {
   HelperCause,

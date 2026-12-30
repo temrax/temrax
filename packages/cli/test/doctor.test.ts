@@ -503,14 +503,9 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
   const before = world.listing(places.nativeJobDirectory);
   await run(['doctor'], world.host);
   const jobs = find(report(world), 'jobs.native');
-  if (process.platform === 'win32') {
-    // On Windows inspection would itself run the helper's recovery, so the slot is not inspected.
-    assert.equal(jobs?.status, 'not_run');
-    assert.equal(jobs?.reason, 'windows_recovers_on_start');
-  } else {
-    assert.equal(jobs?.status, 'passed');
-    assert.equal(jobs?.detail.state, 'confirmed-end');
-  }
+  assert.equal(jobs?.status, 'passed');
+  assert.equal(jobs?.detail.state, 'confirmed-end');
+  assert.equal(typeof jobs?.detail.since, 'string');
   assert.deepEqual(world.listing(places.nativeJobDirectory), before);
 });
 
