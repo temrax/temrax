@@ -3,12 +3,13 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkConnection,
   credentialName,
   environmentCredentials,
+  fetchVendorModels,
   isCiEnvironment,
   Secret,
 } from '@temrax/router';
+import type { VendorModel } from '@temrax/router';
 import { reviewSettings, writtenByEntries } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { startedByClient } from '@temrax/telemetry';
@@ -25,6 +26,7 @@ import { labelOf, PROVIDERS, readComputer } from './agents/computer.ts';
 import { describeAgents } from './agents/matrix.ts';
 import { readFile } from './agents/read.ts';
 import { OWN_FILE } from './agents/template.ts';
+import { saveVendorModels } from './agents/vendor-models.ts';
 
 type Vendor = keyof typeof PROVIDERS;
 const VENDORS = Object.keys(PROVIDERS).sort() as Vendor[];
@@ -198,9 +200,13 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const key = new Secret(typed);
 
   const lines: string[] = [];
+  let fetchedModels: readonly VendorModel[] | null = null;
   if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
   else {
-    const { state, host: address, status } = await checkConnection(vendor, key, host.transport);
+    const answer = await fetchVendorModels(vendor, key, host.transport, {
+      nowMs: (host.now?.() ?? new Date()).getTime(),
+    });
+    const { state, host: address, status } = answer;
     if (state === 'refused') {
       host.write(
         [
@@ -210,6 +216,7 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       );
       return EXIT.domainBlocked;
     }
+    if (state === 'connected') fetchedModels = answer.models;
     lines.push(
       state === 'connected'
         ? `Connected: ${label} accepts this key.`
@@ -217,6 +224,13 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
   }
   await changeKeyFile(host, name, key.reveal());
+  if (fetchedModels !== null) {
+    try {
+      saveVendorModels(host, vendor, fetchedModels, host.now?.() ?? new Date());
+    } catch {
+      // Model cache failure never discards a stored key or prints its value.
+    }
+  }
   host.write(
     [
       ...lines,
