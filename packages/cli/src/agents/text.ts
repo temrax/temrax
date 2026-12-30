@@ -381,6 +381,8 @@ const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}:
 
 export interface AgentWritePolicy {
   readonly confirmed?: boolean;
+  readonly localModelsOnly?: boolean;
+  readonly writePreNotice?: boolean;
 }
 
 export type AgentWriteOutcome =

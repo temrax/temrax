@@ -37,6 +37,8 @@ const AG_STATE = {
   editor: null,
   setup: null,
   openStats: new Set(),
+  examplesOpen: false,
+  standardOpen: false,
 };
 
 const AG_PLAIN_CLIENT_ROLES = new Set(['architect', 'implementer', 'advisor', 'helper']);
@@ -493,17 +495,17 @@ function agApplyAction(choice, fingerprint) {
   const payload = { kind: 'apply', expect: fingerprint, setup: choice.setup };
   const parts = ['temrax', 'agents', 'apply', '--setup', payload.setup];
   if (choice.setup !== 'verify') {
-    if (choice.writers.length) {
+    if (choice.writers.length > 0) {
       payload.writers = [...choice.writers];
-      parts.push('--writers', payload.writers.join(','));
+      parts.push('--writers', agShellQuote(payload.writers.join(',')));
     }
-    if (choice.reviewers.length) {
+    if (choice.reviewers.length > 0) {
       payload.reviewers = [...choice.reviewers];
-      parts.push('--reviewers', payload.reviewers.join(','));
+      parts.push('--reviewers', agShellQuote(payload.reviewers.join(',')));
     }
     if (choice.setup === 'review-and-qa' && choice.qa) {
       payload.qa = choice.qa;
-      parts.push('--qa', payload.qa);
+      parts.push('--qa', agShellQuote(payload.qa));
     }
     if (choice.scope && choice.scope !== 'repository') {
       payload.scope = choice.scope;
@@ -546,26 +548,46 @@ function agEditToChoice(edit) {
   };
 }
 
-function agAvailableModels(agentsData) {
+const AG_CLIENT_PROVIDERS = { 'claude-code': 'anthropic', codex: 'openai', antigravity: 'google' };
+
+function agSource(starter, provider) {
+  return starter === 'temrax' ? provider : starter;
+}
+
+function agFreeProviders(data, starter) {
+  return AG_PROVIDERS.filter(
+    ([id]) =>
+      (starter === 'temrax' || AG_CLIENT_PROVIDERS[starter] === id) &&
+      !data.modelLists?.[agSource(starter, id)],
+  );
+}
+
+function agClientProvider(data, starter, model) {
+  return (
+    data.catalog?.models?.find((entry) => entry.model === model)?.provider ??
+    AG_PROVIDERS.find(([, , , , , family]) => model.startsWith(family + '-'))?.[0] ??
+    data.workingConfig?.existingModels?.find((entry) => entry.model === model)?.provider ??
+    AG_CLIENT_PROVIDERS[starter]
+  );
+}
+
+function agAvailableModels(data, starter = 'temrax') {
+  const clientList = starter === 'temrax' ? null : data.modelLists?.[starter];
+  if (clientList)
+    return clientList.names.map((model) => ({
+      provider: agClientProvider(data, starter, model),
+      model,
+    }));
   const byKey = new Map();
-  for (const entry of agentsData.catalog?.models ?? []) {
-    byKey.set(`${entry.provider}/${entry.model}`, {
-      provider: entry.provider,
-      model: entry.model,
-      efforts: entry.efforts,
-      apiEfforts: entry.apiEfforts,
-    });
-  }
-  for (const entry of agentsData.workingConfig?.existingModels ?? []) {
-    const key = `${entry.provider}/${entry.model}`;
-    if (!byKey.has(key)) {
-      const defaults = agentsData.providerEfforts?.[entry.provider];
-      byKey.set(key, {
-        provider: entry.provider,
-        model: entry.model,
-        efforts: defaults?.subscription ?? null,
-        apiEfforts: defaults?.api ?? null,
-      });
+  for (const [provider] of AG_PROVIDERS) {
+    if (starter !== 'temrax' && provider !== AG_CLIENT_PROVIDERS[starter]) continue;
+    const list = data.modelLists?.[agSource(starter, provider)];
+    const entries = list
+      ? list.names.map((model) => ({ provider, model }))
+      : [...(data.catalog?.models ?? []), ...(data.workingConfig?.existingModels ?? [])];
+    for (const entry of entries) {
+      if (entry.provider !== provider) continue;
+      byKey.set(provider + '/' + entry.model, { provider, model: entry.model });
     }
   }
   return [...byKey.values()].sort(
@@ -573,7 +595,14 @@ function agAvailableModels(agentsData) {
   );
 }
 
+function agKnownLevels(data, provider, model, starter) {
+  const list = data.modelLists?.[agSource(starter, provider)];
+  return list && Object.hasOwn(list.efforts, model) ? list.efforts[model] : null;
+}
+
 function agEffortsFor(agentsData, provider, model, starter) {
+  const confirmed = agKnownLevels(agentsData, provider, model, starter);
+  if (confirmed) return confirmed.length ? confirmed : ['none'];
   const isApi = starter === 'temrax' && agentsData.workingConfig?.route === 'api-first';
   const catalog = (agentsData.catalog?.models ?? []).find(
     (entry) => entry.provider === provider && entry.model === model,
@@ -583,6 +612,86 @@ function agEffortsFor(agentsData, provider, model, starter) {
   const providerList = agentsData.providerEfforts?.[provider];
   const fallback = isApi ? providerList?.api : providerList?.subscription;
   return fallback ?? ['low', 'medium', 'high', 'xhigh'];
+}
+
+/** Edit distance within the selected source, keeping list order on ties. */
+function agNearestModel(name, names) {
+  let best;
+  let distance = Infinity;
+  const needle = name.toLowerCase().slice(0, 200);
+  for (const candidate of names) {
+    if (Math.abs(candidate.length - needle.length) >= distance) continue;
+    const row = Array.from({ length: needle.length + 1 }, (_, i) => i);
+    for (const letter of candidate.toLowerCase()) {
+      let diagonal = row[0];
+      row[0] = diagonal + 1;
+      for (let i = 1; i < row.length; i++) {
+        const above = row[i];
+        row[i] = Math.min(above + 1, row[i - 1] + 1, diagonal + Number(needle[i - 1] !== letter));
+        diagonal = above;
+      }
+    }
+    if (row[needle.length] < distance) {
+      best = candidate;
+      distance = row[needle.length];
+    }
+  }
+  return best;
+}
+
+function agChoiceProblem(data, starter, item, command = 'set') {
+  const source = agSource(starter, item.provider);
+  const list = data.modelLists?.[source];
+  if (list && !list.names.includes(item.model)) {
+    const nearest = agNearestModel(item.model, list.names);
+    return (
+      (nearest ? 'Try ' + nearest + '. ' : 'The list is empty. ') +
+      list.label +
+      ' does not list ' +
+      item.model +
+      '. ' +
+      (starter === 'temrax' ? 'Look up again' : 'Update the client and look up again') +
+      ' with temrax agents models --refresh, or use temrax agents ' +
+      command +
+      ' with --unchecked to keep this name.'
+    );
+  }
+  if (
+    starter !== 'temrax' &&
+    item.provider !==
+      (list ? agClientProvider(data, starter, item.model) : AG_CLIENT_PROVIDERS[starter])
+  )
+    return 'Choose a model for ' + AG_STARTER_LABEL[starter] + '.';
+  const levels = agEffortsFor(data, item.provider, item.model, starter);
+  if (!levels.includes(item.effort))
+    return 'Choose an offered effort for ' + item.model + ' (' + levels.join(', ') + ').';
+  return null;
+}
+
+function agChangesProblem(data, edits, command = 'set') {
+  for (const edit of edits) {
+    if (edit.remove) continue;
+    for (const item of edit.models) {
+      if (!item.model) continue;
+      const problem = agChoiceProblem(data, edit.starter, item, command);
+      if (problem) return problem;
+    }
+  }
+  return null;
+}
+
+function agFirstModel(data, starter) {
+  const first = agAvailableModels(data, starter)[0];
+  const free = agFreeProviders(data, starter)[0];
+  if (!first && !free) return null;
+  const { provider, model } = first ?? { provider: free[0], model: '' };
+  const efforts = agEffortsFor(data, provider, model, starter);
+  return {
+    provider,
+    model,
+    effort: efforts.includes('high') ? 'high' : efforts[0],
+    custom: !first,
+  };
 }
 
 function agChoiceItems(choice) {
@@ -618,7 +727,35 @@ function agRenderChoice(choice) {
   );
 }
 
-function agOpenEditor(agentsData, mode, agent, starter, initialChoice) {
+function agFocusByKeep(key) {
+  if (!key) return false;
+  const nodes = document.querySelectorAll?.('[data-keep]');
+  if (!nodes) return false;
+  for (const node of nodes) {
+    if (node.getAttribute?.('data-keep') === key) {
+      node.focus?.();
+      return true;
+    }
+  }
+  return false;
+}
+
+function agFocusEditor() {
+  const target =
+    document.querySelector?.(
+      '[aria-label="Edit agent cell"] input, [aria-label="Edit agent cell"] select',
+    ) ?? document.querySelector?.('[aria-label="Edit agent cell"] button');
+  target?.focus?.();
+}
+
+function agCloseEditor(preferredKey) {
+  const fallbackKey = AG_STATE.editor?.returnFocus ?? null;
+  AG_STATE.editor = null;
+  show();
+  if (!agFocusByKeep(preferredKey) && !agFocusByKeep(fallbackKey)) agFocusByKeep('ag-edit-toggle');
+}
+
+function agOpenEditor(agentsData, mode, agent, starter, initialChoice, returnFocus = null) {
   const models = (initialChoice?.profiles ?? []).map((p) => ({
     provider: p.provider,
     model: p.model,
@@ -626,16 +763,8 @@ function agOpenEditor(agentsData, mode, agent, starter, initialChoice) {
     custom: false,
   }));
   if (models.length === 0 && !initialChoice?.callerModel) {
-    const firstModel = agAvailableModels(agentsData)[0];
-    if (firstModel) {
-      const efforts = agEffortsFor(agentsData, firstModel.provider, firstModel.model, starter);
-      models.push({
-        provider: firstModel.provider,
-        model: firstModel.model,
-        effort: efforts.includes('high') ? 'high' : efforts[0],
-        custom: false,
-      });
-    }
+    const firstModel = agFirstModel(agentsData, starter ?? 'claude-code');
+    if (firstModel) models.push(firstModel);
   }
   AG_STATE.editor = {
     mode,
@@ -644,8 +773,10 @@ function agOpenEditor(agentsData, mode, agent, starter, initialChoice) {
     callerModel: Boolean(initialChoice?.callerModel),
     models,
     error: null,
+    returnFocus,
   };
   show();
+  agFocusEditor();
 }
 
 function agStageEdit(workingMatrix, edit) {
@@ -659,7 +790,8 @@ function agStageEdit(workingMatrix, edit) {
 function agEditorPanel(agentsData, workingMatrix) {
   const ed = AG_STATE.editor;
   if (!ed) return null;
-  const available = agAvailableModels(agentsData);
+  const available = agAvailableModels(agentsData, ed.starter);
+  const free = agFreeProviders(agentsData, ed.starter);
   const availableSet = new Set(available.map((m) => `${m.provider}/${m.model}`));
   const isClient = ed.starter !== 'temrax';
 
@@ -712,8 +844,15 @@ function agEditorPanel(agentsData, workingMatrix) {
     }
     const seen = new Set();
     for (const item of cleaned) {
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(item.model)) {
-        ed.error = 'Use a model name made of letters, digits, dots, underscores or hyphens.';
+      const problem = agChoiceProblem(agentsData, ed.starter, item);
+      if (problem) {
+        ed.error = problem;
+        show();
+        return;
+      }
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/u.test(item.model)) {
+        ed.error =
+          'Use a model name made of letters, digits, dots, underscores, colons, slashes or hyphens.';
         show();
         return;
       }
@@ -737,26 +876,34 @@ function agEditorPanel(agentsData, workingMatrix) {
       callerModel: isClient && ed.callerModel,
       models: cleaned,
     });
-    AG_STATE.editor = null;
-    show();
+    agCloseEditor(ed.mode === 'add' ? `ag-cell:${agent}:${ed.starter}` : null);
   };
 
   const rows = ed.models.map((item, idx) => {
     const key = `${item.provider}/${item.model}`;
-    const isCustom = item.custom || !availableSet.has(key);
+    const unchecked = free.some(([id]) => id === item.provider);
+    const isCustom = unchecked && (item.custom || !availableSet.has(key));
+    const missing = !isCustom && !availableSet.has(key);
+    const levels = agKnownLevels(agentsData, item.provider, item.model, ed.starter);
+    const problem = item.model ? agChoiceProblem(agentsData, ed.starter, item) : null;
     const efforts = agEffortsFor(agentsData, item.provider, item.model, ed.starter);
-    const effortOptions = efforts.includes(item.effort) ? efforts : [...efforts, item.effort];
 
     const modelSelect = h(
       'select',
       {
         class: 'tx-input ui-rm-select',
         'aria-label': `Choice ${idx + 1} model`,
+        'data-keep': `ag-ed-model:${idx}`,
         onchange: (event) => {
           const value = event.target.value;
           if (value === '__custom__') {
             item.custom = true;
+            if (!unchecked) {
+              item.provider = free[0][0];
+              item.model = '';
+            }
             show();
+            agFocusByKeep(`ag-ed-model:${idx}`);
             return;
           }
           const slash = value.indexOf('/');
@@ -767,9 +914,13 @@ function agEditorPanel(agentsData, workingMatrix) {
           if (!nextEfforts.includes(item.effort))
             item.effort = nextEfforts.includes('high') ? 'high' : nextEfforts[0];
           show();
+          agFocusByKeep(`ag-ed-model:${idx}`);
         },
       },
       [
+        missing
+          ? h('option', { value: '', disabled: true, selected: true }, 'Choose another model')
+          : null,
         ...AG_PROVIDERS.map(([prov, label]) => {
           const group = available.filter((m) => m.provider === prov);
           if (group.length === 0) return null;
@@ -783,26 +934,38 @@ function agEditorPanel(agentsData, workingMatrix) {
                   value: `${m.provider}/${m.model}`,
                   selected: !isCustom && key === `${m.provider}/${m.model}`,
                 },
-                m.model,
+                m.model +
+                  (agentsData.modelLists?.[agSource(ed.starter, m.provider)]
+                    ? ''
+                    : ' · not checked'),
               ),
             ),
           );
         }),
-        h('option', { value: '__custom__', selected: isCustom }, 'Other model (enter name)...'),
+        free.length
+          ? h('option', { value: '__custom__', selected: isCustom }, 'Other model (not checked)…')
+          : null,
       ],
     );
 
-    const effortSelect = h(
-      'select',
-      {
-        class: 'tx-input ui-rm-effort-select',
-        'aria-label': `Choice ${idx + 1} effort`,
-        onchange: (event) => {
-          item.effort = event.target.value;
-        },
-      },
-      effortOptions.map((eff) => h('option', { value: eff, selected: item.effort === eff }, eff)),
-    );
+    const effortSelect = missing
+      ? null
+      : levels?.length === 0
+        ? muted('No effort setting')
+        : h(
+            'select',
+            {
+              class: 'tx-input ui-rm-effort-select',
+              'aria-label': `Choice ${idx + 1} effort`,
+              onchange: (event) => {
+                item.effort = event.target.value;
+              },
+            },
+            !efforts.includes(item.effort)
+              ? h('option', { value: '', disabled: true, selected: true }, 'Choose effort')
+              : null,
+            efforts.map((eff) => h('option', { value: eff, selected: item.effort === eff }, eff)),
+          );
 
     const customFields = isCustom
       ? h(
@@ -813,12 +976,14 @@ function agEditorPanel(agentsData, workingMatrix) {
             {
               class: 'tx-input ui-rm-provider-select',
               'aria-label': `Choice ${idx + 1} provider`,
+              'data-keep': `ag-ed-provider:${idx}`,
               onchange: (event) => {
                 item.provider = event.target.value;
                 show();
+                agFocusByKeep(`ag-ed-provider:${idx}`);
               },
             },
-            AG_PROVIDERS.map(([prov, label]) =>
+            free.map(([prov, label]) =>
               h('option', { value: prov, selected: item.provider === prov }, label),
             ),
           ),
@@ -897,6 +1062,12 @@ function agEditorPanel(agentsData, workingMatrix) {
         moveButtons,
       ),
       customFields,
+      problem ? h('p', { class: 'tx-note tx-warn' }, problem) : null,
+      unchecked
+        ? muted('Model name not checked. No list for this source.')
+        : !levels && !missing
+          ? muted('Effort levels not confirmed by the vendor.')
+          : null,
     );
   });
 
@@ -927,10 +1098,15 @@ function agEditorPanel(agentsData, workingMatrix) {
               'select',
               {
                 class: 'tx-input',
+                'data-keep': 'ag-ed-starter',
                 onchange: (event) => {
                   ed.starter = event.target.value;
+                  const first = agFirstModel(agentsData, ed.starter);
+                  ed.models = first ? [first] : [];
+                  ed.error = null;
                   if (ed.starter === 'temrax') ed.callerModel = false;
                   show();
+                  agFocusByKeep('ag-ed-starter');
                 },
               },
               AG_STARTERS.map(([id, label]) =>
@@ -965,8 +1141,7 @@ function agEditorPanel(agentsData, workingMatrix) {
           class: 'tx-btn ui-rm-icon-btn',
           type: 'button',
           onclick: () => {
-            AG_STATE.editor = null;
-            show();
+            agCloseEditor();
           },
         },
         'Cancel',
@@ -980,13 +1155,18 @@ function agEditorPanel(agentsData, workingMatrix) {
           h('input', {
             type: 'checkbox',
             checked: ed.callerModel,
+            'data-keep': 'ag-ed-caller',
             onchange: (event) => {
               ed.callerModel = event.target.checked;
               show();
+              agFocusByKeep('ag-ed-caller');
             },
           }),
           'Try the model of the calling session first',
         )
+      : null,
+    !available.length && !free.length
+      ? muted('The model list is empty. Look up again to refresh it.')
       : null,
     h('div', { class: 'ui-rm-picker-list' }, rows),
     ed.error ? h('div', { class: 'tx-note tx-error' }, h('p', null, ed.error)) : null,
@@ -998,20 +1178,10 @@ function agEditorPanel(agentsData, workingMatrix) {
         {
           class: 'tx-btn ui-rm-icon-btn',
           type: 'button',
+          disabled: !available.length && !free.length,
           onclick: () => {
-            const nextModel = available[0] ?? { provider: 'openai', model: 'gpt-6.1-sol' };
-            const efforts = agEffortsFor(
-              agentsData,
-              nextModel.provider,
-              nextModel.model,
-              ed.starter,
-            );
-            ed.models.push({
-              provider: nextModel.provider,
-              model: nextModel.model,
-              effort: efforts.includes('high') ? 'high' : efforts[0],
-              custom: false,
-            });
+            const nextModel = agFirstModel(agentsData, ed.starter);
+            if (nextModel) ed.models.push(nextModel);
             show();
           },
         },
@@ -1032,8 +1202,7 @@ function agEditorPanel(agentsData, workingMatrix) {
                   callerModel: false,
                   models: [],
                 });
-                AG_STATE.editor = null;
-                show();
+                agCloseEditor();
               },
             },
             'Remove from this column',
@@ -1054,6 +1223,7 @@ function agPendingPanel(agentsData, workingMatrix) {
     agentsData.catalog?.models ?? [],
     agentsData.workingConfig?.existingModels ?? [],
   );
+  const problem = agChangesProblem(agentsData, edits);
   const notices = agSetNotices(edits, workingMatrix, agentsData.catalog?.models ?? []);
 
   const describeEdit = (edit) => {
@@ -1081,6 +1251,7 @@ function agPendingPanel(agentsData, workingMatrix) {
           onclick: () => {
             AG_STATE.staged.clear();
             show();
+            agFocusByKeep('ag-edit-toggle');
           },
         },
         'Discard all',
@@ -1102,6 +1273,7 @@ function agPendingPanel(agentsData, workingMatrix) {
               onclick: () => {
                 AG_STATE.staged.delete(agCellKey(edit.agent, edit.starter));
                 show();
+                if (AG_STATE.staged.size === 0) agFocusByKeep('ag-edit-toggle');
               },
             },
             'Undo',
@@ -1123,11 +1295,13 @@ function agPendingPanel(agentsData, workingMatrix) {
           ),
         )
       : null,
-    agActionBar({
-      ...action,
-      onSaved: agSavedEntries(AG_STATE.staged),
-      lead: 'Run in your project folder to update temrax.config.json.',
-    }),
+    problem
+      ? h('p', { class: 'tx-note tx-warn' }, problem)
+      : agActionBar({
+          ...action,
+          onSaved: agSavedEntries(AG_STATE.staged),
+          lead: 'Run in your project folder to update temrax.config.json.',
+        }),
     agDeliveryBox(),
   );
 }
@@ -1140,6 +1314,7 @@ function agMatrixPanel(agentsData) {
   const compare =
     mainMatrix !== null && workingMatrix !== null && report.workingFolder.agentsDiffer === true;
   const editable = workingMatrix !== null && !AG_STATE.stale;
+  const branch = agDefaultBranch(agentsData);
 
   const dutyByAgent = new Map();
   for (const source of [mainMatrix, workingMatrix]) {
@@ -1214,7 +1389,7 @@ function agMatrixPanel(agentsData) {
             h(
               'div',
               { class: 'ui-rm-diff-part' },
-              h('span', { class: 'ui-rm-diff-label' }, 'In effect on main'),
+              h('span', { class: 'ui-rm-diff-label' }, `In effect on ${branch}`),
               agRenderChoice(mainChoice),
             ),
             h(
@@ -1239,7 +1414,16 @@ function agMatrixPanel(agentsData) {
                     class: 'tx-btn ui-rm-cell-btn',
                     type: 'button',
                     'aria-label': `${shownChoice ? 'Edit' : 'Set'} ${agent} in ${starterLabel}`,
-                    onclick: () => agOpenEditor(agentsData, 'cell', agent, starter, shownChoice),
+                    'data-keep': `ag-cell:${agent}:${starter}`,
+                    onclick: () =>
+                      agOpenEditor(
+                        agentsData,
+                        'cell',
+                        agent,
+                        starter,
+                        shownChoice,
+                        `ag-cell:${agent}:${starter}`,
+                      ),
                   },
                   shownChoice ? 'Edit' : '+',
                 ),
@@ -1319,10 +1503,12 @@ function agMatrixPanel(agentsData) {
             class: `tx-btn${AG_STATE.edit ? ' tx-primary' : ''}`,
             type: 'button',
             'aria-pressed': String(AG_STATE.edit),
+            'data-keep': 'ag-edit-toggle',
             onclick: () => {
               AG_STATE.edit = !AG_STATE.edit;
               if (!AG_STATE.edit) AG_STATE.editor = null;
               show();
+              agFocusByKeep('ag-edit-toggle');
             },
           },
           AG_STATE.edit ? 'Done' : 'Edit agents',
@@ -1333,7 +1519,9 @@ function agMatrixPanel(agentsData) {
               {
                 class: 'tx-btn',
                 type: 'button',
-                onclick: () => agOpenEditor(agentsData, 'add', '', 'claude-code', null),
+                'data-keep': 'ag-add-agent',
+                onclick: () =>
+                  agOpenEditor(agentsData, 'add', '', 'claude-code', null, 'ag-add-agent'),
               },
               '+ Add agent',
             )
@@ -1359,7 +1547,11 @@ function agMatrixPanel(agentsData) {
       h('div', { class: 'ui-ag-bar' }, h('h2', { id: 'ag-matrix-title' }, 'Agents'), headActions),
       muted(
         compare
-          ? 'Ordered choices, first in bold. Highlighted cells differ between main and your working folder.'
+          ? [
+              'Ordered choices, first in bold. Highlighted cells are only in your working folder. They count once they are on ',
+              code(branch),
+              '.',
+            ]
           : 'Choices in the order set in your project. The first is in bold.',
       ),
       orderedAgents.length > 0 && !hasClientAgents
@@ -1377,7 +1569,10 @@ function agMatrixPanel(agentsData) {
       { class: 'tx-scroll ui-whole' },
       h(
         'table',
-        { class: 'tx-table ui-rm-matrix ui-stacked ui-ag-stacked' },
+        {
+          class: 'tx-table ui-rm-matrix ui-stacked ui-ag-stacked',
+          'aria-labelledby': 'ag-matrix-title',
+        },
         h(
           'thead',
           null,
@@ -1522,7 +1717,7 @@ function agReviewAction(rows, fingerprint) {
     if (!by || by.provider === author.provider || (fallback && fallback.provider !== by.provider))
       return null;
     const row = {
-      writtenBy: author.model ?? author.provider,
+      writtenBy: author.nameToken ?? author.model ?? author.provider,
       by: [by.token, fallback?.token].filter(Boolean),
     };
     args.push('--written-by', agShellQuote(row.writtenBy), '--by', agShellQuote(row.by.join(',')));
@@ -1536,19 +1731,34 @@ function agReviewAction(rows, fingerprint) {
   return { commandText: args.join(' '), savePayload: payload };
 }
 
+function agReviewName(data, provider, model) {
+  return data.modelLists?.[provider] &&
+    !data.catalog?.models.some((entry) => entry.model === model && entry.provider === provider)
+    ? provider + '/' + model
+    : model;
+}
+
 function agModelOptions(data) {
   return agAvailableModels(data)
     .filter(
       ({ provider, model }) =>
-        AG_PROVIDER_FAMILY[provider] && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(model),
+        AG_PROVIDER_FAMILY[provider] && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/u.test(model),
     )
     .flatMap(({ provider, model }) =>
       agEffortsFor(data, provider, model, 'temrax').map((effort) => ({
         provider,
         model,
         effort,
-        token: model + ':' + effort,
-        label: model + ' · ' + effort,
+        token: agReviewName(data, provider, model) + ':' + effort,
+        label:
+          model +
+          ' · ' +
+          effort +
+          (!data.modelLists?.[provider]
+            ? ' · not checked'
+            : !agKnownLevels(data, provider, model, 'temrax')
+              ? ' · effort not confirmed by the vendor'
+              : ''),
       })),
     );
 }
@@ -1601,8 +1811,14 @@ function agReviewEditor(data, mode, matrix) {
   const exceptions = [
     ...new Map(
       models.map(({ model, provider }) => [
-        model,
-        { provider, model, token: model, label: 'Only ' + model },
+        provider + '/' + model,
+        {
+          provider,
+          model,
+          token: agReviewName(data, provider, model),
+          nameToken: agReviewName(data, provider, model),
+          label: 'Only ' + model + (data.modelLists?.[provider] ? '' : ' · not checked'),
+        },
       ]),
     ).values(),
   ];
@@ -1626,13 +1842,15 @@ function agReviewEditor(data, mode, matrix) {
     show();
   };
   const rows = [...staged.values()];
-  const action = agReviewAction(rows, data.report.workingFolder.fingerprint);
+  const rawAction = agReviewAction(rows, data.report.workingFolder.fingerprint);
   const changes = rows.map((row) => ({
     agent: config.firstReviews[0],
     starter: 'temrax',
     remove: false,
     models: [row.by, row.fallback, row.second].filter(Boolean),
   }));
+  const problem = agChangesProblem(data, changes, 'review');
+  const action = problem ? null : rawAction;
   const notices = agSetNotices(changes, matrix, data.catalog.models).filter((n) => n.check);
   return h(
     'div',
@@ -1726,6 +1944,7 @@ function agReviewEditor(data, mode, matrix) {
           ),
         )
       : null,
+    problem ? h('p', { class: 'tx-note tx-warn' }, problem) : null,
     notices.map((n) => h('p', { class: 'tx-note tx-warn' }, n.text)),
     rows.some((row) => row.second) && !config.secondReviewTags.length
       ? h('p', { class: 'tx-note tx-warn' }, 'No risk tags require a second review yet.')
@@ -1771,8 +1990,18 @@ function agImageEditor(data, matrix) {
           callerModel: false,
           models: model ? [model] : [],
         }),
-      current && !value ? current.model + ' · ' + current.effort : 'Off',
+      'Off',
     ),
+    current && !value
+      ? muted(
+          'Currently set to ' +
+            current.model +
+            ' · ' +
+            current.effort +
+            '. ' +
+            (agChoiceProblem(data, 'temrax', current) ?? ''),
+        )
+      : null,
     muted('Image checks send pictures as attachments to OpenAI.'),
   );
 }
@@ -1827,7 +2056,10 @@ function agCrossModelPanel(agentsData) {
           { class: 'tx-scroll ui-whole' },
           h(
             'table',
-            { class: 'tx-table ui-rm-pairings ui-stacked ui-ag-stacked' },
+            {
+              class: 'tx-table ui-rm-pairings ui-stacked ui-ag-stacked',
+              'aria-labelledby': 'ag-cross-title',
+            },
             h(
               'thead',
               null,
@@ -1935,9 +2167,16 @@ function agCrossModelPanel(agentsData) {
                           class: 'tx-btn ui-rm-icon-btn',
                           type: 'button',
                           'aria-label': 'Edit general list for ' + agentName,
+                          'data-keep': `ag-review-edit:${agentName}`,
                           onclick: () => {
-                            agOpenEditor(agentsData, 'cell', agentName, 'temrax', shown);
-                            document.querySelector?.('.ui-rm-editor select')?.focus();
+                            agOpenEditor(
+                              agentsData,
+                              'cell',
+                              agentName,
+                              'temrax',
+                              shown,
+                              `ag-review-edit:${agentName}`,
+                            );
                           },
                         },
                         'Edit general list',
@@ -2118,6 +2357,378 @@ function agReconsiderDraft() {
   Object.assign(AG_STATE, AG_STATE.stale, { edit: true, stale: null });
 }
 
+// Use the project’s own client profiles. A router entry cannot establish which
+// model a user can choose in a coding client.
+function agExamplePrompts(data) {
+  const rows = agActiveMatrix(data.report)?.matrix ?? [];
+  const choices = [];
+  for (const [client, label] of AG_STARTERS) {
+    if (client === 'temrax') continue;
+    for (const { agent, set } of rows) {
+      for (const profile of set[client]?.profiles ?? []) {
+        if (
+          !AG_AGENT_ID.test(agent) ||
+          (data.modelLists?.[client]
+            ? agClientProvider(data, client, profile.model)
+            : AG_CLIENT_PROVIDERS[client]) !== profile.provider
+        )
+          continue;
+        if (
+          !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/u.test(profile.model) ||
+          !/^[a-z0-9_-]+$/u.test(profile.effort)
+        )
+          continue;
+        const list = data.modelLists?.[client];
+        if (
+          list &&
+          (!list.names.includes(profile.model) ||
+            (list.efforts[profile.model] && !list.efforts[profile.model].includes(profile.effort)))
+        )
+          continue;
+        choices.push({ agent, client, label, model: profile.model, effort: profile.effort });
+      }
+    }
+  }
+  // Prefer project choices. Fill gaps only with names confirmed by this client.
+  for (const [client, label] of AG_STARTERS) {
+    if (client === 'temrax') continue;
+    const list = data.modelLists?.[client];
+    if (!list) continue;
+    const agent =
+      choices.find((entry) => entry.client === client && entry.agent === 'implementer')?.agent ??
+      choices.find((entry) => entry.client === client)?.agent ??
+      'implementer';
+    for (const model of list.names) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/u.test(model)) continue;
+      const efforts = list.efforts[model] ?? [];
+      for (const effort of efforts)
+        choices.push({ agent, client, label, model, effort, discovered: true });
+    }
+  }
+  // Use the first choice in the selected cell as the default. Another role
+  // can point to the very same model and effort, so compare the pair itself.
+  const targets = new Map();
+  for (const entry of choices) {
+    const id = agCellKey(entry.agent, entry.client);
+    if (!targets.has(id)) targets.set(id, entry);
+  }
+  const cases = [...targets.values()].map((target) => {
+    const alternative = choices.find(
+      (candidate) =>
+        candidate.client === target.client &&
+        (candidate.model !== target.model || candidate.effort !== target.effort),
+    );
+    return {
+      ...target,
+      ...alternative,
+      agent: target.agent,
+      changed: Boolean(alternative || target.discovered),
+    };
+  });
+  const preferred = cases.filter((choice) => choice.agent === 'implementer');
+  const alternatives = [...preferred, ...cases].filter((choice) => choice.changed);
+  const first = alternatives[0] ?? preferred[0] ?? cases[0];
+  const next =
+    alternatives.find((choice) => choice.client !== first.client) ??
+    alternatives.find((choice) => choice.model !== first.model || choice.effort !== first.effort) ??
+    first;
+  const request = (choice) =>
+    `use ${choice?.model ?? '<model>'} at ${choice?.effort ?? '<effort>'} effort for the ${choice?.agent ?? 'implementer'} in ${choice?.label ?? '<client>'}.`;
+  const hint = (choice) =>
+    !choice
+      ? 'Replace the placeholders with your client, model and effort. '
+      : choice.changed
+        ? ''
+        : 'This example uses the current choice. Adapt it to another available model or effort. ';
+  return [
+    [
+      'For one task',
+      'Fix the stock check. For this task only, ' + request(first),
+      hint(first) + 'Counts for this task only. The matrix stays as it is.',
+    ],
+    [
+      'From now on',
+      'From now on, ' + request(next) + ' Save it with `temrax agents set` as a separate change.',
+      hint(next) +
+        'Your agent changes this one cell with temrax agents set, in a change of its own. It counts once that change is on your default branch. If your client may not write the file, run the command yourself.',
+    ],
+    [
+      'What a prompt cannot do',
+      'Skip the review.',
+      'The default branch decides whether a review is required and who reviews. If one is required, delivery still asks for it.',
+      false,
+    ],
+  ];
+}
+
+function agExamples(data) {
+  return h(
+    'details',
+    {
+      class: 'tx-panel ui-ag-examples',
+      open: AG_STATE.examplesOpen,
+      ontoggle: ({ currentTarget }) => {
+        if (currentTarget.isConnected) AG_STATE.examplesOpen = currentTarget.open;
+      },
+    },
+    h('summary', { class: 'tx-pad' }, 'Example: choose agents in your prompt'),
+    agExamplePrompts(data).map(([title, prompt, result, copy = true]) =>
+      h(
+        'div',
+        { class: 'tx-pad ui-rm-setup-cmd' },
+        h('h3', null, title),
+        copy
+          ? command(prompt, { label: 'Copy prompt' })
+          : h('div', { class: 'ui-command' }, h('pre', null, code(prompt))),
+        muted(result),
+      ),
+    ),
+  );
+}
+
+function agStandardAction(edits, fingerprint, whole) {
+  const parts = ['temrax', 'agents', 'set'];
+  const cells = [];
+  for (const { agent, client, callerModel, models } of edits) {
+    const tokens = callerModel ? ['caller', ...models] : models;
+    if (!whole)
+      parts.push('--agent', agent, '--client', client, '--models', agShellQuote(tokens.join(',')));
+    cells.push({ agent, client, callerModel, models });
+  }
+  if (whole) parts.push('--standard');
+  parts.push('--expect', agShellQuote(fingerprint));
+  return {
+    commandText: parts.join(' '),
+    savePayload: { kind: 'set', expect: fingerprint, edits: cells },
+  };
+}
+
+function agStandardChoices(offer, fingerprint) {
+  if (!offer.edits.length) {
+    const clients = offer.missingClients.map((client) => AG_STARTER_LABEL[client]);
+    return clients.length
+      ? muted(
+          'No standard client agents are available to add. Not found on this computer: ' +
+            clients.join(', ') +
+            '.',
+        )
+      : null;
+  }
+  const rows = new Map();
+  for (const edit of offer.edits) {
+    if (!rows.has(edit.agent)) rows.set(edit.agent, []);
+    rows.get(edit.agent).push(edit);
+  }
+  const row = ([agent, edits]) => {
+    const content = edits.map(({ client, callerModel, models }) =>
+      h(
+        'li',
+        null,
+        h('strong', null, AG_STARTER_LABEL[client]),
+        ' · ',
+        [...(callerModel ? ['Model of the caller'] : []), ...models].join(' → '),
+      ),
+    );
+    return h(
+      'details',
+      { class: 'ui-ag-offer' },
+      h(
+        'summary',
+        null,
+        code(agent),
+        ' · ',
+        edits.map((edit) => AG_STARTER_LABEL[edit.client]).join(', '),
+      ),
+      h('ul', null, content),
+      offer.hasMatrix
+        ? agActionBar({
+            ...agStandardAction(edits, fingerprint, false),
+            lead: 'Add only this agent in the listed clients.',
+          })
+        : null,
+    );
+  };
+  return [
+    muted(
+      offer.hasMatrix
+        ? 'Choose one missing agent. Your existing assignments stay as they are.'
+        : 'Check each assignment before adding the list. This changes only client agents in the working file. It starts no job or review.',
+    ),
+    [...rows].map(row),
+    !offer.hasMatrix
+      ? agActionBar({
+          ...agStandardAction(offer.edits, fingerprint, true),
+          lead: 'Run in the project folder to add the listed agents.',
+        })
+      : null,
+  ];
+}
+
+function agOptionalAgents(offer, fingerprint, data) {
+  if (!offer.optional.length) return null;
+  const showHeading =
+    !offer.hasMatrix || offer.edits.length || offer.missingClients.length || offer.skipped?.length;
+  return [
+    showHeading ? h('h3', { id: 'ag-optional-title' }, 'Optional router agents') : null,
+    muted(
+      'Check the data permissions for each agent before you choose. Adding a route alone does not require a review.',
+    ),
+    h(
+      'div',
+      { class: 'tx-scroll ui-whole' },
+      h(
+        'table',
+        {
+          class: 'tx-table ui-stacked ui-ag-stacked ui-ag-optional',
+          'aria-labelledby': showHeading ? 'ag-optional-title' : 'ag-standard-title',
+        },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', { scope: 'col' }, 'Agent'),
+            h('th', { scope: 'col' }, 'When you run it'),
+          ),
+        ),
+        h(
+          'tbody',
+          null,
+          offer.optional.map(({ agent, model, description, guide }) => {
+            if (guide)
+              return h(
+                'tr',
+                null,
+                h('th', { scope: 'row' }, code(agent)),
+                h('td', { 'data-label': 'When you run it' }, description, muted(guide)),
+              );
+            const image = agent === 'image-checker';
+            const [name, effort] = model.split(':');
+            const problem = agChoiceProblem(data, 'temrax', {
+              provider: image ? 'openai' : 'anthropic',
+              model: name,
+              effort,
+            });
+            const what = image ? '--image ' + model : '--agent ' + agent + ' --models ' + model;
+            const payload = image ? { image: model } : { edits: [{ agent, models: [model] }] };
+            return h(
+              'tr',
+              null,
+              h('th', { scope: 'row' }, code(agent)),
+              h(
+                'td',
+                { 'data-label': 'When you run it' },
+                description,
+                problem
+                  ? muted(problem)
+                  : h(
+                      'details',
+                      { class: 'ui-ag-offer' },
+                      h('summary', { 'aria-label': 'Turn on ' + agent }, 'Turn on'),
+                      agActionBar({
+                        commandText:
+                          'temrax agents set ' + what + ' --expect ' + agShellQuote(fingerprint),
+                        savePayload: { kind: 'set', expect: fingerprint, ...payload },
+                        lead: 'Run this command in your project folder to save the route and its data permissions.',
+                      }),
+                    ),
+              ),
+            );
+          }),
+        ),
+      ),
+    ),
+  ];
+}
+
+function agModelLists(data) {
+  const providers = AG_PROVIDERS.map(([provider, label]) => [provider, label + ' API']);
+  const rows = [...AG_STARTERS.slice(0, 3), ...providers].map(([source, title]) => {
+    const list = data.modelLists?.[source];
+    const description = !list
+      ? 'No list. Price list and custom names are not checked.'
+      : (list.names.length ? plural(list.names.length, 'model') : 'Empty list') +
+        ' · ' +
+        `${utc(list.fetchedAt)} UTC`;
+    return h('li', null, h('strong', null, list?.label ?? title), ' · ', description);
+  });
+  return h(
+    'details',
+    { class: 'tx-panel ui-ag-examples' },
+    h('summary', { class: 'tx-pad' }, 'Model lists'),
+    h(
+      'div',
+      { class: 'tx-pad ui-rm-setup-cmd' },
+      muted(
+        'Each client and API has its own list. Opening this page uses the last complete answer.',
+      ),
+      h('ul', null, rows),
+      muted(
+        'Where a list gives no effort levels, the adapter suggests levels not confirmed by the vendor.',
+      ),
+      h('h3', null, 'Look up again'),
+      command('temrax agents models --refresh'),
+      muted('Run in the project folder, then reopen the page with temrax ui.'),
+    ),
+  );
+}
+
+function agSkippedCells(offer) {
+  const skipped = offer.skipped ?? [];
+  if (!skipped.length) return [];
+  const clients = [...new Set(skipped.map(({ client }) => AG_STARTER_LABEL[client]))];
+  return [
+    ...skipped.map(({ agent, client, unavailable }) =>
+      h(
+        'div',
+        { class: 'ui-ag-offer' },
+        h('strong', null, 'Skipped ', code(agent), ' in ', AG_STARTER_LABEL[client]),
+        muted('The list does not offer ', code(unavailable), '.'),
+      ),
+    ),
+    muted('Update ' + clients.join(', ') + ' and look up the models again.'),
+    command('temrax agents models --refresh'),
+  ];
+}
+
+function agStandardPanel(data) {
+  const working = data.report.workingFolder;
+  const offer = data.standard;
+  if (!offer || AG_STATE.stale || working.state !== 'read' || !working.fingerprint) return null;
+  if (
+    offer.hasMatrix &&
+    !offer.edits.length &&
+    !offer.missingClients.length &&
+    !offer.skipped?.length &&
+    !offer.optional.length
+  )
+    return null;
+  const title = offer.hasMatrix
+    ? offer.edits.length || offer.missingClients.length || offer.skipped?.length
+      ? 'Add a missing standard agent'
+      : 'Optional router agents'
+    : 'Start with the standard agents';
+  return h(
+    'details',
+    {
+      class: 'tx-panel ui-ag-examples',
+      open: AG_STATE.standardOpen,
+      ontoggle: ({ currentTarget }) => {
+        if (currentTarget.isConnected) AG_STATE.standardOpen = currentTarget.open;
+      },
+    },
+    h('summary', { class: 'tx-pad', id: 'ag-standard-title' }, title),
+    h(
+      'div',
+      { class: 'tx-pad ui-rm-setup-cmd' },
+      agStandardChoices(offer, working.fingerprint),
+      agSkippedCells(offer),
+      agOptionalAgents(offer, working.fingerprint, data),
+    ),
+  );
+}
+
 function drawAgents() {
   const head = h(
     'div',
@@ -2199,12 +2810,24 @@ function drawAgents() {
     return [head, note(report.workingFolder.cause, report.workingFolder.next)];
   if (!hasAny && AG_STATE.stale)
     return [head, agSavedBanner(), agLiveNoticeBanner(), muted('No agents configured yet.')];
-  if (!hasAny) return [head, agSavedBanner(), agLiveNoticeBanner(), agEmptyPanel(agentsData)];
+  if (!hasAny)
+    return [
+      head,
+      agSavedBanner(),
+      agLiveNoticeBanner(),
+      agStandardPanel(agentsData),
+      agExamples(agentsData),
+      agModelLists(agentsData),
+      agEmptyPanel(agentsData),
+    ];
   return [
     head,
     agSavedBanner(),
     agLiveNoticeBanner(),
     agMatrixPanel(agentsData),
+    agExamples(agentsData),
+    agStandardPanel(agentsData),
+    agModelLists(agentsData),
     agCrossModelPanel(agentsData),
   ];
 }

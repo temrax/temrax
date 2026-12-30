@@ -3,12 +3,13 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkConnection,
   credentialName,
   environmentCredentials,
+  fetchVendorModels,
   isCiEnvironment,
   Secret,
 } from '@temrax/router';
+import type { VendorModel } from '@temrax/router';
 import { reviewSettings, writtenByEntries } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { startedByClient } from '@temrax/telemetry';
@@ -25,6 +26,8 @@ import { labelOf, PROVIDERS, readComputer } from './agents/computer.ts';
 import { describeAgents } from './agents/matrix.ts';
 import { readFile } from './agents/read.ts';
 import { OWN_FILE } from './agents/template.ts';
+import { deleteModelSnapshot } from './agents/model-store.ts';
+import { saveVendorModels } from './agents/vendor-models.ts';
 
 type Vendor = keyof typeof PROVIDERS;
 const VENDORS = Object.keys(PROVIDERS).sort() as Vendor[];
@@ -198,9 +201,13 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const key = new Secret(typed);
 
   const lines: string[] = [];
+  let fetchedModels: readonly VendorModel[] | null = null;
   if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
   else {
-    const { state, host: address, status } = await checkConnection(vendor, key, host.transport);
+    const answer = await fetchVendorModels(vendor, key, host.transport, {
+      nowMs: (host.now?.() ?? new Date()).getTime(),
+    });
+    const { state, host: address, status } = answer;
     if (state === 'refused') {
       host.write(
         [
@@ -210,6 +217,7 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       );
       return EXIT.domainBlocked;
     }
+    if (state === 'connected') fetchedModels = answer.models;
     lines.push(
       state === 'connected'
         ? `Connected: ${label} accepts this key.`
@@ -217,11 +225,38 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
   }
   await changeKeyFile(host, name, key.reveal());
+  const cacheNotes: string[] = [];
+  if (inEnvironment(host, name)) {
+    if (fetchedModels !== null) {
+      cacheNotes.push(
+        `The model list of this key was not stored because ${name} in your shell is used instead.`,
+      );
+    }
+  } else if (fetchedModels !== null) {
+    try {
+      saveVendorModels(host, vendor, fetchedModels, host.now?.() ?? new Date());
+    } catch {
+      // Model cache failure never discards a stored key or prints its value.
+      cacheNotes.push(
+        `The model list of ${label} could not be saved; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
+      );
+    }
+  } else {
+    try {
+      deleteModelSnapshot(host, vendor);
+    } catch {
+      // Snapshot cleanup failure never discards a stored key or prints its value.
+      cacheNotes.push(
+        `The previous model list of ${label} could not be removed; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
+      );
+    }
+  }
   host.write(
     [
       ...lines,
       `${name} is in ${KEY_FILE}, which only you can read.`,
       ...environmentNote(host, name),
+      ...cacheNotes,
     ].join('\n'),
   );
   return EXIT.passed;
@@ -232,6 +267,13 @@ async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = optionsOf(argv.slice(1), REMOVE_OPTIONS);
   const name = await ownName(vendor, options, host);
   const wasThere = await changeKeyFile(host, name, null);
+  if (!inEnvironment(host, name)) {
+    try {
+      deleteModelSnapshot(host, vendor);
+    } catch {
+      // Snapshot cleanup failure never hides key removal.
+    }
+  }
   host.write(
     [
       wasThere

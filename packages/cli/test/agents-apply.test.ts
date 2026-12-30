@@ -638,3 +638,61 @@ test('V1.340: new setup suggests claude-opus-5-6 while an existing claude-opus-5
   assert.match(repeat, /Nothing was written/u);
   assert.equal(textOf(existing), before);
 });
+
+test('agents apply accepts whitespace in --writers and --reviewers, keeps --scope comma-only, and refuses spaces inside model names', async (t) => {
+  const comma = makeProject(t, verifyOnly);
+  const space = makeProject(t, verifyOnly);
+  for (const project of [comma, space]) {
+    mkdirSync(join(project.folder, 'src', 'a'), { recursive: true });
+    mkdirSync(join(project.folder, 'packages', 'my pkg'), { recursive: true });
+  }
+
+  await apply(
+    comma,
+    '--setup',
+    'review',
+    '--writers',
+    'claude,codex',
+    '--reviewers',
+    'gpt-6.1-sol:xhigh,gemini-4-neon:high',
+    '--scope',
+    'src/a,packages/my pkg',
+    '--pay',
+    'api',
+  );
+  await apply(
+    space,
+    '--setup',
+    'review',
+    '--writers',
+    'claude codex',
+    '--reviewers',
+    'gpt-6.1-sol:xhigh gemini-4-neon:high',
+    '--scope',
+    'src/a,packages/my pkg',
+    '--pay',
+    'api',
+  );
+  assert.equal(textOf(space), textOf(comma));
+  assert.deepEqual(reviewSettings(resolveConfig({ project: textOf(space) })).required[0]?.paths, [
+    'packages/my pkg/',
+    'src/a/',
+    'temrax.config.json',
+  ]);
+
+  const unchanged = textOf(space);
+  const refusals: readonly (readonly string[])[] = [
+    ['--setup', 'review', '--writers', 'claude,,codex'],
+    ['--setup', 'review', '--writers', 'claude claude'],
+    ['--setup', 'review', '--writers', 'claude', '--reviewers', 'gpt 6.1:xhigh'],
+    ['--setup', 'review-and-qa', '--writers', 'claude', '--qa', 'claude-opus 5:high'],
+    ['--setup', 'review', '--writers', 'claude', '--image', 'gpt-6.1 terra:high'],
+  ];
+  for (const args of refusals) {
+    const answer = await space.run('agents', 'apply', '--repository', space.folder, ...args);
+    assert.equal(answer.exit, EXIT.refused, args.join(' '));
+    const parsed = JSON.parse(answer.text);
+    assert.equal(parsed.refusal, 'invalid_option', args.join(' '));
+    assert.equal(textOf(space), unchanged, args.join(' '));
+  }
+});

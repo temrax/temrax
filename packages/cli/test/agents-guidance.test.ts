@@ -198,14 +198,14 @@ test('subscription advice skips the author unless another job needs that vendor'
   assert.deepEqual(subscriptions(await p.agents(...own)), ['anthropic']);
   assert.deepEqual(subscriptions(await p.agents()), ['anthropic']);
   const second = await p.agents(...own, '--second', 'openai');
-  assert.match(second, /mark-personal --subscription anthropic,openai once/u);
+  assert.match(second, /mark-personal --subscription "anthropic,openai" once/u);
   await p.apply('verify');
   const both = await p.apply('review', '--writers', 'claude,codex', ...reviewers);
-  assert.deepEqual(subscriptions(both), ['openai,anthropic', 'openai,anthropic']);
+  assert.deepEqual(subscriptions(both), ['"openai,anthropic"', '"openai,anthropic"']);
 
   await p.apply('verify');
   const qa = await p.apply('review-and-qa', '--writers', 'claude', ...reviewers);
-  assert.deepEqual(subscriptions(qa), ['openai,anthropic', 'openai,anthropic']);
+  assert.deepEqual(subscriptions(qa), ['"openai,anthropic"', '"openai,anthropic"']);
 });
 
 test('a fetched main with review and QA governs even a locally uncommitted setup', async (t) => {

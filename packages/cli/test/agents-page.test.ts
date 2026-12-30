@@ -166,9 +166,11 @@ const BASE_PAGE = {
 } as const satisfies PageData;
 
 function splitCommand(line: string): string[] {
-  const tokens = line.match(/'[^']*'|[^\s]+/gu) ?? [];
+  const tokens = line.match(/"[^"]*"|'[^']*'|[^\s]+/gu) ?? [];
   return tokens.map((token) =>
-    token.startsWith("'") && token.endsWith("'") ? token.slice(1, -1) : token,
+    (token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))
+      ? token.slice(1, -1)
+      : token,
   );
 }
 
@@ -517,7 +519,7 @@ test('copied Smart API Router and Agents set commands execute cleanly against re
   assert.match(routerCmd, /--budget 15/u);
   assert.match(routerCmd, /--at-budget warn/u);
   assert.match(routerCmd, /--timeout 45/u);
-  assert.match(routerCmd, /--share google:review:base,candidate:no-attachments/u);
+  assert.match(routerCmd, /--share "google:review:base,candidate:no-attachments"/u);
 
   const argv2 = splitCommand(routerCmd).slice(1);
   const res2 = await project.run(...argv2, '--repository', project.folder);
@@ -704,7 +706,7 @@ test('vendor rules, model overrides and a stale preview use the same file as the
   );
   await copied(
     project,
-    'temrax agents review --written-by anthropic --by openai,google --expect ' +
+    'temrax agents review --written-by anthropic --by "openai,google" --expect ' +
       exact.report.workingFolder.fingerprint,
   );
   const mixed = await readPage(project);

@@ -142,7 +142,7 @@ jobs:
     name: suite (${{ matrix.line }}, part ${{ matrix.part }} of 4)
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:

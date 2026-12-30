@@ -678,3 +678,170 @@ test('temrax agents set preserves unrelated explicit empty lists and single-line
     '{"schemaVersion":10,"router":{"maxBudgetUsd":12,"assignments":[]},"qa":{"required":[]},"models":[]}\n',
   );
 });
+
+test('agent write refusals append Nothing was written once, name --help on unknown options, and give next steps when stuck', async (t) => {
+  const project = makeProject(t, verifyOnly);
+
+  // Unknown option on set names --help + Nothing was written once.
+  const unknownSet = await project.run('agents', 'set', '--bogus', '--repository', project.folder);
+  assert.equal(unknownSet.exit, EXIT.refused);
+  const unknownSetMsg = (JSON.parse(unknownSet.text) as { message: string }).message;
+  assert.match(unknownSetMsg, /temrax agents set --help/u);
+  assert.equal(unknownSetMsg.match(/Nothing was written\./gu)?.length, 1);
+
+  // Positional arg on set names --help + Nothing was written once.
+  const posSet = await project.run('agents', 'set', 'extra', '--repository', project.folder);
+  assert.equal(posSet.exit, EXIT.refused);
+  const posSetMsg = (JSON.parse(posSet.text) as { message: string }).message;
+  assert.match(posSetMsg, /temrax agents set --help/u);
+  assert.equal(posSetMsg.match(/Nothing was written\./gu)?.length, 1);
+
+  // Refusal that already says Nothing was written is not doubled.
+  const stale = await project.run(
+    'agents',
+    'set',
+    '--budget',
+    '12',
+    '--expect',
+    '000000000000',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(stale.exit, EXIT.refused);
+  const staleMsg = (JSON.parse(stale.text) as { message: string }).message;
+  assert.equal(staleMsg.match(/Nothing was written\./gu)?.length, 1);
+
+  // agents apply refusal also gets Nothing was written once + --help on unknown option.
+  const unknownApply = await project.run(
+    'agents',
+    'apply',
+    '--bogus',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(unknownApply.exit, EXIT.refused);
+  const unknownApplyMsg = (JSON.parse(unknownApply.text) as { message: string }).message;
+  assert.match(unknownApplyMsg, /temrax agents apply --help/u);
+  assert.equal(unknownApplyMsg.match(/Nothing was written\./gu)?.length, 1);
+
+  // Stuck-user refusals include a concrete next step.
+  writeFileSync(join(project.folder, 'temrax.config.json'), Buffer.from([0xff, 0xfe, 0x00]));
+  const badUtf8 = await project.run(
+    'agents',
+    'set',
+    '--budget',
+    '12',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(badUtf8.exit, EXIT.refused);
+  const badUtf8Msg = (JSON.parse(badUtf8.text) as { message: string }).message;
+  assert.match(badUtf8Msg, /Save the file as UTF-8/u);
+  assert.equal(badUtf8Msg.match(/Nothing was written\./gu)?.length, 1);
+
+  writeFileSync(
+    join(project.folder, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 6,
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  );
+  const oldSchema = await project.run(
+    'agents',
+    'set',
+    '--budget',
+    '12',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(oldSchema.exit, EXIT.refused);
+  const oldSchemaMsg = (JSON.parse(oldSchema.text) as { message: string }).message;
+  assert.match(oldSchemaMsg, /Run temrax init on an untouched setup, or update schemaVersion/u);
+  assert.equal(oldSchemaMsg.match(/Nothing was written\./gu)?.length, 1);
+});
+
+test('agents set accepts comma and whitespace lists identically and refuses names with spaces inside', async (t) => {
+  const comma = makeProject(t, wholeMatrixConfig());
+  const space = makeProject(t, wholeMatrixConfig());
+
+  await runSet(
+    comma,
+    '--agent',
+    'co-author-protective',
+    '--client',
+    'claude-code',
+    '--models',
+    'caller,claude-sonnet-5-6:high,claude-haiku-5-5:low',
+    '--share',
+    'openai:review,qa:base,candidate:no-attachments',
+  );
+  await runSet(
+    space,
+    '--agent',
+    'co-author-protective',
+    '--client',
+    'claude-code',
+    '--models',
+    'caller claude-sonnet-5-6:high claude-haiku-5-5:low',
+    '--share',
+    'openai:review qa:base candidate:no-attachments',
+  );
+  assert.equal(textOf(space), textOf(comma));
+  resolveConfig({ project: textOf(space) });
+
+  const unchanged = textOf(space);
+  const refusals: readonly (readonly [readonly string[], RegExp])[] = [
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'claude opus:high'],
+      /<model>:<effort>/u,
+    ],
+    [
+      [
+        '--agent',
+        'architect',
+        '--client',
+        'claude-code',
+        '--models',
+        'claude opus:high',
+        '--unchecked',
+      ],
+      /<model>:<effort>/u,
+    ],
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'openai/my model:high'],
+      /<model>:<effort>/u,
+    ],
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'claude-sonnet-5-6 :high'],
+      /<model>:<effort>/u,
+    ],
+    [
+      [
+        '--agent',
+        'architect',
+        '--client',
+        'claude-code',
+        '--models',
+        'claude-sonnet-5-6:high,,claude-haiku-5-5:low',
+      ],
+      /comma-separated/u,
+    ],
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'caller caller'],
+      /caller at most once/u,
+    ],
+    [['--image', 'openai/my model:high'], /<model>:<effort>/u],
+    [['--share', 'openai:review:bad side:no-attachments'], /sides from/u],
+    [['--share', 'openai:review,,qa:base:no-attachments'], /operations from/u],
+  ];
+  for (const [args, pattern] of refusals) {
+    const answer = await space.run('agents', 'set', '--repository', space.folder, ...args);
+    assert.equal(answer.exit, EXIT.refused, args.join(' '));
+    const parsed = JSON.parse(answer.text);
+    assert.equal(parsed.refusal, 'invalid_option', args.join(' '));
+    assert.match(parsed.message, pattern, args.join(' '));
+    assert.equal(textOf(space), unchanged, args.join(' '));
+  }
+});

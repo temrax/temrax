@@ -1473,6 +1473,7 @@
   .tx .ui-ag-stacked > thead {
     display: none;
   }
+  .tx .ui-head code,
   .tx .ui-ag-stacked td > code,
   .tx .ui-ag-criteria-list dd > code {
     white-space: normal;
@@ -1508,5 +1509,47 @@
   }
   .tx .ui-ag-kv dd {
     margin-block-end: 0.5rem;
+  }
+}
+
+.tx .ui-ag-examples summary {
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tx .ui-ag-examples summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.tx .ui-ag-examples > summary::marker,
+.tx .ui-ag-offer > summary::marker {
+  color: var(--temrax-muted);
+}
+.tx .ui-ag-examples[open] > summary {
+  border-bottom: 1px solid var(--temrax-border);
+}
+.tx .ui-ag-examples .ui-ag-offer {
+  padding: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+.tx .ui-ag-examples .ui-command pre {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 40rem) {
+  .tx .ui-ag-examples > summary {
+    font-size: 0.875rem;
+    padding-inline: 0.625rem;
+  }
+}
+
+@media (min-width: 40.0625rem) {
+  .tx .ui-ag-optional tbody th {
+    width: 1%;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
   }
 }

@@ -2,6 +2,7 @@
 // (`#/router`) areas. Built exclusively from the product's own agent reader, price catalog and
 // adapter effort lists; holds no key values.
 import {
+  clientAgents,
   fromVersion8,
   operationSettings,
   ownerMerges,
@@ -17,6 +18,10 @@ import type { Host } from '../host.ts';
 import { baseKnowsCriteria } from '../agents/read.ts';
 import { IMAGE_ROLE } from '../agents/hints.ts';
 import { agentsState } from '../agents.ts';
+import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agents/standard.ts';
+import { localLists, sourceLabel } from '../agents/selection.ts';
+import type { Lists } from '../agents/selection.ts';
+import { MODEL_SOURCES } from '../agents/model-store.ts';
 import { PROVIDERS, providerOf } from '../agents/computer.ts';
 import { effortsOf } from '../agents/matrix.ts';
 import { keyStates, type KeyState } from '../keys-command.ts';
@@ -70,6 +75,8 @@ export interface WorkingConfigSummary extends ConfigSummary {
 
 export interface AgentsPageData {
   readonly report: AgentsReport;
+  readonly standard?: ReturnType<typeof standardOffer>;
+  readonly modelLists?: ReturnType<typeof pageLists>;
   readonly keySources: Readonly<Record<string, KeyState['source'] | 'unreadable'>>;
   readonly keyUsers: Readonly<Record<string, readonly string[]>>;
   readonly inEffectConfig: ConfigSummary | null;
@@ -193,6 +200,49 @@ async function keySummary(
   }
 }
 
+// Never serialize an executable location, credentials or raw provider responses into the page.
+function pageLists(lists: Lists) {
+  return Object.fromEntries(
+    MODEL_SOURCES.flatMap((source) => {
+      const list = lists[source];
+      if (!list) return [];
+      const { names, efforts, fetchedAt } = list;
+      return [
+        [source, { names, efforts, fetchedAt, label: sourceLabel(source, list, false) }] as const,
+      ];
+    }),
+  );
+}
+
+function standardOffer(config: EffectiveConfig, report: AgentsReport, lists: Lists) {
+  const existingAgents = clientAgents(config);
+  const routedRoles = config.router.assignments.map(({ role }) => role);
+  const foundClients = report.computer.clients;
+  const { edits, skipped } = standardPlan({ foundClients, existingAgents, routedRoles, lists });
+  const missingClients =
+    edits.length || skipped.length
+      ? []
+      : [
+          ...new Set(
+            standardClientEdits({
+              foundClients: { claude: true, codex: true, agy: true },
+              existingAgents,
+              routedRoles,
+            }).map((entry) => entry.client),
+          ),
+        ];
+  return {
+    missingClients,
+    skipped,
+    hasMatrix: existingAgents.length > 0 || routedRoles.length > 0,
+    edits,
+    optional: optionalRouterAgents.filter(
+      ({ agent }) =>
+        !routedRoles.includes(agent) && !existingAgents.some((entry) => entry.agent === agent),
+    ),
+  };
+}
+
 export async function agentsModel(repository: GitRepository, host: Host): Promise<AgentsPageData> {
   const { report, main, folder } = await agentsState(
     repository.repository,
@@ -200,9 +250,14 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
     host,
     Object.values(DEFAULT_CREDENTIAL_NAMES),
   );
+  const lists = localLists(host);
   // Keep the configuration files and credential values out of the page.
   return {
     report,
+    modelLists: pageLists(lists),
+    ...(folder.state === 'read' && folder.config.schemaVersion >= 7
+      ? { standard: standardOffer(folder.config, report, lists) }
+      : {}),
     ...(await keySummary(folder.state === 'read' ? folder.config : null, host)),
     inEffectConfig:
       main.state === 'read'

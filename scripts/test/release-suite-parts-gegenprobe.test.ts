@@ -774,7 +774,7 @@ interface Mutant {
 const first = LINES[0];
 const second = LINES[1];
 // Unique to the suite job: build has other needs or none, windows-install another runner.
-const SUITE_HEAD = '    needs: build\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n';
+const SUITE_HEAD = '    needs: build\n    runs-on: ubuntu-latest\n    timeout-minutes: 25\n';
 const LAST_ENTRY = entryText(second.line, second.node, 4);
 const MATRIX_HEAD = `      matrix:\n        include:\n${entryText(first.line, first.node, 1)}`;
 
@@ -974,7 +974,7 @@ for (const mutant of needsMutants) {
 }
 
 const differenceMutants: Mutant[] = [
-  { why: 'another timeout', from: SUITE_HEAD, to: SUITE_HEAD.replace('15', '16') },
+  { why: 'another timeout', from: SUITE_HEAD, to: SUITE_HEAD.replace('25', '16') },
   { why: 'one part fewer', from: LAST_ENTRY, to: '' },
   { why: 'another count in the command', from: '"$SUITE_PART/4"', to: '"$SUITE_PART/5"' },
   { why: 'fail-fast', from: '      fail-fast: false\n', to: '      fail-fast: true\n' },
