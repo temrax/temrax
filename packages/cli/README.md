@@ -6,6 +6,8 @@ It compares named criteria against values reported by your tests, and checks tha
 
 Works with Codex, Claude Code and Antigravity.
 
+Temrax is open source under the Apache-2.0 licence, maintained by one person, Bruno Persi, with no company behind it.
+
 [Installation and first pull request](https://github.com/temrax/temrax#readme) in the main README.
 For host prerequisites, common first-hour stops, and removal, see
 [What Temrax needs and what it does](https://github.com/temrax/temrax/blob/main/docs/delivery/needs.md),
