@@ -1,0 +1,429 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { makeHost, gitPath } from './support/world.ts';
+
+const CONFIG_JSON = `${JSON.stringify(
+  {
+    schemaVersion: 10,
+    operation: { mode: 'single-user' },
+  },
+  null,
+  2,
+)}\n`;
+
+const PACKAGE_JSON = `${JSON.stringify({ name: 'demo', scripts: { test: 'node --test "test/*.test.mjs"' } }, null, 2)}\n`;
+const TEST_FILE = "import test from 'node:test';\ntest('ok', () => {});\n";
+
+function writeProjectFiles(repo: string, includeConfig: boolean) {
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), PACKAGE_JSON);
+  writeFileSync(join(repo, 'test', 'a.test.mjs'), TEST_FILE);
+  writeFileSync(join(repo, '.gitignore'), '');
+  if (includeConfig) writeFileSync(join(repo, 'temrax.config.json'), CONFIG_JSON);
+}
+
+function git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
+  return execFileSync(gitPath(), [...args], {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Author',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test Author',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      ...env,
+    },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  }).trim();
+}
+
+async function inDir<T>(folder: string, action: () => Promise<T>): Promise<T> {
+  const before = process.cwd();
+  try {
+    process.chdir(folder);
+    return await action();
+  } finally {
+    process.chdir(before);
+  }
+}
+
+function makeTempWorkspace(t: test.TestContext) {
+  const base = makeHost(t, null);
+  const { root, home } = base;
+  const runCmd = async (cwd: string, argv: readonly string[]) => {
+    const lineStart = base.lines.length;
+    const errStart = base.output.stderr.length;
+    const exit = await inDir(cwd, () => run([...argv], base.host));
+    return {
+      exit,
+      stdout: base.lines.slice(lineStart).join('\n'),
+      stderr: base.output.stderr.slice(errStart),
+    };
+  };
+  return { root, home, host: base.host, output: base.output, lines: base.lines, runCmd };
+}
+
+function makePopulatedBare(root: string, name: string, branch = 'main'): string {
+  const bare = join(root, `${name}.git`);
+  const seed = join(root, `${name}-seed`);
+  mkdirSync(bare, { recursive: true });
+  mkdirSync(seed, { recursive: true });
+  git(bare, ['init', '--bare', '-b', branch]);
+  git(seed, ['init', '-b', branch]);
+  writeProjectFiles(seed, true);
+  git(seed, ['add', '.']);
+  git(seed, ['commit', '-m', 'Initial commit']);
+  git(seed, ['remote', 'add', 'origin', bare]);
+  git(seed, ['push', '-u', 'origin', branch]);
+  return bare;
+}
+
+test('V1.378 place 1: empty repo (0 commits) names first commit (+ temrax init only when config is missing), never bare set-head, and works once followed', async (t) => {
+  const w = makeTempWorkspace(t);
+  const repo = join(w.root, 'empty-repo');
+  const bare = join(w.root, 'empty-origin.git');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(bare, { recursive: true });
+  git(bare, ['init', '--bare', '-b', 'main']);
+  git(repo, ['init', '-b', 'main']);
+  writeProjectFiles(repo, false);
+
+  // Without temrax.config.json
+  const ui1 = await w.runCmd(repo, ['ui', '--no-open']);
+  const obs1 = await w.runCmd(repo, ['observe']);
+  const ag1 = await w.runCmd(repo, ['agents', '--json']);
+  const ver1 = await w.runCmd(repo, ['verify', 'plan']);
+
+  assert.equal(ui1.exit, EXIT.passed);
+  assert.equal(JSON.parse(ui1.stdout).journal, 'not_set_up');
+  assert.equal(JSON.parse(ui1.stdout).code, 'repository_unreadable');
+  assert.match(ui1.stderr, /no commits yet/iu);
+  assert.match(ui1.stderr, /temrax init/u);
+
+  assert.equal(obs1.exit, EXIT.refused);
+  assert.equal(JSON.parse(obs1.stdout).refusal, 'repository_unreadable');
+  assert.match(JSON.parse(obs1.stdout).message, /no commits yet.*temrax init/iu);
+
+  assert.equal(ag1.exit, EXIT.passed);
+  const ag1Json = JSON.parse(ag1.stdout);
+  assert.equal(ag1Json.inEffect.code, 'repository_unreadable');
+  assert.match(ag1Json.inEffect.cause, /no commits yet/iu);
+  assert.match(ag1Json.inEffect.next, /temrax init/u);
+
+  assert.equal(ver1.exit, EXIT.refused);
+  assert.equal(JSON.parse(ver1.stdout).refusal, 'base_unresolved');
+  assert.match(
+    JSON.parse(ver1.stdout).message,
+    /origin\/HEAD.*no commits yet.*temrax init.*--repository.*--base/iu,
+  );
+
+  // With temrax.config.json already present on disk (still 0 commits): should NOT ask to run temrax init
+  writeFileSync(join(repo, 'temrax.config.json'), CONFIG_JSON);
+  const obs2 = await w.runCmd(repo, ['observe']);
+  const ag2 = await w.runCmd(repo, ['agents', '--json']);
+  const ver2 = await w.runCmd(repo, ['verify', 'plan']);
+  assert.match(JSON.parse(obs2.stdout).message, /no commits yet/iu);
+  assert.doesNotMatch(JSON.parse(obs2.stdout).message, /temrax init/u);
+  assert.doesNotMatch(JSON.parse(ag2.stdout).inEffect.next, /temrax init/u);
+  assert.doesNotMatch(JSON.parse(ver2.stdout).message, /temrax init/u);
+
+  // Follow the printed steps literally: commit, add origin, push, set-head --auto
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-m', 'Initial commit']);
+  git(repo, ['remote', 'add', 'origin', bare]);
+  git(repo, ['push', '-u', 'origin', 'main']);
+  git(repo, ['remote', 'set-head', 'origin', '--auto']);
+
+  const uiOk = await w.runCmd(repo, ['ui', '--no-open']);
+  const obsOk = await w.runCmd(repo, ['observe']);
+  const agOk = await w.runCmd(repo, ['agents', '--json']);
+  git(repo, ['switch', '-c', 'change']);
+  writeFileSync(join(repo, 'note.txt'), 'change\n');
+  git(repo, ['add', 'note.txt']);
+  git(repo, ['commit', '-m', 'Change']);
+  const verOk = await w.runCmd(repo, ['verify', 'plan']);
+  assert.equal(JSON.parse(uiOk.stdout).journal, 'collected');
+  assert.equal(obsOk.exit, EXIT.passed, obsOk.stdout);
+  assert.equal(JSON.parse(agOk.stdout).inEffect.state, 'read');
+  assert.equal(verOk.exit, EXIT.passed, verOk.stdout);
+});
+
+test('V1.378 place 2: commits without origin advises git remote add origin + push + set-head, and works once followed', async (t) => {
+  const w = makeTempWorkspace(t);
+  const repo = join(w.root, 'no-origin');
+  const bare = join(w.root, 'no-origin-dest.git');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(bare, { recursive: true });
+  git(bare, ['init', '--bare', '-b', 'main']);
+  git(repo, ['init', '-b', 'main']);
+  writeProjectFiles(repo, true);
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-m', 'Initial commit']);
+
+  const ui = await w.runCmd(repo, ['ui', '--no-open']);
+  const obs = await w.runCmd(repo, ['observe']);
+  const ag = await w.runCmd(repo, ['agents', '--json']);
+  const ver = await w.runCmd(repo, ['verify', 'plan']);
+
+  assert.equal(JSON.parse(ui.stdout).journal, 'not_set_up');
+  assert.match(
+    ui.stderr,
+    /no "origin" remote.*git remote add origin <repository-url>.*git push -u origin main/iu,
+  );
+
+  assert.equal(obs.exit, EXIT.refused);
+  assert.equal(JSON.parse(obs.stdout).refusal, 'repository_unreadable');
+  assert.match(
+    JSON.parse(obs.stdout).message,
+    /no "origin" remote.*git remote add origin <repository-url>.*git push -u origin main/iu,
+  );
+
+  const agJson = JSON.parse(ag.stdout);
+  assert.equal(agJson.inEffect.code, 'repository_unreadable');
+  assert.match(agJson.inEffect.cause, /no "origin" remote/iu);
+  assert.match(
+    agJson.inEffect.next,
+    /git remote add origin <repository-url>.*git push -u origin main/iu,
+  );
+
+  assert.equal(ver.exit, EXIT.refused);
+  assert.equal(JSON.parse(ver.stdout).refusal, 'base_unresolved');
+  assert.match(
+    JSON.parse(ver.stdout).message,
+    /origin\/HEAD.*no "origin" remote.*git remote add origin <repository-url>.*git push -u origin main.*--repository.*--base/iu,
+  );
+
+  // Also test `agents set` on detached HEAD without origin (`agents/text.ts:393` wait path)
+  git(repo, ['checkout', '--detach', 'HEAD']);
+  const setDetached = await w.runCmd(repo, ['agents', 'set', '--merge', 'owner']);
+  assert.equal(setDetached.exit, EXIT.passed, setDetached.stdout);
+  assert.match(setDetached.stdout, /no "origin" remote.*git remote add origin <repository-url>/iu);
+  assert.doesNotMatch(setDetached.stdout, /git fetch origin/u);
+  git(repo, ['checkout', '--', 'temrax.config.json']);
+  git(repo, ['switch', 'main']);
+
+  // Follow the printed steps literally
+  git(repo, ['remote', 'add', 'origin', bare]);
+  git(repo, ['push', '-u', 'origin', 'main']);
+  git(repo, ['remote', 'set-head', 'origin', '--auto']);
+
+  const uiOk = await w.runCmd(repo, ['ui', '--no-open']);
+  const obsOk = await w.runCmd(repo, ['observe']);
+  const agOk = await w.runCmd(repo, ['agents', '--json']);
+  git(repo, ['switch', '-c', 'change']);
+  writeFileSync(join(repo, 'note.txt'), 'change\n');
+  git(repo, ['add', 'note.txt']);
+  git(repo, ['commit', '-m', 'Change']);
+  const verOk = await w.runCmd(repo, ['verify', 'plan']);
+  assert.equal(JSON.parse(uiOk.stdout).journal, 'collected');
+  assert.equal(obsOk.exit, EXIT.passed, obsOk.stdout);
+  assert.equal(JSON.parse(agOk.stdout).inEffect.state, 'read');
+  assert.equal(verOk.exit, EXIT.passed, verOk.stdout);
+});
+
+test('V1.378 place 3: origin configured and never fetched advises git fetch origin first, and works once followed', async (t) => {
+  const w = makeTempWorkspace(t);
+  const bare = makePopulatedBare(w.root, 'populated');
+  const repo = join(w.root, 'unfetched');
+  mkdirSync(repo, { recursive: true });
+  git(repo, ['init', '-b', 'main']);
+  writeProjectFiles(repo, true);
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-m', 'Local commit']);
+  git(repo, ['remote', 'add', 'origin', bare]);
+
+  const ui = await w.runCmd(repo, ['ui', '--no-open']);
+  const obs = await w.runCmd(repo, ['observe']);
+  const ag = await w.runCmd(repo, ['agents', '--json']);
+  const ver = await w.runCmd(repo, ['verify', 'plan']);
+
+  assert.match(ui.stderr, /git fetch origin/u);
+  assert.equal(obs.exit, EXIT.refused);
+  assert.match(JSON.parse(obs.stdout).message, /git fetch origin/u);
+  assert.match(JSON.parse(ag.stdout).inEffect.next, /git fetch origin/u);
+  assert.equal(ver.exit, EXIT.refused);
+  assert.match(
+    JSON.parse(ver.stdout).message,
+    /origin\/HEAD.*git fetch origin.*--repository.*--base/u,
+  );
+
+  // Follow the printed command literally
+  git(repo, ['fetch', 'origin']);
+  git(repo, ['remote', 'set-head', 'origin', '--auto']);
+
+  const uiOk = await w.runCmd(repo, ['ui', '--no-open']);
+  const obsOk = await w.runCmd(repo, ['observe']);
+  const agOk = await w.runCmd(repo, ['agents', '--json']);
+  git(repo, ['switch', '-c', 'change', 'origin/main']);
+  writeFileSync(join(repo, 'note.txt'), 'change\n');
+  git(repo, ['add', 'note.txt']);
+  git(repo, ['commit', '-m', 'Change']);
+  const verOk = await w.runCmd(repo, ['verify', 'plan']);
+  assert.equal(JSON.parse(uiOk.stdout).journal, 'collected');
+  assert.equal(obsOk.exit, EXIT.passed, obsOk.stdout);
+  assert.equal(JSON.parse(agOk.stdout).inEffect.state, 'read');
+  assert.equal(verOk.exit, EXIT.passed, verOk.stdout);
+});
+
+test('V1.378 place 4: origin fetched without origin/HEAD advises git remote set-head origin --auto, and works once followed', async (t) => {
+  const w = makeTempWorkspace(t);
+  const bare = makePopulatedBare(w.root, 'trunk-remote', 'trunk');
+  const repo = join(w.root, 'no-head');
+  git(w.root, ['clone', bare, repo]);
+  git(repo, ['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
+
+  const ui = await w.runCmd(repo, ['ui', '--no-open']);
+  const obs = await w.runCmd(repo, ['observe']);
+  const ag = await w.runCmd(repo, ['agents', '--json']);
+  const ver = await w.runCmd(repo, ['verify', 'plan']);
+
+  assert.match(ui.stderr, /git remote set-head origin --auto/u);
+  assert.equal(obs.exit, EXIT.refused);
+  assert.match(JSON.parse(obs.stdout).message, /git remote set-head origin --auto/u);
+  assert.match(JSON.parse(ag.stdout).inEffect.next, /git remote set-head origin --auto/u);
+  assert.doesNotMatch(JSON.parse(ag.stdout).inEffect.next, /git fetch origin/u);
+  assert.equal(ver.exit, EXIT.refused);
+  assert.match(
+    JSON.parse(ver.stdout).message,
+    /origin\/HEAD.*git remote set-head origin --auto.*--repository.*--base/u,
+  );
+
+  // Follow the printed command literally
+  git(repo, ['remote', 'set-head', 'origin', '--auto']);
+
+  const uiOk = await w.runCmd(repo, ['ui', '--no-open']);
+  const obsOk = await w.runCmd(repo, ['observe']);
+  const agOk = await w.runCmd(repo, ['agents', '--json']);
+  git(repo, ['switch', '-c', 'change']);
+  writeFileSync(join(repo, 'note.txt'), 'change\n');
+  git(repo, ['add', 'note.txt']);
+  git(repo, ['commit', '-m', 'Change']);
+  const verOk = await w.runCmd(repo, ['verify', 'plan']);
+  assert.equal(JSON.parse(uiOk.stdout).journal, 'collected');
+  assert.equal(obsOk.exit, EXIT.passed, obsOk.stdout);
+  assert.equal(JSON.parse(agOk.stdout).inEffect.state, 'read');
+  assert.equal(verOk.exit, EXIT.passed, verOk.stdout);
+});
+
+test('V1.378 P87 small cures: bare clone in deliver, agents without temrax init, and keys list', async (t) => {
+  const w = makeTempWorkspace(t);
+
+  // 1. deliver in bare clone vs non-Git folder
+  const bare = makePopulatedBare(w.root, 'bare-deliver');
+  const bareDel = await w.runCmd(bare, ['deliver']);
+  assert.equal(bareDel.exit, EXIT.refused);
+  assert.equal(JSON.parse(bareDel.stdout).refusal, 'checkout_refused');
+  assert.match(JSON.parse(bareDel.stdout).message, /bare Git repository/iu);
+
+  const nonGit = join(w.root, 'plain-dir');
+  mkdirSync(nonGit, { recursive: true });
+  const nonGitDel = await w.runCmd(nonGit, ['deliver']);
+  assert.equal(nonGitDel.exit, EXIT.refused);
+  assert.match(JSON.parse(nonGitDel.stdout).message, /not a Git repository/iu);
+
+  // 2. agents in repo with origin/main but without temrax init
+  const uninitBare = join(w.root, 'uninit.git');
+  const uninitRepo = join(w.root, 'uninit');
+  mkdirSync(uninitBare, { recursive: true });
+  mkdirSync(uninitRepo, { recursive: true });
+  git(uninitBare, ['init', '--bare', '-b', 'main']);
+  git(uninitRepo, ['init', '-b', 'main']);
+  writeFileSync(join(uninitRepo, 'README.md'), 'hi\n');
+  git(uninitRepo, ['add', '.']);
+  git(uninitRepo, ['commit', '-m', 'init']);
+  git(uninitRepo, ['remote', 'add', 'origin', uninitBare]);
+  git(uninitRepo, ['push', '-u', 'origin', 'main']);
+  git(uninitRepo, ['remote', 'set-head', 'origin', '--auto']);
+
+  const agUninit = await w.runCmd(uninitRepo, ['agents', '--json']);
+  assert.equal(agUninit.exit, EXIT.passed);
+  assert.match(JSON.parse(agUninit.stdout).inEffect.next, /temrax init/u);
+
+  // 3. keys list refusal mentions plain temrax keys and keeps security warning
+  const keysList = await w.runCmd(uninitRepo, ['keys', 'list']);
+  assert.equal(keysList.exit, EXIT.refused);
+  assert.equal(JSON.parse(keysList.stdout).refusal, 'unknown_command');
+  assert.match(JSON.parse(keysList.stdout).message, /no subcommand to list keys/iu);
+  assert.match(JSON.parse(keysList.stdout).message, /never goes on the command line/iu);
+});
+
+test('V1.378 P88: agents models --refresh asks all configured vendors in parallel and prints one stderr notice first', async (t) => {
+  const w = makeTempWorkspace(t);
+  const bare = makePopulatedBare(w.root, 'models-repo');
+  const repo = join(w.root, 'models-clone');
+  git(w.root, ['clone', bare, repo]);
+
+  // Barrier: all 3 vendor requests must be in-flight simultaneously before any resolves.
+  // A sequential implementation would hit the 1500ms guard and fail immediately.
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const startedUrls: string[] = [];
+  const allThreeStarted = Promise.withResolvers<void>();
+  let stderrAtFirstRequest = '';
+  const errStart = w.output.stderr.length;
+
+  const host = {
+    ...w.host,
+    environment: {
+      ...w.host.environment,
+      TEMRAX_ANTHROPIC_API_KEY: 'dummy-anthropic-not-real',
+      TEMRAX_GOOGLE_API_KEY: 'dummy-google-not-real',
+      TEMRAX_OPENAI_API_KEY: 'dummy-openai-not-real',
+    },
+    transport: async (url: string) => {
+      if (startedUrls.length === 0) stderrAtFirstRequest = w.output.stderr.slice(errStart);
+      startedUrls.push(url);
+      inFlight += 1;
+      if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+      if (startedUrls.length === 3) allThreeStarted.resolve();
+      await Promise.race([
+        allThreeStarted.promise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('vendor requests were not started in parallel')), 1500),
+        ),
+      ]);
+      inFlight -= 1;
+      if (url.includes('googleapis'))
+        return Response.json({
+          models: [
+            { name: 'models/gemini-4-neon', supportedGenerationMethods: ['generateContent'] },
+          ],
+        });
+      return Response.json({
+        data: [{ id: url.includes('anthropic') ? 'claude-sonnet-5-6' : 'gpt-6.3-astra' }],
+        has_more: false,
+      });
+    },
+  };
+
+  const exit = await inDir(repo, () => run(['agents', 'models', '--refresh'], host));
+  assert.equal(exit, EXIT.passed, w.lines.at(-1));
+  assert.equal(startedUrls.length, 3);
+  assert.equal(maxConcurrent, 3);
+  assert.match(
+    stderrAtFirstRequest,
+    /Claude Code, Codex, Antigravity, Anthropic API, OpenAI API, Google API/u,
+  );
+  assert.match(stderrAtFirstRequest, /15 seconds/u);
+  assert.ok(!stderrAtFirstRequest.includes('dummy-'));
+
+  // Clients-only refresh (no API keys configured): names only clients and 10 seconds
+  const errStart2 = w.output.stderr.length;
+  const exit2 = await inDir(repo, () => run(['agents', 'models', '--refresh'], w.host));
+  assert.equal(exit2, EXIT.passed, w.lines.at(-1));
+  const err2 = w.output.stderr.slice(errStart2);
+  assert.match(
+    err2,
+    /Looking up model lists from Claude Code, Codex, Antigravity \(waiting at most 10 seconds per client\)\./u,
+  );
+  assert.doesNotMatch(err2, /OpenAI API/u);
+});

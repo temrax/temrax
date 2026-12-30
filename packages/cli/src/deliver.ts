@@ -246,10 +246,15 @@ function readCheckedGit(repo: GitRepository, args: readonly string[]): string | 
   return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
 }
 
+function notCheckoutMessage(repo: GitRepository): string {
+  return readCheckedGit(repo, ['rev-parse', '--is-bare-repository'])?.trim() === 'true'
+    ? 'This folder is a bare Git repository, not a working checkout. Clone it first, then run "temrax deliver" in the clone\'s root folder.'
+    : 'This folder is not a Git repository. Clone your repository first, then run "temrax deliver" in its root folder.';
+}
+
 async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false): Promise<string> {
   const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    return 'This folder is not a Git repository. Clone your repository first, then run "temrax deliver" in its root folder.';
+  if (top === null) return notCheckoutMessage(repo);
   try {
     if (realpathSync.native(top.trim()) !== realpathSync.native(repo.repository))
       return 'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.';
@@ -982,11 +987,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
     );
   }
   const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    throw new CliRefusal(
-      'checkout_refused',
-      'This folder is not a Git repository. Clone your repository first, then run "temrax deliver" in its root folder.',
-    );
+  if (top === null) throw new CliRefusal('checkout_refused', notCheckoutMessage(repo));
   try {
     if (realpathSync.native(top.trim()) !== realpathSync.native(repo.repository))
       throw new CliRefusal(

@@ -153,6 +153,7 @@ import { parsePushOrigin, resolveSshConfigHost, type PushOrigin } from './git-pu
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { cures, NEWER_RECORD } from './cures.ts';
+import { diagnoseMissingOrigin, missingOriginNextStep } from './origin-default.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { fetchGitHostMain, fetchMain, readSingleOriginUrl } from './collection.ts';
@@ -248,11 +249,30 @@ const MAIN_REF = /^refs\/(?:heads|remotes\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._/-]{1,2
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 // Without a record of the default branch of `origin`.
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
-const unresolvedMain = (Refusal = CliRefusal) =>
-  new Refusal(
-    'repository_unreadable',
-    'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
-  );
+const unresolvedMain = (
+  repository: string,
+  git: string,
+  explicitMain: boolean,
+  Refusal = CliRefusal,
+) => {
+  if (explicitMain)
+    return new Refusal(
+      'repository_unreadable',
+      'Git could not resolve the main branch. Check the ref passed to --main, or omit --main to use the default branch.',
+    );
+  const diagnosis = diagnoseMissingOrigin(repository, git);
+  if (diagnosis.kind === 'unknown_default_branch')
+    return new Refusal(
+      'repository_unreadable',
+      'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
+    );
+  const { cause, next } = missingOriginNextStep(diagnosis, temraxCommand('init'));
+  const message =
+    diagnosis.kind === 'no_commits'
+      ? `${cause} ${next}`
+      : `${cause} ${next} Or name the ref with --main.`;
+  return new Refusal('repository_unreadable', message);
+};
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
@@ -691,7 +711,8 @@ async function settingsSource(
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
-  if (!commit) throw unresolvedMain(NotSetUp);
+  if (!commit)
+    throw unresolvedMain(base.repository, git, options.value('--main') !== undefined, NotSetUp);
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -718,7 +739,12 @@ async function observeSettings(
       allowRequestedLine: measurementLineEnabled(config, 'local'),
     };
   } catch (error) {
-    if (error instanceof VerifyRefusal) throw unresolvedMain();
+    if (error instanceof VerifyRefusal)
+      throw unresolvedMain(
+        base.repository,
+        observationGit(host, options, base.repository),
+        options.value('--main') !== undefined,
+      );
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
       const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;

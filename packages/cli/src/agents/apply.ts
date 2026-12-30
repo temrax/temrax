@@ -16,6 +16,7 @@ import type { Host } from '../host.ts';
 import { configuredKeyNames } from '../keys.ts';
 import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
+import { diagnoseMissingOrigin } from '../origin-default.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { projectFiles } from '../commands/setup.ts';
@@ -200,8 +201,14 @@ export async function deliveryPlanFor(
         committedSetup: headRequiresPr ? 'needs-pr' : 'direct',
       },
     };
-  } else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
-  else {
+  } else if (main.file.state !== 'read') {
+    const missing =
+      main.file.state === 'unknown' ? diagnoseMissingOrigin(root, git).kind : undefined;
+    next =
+      main.file.state === 'unknown' && (missing === 'no_commits' || missing === 'no_origin')
+        ? { kind: 'wait', reason: main.file.state, cause: main.file.cause, next: main.file.next }
+        : { kind: 'wait', reason: main.file.state };
+  } else {
     next = {
       kind: 'pr',
       branch: await freeBranch(root, git),

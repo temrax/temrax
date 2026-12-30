@@ -317,7 +317,10 @@ export async function keys(argv: readonly string[], host: Host): Promise<ExitCod
   if (argv[0] === 'set') return set(argv.slice(1), host);
   if (argv[0] === 'remove') return remove(argv.slice(1), host);
   if (argv[0] !== undefined && !argv[0].startsWith('--'))
-    throw new CliRefusal('unknown_command', `temrax keys takes set or remove. ${TYPED_KEY}`);
+    throw new CliRefusal(
+      'unknown_command',
+      `temrax keys takes set or remove, or no subcommand to list keys. ${TYPED_KEY}`,
+    );
   const options = optionsOf(argv, LIST_OPTIONS);
   const states = await statesOf(await keyConfig(folderOf(options, host)), host);
   host.write(
