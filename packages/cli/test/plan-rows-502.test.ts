@@ -264,8 +264,8 @@ test('row A8: doctor exits 1 on a branch mismatch and reads an agreeing branch b
 
 test('row G1: a checkout of an ended maker goes with its registration, young or old, its pid in use again or not', async (t) => {
   const world = makeWorld(t);
-  const parent = join(world.root, 'checkouts');
-  mkdirSync(parent);
+  const parent = join(placesOf(world.home).state, 'gate', 'checkouts');
+  mkdirSync(parent, { recursive: true });
   const repo = { repository: world.repository, git: gitPath() };
   const registered = () =>
     git(world.repository, ['worktree', 'list', '--porcelain']).split('\n\n').length - 1;

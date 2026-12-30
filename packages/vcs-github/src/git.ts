@@ -6,8 +6,8 @@
 // the two commits and fixed merge settings: a repository with local attributes or its own merge
 // drivers is refused, so its merge results depend on base and head alone.
 import { execFile } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** A local Git repository (a worktree or a Git directory) and the Git executable that reads it. */
@@ -280,6 +280,34 @@ async function symlinkSetting(local: LocalRepository): Promise<readonly string[]
   return value === 'true' || value === 'false' ? ['-c', `core.symlinks=${value}`] : [];
 }
 
+/** Only forget missing temporary checkouts here, never a user's disconnected worktree. */
+export async function recoverCheckouts(local: LocalRepository, parent: string): Promise<void> {
+  const root = resolve(parent, '..', '..');
+  if (basename(root) !== 'state' || basename(dirname(root)) !== '.temrax') return;
+  const gate = parent === join(root, 'gate', 'checkouts');
+  if (!gate && parent !== join(root, 'verify', 'confirm')) return;
+  try {
+    const list = await runGit(local, ['worktree', 'list', '--porcelain', '-z']);
+    if (list.code !== 0 || !list.stdout.endsWith('\0\0')) return;
+    for (const record of list.stdout.split('\0\0')) {
+      const [line, ...fields] = record.split('\0');
+      if (!line?.startsWith('worktree ') || !fields.includes('detached')) continue;
+      if (fields.some((field) => field === 'locked' || field.startsWith('locked '))) continue;
+      const folder = line.slice('worktree '.length);
+      const name = basename(folder);
+      if (!/^(?:merge|recheck)-[A-Za-z0-9]{6}$/u.test(name)) continue;
+      if (!gate && !name.startsWith('merge-')) continue;
+      const own = join(parent, name);
+      if (folder !== own.split(sep).join('/') || lstatSync(own, { throwIfNoEntry: false }))
+        continue;
+      // A lock taken since the listing still wins with a single --force.
+      await runGit(local, ['worktree', 'remove', '--force', own]);
+    }
+  } catch {
+    // Leave uncertain entries for a later run.
+  }
+}
+
 /**
  * Adds a detached worktree of the repository at `commit` in `folder` (absent or empty), with no
  * hook run: the checkout a recheck of the merge commit reads.
@@ -291,6 +319,7 @@ export async function addCheckout(
 ): Promise<void> {
   await requireCommits(local, commit);
   if (!isAbsolute(folder)) throw new LocalGitFailure('the checkout needs a full path');
+  await recoverCheckouts(local, dirname(folder));
   const args = ['worktree', 'add', '--detach', '--no-checkout', '--quiet', folder, commit];
   if ((await runGit(local, args)).code !== 0)
     throw new LocalGitFailure('Git could not add the checkout');
@@ -314,15 +343,16 @@ export async function addCheckout(
 /** Removes a worktree `addCheckout` added, its folder included; it never throws. */
 export async function removeCheckout(local: LocalRepository, folder: string): Promise<void> {
   try {
-    await runGit(local, ['worktree', 'remove', '--force', folder]);
+    if ((await runGit(local, ['worktree', 'remove', '--force', folder])).code === 0) return;
   } catch {
-    // The folder goes below in any case; Git forgets it on the next prune.
+    // Still try to remove the temporary folder.
   }
-  rmSync(folder, { recursive: true, force: true });
   try {
-    await runGit(local, ['worktree', 'prune']);
+    rmSync(folder, { recursive: true, force: true });
+    // Other worktrees can be on disconnected drives. Only forget this one.
+    await runGit(local, ['worktree', 'remove', '--force', '--force', folder]);
   } catch {
-    // A later prune forgets it.
+    // Git can clear a leftover registration later.
   }
 }
 
