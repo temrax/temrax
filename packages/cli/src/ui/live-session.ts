@@ -4,6 +4,7 @@ import { isCiEnvironment } from '@temrax/router';
 import { type FSWatcher, watch } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 import { liveShell, type PageData } from './page.ts';
@@ -16,6 +17,8 @@ type Choice = { readonly open: OpenBrowser } | { readonly reason: string };
 export function displayFor(host: Host, repository: string): Choice {
   const env = host.environment;
   if (env.TEMRAX_UI === 'file') return { reason: 'TEMRAX_UI=file selects a local file.' };
+  if (env.WSL_DISTRO_NAME)
+    return { reason: 'WSL uses a file so the Windows browser can open the page.' };
   if (
     startedByClient(env) ||
     env.CODEX_SANDBOX ||
@@ -25,12 +28,19 @@ export function displayFor(host: Host, repository: string): Choice {
     env.SSH_TTY ||
     !host.terminal?.()
   ) {
+    const terminal =
+      host.platform === 'win32' ? 'PowerShell, cmd or Windows Terminal' : 'a local terminal';
     return {
-      reason: 'Showing a file here. For live updates run "temrax ui" yourself in a local terminal.',
+      reason:
+        'Showing a file here. For live updates run "' +
+        temraxCommand('ui') +
+        '" yourself in ' +
+        terminal +
+        '.',
     };
   }
   const open = host.liveBrowser?.(repository);
-  return open ? { open } : { reason: 'No local browser is available. Open the file instead.' };
+  return open ? { open } : { reason: 'Live updates need a local browser. Showing a file here.' };
 }
 
 export interface PublishedPage {
@@ -42,6 +52,16 @@ interface Result {
   readonly page: string;
   readonly journal: PageData['journal']['state'];
   readonly code: string | null;
+  readonly message?: string;
+}
+
+function problemFor(result?: Result): string {
+  if (result?.code === 'busy') return 'Another collection is still running. Wait for it to finish.';
+  if (result?.journal === 'not_set_up')
+    return 'This project is not set up. Run ' + temraxCommand('init') + ' in the project.';
+  if (result?.code === 'account_unknown' && result.message) return result.message;
+  const reason = result?.message || result?.code || 'Collection failed';
+  return reason + ' Check the project configuration and run ' + temraxCommand('ui') + ' again.';
 }
 
 type ReaderNotice =
@@ -122,6 +142,7 @@ function watchPublications(
   let running = false;
   let pending = false;
   let projectChanged = true;
+  let retry = true;
   let read: ReadPosition | undefined;
   let stopped = false;
   let scheduled: NodeJS.Timeout | undefined;
@@ -136,7 +157,10 @@ function watchPublications(
   }
   function changed(store: boolean) {
     if (stopped) return;
-    if (!store) projectChanged = true;
+    if (!store) {
+      projectChanged = true;
+      retry = true;
+    }
     pending = true;
     if (running) return;
     clearTimeout(scheduled);
@@ -181,8 +205,17 @@ function watchPublications(
       });
       return;
     }
-    if (message.kind === 'failed') failed(message.result);
     running = false;
+    if (message.kind === 'failed') {
+      failed(message.result);
+      if (retry) {
+        // Even a change to a Git ref with no new journal entry still needs this read.
+        retry = false;
+        projectChanged = true;
+        scheduled = setTimeout(refresh, 2_000);
+        return;
+      }
+    } else retry = true;
     if (pending) changed(true);
   });
   // The tab keeps its last figures and tells the user to restart when the reader dies.
@@ -253,16 +286,8 @@ export async function runLivePage(
       );
     };
     const failed = (result?: Result) => {
-      page.stale();
-      if (announced) return;
-      if (result) {
-        announce(result);
-        host.output(
-          'stderr',
-          Buffer.from('No complete observation yet. Open the file named above for details.\n'),
-        );
-      }
-      void page.stop();
+      page.stale(problemFor(result));
+      if (result) announce(result);
     };
     try {
       finish = watchPublications(argv, repository, page, announce, failed, (text) =>

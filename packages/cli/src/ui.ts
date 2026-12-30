@@ -1,6 +1,7 @@
 // The file remains available when the local live page is off or cannot start.
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { temraxCommand } from './cli-name.ts';
 import { observedSite } from './project-identity.ts';
 import { publicHost } from './github-site.ts';
 import type { Host } from './host.ts';
@@ -107,7 +108,7 @@ export async function ui(
       if (start === 'live') return EXIT.passed;
       fileReason =
         start === 'port-refused'
-          ? 'This computer refused the local port. Run "temrax ui --file" to open a snapshot.'
+          ? `This computer refused the local port. Run "${temraxCommand('ui --file')}" to open a snapshot.`
           : 'The live page could not start. Open the file instead.';
       host = { ...host, showPage: async () => false, terminal: () => null };
     }
@@ -139,6 +140,7 @@ export async function ui(
   const opened =
     !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;
+  if (journal.message) host.liveCollection?.problem?.(journal.message);
   if (view?.deliveryHint) {
     if (host.liveCollection) host.liveCollection.warn(view.deliveryHint);
     else say(view.deliveryHint);

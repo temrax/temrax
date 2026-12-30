@@ -1,5 +1,5 @@
 // This script exists only in the HTTP shell. All user content comes from authenticated responses.
-async function connectPage(draw) {
+async function connectPage(draw, command) {
   const status = document.getElementById('live-status');
   const storage = 'temrax-ui';
   const refreshMs = 5_000;
@@ -11,6 +11,7 @@ async function connectPage(draw) {
   let update;
   let leaving = false;
   let timer;
+  let retryUntil;
 
   function message(text) {
     if (!collectedAt) {
@@ -26,7 +27,7 @@ async function connectPage(draw) {
   function disconnect() {
     document.documentElement.dataset.connection = 'closed';
     for (const action of document.querySelectorAll('[data-live-action]')) action.disabled = true;
-    const report = () => message('Live updates stopped. Run temrax ui again.');
+    const report = () => message('Live updates stopped. Run ' + command + ' again.');
     report();
     if (collectedAt) setInterval(report, 30_000);
   }
@@ -42,7 +43,9 @@ async function connectPage(draw) {
       mode: 'same-origin',
       credentials: 'omit',
       redirect: 'error',
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(
+        retryUntil ? Math.max(1, Math.ceil(retryUntil - performance.now())) : 15_000,
+      ),
     });
     if (response.status === 409 && path === '/snapshot') return null;
     if (!response.ok) throw Error('UI unavailable');
@@ -76,23 +79,30 @@ async function connectPage(draw) {
       present(next);
       generation = state.generation;
     }
-    message(
-      !generation
-        ? 'First collection running…'
-        : state.refreshing
-          ? 'Updating…'
-          : state.stale
-            ? 'Refresh failed. Showing the last complete observation.'
-            : 'Live.',
-    );
+    if (state.stale) {
+      const last = generation ? ' Showing the last complete observation.' : '';
+      message((state.problem || 'Refresh failed.') + last + (state.refreshing ? ' Retrying…' : ''));
+    } else if (!generation) {
+      message('First collection running…');
+    } else {
+      message(state.refreshing ? 'Updating…' : 'Live.');
+    }
     return !generation && performance.now() < fastUntil ? waitingMs : refreshMs;
   }
   async function poll() {
+    const started = performance.now();
     try {
       const delay = await readGeneration();
+      retryUntil = undefined;
       if (!leaving) timer = setTimeout(poll, delay);
     } catch {
-      if (!leaving) disconnect();
+      if (leaving) return;
+      // Retry authenticated reads only. A single-use launch must never be repeated.
+      retryUntil ??= started + 15_000;
+      const left = retryUntil - performance.now();
+      if (left <= 0) return disconnect();
+      message('Reconnecting…');
+      timer = setTimeout(poll, Math.min(1_000, left));
     }
   }
 

@@ -1,6 +1,7 @@
 // The static file carries its own data. The live shell loads it from its own origin only.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { temraxCommand } from '../cli-name.ts';
 import type { CostModel } from './cost-model.ts';
 
 export interface PageData {
@@ -65,7 +66,7 @@ function pageDocument(data: PageData | null): { html: string; policy: string } {
           "document.getElementById('data').textContent = JSON.stringify(first);",
           application,
           'return next => applyGeneration(next);',
-          '});',
+          `}, ${JSON.stringify(temraxCommand('ui')).replaceAll('<', '\\u003c')});`,
         ].join('\n')
       : `'use strict';\n${application}`;
   const policy = [

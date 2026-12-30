@@ -161,7 +161,8 @@ const first: PageData = {
 };
 
 test('one launch admits one tab and only its own origin can read the complete figures', async (t) => {
-  const page = await startLivePage(liveShell());
+  let now = 0;
+  const page = await startLivePage(liveShell(), () => now);
   t.after(() => page.stop());
   const { hostname, port, origin, hash } = new URL(page.address);
   assert.equal(hostname, '127.0.0.1');
@@ -219,12 +220,22 @@ test('one launch admits one tab and only its own origin can read the complete fi
     overview: first,
   });
   assert.equal(await page.claimed, true);
+  // The first read on waking may arrive before the timer has run.
+  now += 120_000;
+  assert.deepEqual(await state(1), { generation: 1, stale: false, refreshing: false });
   assert.deepEqual(await (await snapshot(1)).json(), first);
   page.refreshing();
   assert.deepEqual(await state(1), { generation: 1, stale: false, refreshing: true });
   page.stale();
   assert.deepEqual(await state(1), { generation: 1, stale: true, refreshing: false });
   assert.deepEqual(await (await snapshot(1)).json(), first);
+  page.stale('Another collection is still running.');
+  assert.deepEqual(await state(1), {
+    generation: 1,
+    stale: true,
+    refreshing: false,
+    problem: 'Another collection is still running.',
+  });
   const second = { ...first, generatedAt: '2030-01-01T01:00:00.000Z' };
   page.publish(second);
   assert.equal((await snapshot(1)).status, 409);

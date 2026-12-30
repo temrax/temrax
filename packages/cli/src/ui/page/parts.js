@@ -83,7 +83,8 @@ function note(title, ...children) {
 /** When the page was made and whether its figures are fresh. */
 function standing() {
   // The live status above the figures also covers a stopped service.
-  if (document.documentElement?.dataset?.connection) return [setupDay(), undecidableShared()];
+  if (document.documentElement?.dataset?.connection)
+    return [muted(`Generated ${utc(DATA.generatedAt)} UTC`), setupDay(), undecidableShared()];
   const command = globalThis.location?.protocol === 'file:' ? 'temrax ui --file' : 'temrax ui';
   const { state, code: reason, lastCollection } = DATA.journal;
   const line = muted(`Generated ${utc(DATA.generatedAt)} UTC · run `, code(command), ' to refresh');

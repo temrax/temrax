@@ -31,6 +31,7 @@ parent.on('message', async (command) => {
     let fresh = false;
     let read: ReadPosition | undefined;
     let line = '';
+    let message: string | undefined;
     const deferReport = (save: () => Promise<unknown>) => {
       control.working();
       if (!lastReport) parent.postMessage({ kind: 'deferred' });
@@ -45,6 +46,9 @@ parent.on('message', async (command) => {
         liveCollection: {
           ...control,
           ...(automatic ? { deferReport } : {}),
+          problem: (text) => {
+            message = text;
+          },
           warn: (text) => parent.postMessage({ kind: 'warning', text }),
           beforeRead(repository, folder, ref) {
             const store = { repository, folder, ref };
@@ -66,7 +70,7 @@ parent.on('message', async (command) => {
     if (fresh) parent.postMessage({ kind: 'done' });
     else {
       const { page, journal, code } = JSON.parse(line);
-      parent.postMessage({ kind: 'failed', result: { page, journal, code } });
+      parent.postMessage({ kind: 'failed', result: { page, journal, code, message } });
     }
   } catch {
     // Refusals must never disclose diagnostics or discard the last complete publication.

@@ -6,6 +6,7 @@ import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 
 export interface LiveCollection {
   warn(text: string): void;
+  problem?(message: string): void;
   deferReport?(save: () => Promise<unknown>): void;
   enter(): void;
   working(): void;

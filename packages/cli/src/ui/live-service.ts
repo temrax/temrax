@@ -23,7 +23,7 @@ export interface LivePage {
   readonly closed: Promise<void>;
   publish(data: PageData): void;
   refreshing(): void;
-  stale(): void;
+  stale(problem?: string): void;
   stop(): Promise<void>;
 }
 
@@ -75,7 +75,10 @@ function publication(data: PageData, generation: number): Publication {
   };
 }
 
-export async function startLivePage(shell: Shell): Promise<LivePage> {
+export async function startLivePage(
+  shell: Shell,
+  clock = () => performance.now(),
+): Promise<LivePage> {
   const server = createServer({
     maxHeaderSize: 8192,
     headersTimeout: 5_000,
@@ -100,11 +103,12 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
   const closed = Promise.withResolvers<void>();
   let current: Publication | undefined;
   let stale = false;
+  let problem: string | undefined;
   let refreshing = true;
   let exchanged = false;
   let connected = false;
   let stopping = false;
-  let lastTick = performance.now();
+  let lastTick = clock();
   let deadline = lastTick + START_MS;
 
   function stop(): Promise<void> {
@@ -120,12 +124,15 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
     return closed.promise;
   }
 
-  const timer = setInterval(() => {
-    const now = performance.now();
+  function contactTime() {
+    const now = clock();
     // A suspended computer cannot send a heartbeat. Allow the tab to resume once timers run again.
     if (connected && now - lastTick > START_MS) deadline = Math.max(deadline, now + RELOAD_MS);
     lastTick = now;
-    if (now >= deadline) void stop();
+    return now;
+  }
+  const timer = setInterval(() => {
+    if (contactTime() >= deadline) void stop();
   }, 1_000);
   server.on('error', () => void stop());
   server.on('checkContinue', (_request, response) => refuse(response));
@@ -156,7 +163,7 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
     if (!opening && (!exchanged || !matches(header(request, 'authorization'), 'Bearer ' + right)))
       return refuse(response);
     const body = await bodyOf(request);
-    const now = performance.now();
+    const now = contactTime();
     if (!body || stopping || now >= deadline) return refuse(response);
     const fields = Object.keys(body);
     const json = (value: object) => {
@@ -179,6 +186,7 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
       json({
         generation,
         stale,
+        problem,
         refreshing,
         overview: body.since === generation ? undefined : current?.overview,
       });
@@ -213,13 +221,15 @@ export async function startLivePage(shell: Shell): Promise<LivePage> {
       if (stopping) return;
       current = publication(data, (current?.generation ?? 0) + 1);
       stale = false;
+      problem = undefined;
       refreshing = false;
     },
     refreshing() {
       refreshing = true;
     },
-    stale() {
+    stale(reason) {
       stale = true;
+      problem = reason;
       refreshing = false;
     },
     stop,
