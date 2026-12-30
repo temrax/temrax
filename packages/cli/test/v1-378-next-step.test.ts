@@ -95,9 +95,8 @@ test('V1.378 place 1: empty repo (0 commits) names first commit (+ temrax init o
   mkdirSync(bare, { recursive: true });
   git(bare, ['init', '--bare', '-b', 'main']);
   git(repo, ['init', '-b', 'main']);
-  writeProjectFiles(repo, false);
 
-  // Without temrax.config.json
+  // Completely empty `git init -b main` (0 files, 0 commits, no temrax.config.json)
   const ui1 = await w.runCmd(repo, ['ui', '--no-open']);
   const obs1 = await w.runCmd(repo, ['observe']);
   const ag1 = await w.runCmd(repo, ['agents', '--json']);
@@ -106,28 +105,36 @@ test('V1.378 place 1: empty repo (0 commits) names first commit (+ temrax init o
   assert.equal(ui1.exit, EXIT.passed);
   assert.equal(JSON.parse(ui1.stdout).journal, 'not_set_up');
   assert.equal(JSON.parse(ui1.stdout).code, 'repository_unreadable');
-  assert.match(ui1.stderr, /no commits yet/iu);
+  assert.match(
+    ui1.stderr,
+    /no commits yet.*Add your project files.*git status.*make the first commit/iu,
+  );
+  assert.doesNotMatch(ui1.stderr, /git add \./u);
   assert.match(ui1.stderr, /temrax init/u);
 
   assert.equal(obs1.exit, EXIT.refused);
   assert.equal(JSON.parse(obs1.stdout).refusal, 'repository_unreadable');
-  assert.match(JSON.parse(obs1.stdout).message, /no commits yet.*temrax init/iu);
+  assert.match(
+    JSON.parse(obs1.stdout).message,
+    /no commits yet.*Add your project files.*temrax init/iu,
+  );
+  assert.doesNotMatch(JSON.parse(obs1.stdout).message, /git add \./u);
 
   assert.equal(ag1.exit, EXIT.passed);
   const ag1Json = JSON.parse(ag1.stdout);
   assert.equal(ag1Json.inEffect.code, 'repository_unreadable');
   assert.match(ag1Json.inEffect.cause, /no commits yet/iu);
-  assert.match(ag1Json.inEffect.next, /temrax init/u);
+  assert.match(ag1Json.inEffect.next, /Add your project files.*git status.*temrax init/iu);
 
   assert.equal(ver1.exit, EXIT.refused);
   assert.equal(JSON.parse(ver1.stdout).refusal, 'base_unresolved');
   assert.match(
     JSON.parse(ver1.stdout).message,
-    /origin\/HEAD.*no commits yet.*temrax init.*--repository.*--base/iu,
+    /origin\/HEAD.*no commits yet.*Add your project files.*temrax init.*--repository.*--base/iu,
   );
 
-  // With temrax.config.json already present on disk (still 0 commits): should NOT ask to run temrax init
-  writeFileSync(join(repo, 'temrax.config.json'), CONFIG_JSON);
+  // Follow step 1: add project files (with temrax.config.json), still 0 commits -> should NOT ask for temrax init
+  writeProjectFiles(repo, true);
   const obs2 = await w.runCmd(repo, ['observe']);
   const ag2 = await w.runCmd(repo, ['agents', '--json']);
   const ver2 = await w.runCmd(repo, ['verify', 'plan']);

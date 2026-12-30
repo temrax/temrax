@@ -79,12 +79,12 @@ export function missingOriginNextStep(
   switch (diagnosis.kind) {
     case 'no_commits': {
       const remoteStep = diagnosis.hasOrigin
-        ? `and push the main branch with "git push -u origin ${pushBranch}" and "git remote set-head origin --auto"`
-        : `connect "origin" with "git remote add origin <repository-url>", and push the main branch with "git push -u origin ${pushBranch}" and "git remote set-head origin --auto"`;
+        ? `push the main branch with "git push -u origin ${pushBranch}" and run "git remote set-head origin --auto"`
+        : `connect "origin" with "git remote add origin <repository-url>", push the main branch with "git push -u origin ${pushBranch}", and run "git remote set-head origin --auto"`;
       const initStep = diagnosis.hasConfig ? '' : `, then run "${initCommand}"`;
       return {
         cause: 'This repository has no commits yet.',
-        next: `Make the first commit ("git add ." and "git commit -m \\"Initial commit\\""), ${remoteStep}${initStep}.`,
+        next: `Add your project files, review "git status", make the first commit, ${remoteStep}${initStep}.`,
       };
     }
     case 'no_origin':
