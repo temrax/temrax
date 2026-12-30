@@ -18,7 +18,7 @@ export interface PageData {
    * was; `not_set_up`: the main line holds no configuration yet; `unreadable`: nothing was read.
    */
   readonly journal: {
-    readonly state: 'collected' | 'stored' | 'not_set_up' | 'unreadable';
+    readonly state: 'loading' | 'collected' | 'stored' | 'not_set_up' | 'unreadable';
     readonly code: string | null;
     readonly message: string | null;
     readonly lastCollection: string | null;

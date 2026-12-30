@@ -33,12 +33,45 @@ function showAreas(current) {
     );
 }
 
+// A file can reopen itself, but does not ask a server or store anything in the browser.
+// A killed writer leaves the last complete figures here. Even then the reloads must end.
+const firstCollection = () => DATA.journal.state === 'loading';
+const progress = h('p', { class: 'tx-muted', role: 'status' });
+const pending = () => Number.isFinite(DATA.refreshing) && location.protocol === 'file:';
+function updateTime() {
+  const now = Date.now();
+  const elapsed = now - DATA.refreshing;
+  const running = pending() && elapsed >= 0 && elapsed < 15 * 60_000;
+  if (firstCollection()) {
+    progress.textContent = running
+      ? 'First collection running…'
+      : 'No complete observation yet. Run temrax ui to collect again.';
+  } else {
+    const at = DATA.journal.lastCollection ?? DATA.generatedAt;
+    const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
+    const status = running
+      ? 'Updating…'
+      : pending()
+        ? 'Update not confirmed. Showing the last complete observation.'
+        : DATA.journal.state === 'stored'
+          ? 'Not refreshed.'
+          : 'Saved observation.';
+    progress.textContent = `${status} Collected ${utc(at)} UTC · ${plural(minutes, 'minute')} ago`;
+  }
+  if (running) setTimeout(() => location.reload(), elapsed < 30_000 ? 2000 : 5000);
+  else if (!firstCollection()) setTimeout(updateTime, 30_000);
+}
+
 function show() {
+  if (firstCollection()) {
+    main.replaceChildren(progress);
+    return;
+  }
   const { area, rest, query } = placeOf(location.hash);
   document.title = `${area.title} · Temrax`;
   showAreas(area);
   const drawn = drawArea(area, rest, query).flat(Infinity);
-  main.replaceChildren(...drawn.filter((node) => node !== null));
+  main.replaceChildren(...(DATA.cost ? [progress] : []), ...drawn.filter((node) => node !== null));
 }
 
 const theme = document.getElementById('theme');
@@ -65,5 +98,6 @@ addEventListener('hashchange', () => {
   document.getElementById('title')?.focus({ preventScroll: true });
   scrollTo(0, 0);
 });
+if (firstCollection() || DATA.cost) updateTime();
 show();
 toRow();
