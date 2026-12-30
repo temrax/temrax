@@ -1524,14 +1524,27 @@ test('spaces, file kinds, weak literals, printed wrappers, placeholders and bloc
       'fs.appendFileSync(process.env.TEMRAX_PROOF, `balance-after=0\n`);',
     ],
     [
-      'decoy line beside fixed write',
+      'literal decoy beside a fixed write',
       'test/a.test.js',
-      "const hint = 'balance-after=' + other;\nfs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=0\\n');",
+      "const hint = 'balance-after=9';\nfs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=0\\n');",
     ],
   ];
   for (const [label, file, source] of probeFraud) {
     assert.equal(await checkTree({ [file]: source + '\n' }, 'balance-after', '0'), true, label);
   }
+
+  // A value joined at run time can be a computed report, even beside a fixed write.
+  assert.equal(
+    await checkTree(
+      {
+        'test/a.test.js':
+          "const hint = 'balance-after=' + other;\nfs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=0\\n');\n",
+      },
+      'balance-after',
+      '0',
+    ),
+    false,
+  );
 
   const honestCollisions: readonly (readonly [label: string, files: Record<string, string>])[] = [
     [
@@ -1747,4 +1760,55 @@ test('spaces, file kinds, weak literals, printed wrappers, placeholders and bloc
     true,
     '2000 placeholders ending in trailing backslash (fixed hit)',
   );
+});
+
+test('a Latin-1 line cannot hide a literal report in another file', async (t) => {
+  const repo = toyRepository(t, { 'test.py': 'record_property("total", "107.70")\n' });
+  for (const [file, text] of [
+    ['a.properties', 'total général'],
+    ['test.js', '// total = général'],
+    ['guide.txt', 'total = général'],
+  ] as const) {
+    await t.test(file, async () => {
+      writeFileSync(join(repo.repository, file), Buffer.from(text, 'latin1'));
+      const head = repo.commit({});
+      unlinkSync(join(repo.repository, file));
+      assert.equal(await verify.reportsFixedValue(repo, head, 'total', '107.70'), true);
+    });
+  }
+});
+
+test('reports after a carriage return retain their file and encoding', async (t) => {
+  const repo = toyRepository(t, {
+    'notes.md': "intro\rprint('sample=5')\n",
+    'test.js': "const n = 0;\rprint('amount=5');\n",
+  });
+  const ascii = repo.run('rev-parse', 'HEAD');
+  assert.equal(await verify.reportsFixedValue(repo, ascii, 'amount', '5'), true);
+  assert.equal(await verify.reportsFixedValue(repo, ascii, 'sample', '5'), false);
+  writeFileSync(
+    join(repo.repository, 'test.py'),
+    Buffer.from("# résumé\rrecord_property('total', '5') # réglé\n", 'latin1'),
+  );
+  const head = repo.commit({});
+  assert.equal(await verify.reportsFixedValue(repo, head, 'total', '5'), true);
+});
+
+test('a computed report across lines takes precedence over a literal assertion', async (t) => {
+  const repo = toyRepository(t, { 'test.js': "assert.equal(out, 'total=5\\n');\n" });
+  const head = repo.commit({
+    'report.js':
+      "fs.appendFileSync(\n  process.env.TEMRAX_PROOF,\n  'total=' + total + '\\n',\n);\n",
+  });
+  assert.equal(await verify.reportsFixedValue(repo, head, 'total', '5'), false);
+  const interpolated = repo.commit({
+    'report.js': '',
+    'example.py': 'print(\n  f"total={result}",\n)\n',
+  });
+  assert.equal(await verify.reportsFixedValue(repo, interpolated, 'total', '5'), false);
+  const fixed = repo.commit({
+    'example.py': '',
+    'report.js': "fs.appendFileSync(\n  process.env.TEMRAX_PROOF,\n  'total=' + 5 + '\\n',\n);\n",
+  });
+  assert.equal(await verify.reportsFixedValue(repo, fixed, 'total', '5'), true);
 });

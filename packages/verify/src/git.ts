@@ -229,7 +229,7 @@ async function searchReports(
       '`' + name + '`',
       '-e',
       name + '=',
-      ...(output === '-z' ? ['-e', name + ' '] : []),
+      ...(output === '-z' ? ['-e', name + ' ='] : []),
       commit,
       '--',
     ],
@@ -330,14 +330,11 @@ function* literalReports(line: string, name: string, expect: string, bare: boole
   for (let match: RegExpExecArray | null; (match = strings.exec(line));) {
     const quote = match[1]!;
     const body = match[2]!;
-    const before = line.slice(0, match.index);
     if (!match[3]) strings.lastIndex = match.index + 1;
+    if (!body.includes(name)) continue;
+    const before = line.slice(Math.max(0, match.index - 3), match.index);
     if (!match[3] && quote !== '`' && !before.endsWith('@') && !before.endsWith(quote + quote))
       continue;
-    if (!body.includes('=')) continue;
-    const fixedText = escapedText(expect, quote);
-    const prefixed = interpPrefix.test(before);
-    const tail = line.slice(match.index + match[0].length);
     let start = 0;
     for (const end of body.matchAll(/\\\\|(?:\\r)?\\n|$/gu)) {
       if (end[0] === '\\\\') continue;
@@ -346,16 +343,37 @@ function* literalReports(line: string, name: string, expect: string, bare: boole
       if (eq >= 0 && trimSpaces(entry.slice(0, eq)) === name) {
         const endsLine = end[0] !== '' || !match[3];
         const val = trimSpaces(entry.slice(eq + 1));
+        const tail = line.slice(match.index + match[0].length);
+        const fixedText = escapedText(expect, quote);
+        const prefixed = interpPrefix.test(before);
         const same = val === fixedText || ph[0]!.test(val) || (prefixed && ph[1]!.test(val));
         const ok = endsLine
           ? same
           : val === ''
             ? fixedOperand(tail, expect, bare)
             : same && endsValue(tail);
-        yield [ok, endsLine || hasWord] as const;
+        const computed =
+          !ok && (val === '' ? joinedOperand(tail) !== null : /\{[^{}]*\}|\\\(|\$\w/u.test(val));
+        yield [ok, endsLine || hasWord || computed] as const;
       }
       start = end.index + end[0].length;
     }
+  }
+}
+
+// Latin-1 maps each byte to one character until the file and comment filters have run.
+function* reportLines(data: Buffer, commit: string) {
+  for (let start = 0; start < data.length;) {
+    const sep = data.indexOf(0, start);
+    const lf = data.indexOf(10, sep + 1);
+    if (sep < 0 || lf < 0) return;
+    const file = data.toString('latin1', start + commit.length + 1, sep);
+    for (const row of data.toString('latin1', sep + 1, lf).split('\r')) {
+      if (skipFile(file, row) || /^\s*(?:\/\/|#|\*(?:\s|\/|$)|\/\*.*\*\/\s*$)/u.test(row)) continue;
+      const bytes = Buffer.from(row, 'latin1');
+      yield isUtf8(bytes) ? bytes.toString('utf8') : row;
+    }
+    start = lf + 1;
   }
 }
 
@@ -370,7 +388,6 @@ export async function reportsFixedValue(
   expected: string,
 ): Promise<boolean> {
   const { stdout } = await searchReports(target, commit, name, '-z');
-  if (!stdout.length || !isUtf8(stdout)) return false;
 
   const key = quoted(name);
   const bare = /^(?:-?\d+(?:\.\d+)?|true|false|True|False)$/u.test(expected);
@@ -392,12 +409,7 @@ export async function reportsFixedValue(
   let found = false;
   let weak = 0;
   let solo = false;
-  for (const [raw] of stdout.toString('utf8').matchAll(/[^\r\n]+/gu)) {
-    const sep = raw.indexOf('\0');
-    if (sep < 0) continue;
-    const line = raw.slice(sep + 1);
-    if (skipFile(raw.slice(commit.length + 1, sep), line)) continue;
-    if (/^\s*(?:\/\/|#|\*(?:\s|\/|$)|\/\*.*\*\/\s*$)/u.test(line)) continue;
+  for (const line of reportLines(stdout, commit)) {
     if (soloName.test(line)) solo = true;
     for (const match of line.matchAll(property)) {
       if (!lastValue.test(line.slice(match.index + match[0].length))) return false;
