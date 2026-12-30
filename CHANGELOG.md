@@ -12,11 +12,11 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ## 1.6.2
 
-- The instructions explain criterion names where agents first see the criterion
-  line. If Temrax cannot read a line, it now explains why and shows the
-  expected format.
-- DEFINE tells an agent that moves from planning to building to record its
-  role as an author. Run `temrax init` to refresh the instructions.
+- `temrax deliver --help` and SHIP explain how to name a criterion, with
+  lowercase letters and hyphens. If Temrax cannot read a criterion line,
+  the stop message explains the required format.
+- DEFINE now tells agents that move from planning to building to record
+  the `implementer` role. Run `temrax init` to refresh the instructions.
 
 The guarantees, non-promises, qualified environments and gaps are the same
 as in [1.6.1](#161).
