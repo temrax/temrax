@@ -131,11 +131,9 @@ function openAiEntry(entry: unknown, nowMs: number): VendorModel | null | 'inval
   if (typeof id !== 'string' || !MODEL_NAME.test(id)) return 'invalid';
   const shutdown = field(entry, 'shutdown_date');
   if (shutdown !== undefined && shutdown !== null && typeof shutdown !== 'string') return 'invalid';
-  if (typeof shutdown === 'string') {
-    if (!/^\d{4}-\d{2}-\d{2}$/u.test(shutdown)) return 'invalid';
+  if (typeof shutdown === 'string' && shutdown !== '') {
     const parsed = Date.parse(shutdown);
-    if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== shutdown)
-      return 'invalid';
+    if (!Number.isFinite(parsed)) return 'invalid';
     if (parsed <= nowMs) return null;
   }
   // For `ft:<base>:<org>:<suffix>:<id>`, classify only the base model so custom suffixes like `my-image-assistant` stay.
@@ -148,7 +146,7 @@ function googleEntry(entry: unknown): VendorModel | null | 'invalid' {
   const rawName = field(entry, 'name');
   if (typeof rawName !== 'string' || rawName !== rawName.trim()) return 'invalid';
   const name = rawName.replace(/^models\//u, '');
-  if (!MODEL_NAME.test(name) || name.startsWith('models/')) return 'invalid';
+  if (!MODEL_NAME.test(name)) return 'invalid';
   const methods = field(entry, 'supportedGenerationMethods');
   if (
     methods !== undefined &&
@@ -239,7 +237,7 @@ export async function fetchVendorModels(
         nextCursor = typeof token === 'string' && token !== '' ? token : null;
       } else {
         const hasMore = field(list, 'has_more');
-        if (typeof hasMore !== 'boolean')
+        if ((provider === 'anthropic' || hasMore !== undefined) && typeof hasMore !== 'boolean')
           return { state: 'unconfirmed', host, status, models: null };
         if (hasMore) {
           const lastId = field(list, 'last_id');

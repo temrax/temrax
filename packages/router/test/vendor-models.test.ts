@@ -517,9 +517,9 @@ test('per-level flags include new efforts and exclude unsupported levels, includ
   }
 });
 
-test('OpenAI must confirm completion or provide a cursor, including on a later page', async () => {
+test('an OpenAI continuation requires its own cursor, including on a later page', async () => {
   for (const page of [
-    { data: [{ id: 'gpt-new' }] },
+    { data: [{ id: 'gpt-new' }], has_more: true },
     { data: [], has_more: true },
     { data: [{ id: 'gpt-new' }], has_more: true, last_id: null },
     { data: [{ id: 'gpt-new' }], has_more: true, last_id: ' ' },
@@ -537,22 +537,10 @@ test('OpenAI must confirm completion or provide a cursor, including on a later p
   }
 });
 
-test('a malformed shutdown date or a doubled resource prefix cannot replace a complete list', async () => {
-  for (const shutdown_date of ['', '2026-02-30', 'tomorrow']) {
-    const invalid = await fetchVendorModels('openai', new Secret(FAKE_KEY), async () =>
-      jsonResponse({
-        data: [{ id: 'gpt-example', shutdown_date }],
-        has_more: false,
-      }),
-    );
-    assert.equal(invalid.state, 'unconfirmed');
-    assert.equal(invalid.models, null);
-  }
-  const invalid = await fetchVendorModels('google', new Secret(FAKE_KEY), async () =>
-    jsonResponse({
-      models: [{ name: 'models/models/example', supportedGenerationMethods: ['generateContent'] }],
-    }),
+test('an OpenAI list without pagination metadata remains readable', async () => {
+  const result = await fetchVendorModels('openai', new Secret(FAKE_KEY), async () =>
+    jsonResponse({ data: [{ id: 'gpt-test' }] }),
   );
-  assert.equal(invalid.state, 'unconfirmed');
-  assert.equal(invalid.models, null);
+  assert.equal(result.state, 'connected');
+  assert.deepEqual(result.models, [{ name: 'gpt-test', efforts: null, effortBasis: 'unknown' }]);
 });
