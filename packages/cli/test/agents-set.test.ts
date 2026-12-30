@@ -678,3 +678,87 @@ test('temrax agents set preserves unrelated explicit empty lists and single-line
     '{"schemaVersion":10,"router":{"maxBudgetUsd":12,"assignments":[]},"qa":{"required":[]},"models":[]}\n',
   );
 });
+
+test('agents set accepts comma and whitespace lists identically and refuses names with spaces inside', async (t) => {
+  const comma = makeProject(t, wholeMatrixConfig());
+  const space = makeProject(t, wholeMatrixConfig());
+
+  await runSet(
+    comma,
+    '--agent',
+    'co-author-protective',
+    '--client',
+    'claude-code',
+    '--models',
+    'caller,claude-sonnet-5-6:high,claude-haiku-5-5:low',
+    '--share',
+    'openai:review,qa:base,candidate:no-attachments',
+  );
+  await runSet(
+    space,
+    '--agent',
+    'co-author-protective',
+    '--client',
+    'claude-code',
+    '--models',
+    'caller claude-sonnet-5-6:high claude-haiku-5-5:low',
+    '--share',
+    'openai:review qa:base candidate:no-attachments',
+  );
+  assert.equal(textOf(space), textOf(comma));
+  resolveConfig({ project: textOf(space) });
+
+  const unchanged = textOf(space);
+  const refusals: readonly (readonly [readonly string[], RegExp])[] = [
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'claude opus:high'],
+      /<model>:<effort>/u,
+    ],
+    [
+      [
+        '--agent',
+        'architect',
+        '--client',
+        'claude-code',
+        '--models',
+        'claude opus:high',
+        '--unchecked',
+      ],
+      /<model>:<effort>/u,
+    ],
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'openai/my model:high'],
+      /<model>:<effort>/u,
+    ],
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'claude-sonnet-5-6 :high'],
+      /<model>:<effort>/u,
+    ],
+    [
+      [
+        '--agent',
+        'architect',
+        '--client',
+        'claude-code',
+        '--models',
+        'claude-sonnet-5-6:high,,claude-haiku-5-5:low',
+      ],
+      /comma-separated/u,
+    ],
+    [
+      ['--agent', 'architect', '--client', 'claude-code', '--models', 'caller caller'],
+      /caller at most once/u,
+    ],
+    [['--image', 'openai/my model:high'], /<model>:<effort>/u],
+    [['--share', 'openai:review:bad side:no-attachments'], /sides from/u],
+    [['--share', 'openai:review,,qa:base:no-attachments'], /operations from/u],
+  ];
+  for (const [args, pattern] of refusals) {
+    const answer = await space.run('agents', 'set', '--repository', space.folder, ...args);
+    assert.equal(answer.exit, EXIT.refused, args.join(' '));
+    const parsed = JSON.parse(answer.text);
+    assert.equal(parsed.refusal, 'invalid_option', args.join(' '));
+    assert.match(parsed.message, pattern, args.join(' '));
+    assert.equal(textOf(space), unchanged, args.join(' '));
+  }
+});

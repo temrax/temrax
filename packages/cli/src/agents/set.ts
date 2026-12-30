@@ -21,6 +21,7 @@ import { configuredKeyNames, usualKeyName } from '../keys.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { gitExecutable } from '../settings.ts';
+import { splitTokens, tokenItemsOf } from './apply.ts';
 import { labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { IMAGE_ROLE } from './hints.ts';
 import { changesOf, editJson } from './json-edit.ts';
@@ -133,7 +134,7 @@ const changedMeanwhile = () =>
 
 function parseShareSpec(spec: string): ShareEdit {
   const parts = spec.split(':');
-  const provider = parts[0]?.trim() ?? '';
+  const provider = parts[0] ?? '';
   if (!IDENTIFIER.test(provider))
     throw invalid(
       '--share',
@@ -146,27 +147,17 @@ function parseShareSpec(spec: string): ShareEdit {
       '--share',
       '<provider>:<ops>:<sides>[:attachments|no-attachments] or <provider>:none',
     );
-  const ops = parts[1]!
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (ops.length === 0 || new Set(ops).size < ops.length)
-    throw invalid('--share', `operations from ${OPERATIONS.join(', ')}`);
+  const ops = tokenItemsOf(parts[1]!, '--share', `operations from ${OPERATIONS.join(', ')}`);
   for (const op of ops) {
     if (!(OPERATIONS as readonly string[]).includes(op))
       throw invalid('--share', `operations from ${OPERATIONS.join(', ')}`);
   }
-  const sides = parts[2]!
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (sides.length === 0 || new Set(sides).size < sides.length)
-    throw invalid('--share', `sides from ${SIDES.join(', ')}`);
+  const sides = tokenItemsOf(parts[2]!, '--share', `sides from ${SIDES.join(', ')}`);
   for (const side of sides) {
     if (!(SIDES as readonly string[]).includes(side))
       throw invalid('--share', `sides from ${SIDES.join(', ')}`);
   }
-  const flag = parts[3]?.trim() ?? 'no-attachments';
+  const flag = parts[3] ?? 'no-attachments';
   if (flag !== 'attachments' && flag !== 'no-attachments')
     throw invalid('--share', 'attachments or no-attachments as the fourth part');
   return {
@@ -213,8 +204,9 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
         `option --models or --remove is required for --agent ${current.agent}`,
       );
     const tokens =
-      current.models === undefined ? [] : current.models.split(',').map((item) => item.trim());
-    if (tokens.includes('')) throw invalid('--models', 'comma-separated <model>:<effort> entries');
+      current.models === undefined
+        ? []
+        : splitTokens(current.models, '--models', 'comma-separated <model>:<effort> entries');
     const callerCount = tokens.filter((item) => item === 'caller').length;
     if (callerCount > 1) throw invalid('--models', 'caller at most once');
     if (callerCount > 0 && current.client === undefined)
@@ -442,11 +434,16 @@ export function readUnit(
   client: ClientName | null,
   optionName = '--models',
 ): Unit {
+  if (/\s/u.test(spec))
+    throw invalid(
+      optionName,
+      '<model>:<effort> (or <provider>/<model>:<effort>), for example gpt-6.1-sol:xhigh',
+    );
   const slash = spec.indexOf('/');
   const explicitProvider =
     slash > 0 && Object.hasOwn(PROVIDERS, spec.slice(0, slash)) ? spec.slice(0, slash) : null;
   const body = explicitProvider ? spec.slice(slash + 1) : spec;
-  const match = /^(.+):([a-z][a-z0-9_-]*)$/u.exec(body);
+  const match = /^([^\s]+):([a-z][a-z0-9_-]*)$/u.exec(body);
   if (!match)
     throw invalid(
       optionName,
