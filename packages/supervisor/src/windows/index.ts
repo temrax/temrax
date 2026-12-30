@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   callCause,
   classifyHelper,
+  firstCause,
   HelperFailure,
   LaunchUnconfirmed,
   recordFirstCause,
@@ -75,6 +76,35 @@ export type State =
       readonly output: 'complete' | 'incomplete';
       readonly lostBytes: number;
     };
+
+export interface OccupiedDetail {
+  readonly slot: string;
+  readonly generation: number;
+  readonly since: string | null;
+  readonly state: State['state'];
+  readonly reason: string | null;
+}
+
+export interface SlotDiagnosis {
+  readonly generation: number | null;
+  readonly state: State['state'] | 'unused';
+  readonly reason: string | null;
+  readonly root: Identity | null;
+  readonly since: string | null;
+  readonly helper: HelperFailureRecord | null;
+}
+
+export function generationSince(folder: string): string | null {
+  for (const target of [join(folder, 'request'), folder]) {
+    try {
+      const stat = lstatSync(target);
+      if (Number.isFinite(stat.mtimeMs)) return new Date(stat.mtimeMs).toISOString();
+    } catch {
+      // fall through
+    }
+  }
+  return null;
+}
 
 /** The refusal of a start whose reservation another program held, as the cause's detail begins. */
 export const RESERVATION_HELD = 'reservation-held';
@@ -179,7 +209,7 @@ function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {
     ? answer.status
     : answer.failure();
 }
-function inspectWith(exe: Helper, t: Ticket): State {
+function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
     return unknown('invalid-ticket');
   const folder = directory(t);
@@ -192,6 +222,7 @@ function inspectWith(exe: Helper, t: Ticket): State {
     // Without an answer the spawner may still launch: unproven, with the helper's cause.
     if (parent instanceof HelperFailure) return unknown('identity-unavailable', parent);
     if (parent === 3) {
+      if (!mutate) return unknown('launch-undecided');
       // The helper binds itself via the same exclusive file before it can create any process.
       const sealed = native(exe, ['seal', folder, t.token]);
       if (sealed.ran && sealed.status === 0) return { state: 'launch-failed' };
@@ -239,6 +270,7 @@ function inspectWith(exe: Helper, t: Ticket): State {
       if (live === 3) {
         if (!intent) return { state: 'launch-failed' };
         if (!request) return unknown('witness-lost');
+        if (!mutate) return unknown('keeper-lost');
         const cleanup = native(exe, ['cleanup', request.token]);
         // Only 0 confirms an empty job; any other answer or none keeps its cause.
         if (!cleanup.ran || cleanup.status !== 0)
@@ -289,15 +321,71 @@ const refusedVersion = (error: unknown) =>
   error instanceof Error && error.message === 'artifact-unavailable';
 // A job whose recorded helper is gone, changed or outside a checked store is never inspected with
 // another one: unproven.
-function inspectRecorded(t: Ticket): State {
+function inspectRecorded(t: Ticket, mutate = true): State {
   try {
-    return inspectWith(helperOf(t), t);
+    return inspectWith(helperOf(t), t, mutate);
   } catch (error) {
     // The check refused the version before one of the inspection's calls: unproven.
     if (refusedVersion(error)) return unknown('artifact-unavailable');
     // A store check or a build that failed answers nothing about the job: unproven, cause kept.
     if (error instanceof HelperFailure) return unknown('helper-failed', error);
     throw error;
+  }
+}
+
+/**
+ * Non-mutating read-only diagnosis of a Windows job directory for `temrax doctor`:
+ * never calls `seal`, never calls `cleanup`, and never writes into the job directory.
+ */
+export function diagnose(slot: string): SlotDiagnosis {
+  try {
+    const resolved = resolve(slot);
+    checkOwnedFolder(resolved);
+    const tickets = history(resolved, 'all');
+    const latest = tickets.at(-1);
+    if (!latest) {
+      return {
+        generation: null,
+        state: 'unused',
+        reason: null,
+        root: null,
+        since: null,
+        helper: null,
+      };
+    }
+    const folder = directory(latest);
+    const since = generationSince(folder);
+    const state = inspectRecorded(latest, false);
+    const kept = ['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(state.state)
+      ? null
+      : (firstCause(folder) ?? ('helper' in state ? (state.helper ?? null) : null));
+    return {
+      generation: latest.generation,
+      state: state.state,
+      reason: state.state === 'unconfirmed' ? state.reason : null,
+      root: 'root' in state && state.root ? state.root : null,
+      since,
+      helper: kept,
+    };
+  } catch (error) {
+    if (error instanceof HelperFailure) {
+      return {
+        generation: null,
+        state: 'unconfirmed',
+        reason: 'helper-failed',
+        root: null,
+        since: null,
+        helper: error.record,
+      };
+    }
+    return {
+      generation: null,
+      state: 'unconfirmed',
+      reason: 'record-unreadable',
+      root: null,
+      since: null,
+      helper: null,
+    };
   }
 }
 export function reap(ticket: Ticket): State {
@@ -462,12 +550,22 @@ async function startAttempt(
   if (previous) {
     // The earlier job's answer with its first cause, as every other inspection gives it, from the
     // helper that job started with.
-    const state = withFirstCause(directory(previous), inspectRecorded(previous));
-    if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state))
+    const folder = directory(previous);
+    const state = withFirstCause(folder, inspectRecorded(previous));
+    if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state)) {
+      const occupied: OccupiedDetail = {
+        slot,
+        generation: previous.generation,
+        since: generationSince(folder),
+        state: state.state,
+        reason: state.state === 'unconfirmed' ? state.reason : null,
+      };
       // The earlier job may still run; its kept cause, if any, travels with the refusal.
       throw Object.assign(new Error('occupied'), {
         helper: 'helper' in state ? (state.helper ?? null) : null,
+        occupied,
       });
+    }
   }
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
   const attempt = join(slot, 'attempt-' + ticket.token);
