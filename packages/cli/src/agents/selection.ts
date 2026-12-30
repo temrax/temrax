@@ -1,8 +1,10 @@
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { Host } from '../host.ts';
 import { keyConfig, namesOf } from '../key-names.ts';
+import { cliCredentials } from '../keys.ts';
 import { parseOptions } from '../options.ts';
 import { EXIT } from '../outcome.ts';
+import { placesOf, realHome } from '../places.ts';
 import { refreshClientModels } from './client-models.ts';
 import {
   availableModels,
@@ -100,10 +102,33 @@ export async function listModels(argv: readonly string[], host: Host) {
   let details = new Map<ModelSourceKey, string>();
   if (options.flag('--refresh')) {
     const repository = checkout(host, options);
+    const config = await keyConfig(repository);
+    const allNames = namesOf(config);
+    const credentials = cliCredentials({
+      environment: host.environment,
+      keyFile: placesOf(realHome(host.home)).keyFile,
+      names: allNames.map(({ name }) => name),
+    });
+    const configuredVendors = VENDOR_MODEL_SOURCES.filter((vendor) => {
+      const entry = allNames.find((item) => item.vendor === vendor);
+      return entry !== undefined && Boolean(credentials.read(entry.name)?.trim());
+    });
+    const asked = [
+      ...CLIENT_MODEL_SOURCES.map((source) => labels[source]),
+      ...configuredVendors.map((vendor) => labels[vendor]),
+    ];
+    const limit =
+      configuredVendors.length > 0
+        ? 'waiting at most 15 seconds per vendor request, 10 seconds per client'
+        : 'waiting at most 10 seconds per client';
+    host.output(
+      'stderr',
+      Buffer.from(`Looking up model lists from ${asked.join(', ')} (${limit}).\n`),
+    );
     ({ lists, status, details } = await lookUpModels(
       host,
       repository,
-      await keyConfig(repository),
+      config,
       new Set(MODEL_SOURCES),
       true,
     ));

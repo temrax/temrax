@@ -748,18 +748,18 @@ test('V1.298: direct commits to main without Temrax or a pull request since the 
   const obs0 = JSON.parse(world.lines.at(-1)!);
   assert.equal(obs0.directCommits, undefined);
   assert.equal(obs0.directCommitsNote, undefined);
-  assert.doesNotMatch(world.output.stderr, /without Temrax and without a pull request/u);
+  assert.doesNotMatch(world.output.stderr, /no matching delivery record in this clone/u);
   assert.equal(await run(['ui', '--no-open'], host), 0);
   const html0 = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
   assert.equal(dataOf(html0).cost!.directCommits, undefined);
-  assert.doesNotMatch(renderCostText(html0), /without Temrax and without a pull request/u);
+  assert.doesNotMatch(renderCostText(html0), /no matching delivery record in this clone/u);
 
   // 2. One direct commit pushed straight to main (no Temrax, no PR): singular sentence, no new row.
   git(work, ['commit', '--allow-empty', '-qm', 'Emergency hotfix on main']);
   const hotfix = git(work, ['rev-parse', 'HEAD']);
   git(work, ['update-ref', 'refs/remotes/origin/main', hotfix]);
   const oneSentence =
-    'At least 1 commit came to the main branch without Temrax and without a pull request since the first recorded delivery; it is not in the table.';
+    'At least 1 commit on the main branch has no matching delivery record in this clone since the first recorded delivery; it is not in the table.';
   world.output.stderr = '';
   assert.equal(await run(['observe'], host), 0);
   const obs1 = JSON.parse(world.lines.at(-1)!);
@@ -798,7 +798,7 @@ test('V1.298: direct commits to main without Temrax or a pull request since the 
   git(work, ['update-ref', 'refs/remotes/origin/main', d2]);
 
   const twoSentence =
-    'At least 2 commits came to the main branch without Temrax and without a pull request since the first recorded delivery; they are not in the table.';
+    'At least 2 commits on the main branch have no matching delivery record in this clone since the first recorded delivery; they are not in the table.';
   world.output.stderr = '';
   assert.equal(await run(['observe'], host), 0);
   const obs2 = JSON.parse(world.lines.at(-1)!);

@@ -70,70 +70,65 @@ export async function refreshVendorModels(
     names: requested.map(({ name }) => name),
   });
 
-  const results: VendorRefreshEntry[] = [];
-  for (const { vendor, name } of requested) {
-    const rawKey = credentials.read(name)?.trim();
-    if (!rawKey) {
-      let status: VendorRefreshEntry['status'] = 'no_key';
-      try {
-        deleteModelSnapshot(host, vendor);
-      } catch {
-        status = 'store_failed';
-      }
-      results.push({
-        source: vendor,
-        status,
-        fetchedAt: null,
-        keptPrevious: false,
-        count: null,
-      });
-      continue;
-    }
-
-    const existing = readModelSnapshot(host, vendor);
-    if (!force && existing !== null && !isSnapshotStale(existing, nowMs)) {
-      results.push({
-        source: vendor,
-        status: 'fresh',
-        fetchedAt: existing.fetchedAt,
-        keptPrevious: true,
-        count: existing.models.length,
-      });
-      continue;
-    }
-
-    const answer = await fetchVendorModels(vendor, new Secret(rawKey), host.transport, { nowMs });
-    if (answer.state === 'connected') {
-      try {
-        saveVendorModels(host, vendor, answer.models, now);
-        results.push({
+  return Promise.all(
+    requested.map(async ({ vendor, name }): Promise<VendorRefreshEntry> => {
+      const rawKey = credentials.read(name)?.trim();
+      if (!rawKey) {
+        let status: VendorRefreshEntry['status'] = 'no_key';
+        try {
+          deleteModelSnapshot(host, vendor);
+        } catch {
+          status = 'store_failed';
+        }
+        return {
           source: vendor,
-          status: 'updated',
-          fetchedAt: now.toISOString(),
+          status,
+          fetchedAt: null,
           keptPrevious: false,
-          count: answer.models.length,
-        });
-        continue;
-      } catch (error) {
-        results.push({
-          source: vendor,
-          status: error instanceof InvalidModelSnapshot ? 'unconfirmed' : 'store_failed',
-          fetchedAt: existing?.fetchedAt ?? null,
-          keptPrevious: existing !== null,
-          count: existing?.models.length ?? null,
-        });
-        continue;
+          count: null,
+        };
       }
-    }
 
-    results.push({
-      source: vendor,
-      status: answer.state,
-      fetchedAt: existing?.fetchedAt ?? null,
-      keptPrevious: existing !== null,
-      count: existing?.models.length ?? null,
-    });
-  }
+      const existing = readModelSnapshot(host, vendor);
+      if (!force && existing !== null && !isSnapshotStale(existing, nowMs)) {
+        return {
+          source: vendor,
+          status: 'fresh',
+          fetchedAt: existing.fetchedAt,
+          keptPrevious: true,
+          count: existing.models.length,
+        };
+      }
 
-  return results;
+      const answer = await fetchVendorModels(vendor, new Secret(rawKey), host.transport, { nowMs });
+      if (answer.state === 'connected') {
+        try {
+          saveVendorModels(host, vendor, answer.models, now);
+          return {
+            source: vendor,
+            status: 'updated',
+            fetchedAt: now.toISOString(),
+            keptPrevious: false,
+            count: answer.models.length,
+          };
+        } catch (error) {
+          return {
+            source: vendor,
+            status: error instanceof InvalidModelSnapshot ? 'unconfirmed' : 'store_failed',
+            fetchedAt: existing?.fetchedAt ?? null,
+            keptPrevious: existing !== null,
+            count: existing?.models.length ?? null,
+          };
+        }
+      }
+
+      return {
+        source: vendor,
+        status: answer.state,
+        fetchedAt: existing?.fetchedAt ?? null,
+        keptPrevious: existing !== null,
+        count: existing?.models.length ?? null,
+      };
+    }),
+  );
 }

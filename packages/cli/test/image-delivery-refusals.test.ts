@@ -31,7 +31,7 @@ test('Major 3: next steps are actionable when image_demand_missing or image-chec
   await f.plan('finished\nIMAGE ' + JSON.stringify({ id, picture, expectation }));
   const missing = await f.deliver('image_demand_missing');
   assert.notEqual(missing.next, 'temrax image check --from-tests');
-  assert.match(missing.next, /temrax agents apply --image on/u);
+  assert.match(missing.next, /temrax agents set --image on/u);
 
   const g = await fixture(t, {}, true, { assigned: true, attachments: true });
   await g.plan('finished\nIMAGE ' + JSON.stringify({ id, picture, expectation }));
