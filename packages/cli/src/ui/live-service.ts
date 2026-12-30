@@ -25,15 +25,21 @@ export interface LiveActionOutcome {
   readonly nextAgents?: PageData['agents'];
 }
 
+export interface KeySyncUpdate {
+  readonly agents: PageData['agents'];
+  readonly markSeen: () => void;
+}
+
 export interface LiveActions {
   readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
   readonly refreshModels?: (payload: unknown) => Promise<LiveActionOutcome>;
   readonly applyKey?: (payload: unknown) => Promise<LiveActionOutcome>;
   /**
    * Stat-only check for external `~/.temrax/keys.env` changes while the project is quiet.
-   * Returns `null` synchronously when metadata is unchanged, or a fresh agents slice when changed.
+   * Returns `null` synchronously when metadata is unchanged, or a fresh agents slice plus a
+   * `markSeen()` callback invoked only after the new generation is actually published.
    */
-  readonly syncKeyStatus?: () => Promise<PageData['agents'] | null> | null;
+  readonly syncKeyStatus?: () => Promise<KeySyncUpdate | null> | null;
 }
 
 export interface LivePage {
@@ -273,7 +279,8 @@ export async function startLivePage(
             const refresh = actions.syncKeyStatus!();
             if (!refresh) return null;
             const task = refresh
-              .then((nextAgents) => {
+              .then((update) => {
+                const nextAgents = update?.agents;
                 if (stopping || !current || actionInFlight > 0 || !nextAgents) return;
                 const baseData: PageData = current.encodedFull
                   ? (JSON.parse(current.full.toString('utf8')) as PageData)
@@ -290,9 +297,11 @@ export async function startLivePage(
                       ...(nextAgents.verifiedKeys ? { verifiedKeys: nextAgents.verifiedKeys } : {}),
                     },
                   });
+                  update.markSeen();
                   return;
                 }
                 publishAgentsUpdate({ ...baseData, agents: nextAgents });
+                update.markSeen();
               })
               .catch(() => undefined)
               .finally(() => {

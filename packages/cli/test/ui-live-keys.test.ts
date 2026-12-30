@@ -6,6 +6,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { fingerprintOf } from '../src/agents/read.ts';
 import type { Host } from '../src/host.ts';
 import { keys } from '../src/keys-command.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -863,4 +864,372 @@ test('d5: POST /action/keys rejects bodies larger than 8 KiB with 403 empty body
   assert.equal((await res.text()).length, 0);
   assert.equal(vendorCalls, 0);
   assert.equal(existsSync(placesOf(live.host.home).keyFile), false);
+});
+
+test('d11: skipped syncKeyStatus during a concurrent 422 key refusal retries on the next /state poll and clears Works', async (t) => {
+  let rejectNextVendor = false;
+  let vendorStartedResolve!: () => void;
+  const vendorStarted = new Promise<void>((resolve) => {
+    vendorStartedResolve = resolve;
+  });
+  let releaseVendor!: () => void;
+  const vendorGate = new Promise<void>((resolve) => {
+    releaseVendor = resolve;
+  });
+  const transport: Host['transport'] = async () => {
+    if (rejectNextVendor) {
+      vendorStartedResolve();
+      await vendorGate;
+      return new Response('unauthorized', { status: 401 });
+    }
+    return new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 });
+  };
+  const project = makeProject(t, verifyOnly);
+  const host: Host = { ...project.host, transport };
+  const verifiedKeys = createVerifiedKeyStore();
+  const baseActions = liveActionsFor(host, project.folder, git, verifiedKeys);
+
+  let holdFirstSync = false;
+  let syncStartedResolve!: () => void;
+  const syncStarted = new Promise<void>((resolve) => {
+    syncStartedResolve = resolve;
+  });
+  let releaseSync!: () => void;
+  const syncGate = new Promise<void>((resolve) => {
+    releaseSync = resolve;
+  });
+  let syncFinishedDuringActionResolve!: () => void;
+  const syncFinishedDuringAction = new Promise<void>((resolve) => {
+    syncFinishedDuringActionResolve = resolve;
+  });
+
+  const wrappedActions = {
+    ...baseActions,
+    syncKeyStatus() {
+      const pending = baseActions.syncKeyStatus?.() ?? null;
+      if (!pending || !holdFirstSync) return pending;
+      holdFirstSync = false;
+      syncStartedResolve();
+      return (async () => {
+        const result = await pending;
+        await syncGate;
+        setImmediate(() => syncFinishedDuringActionResolve());
+        return result;
+      })();
+    },
+  };
+
+  const agents = await agentsModel({ repository: project.folder, git }, host, verifiedKeys);
+  const page = await startLivePage(liveShell(), undefined, wrappedActions);
+  t.after(() => page.stop());
+  page.publish({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'd11-race', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  });
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const code = url.hash.slice('#open='.length);
+  const headers = { origin, 'content-type': 'application/json' };
+  const { right } = (await (
+    await fetch(origin + '/open', { method: 'POST', headers, body: JSON.stringify({ code }) })
+  ).json()) as { right: string };
+  const auth = { ...headers, authorization: 'Bearer ' + right };
+  const s0 = (await (
+    await fetch(origin + '/state', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ since: 0 }),
+    })
+  ).json()) as { generation: number };
+
+  // 1. Store and check Key A -> Works at generation 2.
+  const setA = (await (
+    await fetch(origin + '/action/keys', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        generation: s0.generation,
+        payload: {
+          kind: 'set',
+          vendor: 'openai',
+          expectedName: 'TEMRAX_OPENAI_API_KEY',
+          key: CANARY_A,
+          check: true,
+        },
+      }),
+    })
+  ).json()) as { generation: number; agents: { verifiedKeys?: string[] } };
+  assert.deepEqual(setA.agents.verifiedKeys, ['TEMRAX_OPENAI_API_KEY']);
+
+  // 2. External writer replaces keys.env with unchecked Key B.
+  await new Promise((r) => setTimeout(r, 25));
+  writeFileSync(placesOf(host.home).keyFile, `TEMRAX_OPENAI_API_KEY=${CANARY_B}\n`, 'utf8');
+
+  // 3. /state poll starts syncKeyStatus; while it is reading, Save Key C enters vendor check (actionInFlight === 1).
+  holdFirstSync = true;
+  const overlappingPoll = fetch(origin + '/state', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ since: setA.generation }),
+  });
+  await syncStarted;
+
+  rejectNextVendor = true;
+  const refusingSaveC = fetch(origin + '/action/keys', {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      generation: setA.generation,
+      payload: {
+        kind: 'set',
+        vendor: 'openai',
+        expectedName: 'TEMRAX_OPENAI_API_KEY',
+        key: `${CANARY_B}-refused-c`,
+        check: true,
+      },
+    }),
+  });
+  await vendorStarted;
+
+  // Let syncKeyStatus finish WHILE Key C's 422 check is still in flight -> live-service drops its publish.
+  releaseSync();
+  await syncFinishedDuringAction;
+  const overlapRes = (await (await overlappingPoll).json()) as { generation: number };
+  assert.equal(overlapRes.generation, setA.generation);
+
+  // Finish Key C with 422 refusal.
+  releaseVendor();
+  const cRes = await refusingSaveC;
+  assert.equal(cRes.status, 422);
+
+  // 4. Next /state poll MUST retry syncKeyStatus, advance generation, and clear Works for Key B!
+  const retryPoll = (await (
+    await fetch(origin + '/state', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ since: setA.generation }),
+    })
+  ).json()) as { generation: number };
+  assert.ok(
+    retryPoll.generation > setA.generation,
+    `expected generation > ${setA.generation} after skipped sync retry, got ${retryPoll.generation}`,
+  );
+  const snap = (await (
+    await fetch(origin + '/snapshot', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ generation: retryPoll.generation }),
+    })
+  ).json()) as PageData;
+  assert.equal(snap.agents?.keySources.TEMRAX_OPENAI_API_KEY, 'key_file');
+  assert.equal(snap.agents?.verifiedKeys, undefined);
+});
+
+test('P90 #1 and c point 7 on keys: exact Connect wording, sequential Agents -> Router -> Key across stale_generation, and refusal when credentials.names changed', async (t) => {
+  let vendorCalls = 0;
+  const transport: Host['transport'] = async () => {
+    vendorCalls += 1;
+    return new Response('{"data":[],"has_more":false,"models":[]}', { status: 200 });
+  };
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const host: Host = { ...project.host, transport };
+  const verifiedKeys = createVerifiedKeyStore();
+  const makeSnap = (agents: PageData['agents']): PageData => ({
+    format: 'temrax-ui/1',
+    generatedAt: '2030-01-01T00:00:00.000Z',
+    project: { name: 'c7-keys', github: null },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    overview: null,
+    cost: null,
+    agents,
+  });
+
+  const initialAgents = await agentsModel({ repository: project.folder, git }, host, verifiedKeys);
+  const page = await startLivePage(
+    liveShell(),
+    undefined,
+    liveActionsFor(host, project.folder, git, verifiedKeys),
+  );
+  t.after(() => page.stop());
+  page.publish(makeSnap(initialAgents));
+
+  const url = new URL(page.address);
+  const origin = url.origin;
+  const openCode = url.hash.slice('#open='.length);
+  const liveJs = readFileSync(new URL('../src/ui/page/live.js', import.meta.url), 'utf8');
+  const realFetch = globalThis.fetch;
+
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+    },
+    addEventListener() {},
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+  const textOf = (node: unknown): string => {
+    if (typeof node === 'string') return node;
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    if (!node || typeof node !== 'object') return '';
+    const children = (node as { children?: unknown[] }).children;
+    return Array.isArray(children) ? children.map(textOf).join('') : '';
+  };
+
+  type KeyLiveApi = {
+    saveAgents: (p: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    applyKey: (p: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+    publishAgents: (a: unknown, g: number) => void;
+    renderKeyEntry: (opts: Record<string, unknown>) => unknown;
+  };
+  const holder: { api: KeyLiveApi | null } = { api: null };
+  await runInNewContext(
+    `(async () => {
+      ${liveJs};
+      await connectPage((_data, liveApi) => {
+        onApi(liveApi);
+        return () => {};
+      }, 'temrax ui');
+    })()`,
+    {
+      document: {
+        documentElement: { dataset: {} as Record<string, string> },
+        hidden: false,
+        activeElement: null,
+        getElementById: () => ({ textContent: '' }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      },
+      location: { hash: `#open=${openCode}`, reload: () => {} },
+      history: { replaceState: () => {} },
+      sessionStorage: {
+        store: new Map<string, string>(),
+        getItem(k: string) {
+          return this.store.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          this.store.set(k, v);
+        },
+        removeItem(k: string) {
+          this.store.delete(k);
+        },
+      },
+      performance,
+      AbortSignal,
+      addEventListener: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      requestAnimationFrame: (cb: () => void) => cb(),
+      fetch: async (path: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set('origin', origin);
+        return realFetch(origin + path, { ...init, headers });
+      },
+      onApi: (api: KeyLiveApi) => {
+        holder.api = api;
+      },
+    },
+  );
+
+  const api = holder.api!;
+  assert.ok(api);
+
+  // P90 #1 exact Connect wording check.
+  const h = (tag: string, attrs: Record<string, unknown> | null, ...children: unknown[]) => {
+    const n = makeNode(tag);
+    for (const [k, v] of Object.entries(attrs ?? {})) {
+      if (v !== undefined && v !== null && v !== false) n.setAttribute(k, String(v));
+    }
+    n.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined));
+    return n;
+  };
+  const keyPanel = api.renderKeyEntry({
+    vendor: 'openai',
+    keyName: 'TEMRAX_OPENAI_API_KEY',
+    label: 'OpenAI',
+    canRemove: false,
+    feedback: null,
+    onFeedback: () => {},
+    h,
+    code: (text: string) => h('code', null, text),
+    show: () => {},
+  });
+  assert.ok(
+    textOf(keyPanel).includes(
+      'Connect OpenAI. Your key stays hidden and the field clears when you submit it. “Save and check” asks OpenAI to check the key. “Save without checking” skips that step. Temrax saves the key only in ~/.temrax/keys.env.',
+    ),
+    textOf(keyPanel),
+  );
+
+  // Sequential Agents Save -> watcher bump -> Router Save -> watcher bump -> Key Save (all succeed!).
+  const fp0 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const s1 = await api.saveAgents({
+    kind: 'set',
+    expect: fp0,
+    edits: [{ agent: 'worker', models: ['gpt-6.1-sol:high'] }],
+    confirmed: true,
+  });
+  assert.equal(s1.status, 200);
+  api.publishAgents(s1.body.agents, s1.body.generation as number);
+
+  page.publish(
+    makeSnap(await agentsModel({ repository: project.folder, git }, host, verifiedKeys)),
+  );
+  const fp1 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const s2 = await api.saveAgents({
+    kind: 'set',
+    expect: fp1,
+    timeoutMinutes: 25,
+    confirmed: true,
+  });
+  assert.equal(s2.status, 200);
+  api.publishAgents(s2.body.agents, s2.body.generation as number);
+
+  page.publish(
+    makeSnap(await agentsModel({ repository: project.folder, git }, host, verifiedKeys)),
+  );
+  const k1 = await api.applyKey({
+    kind: 'set',
+    vendor: 'openai',
+    expectedName: 'TEMRAX_OPENAI_API_KEY',
+    key: CANARY_A,
+    check: true,
+  });
+  assert.equal(k1.status, 200, JSON.stringify(k1));
+  assert.equal(vendorCalls, 1);
+  api.publishAgents(k1.body.agents, k1.body.generation as number);
+
+  // Editor renames OpenAI's credential in temrax.config.json -> watcher bumps generation -> Key Save with old expectedName refuses 409 without retrying or calling vendor!
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.schemaVersion = 10;
+  cfg.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_OPENAI_RENAMED' }] };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+  page.publish(
+    makeSnap(await agentsModel({ repository: project.folder, git }, host, verifiedKeys)),
+  );
+
+  const kRefused = await api.applyKey({
+    kind: 'set',
+    vendor: 'openai',
+    expectedName: 'TEMRAX_OPENAI_API_KEY',
+    key: CANARY_B,
+    check: true,
+  });
+  assert.equal(kRefused.status, 409, JSON.stringify(kRefused));
+  assert.equal(vendorCalls, 1, 'changed expectedName must not retry or call vendor');
+  assert.doesNotMatch(readFileSync(placesOf(host.home).keyFile, 'utf8'), new RegExp(CANARY_B, 'u'));
 });

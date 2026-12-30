@@ -316,22 +316,32 @@ export function liveActionsFor(
   verifiedKeys: VerifiedKeyStore = createVerifiedKeyStore(),
 ): LiveActions {
   let lastKeySig = keyFileSignature(host);
-  const refreshAgents = async () => {
+  const refreshAgentsWithSig = async (recordSig: boolean) => {
     const git = gitOption ?? observerProgram(repository, 'git');
     if (git === undefined) return null;
     const sig = keyFileSignature(host);
     try {
       const agents = await agentsModel({ repository, git }, host, verifiedKeys);
-      lastKeySig = sig;
-      return agents;
+      if (recordSig) lastKeySig = sig;
+      return { agents, sig };
     } catch {
       return null;
     }
   };
+  const refreshAgents = async () => (await refreshAgentsWithSig(true))?.agents ?? null;
   return {
     syncKeyStatus() {
       if (keyFileSignature(host) === lastKeySig) return null;
-      return refreshAgents();
+      return refreshAgentsWithSig(false).then((res) =>
+        res
+          ? {
+              agents: res.agents,
+              markSeen() {
+                lastKeySig = res.sig;
+              },
+            }
+          : null,
+      );
     },
     async saveAgents(payload) {
       const git = gitOption ?? observerProgram(repository, 'git');

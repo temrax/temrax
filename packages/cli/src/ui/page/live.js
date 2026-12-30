@@ -413,7 +413,7 @@ async function connectPage(draw, command) {
         'p',
         null,
         h('strong', null, `Connect ${label}. `),
-        'Entry is hidden, cleared immediately on submit, checked once at the vendor address without redirects, and stored only in ',
+        `Your key stays hidden and the field clears when you submit it. “Save and check” asks ${label} to check the key. “Save without checking” skips that step. Temrax saves the key only in `,
         code('~/.temrax/keys.env'),
         '.',
       ),
