@@ -1,6 +1,13 @@
 // Close the real listener as soon as the first worker starts. The browser cannot start another one.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
@@ -165,10 +172,24 @@ test('a busy first collection keeps retrying and the first success writes its re
       attempts.push(reason!);
       const delay = delays.shift();
       assert.ok(delay);
-      assert.match(reason!, /Another collection is still running/u);
-      assert.doesNotMatch(reason!, /run temrax/iu);
       assert.deepEqual(reports(), []);
-      if (!delays.length) lock.lease.release();
+      assert.match(reason!, /Attempted .* UTC\./u);
+      const broken = join(folder, 'collector.lock');
+      if (delays.length) {
+        assert.match(reason!, /Another collection is still running/u);
+        assert.doesNotMatch(reason!, /run temrax/iu);
+        if (delays.length === 1) {
+          lock.lease.release();
+          mkdirSync(broken);
+          writeFileSync(join(broken, 'owner.json'), 'not an owner');
+        }
+      } else {
+        assert.match(
+          reason!,
+          /The collection lock cannot be read\. Check access to the observation folder/u,
+        );
+        renameSync(broken, join(folder, 'damaged-lock'));
+      }
       queueMicrotask(() => {
         t.mock.timers.tick(delay - 1);
         assert.equal(starts, attempts.length);
@@ -195,6 +216,7 @@ test('a busy first collection keeps retrying and the first success writes its re
     async () => page,
   );
   assert.equal(attempts.length, 5);
+  assert.ok(world.output.stderr.includes(attempts.at(-1)!));
   assert.equal(written, 1);
   assert.equal(reports().length, 1);
   assert.equal(JSON.parse(world.lines[0]!).journal, 'collected');

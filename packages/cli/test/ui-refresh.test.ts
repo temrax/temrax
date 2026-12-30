@@ -1,8 +1,8 @@
 // The file shown at startup and the completed refresh are two whole observations.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import type { FilePage } from '../src/ui/page.ts';
 import { lastPage, publishPage } from '../src/ui/last-page.ts';
@@ -169,7 +169,10 @@ test('first use opens the finished page once, then an interrupted early view kee
   assert.equal(dataOf(shown[2]!).generatedAt, complete.generatedAt);
   assert.equal(last().page, file);
   assert.ok(!('collectionStartedAt' in dataOf(html())));
-  assert.match(world.output.stderr, /Updated\. Reload the page in your browser\./);
+  assert.equal(
+    world.output.stderr.trimEnd().split('\n').at(-1),
+    `Updated. Reload the page in your browser, or open this file: ${file}`,
+  );
 });
 
 test('a journal alone is not a page, but the next call from an agent with a desktop opens early', async (t) => {
@@ -298,6 +301,10 @@ test('two calls can share the same file while one of them is busy', async (t) =>
       assert.deepEqual([last().opened, last().page, last().code], [true, page, 'busy']);
       assert.equal(dataOf(html()).collectedAt, old.collectedAt);
       assert.doesNotMatch(world.output.stderr, /Updated\./);
+      assert.equal(
+        world.output.stderr.trimEnd().split('\n').at(-1),
+        `Reload the page for details, or open this file: ${page}`,
+      );
     } finally {
       held.lease.release();
     }
@@ -306,6 +313,150 @@ test('two calls can share the same file while one of them is busy', async (t) =>
   assert.equal(await run(args, { ...world.host, showPage }), EXIT.passed);
   assert.deepEqual([first, last().page, last().journal], [1, page, 'collected']);
   assert.notEqual(dataOf(html()).collectedAt, old.collectedAt);
+});
+
+test('a busy call leaves a success published since its own start untouched', async (t) => {
+  const { world, args, project, last, html } = projectPage(t);
+  const files = [...args, '--no-open'];
+  assert.equal(await run(files, world.host), EXIT.passed);
+  const earlier = html();
+  const stream = join(project.store, '.temrax', 'observation', 'operational');
+  let finished = '';
+  const showPage = async () => {
+    assert.equal(await run(files, world.host), EXIT.passed);
+    assert.equal(last().journal, 'collected');
+    finished = html();
+    const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
+    assert.equal(held.status, 'acquired');
+    t.after(() => held.lease.release());
+    return true;
+  };
+  assert.equal(await run(args, { ...world.host, showPage }), EXIT.passed);
+  assert.equal(last().code, 'busy');
+  assert.ok(finished && finished !== earlier);
+  assert.equal(dataOf(html()).journal.state, 'collected');
+  assert.ok(html() === finished);
+  assert.match(world.output.stderr, /another call.*newer figures/iu);
+});
+
+test('a retry opens the saved figures without the previous busy notice', async (t) => {
+  const { world, args, project, html } = projectPage(t);
+  const files = [...args, '--no-open'];
+  assert.equal(await run(files, world.host), EXIT.passed);
+  const old = dataOf(html());
+  const stream = join(project.store, '.temrax', 'observation', 'operational');
+  const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
+  assert.equal(held.status, 'acquired');
+  const attempt = '2031-01-02T03:04:00.000Z';
+  try {
+    assert.equal(await run(files, { ...world.host, now: () => new Date(attempt) }), EXIT.passed);
+    assert.equal(dataOf(html()).journal.code, 'busy');
+  } finally {
+    held.lease.release();
+  }
+  const failed = dataOf(html());
+  const page = JSON.parse(world.lines.at(-1)!).page;
+  const saved = await lastPage(
+    world.host,
+    {
+      repository: project.repository,
+      folder: basename(page, '.html'),
+      account: async () => undefined,
+    },
+    args.slice(1),
+  );
+  assert.ok(saved);
+  const { overview, full } = saved.live();
+  assert.deepEqual(overview.journal, old.journal);
+  const restored = JSON.parse(full.toString('utf8'));
+  assert.deepEqual(restored.journal, old.journal);
+  assert.deepEqual(restored.cost, old.cost);
+  assert.equal(restored.collectedAt, old.collectedAt);
+  let opened = false;
+  const showPage = async (path: string) => {
+    const early = dataOf(readFileSync(path, 'utf8'));
+    assert.ok('collectionStartedAt' in early);
+    assert.deepEqual(early.cost, old.cost);
+    assert.deepEqual(early.journal, old.journal);
+    opened = true;
+    return true;
+  };
+  assert.equal(await run(args, { ...world.host, showPage }), EXIT.passed);
+  assert.ok(opened);
+  assert.equal(failed.generatedAt, attempt);
+  assert.equal(failed.collectedAt, old.collectedAt);
+});
+
+test('two busy reports without a successful collection cannot date the figures', async (t) => {
+  const { world, args, project, html, last } = projectPage(t);
+  const stream = join(project.store, '.temrax', 'observation', 'operational');
+  mkdirSync(stream, { recursive: true, mode: 0o700 });
+  const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
+  assert.equal(held.status, 'acquired');
+  try {
+    for (const day of ['01', '02']) {
+      const now = () => new Date(`2031-01-${day}T03:04:00Z`);
+      assert.equal(await run([...args, '--no-open'], { ...world.host, now }), EXIT.passed);
+      assert.equal(last().code, 'busy');
+      const data = dataOf(html());
+      assert.equal(data.collectedAt, null);
+      assert.equal(data.journal.lastCollection, null);
+    }
+  } finally {
+    held.lease.release();
+  }
+});
+
+test('a busy report cannot replace the date of a successful observation without a saved file', async (t) => {
+  const { world, args, project, html, last } = projectPage(t);
+  const observe = ['observe', ...args.slice(1)];
+  assert.equal(await run(observe, world.host), EXIT.passed);
+  const at = last().staleness.collectedAt;
+  assert.ok(at);
+  const stream = join(project.store, '.temrax', 'observation', 'operational');
+  const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
+  assert.equal(held.status, 'acquired');
+  try {
+    assert.notEqual(await run(observe, world.host), EXIT.passed);
+    assert.equal(last().collect, 'busy');
+    assert.equal(await run([...args, '--no-open'], world.host), EXIT.passed);
+    assert.equal(last().code, 'busy');
+    assert.equal(dataOf(html()).collectedAt, at);
+  } finally {
+    held.lease.release();
+  }
+});
+
+test('a changed Git configuration keeps the full file and a later success refreshes the status tab', async (t) => {
+  const { world, project, args, last, html } = projectPage(t);
+  const files = [...args, '--no-open'];
+  assert.equal(await run(files, world.host), EXIT.passed);
+  const complete = last().page;
+  const original = html();
+  const repo = project.repository;
+  git(repo, null, 'config', 'branch.topic.remote', 'origin');
+  const config = join(repo, 'temrax.config.json');
+  const valid = readFileSync(config);
+  const commit = (text: string | Buffer, title: string) => {
+    writeFileSync(config, text);
+    git(repo, null, 'add', '--', 'temrax.config.json');
+    git(repo, '2030-02-03T00:00:00Z', 'commit', '-m', title);
+  };
+  commit('{"schemaVersion":12}\n', 'Unreadable configuration');
+  assert.equal(await run(files, world.host), EXIT.passed);
+  assert.equal(last().code, 'config_refused');
+  const status = last().page;
+  assert.match(status, /\.status\.html$/u);
+  assert.ok(readFileSync(complete, 'utf8') === original);
+  assert.equal(dataOf(html()).journal.code, 'config_refused');
+  commit(valid, 'Restore configuration');
+  for (const day of ['03', '04']) {
+    const now = () => new Date(`2031-01-${day}T03:04:00Z`);
+    assert.equal(await run(files, { ...world.host, now }), EXIT.passed);
+    assert.equal(last().page, complete);
+    assert.equal(last().journal, 'collected');
+    assert.ok(readFileSync(status, 'utf8') === html());
+  }
 });
 
 test('a later report does not advance the time of the figures in a busy tab', async (t) => {
@@ -442,12 +593,24 @@ test('an earlier team observation cannot be reused for another account or anothe
   assert.equal(await read('two'), null);
   assert.equal(await read(null), null);
   assert.equal(await read('one', project.worktree), null);
-  const failed = { ...data, journal: { ...data.journal, state: 'unreadable' as const } };
-  await assert.rejects(
-    publishPage(world.host, address, [], 'two', failed, previous),
-    /account changed/,
-  );
   const file = readFileSync(original.page, 'utf8');
+  const failed = {
+    ...data,
+    journal: {
+      ...data.journal,
+      state: 'unreadable' as const,
+      code: 'config_refused',
+      message: 'Unsupported project configuration.',
+    },
+  };
+  const status = await publishPage(world.host, address, [], 'two', failed, previous);
+  assert.match(status.page, /\.status\.html$/u);
+  assert.ok(readFileSync(original.page, 'utf8') === file);
+  const notice = readFileSync(status.page, 'utf8');
+  assert.ok(!notice.includes('TOY.1'));
+  assert.deepEqual(dataOf(notice).journal, failed.journal);
+  await publishPage(world.host, address, [], 'one', data, null);
+  assert.throws(() => readFileSync(status.page), { code: 'ENOENT' });
   assert.ok(file.includes('"outcomeCount":1'));
   writeFileSync(original.page, file.replace('"outcomeCount":1', '"outcomeCount":8'));
   assert.equal(await read('one'), null);
@@ -474,6 +637,7 @@ test('a busy writer finishing last cannot restore an older observation', async (
   await publishPage(world.host, address, [], undefined, newer, previous);
   const finished = await publishPage(world.host, address, [], undefined, busy, previous);
   assert.equal(dataOf(readFileSync(finished.page, 'utf8')).collectedAt, newer.collectedAt);
+  assert.equal(dataOf(readFileSync(finished.page, 'utf8')).journal.code, null);
   assert.equal((await lastPage(world.host, address, []))?.at, newer.collectedAt);
 });
 
@@ -514,4 +678,34 @@ test('a refused team configuration still shows the actual cause over the matchin
     assert.deepEqual(page().cost, old.cost);
     assert.equal(page().collectedAt, old.collectedAt);
   }
+
+  // The account changes after the early handoff but before the project opens.
+  let original = '';
+  let opened = '';
+  const showPage = async (file: string) => {
+    opened = file;
+    original = readFileSync(file, 'utf8');
+    git(repo, null, 'config', 'temrax.account', 'other-account');
+    return true;
+  };
+  world.output.stderr = '';
+  const before = world.lines.length;
+  const desktop = { ...world.host, showPage, canOpenPage: () => true };
+  assert.equal(await run(args, desktop), EXIT.passed);
+  assert.equal(world.lines.length, before + 1);
+  assert.ok(original.includes('TOY.1'));
+  assert.ok(readFileSync(opened, 'utf8') === original);
+  const result = JSON.parse(world.lines.at(-1)!);
+  assert.equal(result.code, 'config_refused');
+  assert.match(result.page, /\.status\.html$/u);
+  assert.equal(page().journal.code, 'config_refused');
+  assert.match(page().journal.message!, /unsupported_version/);
+  assert.match(world.output.stderr, /unsupported_version/);
+  assert.ok(world.output.stderr.includes(result.page));
+  for (const output of [
+    readFileSync(result.page, 'utf8'),
+    world.output.stderr,
+    world.lines.at(-1)!,
+  ])
+    assert.doesNotMatch(output, /toy-owner|TOY\.1/u);
 });

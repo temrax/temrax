@@ -241,6 +241,8 @@ test('a collection that fails leaves the journal on the page with the time of th
   const broken = await show('2030-02-03T00:00:00.000Z');
   assert.equal(broken.journal.state, 'stored');
   assert.ok(broken.journal.code);
+  assert.match(broken.journal.message!, /folder|directory/u);
+  assert.ok(world.output.stderr.includes(broken.journal.message!));
   assert.deepEqual(broken.outcomes, good.outcomes);
   rmSync(reports);
   renameSync(`${reports}-aside`, reports);
@@ -519,7 +521,12 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
     assert.deepEqual([journal.state, journal.code, cost], ['unreadable', code, null]);
     if (code === 'repository_unreadable')
       assert.equal(journal.message, 'Git could not read the project folder.');
-    assert.equal(journal.message === null, code === 'failed');
+    assert.ok(journal.message);
+    if (code === 'failed') {
+      assert.match(journal.message, /folder|directory/u);
+      assert.match(journal.message, /run temrax ui again/u);
+      assert.ok(world.output.stderr.includes(journal.message));
+    }
     for (const wrong of [
       ['--stream', 'bogus'],
       ['--root', missing],
@@ -555,15 +562,23 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
   // The main folder was moved, so Git cannot read its worktree any more. It keeps its page.
   await show({ environment }, 'source_missing');
   const page = (await typed(t, world.host, folder), lastLine(world).page);
+  const original = readFileSync(page);
   const worktree = join(world.root, 'secret-branch');
   git(folder, null, 'worktree', 'add', '--quiet', worktree);
   renameSync(folder, `${folder}-moved`);
   assert.equal(await typed(t, world.host, worktree), EXIT.passed);
   const { journal, code, page: shown } = lastLine(world);
-  assert.deepEqual([journal, code, shown], ['unreadable', 'repository_unreadable', page]);
+  assert.deepEqual(
+    [journal, code, shown],
+    ['unreadable', 'repository_unreadable', page.replace(/\.html$/u, '.status.html')],
+  );
+  assert.ok(original.equals(readFileSync(page)));
+  assert.equal(dataOf(pageOf(world)).journal.message, 'Git could not read the project folder.');
   assert.ok(!pageOf(world).includes('secret-branch'));
   assert.equal(await typed(t, world.host, worktree, '--stream', 'bogus'), EXIT.refused);
   renameSync(`${folder}-moved`, folder);
+  // The next cases start without a saved page. The move above no longer removes it.
+  unlinkSync(page);
   // The place of the records cannot be made.
   const place = join(placesOf(world.home).state, 'observation');
   rmSync(place, { recursive: true, force: true });
