@@ -4,7 +4,7 @@
 // project settings or hooks, enforces a single 10-second budget per client, kills the whole
 // process tree on completion/timeout/failure, and gates every query on active client sign-in so
 // stale signed-out fallback catalogs are never mistaken for live account model lists.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,10 +60,15 @@ export type ClientRefreshOutcome =
   | {
       readonly state: 'preserved';
       readonly reason: ClientLookupFailureReason;
+      readonly detail?: string;
       readonly snapshot: ModelListSnapshot;
       readonly ageDays: number;
     }
-  | { readonly state: 'unavailable'; readonly reason: ClientLookupFailureReason };
+  | {
+      readonly state: 'unavailable';
+      readonly reason: ClientLookupFailureReason;
+      readonly detail?: string;
+    };
 
 export interface ClientRefreshEntry {
   readonly source: ClientModelSource;
@@ -71,6 +76,7 @@ export interface ClientRefreshEntry {
   readonly fetchedAt: string | null;
   readonly keptPrevious: boolean;
   readonly count: number | null;
+  readonly detail?: string;
 }
 
 export interface ClientCall {
@@ -81,6 +87,7 @@ export interface ClientCall {
   readonly stdin?: string;
   readonly timeoutMs: number;
   readonly environment: Readonly<Record<string, string | undefined>>;
+  readonly signal?: AbortSignal;
 }
 
 export interface ClientCallResult {
@@ -89,6 +96,7 @@ export interface ClientCallResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly timedOut: boolean;
+  readonly truncated?: boolean;
 }
 
 export interface ClientProtocolStep {
@@ -121,9 +129,68 @@ const AGY_EFFORT_SUFFIX = /^(?<base>.+)-(?<effort>none|low|medium|high|xhigh|max
 const SAFE_MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/u;
 const SAFE_EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 
-// Never forward API keys or host-session variables to client lookup subprocesses.
-const STRIPPED_ENV =
-  /^(?:TEMRAX_[A-Z0-9_]*_API_KEY|ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|CLAUDECODE|CLAUDE_CODE_[A-Z0-9_]*|CLAUDE_AGENT_SDK_[A-Z0-9_]*|CLAUDE_PID)$/iu;
+// Strict allow-list of environment variables a client lookup needs to start, locate its own
+// sign-in store, and honor system language/proxy settings. Everything else (vendor API keys,
+// custom TEMRAX_* credentials, *_BASE_URL overrides, NODE_OPTIONS, BASH_ENV, LD_PRELOAD,
+// calling-session markers, etc.) is never forwarded.
+const ALLOWED_LOOKUP_ENV = new Set([
+  'PATH',
+  'PATHEXT',
+  'COMSPEC',
+  'SHELL',
+  'SYSTEMROOT',
+  'SYSTEMDRIVE',
+  'WINDIR',
+  'PROGRAMDATA',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'COMMONPROGRAMFILES',
+  'COMMONPROGRAMFILES(X86)',
+  'NUMBER_OF_PROCESSORS',
+  'OS',
+  'PROCESSOR_ARCHITECTURE',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'USERNAME',
+  'USERDOMAIN',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'DBUS_SESSION_BUS_ADDRESS',
+  'KEYRING_BACKEND',
+  'GNOME_KEYRING_CONTROL',
+  'SSH_AUTH_SOCK',
+  'CODEX_HOME',
+  'CLAUDE_CONFIG_DIR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TZ',
+  'TERM',
+  'COLORTERM',
+  'NO_COLOR',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'REQUESTS_CA_BUNDLE',
+  'NODE_EXTRA_CA_CERTS',
+]);
 
 const EXPLICIT_SIGNED_OUT =
   /\b(?:not\s+logged\s+in|not\s+signed\s+in|logged\s+out|signed\s+out|no\s+active\s+(?:login|session|account)|please\s+(?:log|sign)\s+in)\b/iu;
@@ -134,18 +201,22 @@ function classifyTextSignInStatus(
 ): 'signed_in' | ClientLookupResult {
   if (result.timedOut) return { status: 'timeout', detail: `${tag}_login_status` };
   if (!result.started) return { status: 'unavailable', detail: `${tag}_not_started` };
-  if (result.exitCode === 0) return 'signed_in';
+  if (result.truncated === true) return { status: 'malformed', detail: `${tag}_login_truncated` };
   if (result.exitCode === null)
     return { status: 'unavailable', detail: `${tag}_login_interrupted` };
   const combined = `${result.stdout}\n${result.stderr}`;
-  if (result.exitCode === 1 && EXPLICIT_SIGNED_OUT.test(combined))
-    return { status: 'not_signed_in' };
+  if (EXPLICIT_SIGNED_OUT.test(combined)) return { status: 'not_signed_in' };
+  if (result.exitCode === 0) {
+    if (combined.trim() === '') return { status: 'unavailable', detail: `${tag}_login_empty` };
+    return 'signed_in';
+  }
   return { status: 'unavailable', detail: `${tag}_login_unavailable` };
 }
 
 function classifyClaudeAuthStatus(result: ClientCallResult): 'signed_in' | ClientLookupResult {
   if (result.timedOut) return { status: 'timeout', detail: 'claude_auth_status' };
   if (!result.started) return { status: 'unavailable', detail: 'claude_not_started' };
+  if (result.truncated === true) return { status: 'malformed', detail: 'claude_auth_truncated' };
   if (result.exitCode === null) return { status: 'unavailable', detail: 'claude_auth_interrupted' };
   let parsed: unknown;
   let validJson = false;
@@ -230,13 +301,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isValidModelName = (value: string): boolean =>
   SAFE_MODEL_NAME.test(value) && !value.includes('..');
 
-/** Removes API keys and calling-session variables before starting a client lookup. */
+/** Keeps only allow-listed startup, profile, locale, and proxy variables for client lookups. */
 export function sanitizedLookupEnvironment(
   environment: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
   const clean: Record<string, string> = {};
   for (const [key, value] of Object.entries(environment)) {
-    if (value !== undefined && !STRIPPED_ENV.test(key)) clean[key] = value;
+    if (value !== undefined && ALLOWED_LOOKUP_ENV.has(key.toUpperCase())) clean[key] = value;
   }
   return clean;
 }
@@ -274,16 +345,83 @@ export function resolveClientExecutable(
   return null;
 }
 
+const activeCleanups = new Set<() => void>();
+let signalHandlersAttached = false;
+
+function runAllActiveCleanups(): void {
+  const fns = [...activeCleanups];
+  activeCleanups.clear();
+  for (const fn of fns) {
+    try {
+      fn();
+    } catch {
+      // Best-effort process and temp-dir cleanup during process termination.
+    }
+  }
+}
+
+function handleProcessExit(): void {
+  runAllActiveCleanups();
+}
+
+function handleInterruptSignal(signal: NodeJS.Signals): void {
+  detachInterruptHandlers();
+  runAllActiveCleanups();
+  try {
+    process.kill(process.pid, signal);
+  } catch {
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  }
+}
+
+function onSigInt(): void {
+  handleInterruptSignal('SIGINT');
+}
+
+function onSigTerm(): void {
+  handleInterruptSignal('SIGTERM');
+}
+
+function attachInterruptHandlers(): void {
+  if (signalHandlersAttached) return;
+  signalHandlersAttached = true;
+  process.on('exit', handleProcessExit);
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
+}
+
+function detachInterruptHandlers(): void {
+  if (!signalHandlersAttached) return;
+  signalHandlersAttached = false;
+  process.off('exit', handleProcessExit);
+  process.off('SIGINT', onSigInt);
+  process.off('SIGTERM', onSigTerm);
+}
+
+function registerActiveCleanup(fn: () => void): () => void {
+  activeCleanups.add(fn);
+  attachInterruptHandlers();
+  return () => {
+    activeCleanups.delete(fn);
+    if (activeCleanups.size === 0) detachInterruptHandlers();
+  };
+}
+
 async function withIsolatedCwd<T>(fn: (cwd: string) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'temrax-model-lookup-'));
-  try {
-    return await fn(dir);
-  } finally {
+  const removeDir = () => {
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {
       // Best-effort cleanup of empty temporary working folder.
     }
+  };
+  const unregister = registerActiveCleanup(removeDir);
+  try {
+    return await fn(dir);
+  } finally {
+    unregister();
+    removeDir();
   }
 }
 
@@ -291,12 +429,49 @@ function remainingBudgetMs(deadline: number): number {
   return deadline - Date.now();
 }
 
-function collectBounded(chunks: Buffer[], chunk: Buffer, total: { bytes: number }): void {
-  if (total.bytes >= MAX_OUTPUT_BYTES) return;
+function collectBounded(
+  chunks: Buffer[],
+  chunk: Buffer,
+  total: { bytes: number; truncated: boolean },
+): void {
+  if (total.bytes >= MAX_OUTPUT_BYTES) {
+    if (chunk.length > 0) total.truncated = true;
+    return;
+  }
   const remaining = MAX_OUTPUT_BYTES - total.bytes;
-  const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-  chunks.push(slice);
-  total.bytes += slice.length;
+  if (chunk.length > remaining) {
+    chunks.push(chunk.subarray(0, remaining));
+    total.bytes += remaining;
+    total.truncated = true;
+    return;
+  }
+  chunks.push(chunk);
+  total.bytes += chunk.length;
+}
+
+function terminateProcessTreeSync(
+  pid: number,
+  environment: Readonly<Record<string, string | undefined>>,
+): void {
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Process group already ended.
+    }
+    return;
+  }
+  const systemRoot = windowsRoot(environment);
+  try {
+    spawnSync(join(systemRoot, 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      timeout: STOP_GRACE_MS,
+      env: { SystemRoot: systemRoot },
+      stdio: 'ignore',
+    });
+  } catch {
+    // Process tree already ended.
+  }
 }
 
 function windowsRoot(environment: Readonly<Record<string, string | undefined>>): string {
@@ -399,8 +574,26 @@ function runManagedProcess(
   onLine?: (line: string) => ClientProtocolStep | void,
 ): Promise<ClientCallResult> {
   return new Promise((resolve) => {
+    if (call.signal?.aborted) {
+      resolve({
+        started: false,
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+      });
+      return;
+    }
     if (call.timeoutMs <= 0) {
-      resolve({ started: false, exitCode: null, stdout: '', stderr: '', timedOut: true });
+      resolve({
+        started: false,
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        timedOut: true,
+        truncated: false,
+      });
       return;
     }
 
@@ -415,18 +608,37 @@ function runManagedProcess(
         detached: process.platform !== 'win32',
       });
     } catch {
-      resolve({ started: false, exitCode: null, stdout: '', stderr: '', timedOut: false });
+      resolve({
+        started: false,
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+      });
       return;
     }
 
+    // Prevent asynchronous EPIPE / EOF on child pipes from terminating the caller process.
+    child.stdin.on('error', () => {
+      // Ignore closed stdin when child exits before reading initialization or pagination writes.
+    });
+    child.stdout.on('error', () => {
+      // Ignore broken stdout pipe during teardown.
+    });
+    child.stderr.on('error', () => {
+      // Ignore broken stderr pipe during teardown.
+    });
+
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    const outSize = { bytes: 0 };
-    const errSize = { bytes: 0 };
+    const outSize = { bytes: 0, truncated: false };
+    const errSize = { bytes: 0, truncated: false };
     let buffer = '';
     let settled = false;
     let stopping = false;
     let timedOut = false;
+    let aborted = false;
     let protocolDone = false;
     let childExited = false;
     let childClosed = false;
@@ -435,25 +647,39 @@ function runManagedProcess(
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
 
+    const unregisterExitCleanup =
+      child.pid === undefined
+        ? () => {}
+        : registerActiveCleanup(() => terminateProcessTreeSync(child.pid!, call.environment));
+
+    const onAbort = () => {
+      aborted = true;
+      initiateTreeStop();
+    };
+    call.signal?.addEventListener('abort', onAbort, { once: true });
+
     const finalize = (started: boolean, code: number | null) => {
       if (settled) return;
       settled = true;
+      unregisterExitCleanup();
+      call.signal?.removeEventListener('abort', onAbort);
       clearTimeout(timeoutTimer);
       if (drainTimer !== undefined) clearTimeout(drainTimer);
       if (graceTimer !== undefined) clearTimeout(graceTimer);
       resolve({
         started,
-        exitCode: code,
+        exitCode: aborted ? null : code,
         stdout: Buffer.concat(out).toString('utf8'),
         stderr: Buffer.concat(err).toString('utf8'),
         timedOut,
+        truncated: outSize.truncated,
       });
     };
 
     const tryCompleteStop = () => {
       if (stopDone && (childClosed || childExited)) {
         destroyPipes(child);
-        finalize(true, protocolDone ? 0 : exitCode);
+        finalize(true, protocolDone && !aborted && !outSize.truncated ? 0 : exitCode);
       }
     };
 
@@ -470,7 +696,7 @@ function runManagedProcess(
       child.unref();
       graceTimer = setTimeout(() => {
         destroyPipes(child);
-        finalize(true, protocolDone ? 0 : exitCode);
+        finalize(true, protocolDone && !aborted && !outSize.truncated ? 0 : exitCode);
       }, STOP_GRACE_MS);
       terminateProcessTree(child, childExited, call.environment, () => {
         stopDone = true;
@@ -486,6 +712,10 @@ function runManagedProcess(
 
     child.stdout.on('data', (chunk: Buffer) => {
       collectBounded(out, chunk, outSize);
+      if (outSize.truncated) {
+        if (onLine !== undefined && !stopping && !settled) initiateTreeStop();
+        return;
+      }
       if (onLine === undefined || stopping || settled) return;
       buffer += chunk.toString('utf8');
       let newline = buffer.indexOf('\n');
@@ -658,6 +888,7 @@ export async function lookupAntigravityModels(
   environment: Readonly<Record<string, string | undefined>>,
   runner: ClientLookupRunner = defaultClientLookupRunner,
   timeoutMs = DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ClientLookupResult> {
   const cleanEnv = sanitizedLookupEnvironment(environment);
   const deadline = Date.now() + timeoutMs;
@@ -669,6 +900,7 @@ export async function lookupAntigravityModels(
       cwd,
       timeoutMs: remainingBudgetMs(deadline),
       environment: cleanEnv,
+      ...(signal === undefined ? {} : { signal }),
     });
     const signIn = classifyTextSignInStatus(status, 'agy');
     if (signIn !== 'signed_in') return signIn;
@@ -682,8 +914,10 @@ export async function lookupAntigravityModels(
       cwd,
       timeoutMs: left,
       environment: cleanEnv,
+      ...(signal === undefined ? {} : { signal }),
     });
     if (listed.timedOut) return { status: 'timeout', detail: 'agy_models' };
+    if (listed.truncated === true) return { status: 'malformed', detail: 'agy_models_truncated' };
     if (!listed.started || listed.exitCode !== 0)
       return { status: 'unavailable', detail: 'agy_models_failed' };
     const parsed = parseAgyModels(listed.stdout);
@@ -698,8 +932,10 @@ export async function lookupAntigravityModels(
         cwd,
         timeoutMs: Math.min(leftVersion, 2_000),
         environment: cleanEnv,
+        ...(signal === undefined ? {} : { signal }),
       });
-      if (ver.started && !ver.timedOut && ver.exitCode === 0) version = extractVersion(ver.stdout);
+      if (ver.started && !ver.timedOut && !ver.truncated && ver.exitCode === 0)
+        version = extractVersion(ver.stdout);
     }
     return { ...parsed, version };
   });
@@ -797,6 +1033,7 @@ async function queryCodexAppServer(
   cleanEnv: Record<string, string>,
   runner: ClientLookupRunner,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<ClientLookupResult> {
   const collected: ClientDiscoveredModel[] = [];
   const seenNames = new Set<string>();
@@ -822,6 +1059,7 @@ async function queryCodexAppServer(
       cwd,
       timeoutMs,
       environment: cleanEnv,
+      ...(signal === undefined ? {} : { signal }),
     },
     initRequest,
     (line) => {
@@ -887,6 +1125,8 @@ async function queryCodexAppServer(
     },
   );
 
+  if (result.truncated === true)
+    return { status: pages > 0 ? 'partial_page' : 'malformed', detail: 'codex_output_truncated' };
   if (failure !== null) return failure;
   if (complete) return { status: 'ok', models: collected, version };
   if (result.timedOut)
@@ -903,6 +1143,7 @@ export async function lookupCodexModels(
   environment: Readonly<Record<string, string | undefined>>,
   runner: ClientLookupRunner = defaultClientLookupRunner,
   timeoutMs = DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ClientLookupResult> {
   const cleanEnv = sanitizedLookupEnvironment(environment);
   const deadline = Date.now() + timeoutMs;
@@ -915,6 +1156,7 @@ export async function lookupCodexModels(
       cwd,
       timeoutMs: remainingBudgetMs(deadline),
       environment: cleanEnv,
+      ...(signal === undefined ? {} : { signal }),
     });
     const signIn = classifyTextSignInStatus(login, 'codex');
     if (signIn !== 'signed_in') return signIn;
@@ -922,11 +1164,19 @@ export async function lookupCodexModels(
     const leftPrimary = remainingBudgetMs(deadline);
     if (leftPrimary <= 0) return { status: 'timeout', detail: 'codex_budget_exhausted' };
 
-    const primary = await queryCodexAppServer(executable, cwd, cleanEnv, runner, leftPrimary);
+    const primary = await queryCodexAppServer(
+      executable,
+      cwd,
+      cleanEnv,
+      runner,
+      leftPrimary,
+      signal,
+    );
     if (
       primary.status === 'ok' ||
       primary.status === 'partial_page' ||
-      primary.status === 'timeout'
+      primary.status === 'timeout' ||
+      primary.status === 'malformed'
     )
       return primary;
 
@@ -940,8 +1190,11 @@ export async function lookupCodexModels(
       cwd,
       timeoutMs: leftFallback,
       environment: cleanEnv,
+      ...(signal === undefined ? {} : { signal }),
     });
     if (fallback.timedOut) return { status: 'timeout', detail: 'codex_debug_timeout' };
+    if (fallback.truncated === true)
+      return { status: 'malformed', detail: 'codex_debug_truncated' };
     if (!fallback.started || fallback.exitCode !== 0) return primary;
     return parseCodexDebugModels(fallback.stdout);
   });
@@ -1032,6 +1285,7 @@ export async function lookupClaudeModels(
   environment: Readonly<Record<string, string | undefined>>,
   runner: ClientLookupRunner = defaultClientLookupRunner,
   timeoutMs = DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ClientLookupResult> {
   const cleanEnv = sanitizedLookupEnvironment(environment);
   const deadline = Date.now() + timeoutMs;
@@ -1044,6 +1298,7 @@ export async function lookupClaudeModels(
       cwd,
       timeoutMs: remainingBudgetMs(deadline),
       environment: cleanEnv,
+      ...(signal === undefined ? {} : { signal }),
     });
     const signIn = classifyClaudeAuthStatus(auth);
     if (signIn !== 'signed_in') return signIn;
@@ -1078,6 +1333,7 @@ export async function lookupClaudeModels(
         cwd,
         timeoutMs: left,
         environment: cleanEnv,
+        ...(signal === undefined ? {} : { signal }),
       },
       initLine,
       (line) => {
@@ -1099,6 +1355,8 @@ export async function lookupClaudeModels(
       },
     );
 
+    if (runResult.truncated === true)
+      return { status: 'malformed', detail: 'claude_output_truncated' };
     if (parsedResult !== null) return parsedResult;
     if (runResult.timedOut) return { status: 'timeout', detail: 'claude_initialize_timeout' };
     if (!runResult.started) return { status: 'unavailable', detail: 'claude_not_started' };
@@ -1115,6 +1373,48 @@ export interface ClientLookupOptions {
   readonly executables?: Partial<Readonly<Record<ClientModelSource, string>>>;
   readonly runner?: ClientLookupRunner;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+function formatFailureStep(status: ClientLookupFailureReason, detail: string | undefined): string {
+  if (status === 'not_signed_in') return 'is not signed in';
+  if (detail !== undefined) {
+    if (detail.includes('not_started')) return 'could not be started';
+    if (detail.includes('login_empty')) return 'returned an empty sign-in status';
+    if (detail.includes('login_status') || detail.includes('auth_status'))
+      return 'timed out while checking sign-in status';
+    if (detail.includes('login_truncated') || detail.includes('auth_truncated'))
+      return 'returned truncated sign-in output over the size limit';
+    if (detail.includes('auth_json') || detail.includes('auth_shape'))
+      return 'returned an unreadable sign-in status';
+    if (detail.includes('login_') || detail.includes('auth_'))
+      return 'did not answer the sign-in status check';
+    if (detail.includes('truncated')) return 'returned truncated model output over the size limit';
+    if (detail.includes('cursor') || status === 'partial_page')
+      return 'returned only part of its model list';
+    if (status === 'timeout') return 'timed out while answering the question for its models';
+    if (status === 'malformed')
+      return 'returned an unreadable answer to the question for its models';
+  }
+  if (status === 'timeout') return 'timed out while answering the question for its models';
+  if (status === 'malformed') return 'returned an unreadable answer to the question for its models';
+  if (status === 'partial_page') return 'returned only part of its model list';
+  return 'did not answer the question for its models';
+}
+
+function describeClientFailure(
+  home: string,
+  source: ClientModelSource,
+  executable: string | null,
+  status: ClientLookupFailureReason,
+  detail: string | undefined,
+  knownVersion: string | null = null,
+): string {
+  if (executable === null || status === 'not_installed') {
+    return `${CLIENT_LABELS[source]} is not installed.`;
+  }
+  const program = buildProgramDescriptor(home, source, executable, knownVersion);
+  return `${program.label} (${program.path}) ${formatFailureStep(status, detail)}.`;
 }
 
 /** Runs one free, zero-token live model lookup for `source` without writing to disk. */
@@ -1129,16 +1429,32 @@ export async function lookupClientModels(
     options.executables?.[source],
     options.repository,
   );
-  if (executable === null) return { status: 'not_installed' };
+  if (executable === null) {
+    return {
+      status: 'not_installed',
+      detail: describeClientFailure(host.home, source, null, 'not_installed', undefined),
+    };
+  }
   const runner = options.runner ?? defaultClientLookupRunner;
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS;
   const answer =
     source === 'antigravity'
-      ? await lookupAntigravityModels(executable, host.environment, runner, timeoutMs)
+      ? await lookupAntigravityModels(
+          executable,
+          host.environment,
+          runner,
+          timeoutMs,
+          options.signal,
+        )
       : source === 'codex'
-        ? await lookupCodexModels(executable, host.environment, runner, timeoutMs)
-        : await lookupClaudeModels(executable, host.environment, runner, timeoutMs);
-  if (answer.status !== 'ok') return answer;
+        ? await lookupCodexModels(executable, host.environment, runner, timeoutMs, options.signal)
+        : await lookupClaudeModels(executable, host.environment, runner, timeoutMs, options.signal);
+  if (answer.status !== 'ok') {
+    return {
+      status: answer.status,
+      detail: describeClientFailure(host.home, source, executable, answer.status, answer.detail),
+    };
+  }
   const version = answer.version ?? null;
   return {
     ...answer,
@@ -1195,23 +1511,43 @@ export async function ensureClientModels(
     return { state: 'refreshed', snapshot };
   }
 
+  let detail = live.detail;
+  if (
+    detail !== undefined &&
+    validStored?.program?.version !== undefined &&
+    detail.startsWith(`${CLIENT_LABELS[source]} (${validStored.program.path}) `)
+  ) {
+    detail =
+      `${CLIENT_LABELS[source]} ${validStored.program.version} (${validStored.program.path}) ` +
+      detail.slice(`${CLIENT_LABELS[source]} (${validStored.program.path}) `.length);
+  }
+
   // Confirmed signed-out or uninstalled invalidates any older account-derived snapshot so
   // reopening the page falls back cleanly without leftover account data. Transient failures
   // (timeout, unavailable, malformed, partial_page) preserve the last complete snapshot.
   if (live.status === 'not_signed_in' || live.status === 'not_installed') {
     deleteModelSnapshot(host, source);
-    return { state: 'unavailable', reason: live.status };
+    return {
+      state: 'unavailable',
+      reason: live.status,
+      ...(detail === undefined ? {} : { detail }),
+    };
   }
 
   if (validStored !== null) {
     return {
       state: 'preserved',
       reason: live.status,
+      ...(detail === undefined ? {} : { detail }),
       snapshot: validStored,
       ageDays: storedAgeDays!,
     };
   }
-  return { state: 'unavailable', reason: live.status };
+  return {
+    state: 'unavailable',
+    reason: live.status,
+    ...(detail === undefined ? {} : { detail }),
+  };
 }
 
 /**
@@ -1253,6 +1589,7 @@ export async function refreshClientModels(
           fetchedAt: outcome.snapshot.fetchedAt,
           keptPrevious: true,
           count: outcome.snapshot.models.length,
+          ...(outcome.detail === undefined ? {} : { detail: outcome.detail }),
         };
       }
       return {
@@ -1261,6 +1598,7 @@ export async function refreshClientModels(
         fetchedAt: null,
         keptPrevious: false,
         count: null,
+        ...(outcome.detail === undefined ? {} : { detail: outcome.detail }),
       };
     }),
   );
