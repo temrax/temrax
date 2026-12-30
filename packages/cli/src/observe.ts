@@ -260,6 +260,7 @@ const unresolvedMain = (
   git: string,
   explicitMain: boolean,
   Refusal = CliRefusal,
+  fetchFailed = false,
 ) => {
   if (explicitMain)
     return new Refusal(
@@ -271,6 +272,11 @@ const unresolvedMain = (
     return new Refusal(
       'repository_unreadable',
       'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
+    );
+  if (fetchFailed && diagnosis.kind === 'unfetched_origin')
+    return new Refusal(
+      'repository_unreadable',
+      'Git has not fetched "origin" yet. Run "git remote set-head origin --auto" after fetching if the default branch is still unknown. Or name the ref with --main.',
     );
   const { cause, next } = missingOriginNextStep(diagnosis, temraxCommand('init'));
   const message =
@@ -713,12 +719,19 @@ async function settingsSource(
   host: Host,
   options: ParsedOptions,
   base: Awaited<ReturnType<typeof observeBase>>,
+  fetchFailed = false,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
   if (!commit)
-    throw unresolvedMain(base.repository, git, options.value('--main') !== undefined, NotSetUp);
+    throw unresolvedMain(
+      base.repository,
+      git,
+      options.value('--main') !== undefined,
+      NotSetUp,
+      fetchFailed,
+    );
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -728,6 +741,7 @@ async function observeSettings(
   host: Host,
   options: ParsedOptions,
   base: Awaited<ReturnType<typeof observeBase>>,
+  fetchFailed = false,
 ): Promise<{
   readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
@@ -736,7 +750,7 @@ async function observeSettings(
 }> {
   try {
     const config = await loadConfig({
-      source: await settingsSource(host, options, base),
+      source: await settingsSource(host, options, base, fetchFailed),
     });
     return {
       config,
@@ -750,6 +764,8 @@ async function observeSettings(
         base.repository,
         observationGit(host, options, base.repository),
         options.value('--main') !== undefined,
+        CliRefusal,
+        fetchFailed,
       );
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
@@ -2284,7 +2300,7 @@ async function readProject(
   }
   let settingsBundle;
   try {
-    settingsBundle = await observeSettings(host, options, base);
+    settingsBundle = await observeSettings(host, options, base, fetchNote !== null);
   } catch (error) {
     if (
       fetchNote !== null &&
