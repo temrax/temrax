@@ -2276,7 +2276,7 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
     },
   ]);
 
-  // Named in tracked .runsettings referenced by RunSettingsFilePath (both slash and $(MSBuildThisFileDirectory) forms).
+  // Named on the referencing project file when tracked .runsettings of that filename hold <TestCaseFilter>.
   for (const ref of [
     '$(MSBuildProjectDirectory)/test.runsettings',
     '$(MSBuildThisFileDirectory)test.runsettings',
@@ -2292,16 +2292,37 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
       [
         {
           folder: 'Shop.Tests',
-          file: 'Shop.Tests/test.runsettings',
-          reason: 'filters tests through TestCaseFilter (Category!=Slow)',
+          file: 'Shop.Tests/Shop.Tests.csproj',
+          reason:
+            'uses run settings (test.runsettings) that can filter tests — see TestCaseFilter in Shop.Tests/test.runsettings',
         },
       ],
       ref,
     );
   }
 
+  // Two tracked .runsettings files with the same filename: ONE entry on the referencing project file,
+  // naming every matching file with TestCaseFilter in sorted order.
+  const twoSameName = configured({
+    ...cs,
+    'Shop.Tests/Shop.Tests.csproj': proj(
+      '<RunSettingsFilePath>$(CustomRoot)/unit.runsettings</RunSettingsFilePath>',
+    ),
+    'zeta/unit.runsettings': runSettings('<TestCaseFilter>Kind=Zeta</TestCaseFilter>'),
+    'alpha/unit.runsettings': runSettings('<TestCaseFilter>Kind=Alpha</TestCaseFilter>'),
+    'plain/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
+  });
+  assert.deepEqual(twoSameName.notRun, [
+    {
+      folder: 'Shop.Tests',
+      file: 'Shop.Tests/Shop.Tests.csproj',
+      reason:
+        'uses run settings (unit.runsettings) that can filter tests — see TestCaseFilter in alpha/unit.runsettings, zeta/unit.runsettings',
+    },
+  ]);
+
   // Subfolder .NET project with root Directory.Build.targets or sibling config/*.runsettings
-  // preserves the subfolder command and still names the repository-level filter in notRun.
+  // preserves the subfolder command and names the certain referencing/filter file in notRun.
   const runSubInit = async (files: Files) => {
     const { root, host, lines } = makeHost(t);
     const repo = makeRepository(root, files);
@@ -2343,111 +2364,12 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
   assert.deepEqual(subRunsettings.answer.notRun, [
     {
       technology: '.NET',
-      folder: 'config',
-      file: 'config/lab.runsettings',
-      reason: 'filters tests through TestCaseFilter (Kind=Unit)',
+      folder: 'Shop.Tests',
+      file: 'Shop.Tests/Shop.Tests.csproj',
+      reason:
+        'uses run settings (lab.runsettings) that can filter tests — see TestCaseFilter in config/lab.runsettings',
     },
   ]);
-
-  // Suffix comparison + nearest-to-project selection for unexpanded MSBuild variables:
-  // $(CustomRoot)/config/unit.runsettings picks the nearest matching suffix and ignores unrelated files.
-  const suffixNearest = configured({
-    ...cs,
-    'Shop.Tests/Shop.Tests.csproj': proj(
-      '<RunSettingsFilePath>$(CustomRoot)/config/unit.runsettings</RunSettingsFilePath>',
-    ),
-    'Shop.Tests/config/unit.runsettings': runSettings(
-      '<TestCaseFilter>Category=Nearest</TestCaseFilter>',
-    ),
-    'Other/config/unit.runsettings': runSettings('<TestCaseFilter>Category=Far</TestCaseFilter>'),
-    'Other/unit.runsettings': runSettings('<TestCaseFilter>Category=WrongDir</TestCaseFilter>'),
-  });
-  assert.deepEqual(suffixNearest.notRun, [
-    {
-      folder: 'Shop.Tests/config',
-      file: 'Shop.Tests/config/unit.runsettings',
-      reason: 'filters tests through TestCaseFilter (Category=Nearest)',
-    },
-  ]);
-
-  // Root Directory.Build.props with $(MSBuildProjectDirectory) resolves against project directories only,
-  // never the unrelated root directory.
-  const sharedPropsProjectDir = configured({
-    ...cs,
-    'Shop.Tests/Shop.Tests.csproj': proj(),
-    'Directory.Build.props':
-      '<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)/config/unit.runsettings</RunSettingsFilePath></PropertyGroup></Project>',
-    'Shop.Tests/config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Near</TestCaseFilter>'),
-    'config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Unrelated</TestCaseFilter>'),
-  });
-  assert.deepEqual(sharedPropsProjectDir.notRun, [
-    {
-      folder: 'Shop.Tests/config',
-      file: 'Shop.Tests/config/unit.runsettings',
-      reason: 'filters tests through TestCaseFilter (Kind=Near)',
-    },
-  ]);
-  const sharedPropsUnfiltered = configured({
-    ...cs,
-    'Shop.Tests/Shop.Tests.csproj': proj(),
-    'Directory.Build.props':
-      '<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)/config/unit.runsettings</RunSettingsFilePath></PropertyGroup></Project>',
-    'Shop.Tests/config/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
-    'config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Unrelated</TestCaseFilter>'),
-  });
-  assert.equal(sharedPropsUnfiltered.notRun, undefined);
-
-  // Nested SolutionDir, property-prefixed suffix ($(CustomRoot)config/unit.runsettings),
-  // and Directory.Build.props scoped only to projects inheriting from it.
-  const nestedSolution = configured({
-    'server/Shop.sln':
-      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shop.Tests", "Shop.Tests\\Shop.Tests.csproj", "{1}"\nEndProject\n',
-    'server/Shop.Tests/Cart.cs': cs['Shop.Tests/Cart.cs'],
-    'server/Shop.Tests/Shop.Tests.csproj': proj(
-      '<RunSettingsFilePath>$(SolutionDir)config/unit.runsettings</RunSettingsFilePath>',
-    ),
-    'server/config/unit.runsettings': runSettings('<TestCaseFilter>Kind=Server</TestCaseFilter>'),
-    'config/unit.runsettings': runSettings('<TestCaseFilter>Kind=RootWrong</TestCaseFilter>'),
-  });
-  assert.deepEqual(nestedSolution.notRun, [
-    {
-      folder: 'server/config',
-      file: 'server/config/unit.runsettings',
-      reason: 'filters tests through TestCaseFilter (Kind=Server)',
-    },
-  ]);
-
-  const propNoSlash = configured({
-    ...cs,
-    'Shop.Tests/Shop.Tests.csproj': proj(
-      '<RunSettingsFilePath>$(CustomRoot)config/unit.runsettings</RunSettingsFilePath>',
-    ),
-    'Shop.Tests/unit.runsettings': runSettings(
-      '<TestCaseFilter>Kind=WrongSibling</TestCaseFilter>',
-    ),
-    'Shop.Tests/config/unit.runsettings': runSettings(
-      '<TestCaseFilter>Kind=MatchedConfig</TestCaseFilter>',
-    ),
-  });
-  assert.deepEqual(propNoSlash.notRun, [
-    {
-      folder: 'Shop.Tests/config',
-      file: 'Shop.Tests/config/unit.runsettings',
-      reason: 'filters tests through TestCaseFilter (Kind=MatchedConfig)',
-    },
-  ]);
-
-  const siblingPropsScope = configured({
-    'A/Tests/Cart.cs': cs['Shop.Tests/Cart.cs'],
-    'A/Tests/A.Tests.csproj': proj(),
-    'A/Directory.Build.props':
-      '<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)/unit.runsettings</RunSettingsFilePath></PropertyGroup></Project>',
-    'A/Tests/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
-    'B/Tests/Cart.cs': cs['Shop.Tests/Cart.cs'],
-    'B/Tests/B.Tests.csproj': proj(),
-    'B/Tests/unit.runsettings': runSettings('<TestCaseFilter>Kind=UnrelatedB</TestCaseFilter>'),
-  });
-  assert.equal(siblingPropsScope.notRun, undefined);
 
   // Quiet twins: plain project, empty/commented filter, referenced .runsettings without filter, unreferenced .runsettings.
   for (const files of [
@@ -2469,14 +2391,6 @@ test('V1.363: .NET names VSTestTestCaseFilter and referenced .runsettings TestCa
       ...cs,
       'Shop.Tests/Shop.Tests.csproj': proj(),
       'Shop.Tests/test.runsettings': runSettings('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
-    },
-    {
-      ...cs,
-      'Shop.Tests/Shop.Tests.csproj': proj(
-        '<RunSettingsFilePath>unit.runsettings</RunSettingsFilePath>',
-      ),
-      'Shop.Tests/unit.runsettings': runSettings('<MaxCpuCount>2</MaxCpuCount>'),
-      'Other/unit.runsettings': runSettings('<TestCaseFilter>Category!=Slow</TestCaseFilter>'),
     },
   ] as Readonly<Record<string, string>>[]) {
     const quiet = configured(files);

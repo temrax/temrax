@@ -817,6 +817,7 @@ function analyzeTestOptions(
   const other: string[] = [];
   const otherAdditions: string[] = [];
   const additions: string[] = [];
+  const allActive: string[] = [];
   for (const name of names) {
     const readings: Reading[] = [];
     for (const fileIndex of filesMentioningOption.get(name) ?? []) {
@@ -833,6 +834,7 @@ function analyzeTestOptions(
         (readings.some(({ used }) => used) ||
           blocks.some(({ tested }) => tested.size === 0 || tested.has('unclear'))));
     if (!active) continue;
+    allActive.push(name);
     const subParent = dependentSubOption.get(name);
     const blockedByOffParent = subParent !== undefined && !names.has(subParent);
     const isAddition = isAdditionOption(name) || (subParent !== undefined && names.has(subParent));
@@ -851,6 +853,7 @@ function analyzeTestOptions(
       other.push(name);
     }
   }
+  const presetOff = allActive.map(toNotRun);
   const resultOf = (
     d: readonly string[],
     o: readonly string[],
@@ -860,25 +863,9 @@ function analyzeTestOptions(
     readonly other: readonly string[];
     readonly notRun: readonly NotRun[];
     readonly presetOff: readonly NotRun[];
-  } => ({
-    deciding: d,
-    other: o,
-    notRun: n,
-    presetOff: [...d.map(toNotRun), ...o.map(toNotRun), ...n],
-  });
+  } => ({ deciding: d, other: o, notRun: n, presetOff });
   if (blockedViaVariable.length > 0) {
-    return {
-      deciding: [],
-      other: [...blockedViaVariable, ...other],
-      notRun: [],
-      presetOff: [
-        ...deciding,
-        ...decidingAdditions,
-        ...blockedViaVariable,
-        ...other,
-        ...otherAdditions,
-      ].map(toNotRun),
-    };
+    return resultOf([], [...blockedViaVariable, ...other], []);
   }
   if (some) return resultOf([], [], additions.map(toNotRun));
   if (deciding.length === 1) {

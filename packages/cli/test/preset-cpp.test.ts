@@ -1647,18 +1647,6 @@ test('V1.363: CMake off test option beside one preset is named unless the config
           name: 'ci',
           generator: 'Ninja',
           binaryDir: 'build',
-          cacheVariables: { BUILD_INTEGRATION_TESTS: '1e-3' },
-        },
-      ],
-      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
-    },
-    {
-      version: 4,
-      configurePresets: [
-        {
-          name: 'ci',
-          generator: 'Ninja',
-          binaryDir: 'build',
           cacheVariables: { BUILD_INTEGRATION_TESTS: { type: 'BOOL', value: true } },
         },
       ],
@@ -1771,18 +1759,20 @@ test('V1.363: CMake off test option beside one preset is named unless the config
   assert.ok(typeof decidingOn !== 'string', String(decidingOn));
   assert.equal(decidingOn.notRun, undefined);
 
-  // Direct gate beside a variable-mediated option stays reported when only the variable option is enabled.
+  // Direct gate and optional addition beside a variable-mediated option all stay reported unless enabled.
   const mixedGates = [
     'cmake_minimum_required(VERSION 3.21)',
     'project(shop CXX)',
-    'option(BUILD_TESTING "Build tests" OFF)',
+    'enable_testing()',
+    'add_test(NAME base COMMAND base)',
+    'option(BUILD_INTEGRATION_TESTS "Build integration tests" OFF)',
     'option(BUILD_UNIT_TESTS "Build unit tests" OFF)',
     'set(RUN_UNITS ${BUILD_UNIT_TESTS})',
-    'if(BUILD_TESTING)',
-    '  if(RUN_UNITS)',
-    '    enable_testing()',
-    '    add_test(NAME fast COMMAND fast)',
-    '  endif()',
+    'if(BUILD_INTEGRATION_TESTS)',
+    '  add_test(NAME integration COMMAND integration)',
+    'endif()',
+    'if(RUN_UNITS)',
+    '  add_test(NAME fast COMMAND fast)',
     'endif()',
   ].join('\n');
   const onlyUnitOn = commands(
@@ -1808,7 +1798,7 @@ test('V1.363: CMake off test option beside one preset is named unless the config
     {
       folder: '.',
       file: 'CMakeLists.txt',
-      reason: 'filters tests through CMake option BUILD_TESTING off',
+      reason: 'filters tests through CMake option BUILD_INTEGRATION_TESTS off',
     },
   ]);
 });

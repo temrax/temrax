@@ -54,9 +54,7 @@ const isTruthyCacheVar = (entry: unknown): boolean => {
   if (typeof value !== 'string') return false;
   const text = value.trim();
   if (/^(?:ON|TRUE|YES|Y)$/iu.test(text)) return true;
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(text)) return false;
-  const num = Number(text);
-  return Number.isFinite(num) && num !== 0;
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(text) && Number(text) !== 0;
 };
 
 function parsed(text: string): Fields | null {

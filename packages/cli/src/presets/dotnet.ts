@@ -1745,13 +1745,12 @@ const xmlElementValues = (xml: string, tag: string): readonly string[] => {
 
 /**
  * Names non-empty `<VSTestTestCaseFilter>` in tracked project/props/targets files (including
- * ancestor `Directory.Build.props`/`Directory.Build.targets` when `.NET` sits in a subfolder) and
- * non-empty `<TestCaseFilter>` in tracked `.runsettings` files referenced by `<RunSettingsFilePath>`.
+ * ancestor `Directory.Build.props`/`Directory.Build.targets` when `.NET` sits in a subfolder),
+ * and names any tracked project/props/targets file whose `<RunSettingsFilePath>` ends in the name
+ * of a tracked `.runsettings` file containing a non-empty `<TestCaseFilter>`.
  */
 function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
   const found: NotRun[] = [];
-  const referencedPaths = new Set<string>();
-  const suffixRefs: { readonly hostDir: string; readonly suffix: string }[] = [];
   const repo = project.repository;
   const projectFolder = repo?.folder ?? '.';
   const scanPaths = repo?.paths ?? project.paths;
@@ -1770,69 +1769,11 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
     return directoryBuildFile.test(posix.basename(file)) && ancestors.has(posix.dirname(file));
   };
 
-  const inScopeProjectDirs = new Set<string>();
-  const solutionDirs = new Set<string>();
-  for (const file of scanPaths) {
-    if (projectPath(file) && /\.slnx?$/iu.test(file)) solutionDirs.add(posix.dirname(file));
-    if (!inScopeHost(file) || directoryBuildFile.test(posix.basename(file))) continue;
-    inScopeProjectDirs.add(posix.dirname(file));
-  }
-
-  const trailingLiteralSuffix = (ref: string): string | null => {
-    const afterProp = ref.includes('$(') ? ref.slice(ref.lastIndexOf(')') + 1) : ref;
-    const parts = afterProp.replace(/^\/+/u, '').split('/');
-    const kept: string[] = [];
-    for (let i = parts.length - 1; i >= 0; i -= 1) {
-      const part = parts[i]!.trim();
-      if (!part || part === '.' || part === '..' || /[$(:*?)]/u.test(part)) break;
-      kept.unshift(part);
-    }
-    const suffix = kept.join('/').toLowerCase();
-    return suffix.endsWith('.runsettings') ? suffix : null;
-  };
-
-  const recordRunsettingsRef = (hostFile: string, rawRef: string): void => {
-    const ref = rawRef.replaceAll('\\', '/').trim();
-    if (!ref.toLowerCase().endsWith('.runsettings')) return;
-    const hostDir = posix.dirname(hostFile);
-    const isShared = directoryBuildFile.test(posix.basename(hostFile));
-    const inheritingDirs = [...inScopeProjectDirs].filter(
-      (dir) => hostDir === '.' || dir === hostDir || dir.startsWith(`${hostDir}/`),
-    );
-    const bases =
-      isShared && inheritingDirs.length > 0 && !/\$\(MSBuildThisFileDirectory\)/iu.test(ref)
-        ? inheritingDirs
-        : [hostDir];
-    const usesSolutionDir = /\$\(SolutionDir\)/iu.test(ref);
-    const slnRoots = usesSolutionDir ? [...solutionDirs] : [''];
-    let resolvedAny = false;
-    for (const base of bases) {
-      for (const slnDir of slnRoots) {
-        let expanded = ref
-          .replace(/\$\(MSBuildThisFileDirectory\)\/?/giu, hostDir === '.' ? '' : `${hostDir}/`)
-          .replace(/\$\(MSBuildProjectDirectory\)\/?/giu, base === '.' ? '' : `${base}/`);
-        if (usesSolutionDir) {
-          expanded = expanded.replace(
-            /\$\(SolutionDir\)\/?/giu,
-            slnDir === '.' ? '' : `${slnDir}/`,
-          );
-        }
-        if (/\$\([^)]+\)/u.test(expanded) || /^(?:\/|[A-Za-z]:)/u.test(expanded)) continue;
-        const usesDirVar =
-          /\$\((?:MSBuildThisFileDirectory|MSBuildProjectDirectory|SolutionDir)\)/iu.test(ref);
-        const joined = usesDirVar ? expanded : posix.join(base, expanded);
-        const normalized = posix.normalize(joined).replace(/^\.\//u, '');
-        if (normalized && !normalized.startsWith('../') && normalized !== '..') {
-          referencedPaths.add(normalized.toLowerCase());
-          resolvedAny = true;
-        }
-      }
-    }
-    if (!resolvedAny) {
-      const suffix = trailingLiteralSuffix(ref);
-      if (suffix !== null) suffixRefs.push({ hostDir, suffix });
-    }
-  };
+  const hostsWithSettings: {
+    readonly relFolder: string;
+    readonly relFile: string;
+    readonly basenames: readonly string[];
+  }[] = [];
 
   for (const file of scanPaths) {
     if (!inScopeHost(file)) continue;
@@ -1843,49 +1784,44 @@ function dotnetTestFilters(project: PresetProject): readonly NotRun[] {
     for (const filter of xmlElementValues(raw, 'VSTestTestCaseFilter')) {
       found.push(filteredTestsNotRun(relFolder, relFile, `VSTestTestCaseFilter (${filter})`));
     }
+    const seen = new Set<string>();
+    const basenames: string[] = [];
     for (const ref of xmlElementValues(raw, 'RunSettingsFilePath')) {
-      recordRunsettingsRef(file, ref);
-    }
-  }
-
-  const trackedRunsettings = scanPaths.filter(
-    (file) => projectPath(file) && runsettingsFile.test(file),
-  );
-  const distanceFrom = (hostDir: string, candidate: string): readonly [number, number] => {
-    const rel = posix.relative(hostDir, candidate);
-    const segments = rel.split('/').filter(Boolean);
-    const ups = segments.filter((seg) => seg === '..').length;
-    return [ups, segments.length];
-  };
-  for (const { hostDir, suffix } of suffixRefs) {
-    const matches = trackedRunsettings.filter((file) => {
-      const lower = posix.normalize(file).replace(/^\.\//u, '').toLowerCase();
-      return lower === suffix || lower.endsWith(`/${suffix}`);
-    });
-    if (matches.length === 1) {
-      referencedPaths.add(posix.normalize(matches[0]!).replace(/^\.\//u, '').toLowerCase());
-    } else if (matches.length > 1) {
-      const ranked = matches
-        .map((file) => ({ file, dist: distanceFrom(hostDir, file) }))
-        .sort((a, b) => a.dist[0] - b.dist[0] || a.dist[1] - b.dist[1]);
-      const best = ranked[0]!;
-      const second = ranked[1]!;
-      if (best.dist[0] < second.dist[0] || best.dist[1] < second.dist[1]) {
-        referencedPaths.add(posix.normalize(best.file).replace(/^\.\//u, '').toLowerCase());
+      const base = posix.basename(ref.replaceAll('\\', '/').replace(/\$\([^)]+\)/gu, '/')).trim();
+      const key = base.toLowerCase();
+      if (key.endsWith('.runsettings') && !seen.has(key)) {
+        seen.add(key);
+        basenames.push(base);
       }
     }
+    if (basenames.length > 0) hostsWithSettings.push({ relFolder, relFile, basenames });
   }
 
-  if (referencedPaths.size > 0) {
-    for (const file of trackedRunsettings) {
-      const lowerPath = posix.normalize(file).replace(/^\.\//u, '').toLowerCase();
-      if (!referencedPaths.has(lowerPath)) continue;
+  if (hostsWithSettings.length > 0) {
+    const needed = new Set(
+      hostsWithSettings.flatMap(({ basenames }) => basenames.map((base) => base.toLowerCase())),
+    );
+    const filteredByName = new Map<string, string[]>();
+    for (const file of scanPaths) {
+      if (!projectPath(file) || !runsettingsFile.test(file)) continue;
+      const key = posix.basename(file).toLowerCase();
+      if (!needed.has(key)) continue;
       const raw = readRepo(file);
-      if (raw === null) continue;
-      const relFile = toLocal(file);
-      const relFolder = posix.dirname(relFile);
-      for (const filter of xmlElementValues(raw, 'TestCaseFilter')) {
-        found.push(filteredTestsNotRun(relFolder, relFile, `TestCaseFilter (${filter})`));
+      if (raw === null || xmlElementValues(raw, 'TestCaseFilter').length === 0) continue;
+      const list = filteredByName.get(key) ?? [];
+      list.push(file);
+      filteredByName.set(key, list);
+    }
+    for (const list of filteredByName.values()) list.sort();
+    for (const { relFolder, relFile, basenames } of hostsWithSettings) {
+      for (const base of basenames) {
+        const files = filteredByName.get(base.toLowerCase());
+        if (!files || files.length === 0) continue;
+        found.push({
+          folder: relFolder,
+          file: relFile,
+          reason: `uses run settings (${base}) that can filter tests — see TestCaseFilter in ${files.join(', ')}`,
+        });
       }
     }
   }
