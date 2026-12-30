@@ -28,22 +28,41 @@ The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`
 before merging any layers.
 
-From version 10, top-level `teamCheck` (`workflow-pr` or `workflow-queue`) enables the
-[required GitHub workflow check](../design/test-commands.md#required-workflow) with
-`operation.mode: "single-user"`.
+## Project commands and GitHub checks
+
+From version 10, put [project commands](../design/test-commands.md#configuration) in
+`evidence.stack.commands`. For a required check such as a linter that returns an exit code
+without test cases, set `"format": "exit-code"` and `"reports": "stdout"` on that command.
+A zero exit counts as one passing check. For a test suite, use its report format so Temrax
+can check the individual results.
+
+For a [required GitHub workflow check](team.md), use `github.com` and keep
+`operation.mode` set to `"single-user"`. Set `teamCheck` at the top level in version 10 or later.
+With `"workflow-pr"`, the workflow tests the proposed merge on the pull request.
+With `"workflow-queue"`, a green pull request check only admits the change to the queue.
+Both settings test merge groups. Combining `teamCheck` with `githubHost` or team mode
+stops configuration loading.
 
 ## Reserve the merge for the owner
 
-To check changes and decide yourself when to merge, edit `temrax.config.json` on the
-target branch. Set `schemaVersion` to `11` and keep the other settings. The operation
-entry should read `"operation": { "mode": "single-user", "merge": "owner" }`.
+To check changes and decide yourself when to merge, run `temrax agents set --merge owner`
+(which upgrades `schemaVersion` to `11` and sets `operation.merge`), or edit `temrax.config.json`
+on the target branch so `schemaVersion` is `11` and the operation entry reads
+`"operation": { "mode": "single-user", "merge": "owner" }`. Run `temrax agents set --merge default`
+to return to direct delivery.
 
 The target branch decides. A setting added in a pull request takes effect only after
 it lands. Versions 1 through 10 and team mode reject `operation.merge`. In version 11,
 omit the field or set it to `"default"` to use the usual delivery path.
 
+Before switching, update the copies of Temrax that read this configuration, including
+those in CI. Temrax 1.5.0 stops with `unsupported_version` when it reads version 11, even if
+`operation.merge` is absent. To go back to 1.5.0, first restore a compatible configuration
+on the target branch. Removing the owner setting also restores the usual merge behavior.
+
 After the required checks and reviews pass, Temrax leaves the target unchanged, even
-when you run delivery again. On GitHub, open the pull request link and decide whether
+when you run delivery again. The JSON result shows `outcome: "verified"` and `next.merge: null`.
+Temrax offers no merge command. On GitHub, open the pull request link and decide whether
 to merge there. Temrax leaves the queue untouched. On other Git servers, compare the
 target, base and checked commit with the values on your server before merging there.
 If either branch moved, run `temrax deliver` again.
@@ -63,7 +82,7 @@ host (`*.ghe.com` or GHES 3.21+) from the default branch only.
 
 ## Secrets and stages
 
-`credentials.names` contains provider/name records whose names match `TEMRAX_[A-Z][A-Z0-9_]*`. Values and credential storage are absent. Named models reference these names, never their contents. Every layer is scanned for fixed recognizable token/private-key/credential-URL shapes; effective `security.secretPatterns` additionally scan all layers. Patterns must compile, and refusals contain codes and layer identifiers, never input values. Pattern matching does not claim to detect arbitrary secrets. The router enforces the data release.
+`credentials.names` contains provider/name records whose names match `TEMRAX_[A-Z][A-Z0-9_]*`. Each vendor needs its own name. A vendor cannot take another vendor's default name, even when the other vendor has a custom name. Key management and model lookup refuse either conflict with `key_name_shared` before using a key. Values and credential storage are absent. Named models reference these names, never their contents. Every layer is scanned for fixed recognizable token/private-key/credential-URL shapes; effective `security.secretPatterns` additionally scan all layers. Patterns must compile, and refusals contain codes and layer identifiers, never input values. Pattern matching does not claim to detect arbitrary secrets. The router enforces the data release.
 
 A control's `effectLevel` is `observing` or `required`; the router defaults to `observing`. It only tells consuming components whether the recorded control outcome is binding. It never weakens data release, credential checks, configuration validation or fail-closed refusal; these apply equally at both levels. Optional `delivery.stages` records component, stage (`built`, `accepted`, `observing`, `required`, `suspended`), date, evidence reference and decision reference. These are records, not commands to change a stage or pin. This package changes neither the project's stage nor its pin.
 

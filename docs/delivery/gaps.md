@@ -8,7 +8,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Git hosts.** One user can deliver directly on other supported HTTPS or SSH Git hosts.
   The GitHub integration supports `github.com` and, for one user, `*.ghe.com` and
   GitHub Enterprise Server 3.21 or newer via
-  `temrax init --github-host <hostname>`, storing `githubHost` in configuration version 10,
+  `temrax init --github-host <hostname>`, storing `githubHost` in configuration version 10 or later,
   rechecking the default-branch tip's `githubHost`, refusing local/`file://`/`http://` origins
   before API calls, stopping local and fetched `https://` queue checks, reconciling `--config-dir`
   and checkout hosts in `doctor`, routing QA order reads to the confirmed host, and handling
@@ -51,9 +51,12 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
 
 - **Unnamed requirements without a review.** Without a required review, Temrax checks only the
   criteria the agent wrote into branch commits, so anything you asked for that the agent omitted
-  stays unseen. [Turn on review](../../packages/cli/README.md#turn-on-review) and pass your words
-  via `temrax review run --request-file <file>` so a second model compares the criteria and test
-  code against that request.
+  stays unseen. In single-user mode, [turn on review](../../packages/cli/README.md#turn-on-review)
+  and save your request as a UTF-8 file outside the checkout. Pass it with
+  `temrax review run --request-file <file>` so the reviewer can compare the criteria and test
+  code with your request. If another round needs authorization, give `temrax review authorize`
+  and `temrax review run` the same `--request-file <file>`. Keep the original file to avoid
+  changing the request when copying it between systems.
 - **Fixed values that slip through.** Temrax stops once and does not count a literal expected
   value written in a recognized reporting call (up to 20 lines, including the printed forms in
   [Criteria and Verified](criteria.md#reporting-values-from-tests) and matching space trimming) as
@@ -74,16 +77,21 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   `githubHost`, the latter verified against recorded answers rather than a live Enterprise server).
   Update any GitHub merge-queue workflow to Temrax 1.6.0 before sending criteria-bound approvals,
   or the older workflow refuses them as `record_stale`.
-- **Test runners that filter environment variables.** For tools without a built-in report hook,
-  Temrax passes the report file path in `TEMRAX_PROOF`; a runner inside a container or one that
-  strips environment variables leaves those criteria as **Checks passed, proof open** (and
-  Playwright with the simple setup cannot report values yet). Forward `TEMRAX_PROOF` into the test
-  runner or use a tool with a built-in hook (Vitest 3.2+, `node --test`, pytest, Go 1.25+ `go-json`, or
-  Gradle JUnit 5); see [Reporting values from tests](criteria.md#reporting-values-from-tests).
+- **Test values that never reach Temrax.** For tools without a built-in report hook,
+  Temrax passes the report file path in `TEMRAX_PROOF`. If a runner drops the variable or a
+  container cannot write to that path, a passing test can leave the criterion open. Check
+  that the test process has the variable and write access to the same file.
+  Playwright with the simple setup cannot report values yet. With a Playwright project command,
+  report from Node test code. Browser code cannot write the file.
+  For built-in hooks in Vitest, `node --test`, pytest, Go and Gradle with JUnit 5, see the
+  versions and examples in
+  [Reporting values from tests](criteria.md#reporting-values-from-tests).
 - **Short Git history (shallow clones).** A shallow clone can omit `Criterion` commits on the
   branch, leaving delivery as **Checks passed, proof open** until the missing commits are fetched.
   Run `git fetch --unshallow` locally when `temrax deliver` advises it, and fetch full history
   (`fetch-depth: 0`) in CI or merge-queue workflows that check reviews with criteria.
+- **Reverting a verified change.** A change that you revert later still counts as a landed
+  **Verified** change. Temrax does not connect a revert with the delivery it takes back.
 
 ## Review coverage
 
@@ -105,9 +113,10 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   `-`/`_` normalization applies to relative reference names, `skippedCommands` is omitted when
   verification stops early with `folder_missing` or `report_tracked`, and `tool_missing` is
   reported ahead of `no_change`.
-- **Other languages and tools.** Any project can name its own
-  [test command](../design/test-commands.md) when that command writes JUnit XML, TRX, `jest-json`,
-  or `go-json`.
+- **Other languages and tools.** A [project test command](../design/test-commands.md) can
+  report cases in `junit-xml`, `trx`, `jest-json`, `go-json` or `rspec-json`. A required check
+  [without test cases](configuration-contract.md#project-commands-and-github-checks) counts
+  as one check. Its exit code alone cannot tell you which tests ran.
   Automatic presets in `temrax init` cover [JavaScript and TypeScript](../technologies/javascript.md)
   (npm, pnpm, Yarn, Bun; `node --test`, Vitest, Jest, Mocha, Playwright),
   [Python](../technologies/python.md) (`uv`, Poetry, Hatch, Conda, pip/venv, `unittest` via `.config/temrax-unittest.py`),
@@ -165,10 +174,14 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   `github.com` with `operation.mode` set to `single-user` (using base-only environment variables,
   `skippedCommands`, 1 MiB log groups, two-parent merge commits on single-parent stacked merge
   groups, and base-only standalone wrapper authorization).
-- **Output of a red test command.** Local delivery names the failed cases and the local file with
-  what the command printed (it does not inline the full text, and Temrax never deletes that file).
-  The `teamCheck` workflow step summary includes the end of the output (up to 8192 bytes before
-  escaping, inside a 1 MiB log group).
+- **A command failed without a failed test.** Check the exact command in `temrax.config.json`.
+  For example, Gradle's `check` can run additional tasks that fail even when `test` passes.
+  A wrapper can also start and then fail to find the required runtime. Read the first error in
+  the local file named by `output` if the last lines show only a stack trace.
+- **Output of a red test command.** Local delivery names the failed cases the tool reported.
+  When Temrax can save the output, it gives the file path in `output`.
+  The `teamCheck` workflow step summary
+  includes the end of the output (up to 8192 bytes before escaping, inside a 1 MiB log group).
 - **External package-manager installations (`V1.179`).** Refining the general `node_modules` rule
   below, package managers such as `pnpm` must live outside the checkout's (and its ancestors')
   `node_modules`, npm global `lib/node_modules`, and `npx` cache; independent external tool
@@ -179,8 +192,10 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   and Bun, including workspaces expanded from `turbo`, `lage`, `pnpm -r`, `npm --workspaces`, and
   `npm-run-all`. Yarn Berry Plug'n'Play (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators
   (`nx`, `yarn workspaces`), other runners (such as AVA, Karma or Cypress) and setups exceeding the
-  64-command limit stop with a copyable `--test-command` example. Package managers such as `pnpm`
-  must live outside `node_modules` on `PATH`. See
+  64-command limit can stop setup. A separate unsupported suite can instead appear under `notRun`
+  while the supported tests are configured. Check where the package
+  manager is installed (see the exceptions above). Install the tools each selected command
+  needs, including browsers for browser tests. See
   [JavaScript and TypeScript](../technologies/javascript.md) and
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
@@ -194,8 +209,9 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   workflow rulesets, omits retry-after guidance on `rate_limited`, and treats foreign-origin status
   check IDs as unmatched.
 - **Python coverage files in `addopts`.** Projects whose pytest configuration enables coverage by
-  default (for example `addopts = --cov=...` with `pytest-cov`) write `.coverage` into the checkout
-  unless `.gitignore` ignores it; Temrax does not redirect `COVERAGE_FILE` outside the checkout.
+  default (for example `addopts = --cov=...` with `pytest-cov`) can write `.coverage` into the
+  checkout. Ignoring the file keeps it out of Git status. Temrax does not redirect
+  `COVERAGE_FILE` outside the checkout.
 - **Python virtual environments inside the checkout.** Verification accepts an in-project Python
   virtual environment (such as `.venv/` or `venv/`) under six terms: (1) regular non-symlink
   folders with nothing tracked in Git HEAD or the index (`python_env_tracked`), (2) ignored by a
@@ -265,6 +281,9 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   PowerShell may refuse `npx` until the script execution policy allows it.
   `npx.cmd` starts without a script. The installation runs used a PC whose policy
   already allowed scripts.
+  An 8.3 short name for the user folder in `HOME` and `USERPROFILE` can stop
+  delivery before the first test (`adapter_refused`). Try a shell that uses the full path to
+  the same user folder, even if that path contains spaces.
 - **Linux and WSL.** Live strict Codex reviews have been proven end-to-end on native Linux
   (catching a planted major and approving the clean twin, using `V1.206` alongside `V1.63`'s probe
   prompt); a native Linux desktop installation run remains open. Complete scripted deliveries were
@@ -396,7 +415,9 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
-- **Merge queue.** Work done while the change waited in the merge queue is not counted.
+- **Merge queue.** The page can show the time GitHub confirmed the merge. That time does
+  not extend the period used to assign work to the change. Work done while the change waited
+  in the queue is not counted toward that change.
 - **A push to main without `temrax deliver`.** When such a push brings a branch that had merged main, the first
   parents of main lead along that branch. A collection that sees the project for the first time then does not
   show the changes that landed before. A journal that holds them keeps their cost, but not their result
@@ -414,10 +435,15 @@ A change to `review.second.tags` alone on the base escapes the comparison in
 - `temrax observe` and `temrax ui` read the full first-parent history of the
   main line without a time cut-off. On a very large repository (`microsoft/vscode`,
   ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
-  the initial full collection took 153 s and subsequent `observe` and `ui` runs took 32–33 s
-  in that trial. Those times measure collection. The page can show an earlier complete result
-  while collection continues. A verified change can still have an unknown, partial, or upper-bound
-  cost or duration when local records, session marks, model prices, or GitHub timings are missing.
+  the initial full collection took 153 s and subsequent `observe` and `ui` runs took 32–33 s in
+  that trial. Those times measure collection. `temrax ui` keeps the last complete page on disk
+  while a newer refresh runs or if a refresh fails. A verified change can still have an unknown,
+  partial, or upper-bound cost or duration when local records, session marks, model prices, or
+  GitHub timings are missing.
+- Only the live page lets you save settings and enter keys. A saved file, SSH, CI and coding
+  agent sessions do not offer these actions. **Works** lasts only for this live session.
+  When you start a new one, a stored key shows **Set, not checked yet** until the vendor
+  confirms it again.
 
 ## Process and capacity limits
 
@@ -462,7 +488,8 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   and Rust, C# fill-only context, and metadata-only `listing` entries for remaining paths). Known
   limits for later: paths beyond the fill budget appear only as metadata in `listing` (not file
   bodies); required items (changed files and mandatory entries) or omissions exceeding 50,000
-  entries or 64 MiB still refuse with `view_too_large`; Go module discovery caps at 200 `go.mod`
+  entries or 64 MiB can stop the job with `view_refused`. Split the change so the required files
+  and the list of omissions fit. Go module discovery caps at 200 `go.mod`
   files; binary files with ASCII case collisions can still overflow budgets; excluded directories
   deeper than 64 levels stop traversal; provider prompt limits still apply; and existing pending
   pull requests in Go, Java, Kotlin, or Rust require one fresh approval once newly resolved direct

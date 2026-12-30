@@ -87,5 +87,8 @@ Why sbt 2.x uses `--server` and `testFull`:
 - On Windows, official `sbt.bat` supports `--batch`, `--no-colors` and `--supershell=false`. Older
   Windows `sbt.bat` launchers do not accept `--server` (used only for sbt 2.x).
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF` (Java 8+):
+`sys.env.get("TEMRAX_PROOF").foreach(p => java.nio.file.Files.write(java.nio.file.Paths.get(p), s"balance-after=$x\n".getBytes(java.nio.charset.StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND))`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

@@ -57,9 +57,10 @@ npx temrax init --test-command "go -C orders test -json -count=1 -run=. -skip= -
 
 ## Build tags and excluded folders
 
-- **Custom build tags:** Tests guarded by a custom build tag such as `//go:build integration` are
-  listed under `notRun` rather than skipped silently. To include them, specify a test command with
-  `-tags integration`.
+- **Custom build tags:** Setup lists tests guarded by `//go:build integration` under `notRun`.
+  It can miss conditions with parentheses. For example, `//go:build (linux || darwin) && integration`
+  requires the tag on Linux and macOS, but setup does not list the omission. To include those tests
+  on either system, specify a test command with `-tags integration`.
 - **Untracked `//go:embed` stubs and `Makefile` `GOFLAGS`:** If a package embeds generated files
   that are not checked into Git behind a build tag (for example `//go:build !noweb` alongside a
   `//go:build noweb` stub), or a module's `Makefile` / `GNUmakefile` exports one unconditional
@@ -96,6 +97,8 @@ Check [Go's user settings](https://pkg.go.dev/cmd/go#hdr-Environment_variables)
 for other overrides such as build tags, overlays or a custom test launcher
 before verification.
 
-To reach **Verified**, report each criterion value on the test's last line with `t.Attr` where
-supported, or `TEMRAX_PROOF` otherwise — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value on the last line of
+the test. Where supported, use `t.Attr("balance-after", fmt.Sprint(x))`. Otherwise, when
+`TEMRAX_PROOF` is set, append one line per result (`balance-after=<value>\n`) to the file it
+names. See [Criteria and Verified](../delivery/criteria.md) and the
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

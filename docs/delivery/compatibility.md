@@ -15,6 +15,14 @@ Records have their own integer versions. A newer writer does not change the
 meaning of an older record. Reject an unknown version on a protective path and
 report a gap when reading it for measurement.
 
+If Temrax is installed both in the project and globally, compare `temrax --version` and
+`npx --offline temrax --version` in the same terminal before saving settings. The commands
+can pick different versions. `temrax doctor` does not warn about a mismatch. Version 1.5.0
+refuses configuration version 11.
+
+After a return to 1.5.0, `temrax observe` can count more deliveries as Verified under the
+older rule, but the records stay intact and 1.6.0 shows the original classifications again.
+
 ## Commands and options
 
 The **stable** single-user path is `temrax init` on the trusted default branch and
@@ -51,7 +59,9 @@ A supplied executable is never evidence of a passed probe.
 | `qa` | None |
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
-| `agents review` | `--written-by --by --second --expect --repository --git` |
+| `agents review` | `--written-by --by --second --unchecked --expect --repository --git` |
+| `agents set` | `--standard --agent --client --models --remove --pay --budget --at-budget --timeout --share --image --merge --collect-after-delivery --unchecked --expect --repository --git` |
+| `agents models` | `--refresh --repository` |
 | `keys` | `--json --repository` |
 | `keys set` | `<anthropic\|google\|openai> --no-check --repository` |
 | `keys remove` | `<anthropic\|google\|openai> --repository` |
@@ -65,8 +75,8 @@ A supplied executable is never evidence of a passed probe.
 | `route status` | `--job` |
 | `route reap` | `--job --worktree --git` |
 | `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |
-| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
-| `review authorize` | Pull + `--git --role --operation --profile --authors --author --contract` |
+| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --request-file --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `review authorize` | Pull + `--git --role --operation --profile --authors --author --contract --request-file` |
 | `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
@@ -78,8 +88,9 @@ A supplied executable is never evidence of a passed probe.
 | `slot cancel` | `--config-dir --state-dir --acquisition` |
 | `slot reap` | `--config-dir --state-dir --docker` |
 | `slot release` | `--config-dir --state-dir --docker --operator --reason` |
-| `verify plan` | Checkout |
-| `verify approve` | Checkout + Approval |
+| `verify check` | `--repository --command --git --node --python --playwright` |
+| `verify plan` | Checkout + `--enforcing` |
+| `verify approve` | Checkout + Approval + `--enforcing` |
 | `verify confirm` | Checkout + Approval + `--head --enforcing` |
 | `verify confirmation` | `--repository --base --head --contract --git` |
 | `verify run` | Checkout + `--known-failing --approval --enforcing` |

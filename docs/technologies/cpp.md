@@ -14,9 +14,10 @@ Run `npx temrax init` on your default branch, commit and land the setup files, t
 ## Setup
 
 Temrax builds and tests C and C++ projects that use CMake 3.21 or newer and register their tests
-with CTest, reading the JUnit XML report CTest writes. By default it runs the whole suite on every
-change (projects can narrow commands with declared paths). GoogleTest, Catch2 and plain test programs
-work the same way. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older CMake versions. Meson,
+with CTest, reading the JUnit XML report CTest writes. By default it runs the configured suite.
+A CTest filter can leave out tests. Projects can narrow commands with declared paths.
+GoogleTest, Catch2 and plain test programs work the same way. Ubuntu 20.04, Debian 11 and
+Amazon Linux 2 ship older CMake versions. Meson,
 Bazel, gyp and plain Makefiles have no automatic preset yet; [Other builds](#other-builds) shows how
 to configure them.
 
@@ -186,5 +187,10 @@ Visual Studio.
 With Ninja, start Temrax from the developer prompt too. Debug builds also start `mspdbsrv.exe`, which
 stays as well. Set `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` to `Embedded` in the preset to avoid it.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF` — in C++:
+`if (const char* p = std::getenv("TEMRAX_PROOF")) { std::ofstream(p, std::ios::app) << "balance-after=" << x << '\n'; }`;
+in C:
+`const char *p = getenv("TEMRAX_PROOF"); if (p) { FILE *f = fopen(p, "ab"); if (f) { fprintf(f, "balance-after=%s\n", x); fclose(f); } }`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
