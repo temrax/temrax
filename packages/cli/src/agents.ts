@@ -13,6 +13,7 @@ import type { Computer } from './agents/computer.ts';
 import { describeAgents } from './agents/matrix.ts';
 import { checkout, readFile, readMain } from './agents/read.ts';
 import type { FileRead } from './agents/read.ts';
+import { listModels } from './agents/selection.ts';
 import { setAgents } from './agents/set.ts';
 import { agentsText } from './agents/text.ts';
 import { reviewAgents } from './agents/written-by.ts';
@@ -131,6 +132,7 @@ async function runAgentWrite(
 
 export async function agents(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (argv[0] === 'apply') return runAgentWrite('apply', () => applyAgents(argv.slice(1), host));
+  if (argv[0] === 'models') return listModels(argv.slice(1), host);
   if (argv[0] === 'set') return runAgentWrite('set', () => setAgents(argv.slice(1), host));
   if (argv[0] === 'review') return runAgentWrite('review', () => reviewAgents(argv.slice(1), host));
   const options = parseOptions(argv, AGENTS_OPTIONS);

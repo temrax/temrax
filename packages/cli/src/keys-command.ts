@@ -1,20 +1,20 @@
 // `temrax keys`: which vendors are connected by an API key, and the only way to type one in. A value
 // comes from a person at a terminal, goes to its vendor and into the key file, and nowhere else.
-import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
 import {
-  checkConnection,
   credentialName,
   environmentCredentials,
+  fetchVendorModels,
   isCiEnvironment,
   Secret,
 } from '@temrax/router';
+import type { VendorModel } from '@temrax/router';
 import { reviewSettings, writtenByEntries } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { startedByClient } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { changeKeyFile, checkKeyFile, KEY_FILE, readKeyFile } from './key-file.ts';
-import { cliCredentials, usualKeyName } from './keys.ts';
+import { keyConfig, namesOf, VENDORS } from './key-names.ts';
+import { cliCredentials } from './keys.ts';
 import { checkoutOf } from './observe-root.ts';
 import { hostPath, parseOptions } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -23,11 +23,10 @@ import type { ExitCode } from './outcome.ts';
 import { placesOf, realHome } from './places.ts';
 import { labelOf, PROVIDERS, readComputer } from './agents/computer.ts';
 import { describeAgents } from './agents/matrix.ts';
-import { readFile } from './agents/read.ts';
-import { OWN_FILE } from './agents/template.ts';
+import { deleteModelSnapshot } from './agents/model-store.ts';
+import { saveVendorModels } from './agents/vendor-models.ts';
 
 type Vendor = keyof typeof PROVIDERS;
-const VENDORS = Object.keys(PROVIDERS).sort() as Vendor[];
 
 const LIST_OPTIONS = { '--json': 'flag', '--repository': 'value' } as const;
 const REMOVE_OPTIONS = { '--repository': 'value' } as const;
@@ -61,42 +60,6 @@ function folderOf(options: ParsedOptions, host: Host): string | null {
   );
 }
 
-/** The configuration in the project folder, `null` outside a project or before its setup. */
-async function projectConfig(options: ParsedOptions, host: Host): Promise<EffectiveConfig | null> {
-  const folder = folderOf(options, host);
-  if (folder === null) return null;
-  const file = await readFile(
-    { kind: 'installation', directory: folder },
-    '',
-    'Correct the file. git diff shows what changed.',
-  );
-  if (file.state === 'read') return file.config;
-  if (file.state === 'refused')
-    throw new CliRefusal('configuration_refused', `${file.cause} ${file.next} (${file.code})`);
-  // One that is there and cannot be read may name another key.
-  if (lstatSync(join(folder, OWN_FILE), { throwIfNoEntry: false }))
-    throw new CliRefusal('configuration_refused', `${OWN_FILE} cannot be read.`);
-  return null;
-}
-
-/**
- * The name of a vendor's key: the one of the project, which has at most one, or the usual one. Never
- * the usual name of another vendor: all projects share the key file, so the key would take the place of
- * the other one and reach that vendor.
- */
-function nameOf(config: EffectiveConfig | null, vendor: Vendor): string {
-  const name =
-    config?.credentials.names.find(({ provider }) => provider === vendor)?.name ??
-    usualKeyName(vendor);
-  const other = VENDORS.find((id) => id !== vendor && usualKeyName(id) === name);
-  if (other !== undefined)
-    throw new CliRefusal(
-      'key_name_shared',
-      `${OWN_FILE} names ${name} for ${labelOf(vendor)}, but that is the name for ${labelOf(other)}. Give it another name in credentials.names, so that no key goes to the wrong vendor.`,
-    );
-  return name;
-}
-
 function vendorOf(word: string | undefined): Vendor {
   const vendor = VENDORS.find((id) => id === word);
   if (vendor) return vendor;
@@ -127,24 +90,9 @@ function optionsOf(argv: readonly string[], spec: OptionSpec): ParsedOptions {
   }
 }
 
-/** Effective key name for every vendor, refusing any collision across vendors. */
-function namesOf(config: EffectiveConfig | null): readonly { vendor: Vendor; name: string }[] {
-  const all = VENDORS.map((vendor) => ({ vendor, name: nameOf(config, vendor) }));
-  for (let i = 0; i < all.length; i += 1) {
-    const first = all[i]!;
-    const second = all.find(({ vendor, name }) => vendor !== first.vendor && name === first.name);
-    if (second !== undefined)
-      throw new CliRefusal(
-        'key_name_shared',
-        `${OWN_FILE} names ${first.name} for both ${labelOf(first.vendor)} and ${labelOf(second.vendor)}. Give each vendor its own name in credentials.names, so that no key goes to the wrong vendor.`,
-      );
-  }
-  return all;
-}
-
 /** The name whose line `set` and `remove` change, in a file that can take the change. */
 async function ownName(vendor: Vendor, options: ParsedOptions, host: Host): Promise<string> {
-  const all = namesOf(await projectConfig(options, host));
+  const all = namesOf(await keyConfig(folderOf(options, host)));
   const name = all.find((entry) => entry.vendor === vendor)!.name;
   checkKeyFile(host, name);
   return name;
@@ -158,6 +106,17 @@ const environmentNote = (host: Host, name: string) =>
   inEnvironment(host, name)
     ? [`The variable ${name} of your shell comes first, as long as it is set.`]
     : [];
+
+function clearPreviousList(host: Host, vendor: Vendor): string[] {
+  try {
+    deleteModelSnapshot(host, vendor);
+    return [];
+  } catch {
+    return [
+      `The previous model list of ${labelOf(vendor)} could not be removed. It belongs to the earlier key. Check ~/.temrax/state/models and run temrax agents models --refresh before choosing models.`,
+    ];
+  }
+}
 
 async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const vendor = vendorOf(argv[0]);
@@ -198,9 +157,13 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
   const key = new Secret(typed);
 
   const lines: string[] = [];
+  let fetchedModels: readonly VendorModel[] | null = null;
   if (options.flag('--no-check')) lines.push(`${label} was not asked about this key.`);
   else {
-    const { state, host: address, status } = await checkConnection(vendor, key, host.transport);
+    const answer = await fetchVendorModels(vendor, key, host.transport, {
+      nowMs: (host.now?.() ?? new Date()).getTime(),
+    });
+    const { state, host: address, status } = answer;
     if (state === 'refused') {
       host.write(
         [
@@ -210,6 +173,7 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
       );
       return EXIT.domainBlocked;
     }
+    if (state === 'connected') fetchedModels = answer.models;
     lines.push(
       state === 'connected'
         ? `Connected: ${label} accepts this key.`
@@ -217,11 +181,32 @@ async function set(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
   }
   await changeKeyFile(host, name, key.reveal());
+  const cacheNotes: string[] = [];
+  if (inEnvironment(host, name)) {
+    if (fetchedModels !== null) {
+      cacheNotes.push(
+        `The model list of this key was not stored because ${name} in your shell is used instead.`,
+      );
+    }
+  } else if (fetchedModels !== null) {
+    try {
+      saveVendorModels(host, vendor, fetchedModels, host.now?.() ?? new Date());
+    } catch {
+      // Model cache failure never discards a stored key or prints its value.
+      cacheNotes.push(
+        `The model list of ${label} could not be saved; run temrax agents models --refresh after checking ~/.temrax/state/models.`,
+      );
+      cacheNotes.push(...clearPreviousList(host, vendor));
+    }
+  } else {
+    cacheNotes.push(...clearPreviousList(host, vendor));
+  }
   host.write(
     [
       ...lines,
       `${name} is in ${KEY_FILE}, which only you can read.`,
       ...environmentNote(host, name),
+      ...cacheNotes,
     ].join('\n'),
   );
   return EXIT.passed;
@@ -232,12 +217,14 @@ async function remove(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = optionsOf(argv.slice(1), REMOVE_OPTIONS);
   const name = await ownName(vendor, options, host);
   const wasThere = await changeKeyFile(host, name, null);
+  const cacheNotes = inEnvironment(host, name) ? [] : clearPreviousList(host, vendor);
   host.write(
     [
       wasThere
         ? `${name} is no longer in ${KEY_FILE}. The key itself stays valid until you withdraw it at ${labelOf(vendor)}.`
         : `${KEY_FILE} holds no ${name}.`,
       ...environmentNote(host, name),
+      ...cacheNotes,
     ].join('\n'),
   );
   return EXIT.passed;
@@ -332,7 +319,7 @@ export async function keys(argv: readonly string[], host: Host): Promise<ExitCod
   if (argv[0] !== undefined && !argv[0].startsWith('--'))
     throw new CliRefusal('unknown_command', `temrax keys takes set or remove. ${TYPED_KEY}`);
   const options = optionsOf(argv, LIST_OPTIONS);
-  const states = await statesOf(await projectConfig(options, host), host);
+  const states = await statesOf(await keyConfig(folderOf(options, host)), host);
   host.write(
     options.flag('--json')
       ? JSON.stringify({ command: 'keys', exit: EXIT.passed, keys: states })

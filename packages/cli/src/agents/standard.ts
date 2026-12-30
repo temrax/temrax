@@ -3,6 +3,7 @@ import { bundledCatalog } from '@temrax/pricing';
 import { shellWord } from '../shell-word.ts';
 import type { Computer } from './computer.ts';
 import { effortsOf } from './matrix.ts';
+import type { Lists } from './selection.ts';
 import type { CellEdit } from './set.ts';
 
 type Client = ClientAgent['client'];
@@ -75,11 +76,12 @@ interface StandardInput {
   readonly existingAgents: readonly Pick<ClientAgent, 'agent' | 'client'>[];
   readonly routedRoles: readonly string[];
   /** An empty list means this client offered none. Only absent lists use catalog names. */
-  readonly availableModels?: Partial<Record<Client, readonly string[]>>;
+  readonly lists?: Lists;
 }
 
 /** The command and the page use the same additions. Never expand a user's own role. */
-export function standardClientEdits(input: StandardInput): CellEdit[] {
+export function standardPlan(input: StandardInput) {
+  const skipped: { agent: string; client: Client; unavailable: string }[] = [];
   const occupied = new Set([
     ...input.routedRoles,
     ...input.existingAgents.map(({ agent }) => agent),
@@ -90,23 +92,34 @@ export function standardClientEdits(input: StandardInput): CellEdit[] {
     for (const [client, program, provider] of clients) {
       const tokens = choices[client];
       if (!tokens || !input.foundClients[program]) continue;
-      const names = input.availableModels?.[client];
-      const models = tokens.filter((token) => {
-        if (token === 'caller') return false;
+      const list = input.lists?.[client];
+      const models = tokens.filter((token) => token !== 'caller');
+      const unavailable = models.find((token) => {
         const colon = token.lastIndexOf(':');
         const name = token.slice(0, colon);
-        const present = names
-          ? names.includes(name)
-          : bundledCatalog.models[name]?.provider === provider;
-        if (!present) return false;
-        const efforts = effortsOf(provider, name, 'subscription');
-        return efforts === null || efforts.includes(token.slice(colon + 1));
+        if (list ? !list.names.includes(name) : bundledCatalog.models[name]?.provider !== provider)
+          return true;
+        const efforts = list?.efforts[name] ?? effortsOf(provider, name, 'subscription');
+        return efforts !== null && !efforts.includes(token.slice(colon + 1));
       });
-      const callerModel = tokens.includes('caller');
-      if (models.length) edits.push({ agent, client, models, callerModel, remove: false });
+      if (unavailable) {
+        skipped.push({ agent, client, unavailable });
+      } else {
+        edits.push({
+          agent,
+          client,
+          models,
+          callerModel: tokens.includes('caller'),
+          remove: false,
+        });
+      }
     }
   }
-  return edits;
+  return { edits, skipped };
+}
+
+export function standardClientEdits(input: StandardInput) {
+  return standardPlan(input).edits;
 }
 
 /** Keep a configured name intact. Offer just one missing client cell as an explicit edit. */
