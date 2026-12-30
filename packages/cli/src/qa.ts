@@ -90,7 +90,7 @@ function instruction(
   correction: string | null,
   roleText: string,
 ) {
-  if ('cause' in read) throw new CliRefusal(read.cause, 'Cannot read the QA base.');
+  if ('cause' in read) throw new CliRefusal(read.cause, read.message ?? 'Cannot read the QA base.');
   if (
     read.view.omissions.some(
       (item) => item.item === 'base:' + conceptPath || item.item === 'base:.temrax/',

@@ -1029,6 +1029,7 @@ function jobCure(
     return keyName === null
       ? `Add an entry for ${provider} under credentials.names in temrax.config.json, then run temrax keys set ${provider} in a terminal of your own. ${again}`
       : `Run temrax keys set ${provider} in a terminal of your own. ${again}`;
+  if (cause === 'slot_occupied') return occupiedRetry(withWords);
   return null;
 }
 
@@ -1073,6 +1074,10 @@ function reviewRunHint(withWords: boolean, action: 'run' | 'authorize' = 'run') 
 
 function unfinished(withWords: boolean) {
   return `The review did not finish, and it used none of the reviews this change may have. Run ${reviewRunHint(withWords)} once more. If it ends the same way, run temrax doctor.`;
+}
+
+function occupiedRetry(withWords: boolean) {
+  return `Wait for the other job to finish, then run ${reviewRunHint(withWords)} again. If it stays occupied, run temrax doctor.`;
 }
 
 /** What the caller can do when the change has used its rounds. */
@@ -2028,9 +2033,15 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (plan === null || 'cause' in read) {
     const result = refusedResult(head, null, planned.cause ?? 'git_read_failed');
     writeEvidence(request, result, null);
+    const cause = result.status === 'blocked' ? result.cause : null;
+    const message = 'cause' in read ? (read.message ?? null) : null;
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
-      cause: result.status === 'blocked' ? result.cause : null,
+      cause,
+      ...(message === null ? {} : { message }),
+      ...(cause === 'slot_occupied' && (here !== null || request.words !== null)
+        ? { hint: occupiedRetry(!!request.words) }
+        : {}),
       result: request.resultFile,
     });
   }
@@ -2110,7 +2121,15 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
           provider,
         );
   if ('cause' in jobRead)
-    return out(EXIT.jobBlocked, { status: 'job_blocked', cause: jobRead.cause, round: plan.round });
+    return out(EXIT.jobBlocked, {
+      status: 'job_blocked',
+      cause: jobRead.cause,
+      ...(jobRead.message ? { message: jobRead.message } : {}),
+      ...(jobRead.cause === 'slot_occupied' && (here !== null || request.words !== null)
+        ? { hint: occupiedRetry(!!request.words) }
+        : {}),
+      round: plan.round,
+    });
   const assigned = jobRead === read ? first : assign(jobRead);
   if (assigned.status !== 'assigned') return refused(assigned.reason);
 
@@ -2212,14 +2231,18 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined) {
     const cause = job.result.status === 'blocked' ? job.result.cause : null;
     const cure =
-      here === null || cause === null
+      cause === null
         ? null
-        : jobCure(
-            cause,
-            profiles[0]!.provider,
-            credentialName(config, profiles[0]!),
-            !!request.words,
-          );
+        : here === null
+          ? cause === 'slot_occupied' && request.words !== null
+            ? occupiedRetry(true)
+            : null
+          : jobCure(
+              cause,
+              profiles[0]!.provider,
+              credentialName(config, profiles[0]!),
+              !!request.words,
+            );
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause,

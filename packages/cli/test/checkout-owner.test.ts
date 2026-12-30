@@ -401,11 +401,11 @@ test('a job without a confirmed end blocks its checkout and no other', async (t)
   const run = basename(jobs).split('-')[2]!;
   const reports = join(dirname(jobRoot), `reports-${run.slice(0, 8)}-left`);
   mkdirSync(reports);
-  // On Windows a look could end it, so `doctor` takes not even a copy there.
+  // On Windows `inspectJobDirectory` diagnoses read-only without copying into `snapshot`.
   const snapshot = join(root, 'snapshot');
   mkdirSync(snapshot);
   const looked = inspectJobDirectory(join(jobs, 'adapter'), 'win32', snapshot);
-  assert.deepEqual([looked.state, readdirSync(snapshot)], ['not_inspected', []]);
+  assert.deepEqual([looked.state, readdirSync(snapshot)], ['unconfirmed', []]);
   const blocked = {
     name: 'CliRefusal',
     code: 'end_unconfirmed',
@@ -822,25 +822,38 @@ test(
 );
 
 test(
-  'doctor only counts the folders on Windows',
-  { skip: process.platform !== 'win32' && 'Windows alone ends a job when somebody looks' },
+  'doctor inspects Windows verify job directories without mutating them',
+  { skip: process.platform !== 'win32' },
   async (t) => {
     const { host, lines, checkout, leave } = world(t);
     const jobs = async () => {
       await run(['doctor'], host);
-      const { checks } = JSON.parse(lines.at(-1)!) as {
-        checks: { id: string; status: string; reason: string | null; detail: object }[];
+      const { checks, operatorSteps } = JSON.parse(lines.at(-1)!) as {
+        checks: {
+          id: string;
+          status: string;
+          reason: string | null;
+          detail: Record<string, unknown>;
+        }[];
+        operatorSteps: string[];
       };
       const { status, reason, detail } = checks.find(({ id }) => id === 'jobs.verify')!;
-      return [status, reason, detail];
+      return { status, reason, detail, operatorSteps };
     };
-    assert.deepEqual(await jobs(), ['passed', null, { jobDirectories: 0 }]);
-    const record = join(await leave(checkout('project')), 'adapter', 'generation-1', 'record');
+    const empty = await jobs();
+    assert.deepEqual(
+      [empty.status, empty.reason, empty.detail],
+      ['passed', null, { jobDirectories: 0 }],
+    );
+    const left = await leave(checkout('project'));
+    const record = join(left, 'adapter', 'generation-1', 'record');
     writeFileSync(record, 'as it was');
-    assert.deepEqual(await jobs(), [
-      ...['not_run', 'windows_recovers_on_start'],
-      { jobDirectories: 1 },
-    ]);
+    const stuck = await jobs();
+    assert.equal(stuck.status, 'blocked');
+    assert.equal(stuck.reason, 'end_unconfirmed');
+    assert.equal(stuck.detail['reason'], 'record-unreadable');
+    assert.deepEqual(stuck.detail['jobDirectories'], [join(left, 'adapter')]);
+    assert.ok(stuck.operatorSteps.some((step) => step.includes(join(left, 'adapter'))));
     assert.equal(readFileSync(record, 'utf8'), 'as it was');
   },
 );

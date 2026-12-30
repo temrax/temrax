@@ -30,7 +30,7 @@ import type {
   ReadProfiles,
   ToolCall,
 } from '@temrax/router';
-import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { HelperFailure, SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/execution';
 
 // The version of the probe's pass criteria (the prompt, the answer, the trace and the checks of this
 // file). A remembered qualification holds only for the criteria it passed, so raise it with every
@@ -44,7 +44,9 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // Version 8 accepts POSIX `cat -- <file>` as a plain canary read, as observed from Codex on Linux.
 // Version 9 joins the Codex command form and closed failure-reason allowlist with POSIX `cat --`.
 // Version 10 qualifies direct picture input separately, with the same required reads.
-export const PROBE_CRITERIA_VERSION = 10;
+// Version 11 removes the disposable probe checkout on an occupied slot instead of retaining it;
+// what passes is unchanged.
+export const PROBE_CRITERIA_VERSION = 11;
 
 export const CODEX_CLIENT = 'codex-cli';
 
@@ -620,6 +622,12 @@ async function probeRun(
       deadline: call.deadline,
     });
   } catch (error) {
+    // An occupied slot proves this probe never started: remove the disposable checkout and pass
+    // the typed slot refusal to dispatch.
+    if (error instanceof SlotOccupied) {
+      await checkout.remove();
+      throw error;
+    }
     // A workload whose end is unknown may still use the checkout: keep it and say so.
     if (error instanceof UnconfirmedEnd) {
       checkout.retain();

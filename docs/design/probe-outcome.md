@@ -55,7 +55,7 @@ value outside the closed lists). Later pins raised the job record to `schemaVers
 review/QA timing is attached). A remembered qualification is an entry with a null outcome and a null
 diagnostic.
 
-`PROBE_CRITERIA_VERSION` was raised to 2 with this change (reaching 8 with `#653` + `V1.206`'s POSIX `cat -- <FILE>` probe trace support, and 9 once joined with `V1.63`): any remembered qualification
+`PROBE_CRITERIA_VERSION` was raised to 2 with this change (reaching 8 with `#653` + `V1.206`'s POSIX `cat -- <FILE>` probe trace support, 9 once joined with `V1.63`, 10 with direct picture qualification, and 11 with `V1.348` removing the disposable probe checkout on an occupied slot): any remembered qualification
 from an older criteria version is probed once more.
 
 ## `temrax doctor --probe-profiles --claude-model <model> --claude-effort <effort> --claude-billing api`
