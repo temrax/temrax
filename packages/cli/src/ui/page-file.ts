@@ -34,7 +34,7 @@ export async function claimPageFolder(
 export async function replacePage(
   folder: string,
   name: string,
-  html: string,
+  html: string | Buffer,
   platform: NodeJS.Platform,
 ): Promise<string> {
   const file = join(folder, name);
