@@ -1,0 +1,237 @@
+// Tests for V1.372 Part 2 (`temrax agents set --standard`):
+// - All 8 installed-client combinations (0/8/8/16/11/19/19/27 cells) using shared `standard.ts`.
+// - Zero clients refuses with `client_missing` and writes nothing.
+// - Never overwrites existing entries in `agents` or `router.assignments`.
+// - Never adds `qa-engineer`, `image-checker`, `harness-architect`, or turns on any review.
+// - Preserves router, review, QA, `operation.merge`, `observation.collectAfterDelivery`, and empty lists.
+// - Rejects mixing `--standard` with other edit options and rejects stale `--expect`.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { fingerprintOf } from '../src/agents/read.ts';
+import { setAgents } from '../src/agents/set.ts';
+import { EXIT } from '../src/outcome.ts';
+import { example, makeProject, verifyOnly } from './support/agents-world.ts';
+import { gitPath } from './support/world.ts';
+
+type Project = ReturnType<typeof makeProject>;
+const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+const fileOf = (project: Project) => JSON.parse(textOf(project));
+
+function withInstalledClients(
+  t: TestContext,
+  project: Project,
+  programs: readonly ('claude' | 'codex' | 'agy')[],
+) {
+  const bin = join(project.root, `clients-${programs.join('-') || 'none'}`);
+  mkdirSync(bin, { recursive: true });
+  for (const name of programs) {
+    if (process.platform === 'win32') {
+      writeFileSync(join(bin, `${name}.cmd`), '@echo off\r\nexit /b 0\r\n', 'utf8');
+    } else {
+      const target = join(bin, name);
+      writeFileSync(target, '#!/bin/sh\nexit 0\n', 'utf8');
+      chmodSync(target, 0o755);
+    }
+  }
+  const lines: string[] = [];
+  const host = {
+    ...project.host,
+    programFolders: [],
+    environment: {
+      ...project.host.environment,
+      PATH: bin,
+      ...(process.platform === 'win32' ? { PATHEXT: '.COM;.EXE;.BAT;.CMD' } : {}),
+    },
+    write: (line: string) => {
+      lines.push(line);
+    },
+  };
+  return { host, lines, bin };
+}
+
+test('temrax agents set --standard writes exact client cells for all 8 installed-client combinations', async (t) => {
+  const combinations: readonly {
+    readonly programs: readonly ('claude' | 'codex' | 'agy')[];
+    readonly expectedCells: number;
+  }[] = [
+    { programs: [], expectedCells: 0 },
+    { programs: ['claude'], expectedCells: 8 },
+    { programs: ['codex'], expectedCells: 8 },
+    { programs: ['claude', 'codex'], expectedCells: 16 },
+    { programs: ['agy'], expectedCells: 11 },
+    { programs: ['claude', 'agy'], expectedCells: 19 },
+    { programs: ['codex', 'agy'], expectedCells: 19 },
+    { programs: ['claude', 'codex', 'agy'], expectedCells: 27 },
+  ];
+
+  for (const { programs, expectedCells } of combinations) {
+    const project = makeProject(t, verifyOnly);
+    const before = textOf(project);
+    const { host, lines } = withInstalledClients(t, project, programs);
+    const args = ['--standard', '--repository', project.folder, '--git', gitPath()];
+
+    if (programs.length === 0) {
+      await assert.rejects(
+        () => setAgents(args, host),
+        (err: unknown) =>
+          typeof err === 'object' &&
+          err !== null &&
+          (err as { code?: string }).code === 'client_missing',
+      );
+      assert.equal(textOf(project), before, '0 clients must write nothing');
+      continue;
+    }
+
+    const exit = await setAgents(args, host);
+    assert.equal(exit, EXIT.passed, lines.join('\n'));
+    const after = textOf(project);
+    const resolved = resolveConfig({ project: after });
+    const raw = fileOf(project);
+    assert.equal(raw.schemaVersion, 10);
+    assert.equal(raw.agents.length, expectedCells, `programs=${programs.join(',')}`);
+    assert.equal(resolved.router.assignments.length, 0, 'must never turn on router agents');
+    assert.equal(raw.review, undefined, 'must never turn on review');
+    assert.equal(raw.qa, undefined, 'must never turn on QA');
+
+    const names = new Set(raw.agents.map((e: { agent: string }) => e.agent));
+    for (const forbidden of ['qa-engineer', 'image-checker', 'harness-architect']) {
+      assert.ok(!names.has(forbidden), `must never add ${forbidden}`);
+    }
+
+    if (programs.length === 3) {
+      // advisor-protective has no Codex cell (no Google model under Codex).
+      assert.ok(
+        !raw.agents.some(
+          (e: { agent: string; client: string }) =>
+            e.agent === 'advisor-protective' && e.client === 'codex',
+        ),
+      );
+      // helper under Claude Code keeps callerModel: true plus Sonnet and Haiku fallbacks.
+      const claudeHelper = raw.agents.find(
+        (e: { agent: string; client: string }) =>
+          e.agent === 'helper' && e.client === 'claude-code',
+      );
+      assert.equal(claudeHelper?.callerModel, true);
+      assert.equal(claudeHelper?.profiles?.length, 2);
+    }
+  }
+});
+
+test('temrax agents set --standard preserves existing agents, routed roles, v11 fields, empty lists and supports undo', async (t) => {
+  const v11WithExisting = {
+    ...example(),
+    schemaVersion: 11,
+    operation: { mode: 'single-user', merge: 'owner' },
+    observation: { collectAfterDelivery: false },
+    qa: { required: [] },
+    router: {
+      ...example().router,
+      assignments: [
+        ...example().router.assignments,
+        { role: 'implementer', profiles: ['sol-xhigh'] },
+      ],
+    },
+    models: [
+      ...example().models,
+      { id: 'sol-xhigh', provider: 'openai', family: 'gpt', model: 'gpt-6.1-sol', effort: 'xhigh' },
+      {
+        id: 'custom-arch',
+        provider: 'anthropic',
+        family: 'claude',
+        model: 'claude-sonnet-5-6',
+        effort: 'medium',
+      },
+    ],
+    agents: [{ agent: 'architect', client: 'claude-code', profiles: ['custom-arch'] }],
+  };
+  const project = makeProject(t, v11WithExisting);
+  const before = textOf(project);
+  const headBefore = execFileSync(gitPath(), ['-C', project.folder, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  const fp = fingerprintOf(before);
+  const { host, lines } = withInstalledClients(t, project, ['claude', 'codex', 'agy']);
+
+  const exit = await setAgents(
+    ['--standard', '--expect', fp, '--repository', project.folder, '--git', gitPath()],
+    host,
+  );
+  assert.equal(exit, EXIT.passed, lines.join('\n'));
+
+  const raw = fileOf(project);
+  assert.equal(raw.schemaVersion, 11, 'must not downgrade v11');
+  assert.equal(raw.operation.merge, 'owner', 'must preserve operation.merge');
+  assert.equal(raw.observation.collectAfterDelivery, false, 'must preserve collectAfterDelivery');
+  assert.deepEqual(raw.qa, { required: [] }, 'must preserve untouched empty qa.required');
+  assert.deepEqual(raw.router, v11WithExisting.router, 'must not alter router');
+  assert.deepEqual(raw.review, v11WithExisting.review, 'must not alter review');
+
+  // Existing `architect` entry is kept untouched and not expanded to Codex/Antigravity.
+  const archEntries = raw.agents.filter((e: { agent: string }) => e.agent === 'architect');
+  assert.deepEqual(archEntries, [
+    { agent: 'architect', client: 'claude-code', profiles: ['custom-arch'] },
+  ]);
+  // Routed `implementer` role is skipped entirely.
+  assert.ok(!raw.agents.some((e: { agent: string }) => e.agent === 'implementer'));
+  // 27 total minus 3 (architect) minus 3 (implementer) + 1 existing architect = 22.
+  assert.equal(raw.agents.length, 22);
+  resolveConfig({ project: textOf(project) });
+
+  // Running --standard a second time writes nothing and explains why.
+  const secondBefore = textOf(project);
+  const lines2: string[] = [];
+  const host2 = { ...host, write: (line: string) => lines2.push(line) };
+  const exit2 = await setAgents(
+    ['--standard', '--repository', project.folder, '--git', gitPath()],
+    host2,
+  );
+  assert.equal(exit2, EXIT.passed);
+  assert.equal(textOf(project), secondBefore);
+  assert.match(lines2.join('\n'), /Nothing was written\./u);
+  assert.match(lines2.join('\n'), /No missing standard client agents apply/u);
+
+  // Ordinary undo via git checkout restores the exact original file; no commit was created.
+  assert.equal(
+    execFileSync(gitPath(), ['-C', project.folder, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+    }).trim(),
+    headBefore,
+  );
+  execFileSync(gitPath(), ['-C', project.folder, 'checkout', '--', 'temrax.config.json']);
+  assert.equal(textOf(project).replaceAll('\r\n', '\n'), before.replaceAll('\r\n', '\n'));
+  assert.equal(fingerprintOf(textOf(project)), fp);
+});
+
+test('temrax agents set --standard refuses mixing with other options, duplicates, and stale --expect without writing', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const before = textOf(project);
+  const { host } = withInstalledClients(t, project, ['claude', 'codex', 'agy']);
+
+  for (const [args, code] of [
+    [['--standard', '--standard'], 'invalid_option'],
+    [
+      ['--standard', '--agent', 'architect', '--client', 'codex', '--models', 'gpt-6.3-astra:high'],
+      'invalid_option',
+    ],
+    [['--standard', '--pay', 'api'], 'invalid_option'],
+    [['--standard', '--expect', '000000000000'], 'config_changed'],
+  ] as const) {
+    await assert.rejects(
+      () => setAgents([...args, '--repository', project.folder, '--git', gitPath()], host),
+      (err: unknown) =>
+        typeof err === 'object' && err !== null && (err as { code?: string }).code === code,
+      args.join(' '),
+    );
+    assert.equal(textOf(project), before);
+  }
+
+  // Help mentions --standard.
+  const helpLines: string[] = [];
+  const helpExit = await setAgents(['--help'], { ...host, write: (l) => helpLines.push(l) });
+  assert.equal(helpExit, EXIT.passed);
+  assert.match(helpLines.join('\n'), /--standard/u);
+});
