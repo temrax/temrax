@@ -190,8 +190,8 @@ export async function agentsModel(repository: GitRepository, host: Host): Promis
             ...baseSummary(main.config),
             knowsCriteria: await baseKnowsCriteria(
               repository.repository,
-              repository.git,
               report.inEffect.commit,
+              repository.git,
             ),
           }
         : null,
