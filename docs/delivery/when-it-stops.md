@@ -89,8 +89,13 @@ preset your CI runs.
 
 ## When `npx temrax deliver` stops
 
-- **`red_evidence` (failed test):** Check `failures` or `commands[].failed` (tests that passed on
-  retry appear under `retried`). Fix the failure, commit, push, and run `npx temrax deliver` again.
+- **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. `deliver` retries a
+  failed test step once and reports a pass on retry under `retried`. Fix the failure, commit,
+  push and run `npx temrax deliver` again.
+  If a test already fails on the default branch, you can split `evidence.stack.commands` by
+  area there. Set `paths` for each command so changes to the affected area still run its tests.
+  A change outside all listed paths runs all commands. Alternatively, mark just the broken
+  test as skipped on the default branch. A skipped test cannot prove a criterion.
 - **`red_evidence` (“The build stopped before the tests ran”):** Read the last lines in the hint or
   the log named in `output` (under `<home>/.temrax/state/verify/results/`). If a test command needs
   a non-secret variable from your shell, list its name under `evidence.stack.environment` in

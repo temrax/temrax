@@ -40,6 +40,10 @@ stay visible. For Playwright reports on `stdout`, pnpm uses `--use-stderr` to ke
 npm, Bun and Yarn Classic at the root use `--silent`. Yarn Berry omits `--silent`.
 Projects set up earlier keep their commands.
 
+With Yarn 4, start Temrax with `npx temrax`. Under Plug'n'Play, `yarn dlx` can prevent the
+native helper from starting. Recent Yarn versions can also delay access to new releases
+(`YN0016`).
+
 **pnpm 10 and 11 offline note:** `--config.manage-package-manager-versions=false` stops standalone
 pnpm 10 from downloading a different `packageManager` version offline; Temrax also sets
 `pnpm_config_verify_deps_before_run=false` whenever it runs `pnpm` (in addition to prepending
