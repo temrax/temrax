@@ -1,6 +1,5 @@
-// End-to-end live-HTTP and page-wiring tests for V1.370 Part c ("Save by a click"):
-// covers TR-10 B6–B10 and TR-11 N2/N3/N4/N6/N7/V4/L3/L4/L5 against the real local loopback
-// service (`startLivePage` + `liveActionsFor`) on disposable projects. Zero live vendor calls.
+// End-to-end live-HTTP and page-wiring tests for live configuration saves against the real local
+// loopback service (`startLivePage` + `liveActionsFor`) on disposable projects. Zero live vendor calls.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -63,7 +62,7 @@ async function openLiveSession(project: ReturnType<typeof makeProject>) {
   };
 }
 
-test('TR-11 V4/N3/N4/L4/L5: /action/agents enforces origin, auth, closed fields, size limit, generation lock, and project isolation', async (t) => {
+test('/action/agents enforces origin, auth, closed fields, size limit, generation lock, and project isolation', async (t) => {
   const projectA = makeProject(t, verifyOnly);
   const projectB = makeProject(t, verifyOnly);
   const liveA = await openLiveSession(projectA);
@@ -205,7 +204,7 @@ test('TR-11 V4/N3/N4/L4/L5: /action/agents enforces origin, auth, closed fields,
   );
 });
 
-test('TR-10 B6/B7/B8/B9: live Save matches CLI byte-for-byte, requires confirmation for data release, and handles config_changed', async (t) => {
+test('live Save matches CLI byte-for-byte, requires confirmation for data release, and handles config_changed', async (t) => {
   const viaClick = makeProject(t, verifyOnly);
   const viaCli = makeProject(t, verifyOnly);
   const live = await openLiveSession(viaClick);
@@ -335,7 +334,7 @@ test('TR-10 B6/B7/B8/B9: live Save matches CLI byte-for-byte, requires confirmat
   );
 });
 
-test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agActionBar wires Save, confirmation, config_changed and disconnect', async (t) => {
+test('static file renders zero Save buttons while live agActionBar wires Save, confirmation, config_changed and disconnect', async (t) => {
   const project = makeProject(t, verifyOnly);
   const agents = await agentsModel({ repository: project.folder, git }, project.host);
   const html = renderPage({
@@ -470,7 +469,7 @@ test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agA
   assert.match(bannerJson, /origin\/trunk/u);
   assert.doesNotMatch(bannerJson, /reaches main\./u);
   assert.match(bannerJson, /Criterion none: only Temrax settings/u);
-  // Point 7: Copy command box contains ONLY runnable command lines, never surrounding prose.
+  // Copy command box contains ONLY runnable command lines, never surrounding prose.
   const preNodes = findAll(liveHarness.banner(), (n) => n.tag === 'pre');
   assert.equal(preNodes.length, 1);
   const copiedText = JSON.stringify(preNodes[0]);
@@ -480,7 +479,7 @@ test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agA
   // Prose stays visible on the page outside the copy box.
   assert.match(bannerJson, /The rules on origin\/trunk ask for a review/u);
 
-  // Disconnected state disables Save button (TR-11 L3).
+  // Disconnected state disables Save button.
   connected = false;
   const closedBar = liveHarness.makeDisconnected();
   const closedBtn = findAll(
@@ -490,7 +489,7 @@ test('TR-10 B10 & TR-11 L3: static file renders zero Save buttons while live agA
   assert.equal(closedBtn.disabled, true);
 });
 
-test('M3: concurrent snapshot publication during an in-flight action is never rolled back by nextAgents', async (t) => {
+test('concurrent snapshot publication during an in-flight action is never rolled back by nextAgents', async (t) => {
   let releaseAction: (() => void) | null = null;
   const started = new Promise<void>((resolve) => {
     releaseAction = resolve;
@@ -561,7 +560,7 @@ test('M3: concurrent snapshot publication during an in-flight action is never ro
   assert.deepEqual(snap.agents, { stub: 'fresh-agents' });
 });
 
-test('Point 3: saving during cached startup (encoded full snapshot) preserves full cost figures', async (t) => {
+test('saving during cached startup (encoded full snapshot) preserves full cost figures', async (t) => {
   const fullCost = { outcomes: [{ delivery: 'PR-42', costUsd: 3.5 }] };
   const overviewOnly: PageData = {
     format: 'temrax-ui/1',
@@ -636,12 +635,24 @@ test('Point 3: saving during cached startup (encoded full snapshot) preserves fu
   assert.deepEqual(snap2.cost, fullCost);
 });
 
-test('Point 6: live.js ignores stale publishAgents responses older than the displayed generation', async () => {
+test('live.js ignores stale publishAgents responses and older in-flight /snapshot polls', async () => {
   const liveSource = readFileSync(new URL('../src/ui/page/live.js', import.meta.url), 'utf8');
-  const holder: { api: { publishAgents: (agents: unknown, gen: number) => void } | null } = {
-    api: null,
-  };
+  const holder: {
+    api: {
+      publishAgents: (agents: unknown, gen: number) => void;
+      saveAgents: (payload: unknown) => Promise<unknown>;
+    } | null;
+  } = { api: null };
   const updates: unknown[] = [];
+  const postedGenerations: number[] = [];
+  let pollGen = 3;
+  let releaseSecondSnapshot: (() => void) | null = null;
+  let secondSnapshotStarted!: () => void;
+  const secondSnapshotGate = new Promise<void>((resolve) => {
+    secondSnapshotStarted = resolve;
+  });
+  let snapshotCalls = 0;
+  let nextPoll: (() => void) | null = null;
   const doc = {
     documentElement: { dataset: {} as Record<string, string> },
     hidden: true,
@@ -649,26 +660,46 @@ test('Point 6: live.js ignores stale publishAgents responses older than the disp
     querySelector: () => null,
     querySelectorAll: () => [],
   };
-  const fetchMock = async (path: string) => {
+  const fetchMock = async (path: string, init?: { body?: string }) => {
     if (path === '/open') return { ok: true, status: 200, json: async () => ({ right: 'r1' }) };
     if (path === '/state')
       return {
         ok: true,
         status: 200,
-        json: async () => ({ generation: 3, stale: false, refreshing: false }),
+        json: async () => ({ generation: pollGen, stale: false, refreshing: false }),
       };
-    if (path === '/snapshot')
+    if (path === '/snapshot') {
+      snapshotCalls += 1;
+      if (snapshotCalls === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            collectedAt: '2030-01-01T00:00:00.000Z',
+            agents: { version: 'gen-3' },
+          }),
+        };
+      }
+      secondSnapshotStarted();
+      await new Promise<void>((resolve) => {
+        releaseSecondSnapshot = resolve;
+      });
       return {
         ok: true,
         status: 200,
         json: async () => ({
           collectedAt: '2030-01-01T00:00:00.000Z',
-          agents: { version: 'gen-3' },
+          agents: { version: 'older-gen-4-poll' },
         }),
       };
+    }
+    if (path === '/action/agents' && init?.body) {
+      const parsed = JSON.parse(init.body) as { generation: number };
+      postedGenerations.push(parsed.generation);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
     return { ok: true, status: 200, json: async () => ({}) };
   };
-  const timers: ReturnType<typeof setTimeout>[] = [];
   const ctx = {
     document: doc,
     location: { hash: '#open=' + 'A'.repeat(43), reload: () => {} },
@@ -678,33 +709,43 @@ test('Point 6: live.js ignores stale publishAgents responses older than the disp
     addEventListener: () => {},
     fetch: fetchMock,
     AbortSignal: { timeout: () => undefined },
-    setTimeout: (fn: () => void, ms: number) => {
-      const id = setTimeout(fn, ms);
-      timers.push(id);
-      return id;
+    setTimeout: (fn: () => void) => {
+      nextPoll = fn;
+      return 1;
     },
-    clearTimeout,
+    clearTimeout: () => {},
     setInterval: () => 0,
-    draw: (_data: unknown, api: { publishAgents: (agents: unknown, gen: number) => void }) => {
+    draw: (
+      _data: unknown,
+      api: {
+        publishAgents: (agents: unknown, gen: number) => void;
+        saveAgents: (payload: unknown) => Promise<unknown>;
+      },
+    ) => {
       holder.api = api;
       return (patch: unknown) => updates.push(patch);
     },
   };
-  try {
-    await runInNewContext(`${liveSource}; connectPage(draw, 'temrax ui')`, ctx);
-    assert.ok(holder.api);
-    // Older generation (2 < 3) must NOT overwrite displayed agents.
-    holder.api.publishAgents({ version: 'stale-gen-2' }, 2);
-    assert.equal(updates.length, 0);
-    // Same or newer generation updates normally.
-    holder.api.publishAgents({ version: 'fresh-gen-4' }, 4);
-    assert.deepEqual(JSON.parse(JSON.stringify(updates)), [{ agents: { version: 'fresh-gen-4' } }]);
-  } finally {
-    for (const id of timers) clearTimeout(id);
-  }
+  await runInNewContext(`${liveSource}; connectPage(draw, 'temrax ui')`, ctx);
+  assert.ok(holder.api);
+  // Older generation (2 < 3) must NOT overwrite displayed agents.
+  holder.api.publishAgents({ version: 'stale-gen-2' }, 2);
+  assert.equal(updates.length, 0);
+  // Start a poll for generation 4 whose /snapshot stays in flight while an action advances to generation 5.
+  pollGen = 4;
+  (nextPoll as (() => void) | null)?.();
+  await secondSnapshotGate;
+  holder.api.publishAgents({ version: 'fresh-gen-5' }, 5);
+  assert.deepEqual(JSON.parse(JSON.stringify(updates)), [{ agents: { version: 'fresh-gen-5' } }]);
+  // Now resolve the older in-flight /snapshot for generation 4: it must NOT overwrite gen 5 or roll generation back!
+  (releaseSecondSnapshot as (() => void) | null)?.();
+  for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(JSON.parse(JSON.stringify(updates)), [{ agents: { version: 'fresh-gen-5' } }]);
+  await holder.api.saveAgents({ kind: 'set' });
+  assert.deepEqual(postedGenerations, [5]);
 });
 
-test('Point 8: Router 409 config_changed refreshes settings, keeps draft, advances draftFingerprint, and second Save succeeds', async (t) => {
+test('Router 409 config_changed refreshes settings, keeps draft, advances draftFingerprint, and second Save succeeds', async (t) => {
   const project = makeProject(t, verifyOnly);
   const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
   const oldFp =
@@ -844,7 +885,177 @@ test('Point 8: Router 409 config_changed refreshes settings, keeps draft, advanc
   assert.equal(h2.state().draft, null);
 });
 
-test('Point 9: model names containing a slash (team/model and openai/custom) are accepted by agents.js and saved cleanly by set.ts', async (t) => {
+test('Agents 409 config_changed keeps staged choices and one conflict notice so second Save succeeds', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const initialCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  initialCfg.schemaVersion = 10;
+  initialCfg.models = [
+    {
+      id: 'team-model-high',
+      provider: 'openai',
+      family: 'gpt',
+      model: 'team/model',
+      effort: 'high',
+    },
+  ];
+  initialCfg.agents = [{ agent: 'helper', client: 'codex', profiles: ['team-model-high'] }];
+  writeFileSync(cfgPath, `${JSON.stringify(initialCfg, null, 2)}\n`, 'utf8');
+  const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  const oldFp =
+    initialAgents.report.workingFolder.state === 'read'
+      ? initialAgents.report.workingFolder.fingerprint
+      : '';
+
+  const externalCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  externalCfg.router = { ...(externalCfg.router ?? {}), maxBudgetUsd: 55 };
+  writeFileSync(cfgPath, `${JSON.stringify(externalCfg, null, 2)}\n`, 'utf8');
+  const refreshedAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  const newFp =
+    refreshedAgents.report.workingFolder.state === 'read'
+      ? refreshedAgents.report.workingFolder.fingerprint
+      : '';
+  assert.notEqual(oldFp, newFp);
+
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+  function makeNode(tag: string) {
+    return {
+      tag,
+      attrs: {} as Record<string, string>,
+      children: [] as unknown[],
+      listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+      disabled: false,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+        if (k === 'disabled') this.disabled = true;
+      },
+      addEventListener(type: string, fn: (ev?: unknown) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      replaceChildren(...items: unknown[]) {
+        this.children = [...items];
+      },
+    };
+  }
+  function findAll(root: unknown, pred: (n: Record<string, unknown>) => boolean) {
+    const out: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        for (const c of n) walk(c);
+        return;
+      }
+      const rec = n as Record<string, unknown>;
+      if (pred(rec)) out.push(rec);
+      if (Array.isArray(rec.children)) for (const c of rec.children) walk(c);
+    };
+    walk(root);
+    return out;
+  }
+  const doc = {
+    getElementById: () => ({
+      textContent: JSON.stringify({
+        generatedAt: '2030-01-01T00:00:00.000Z',
+        project: { name: 'agents-retry' },
+        journal: { state: 'collected' },
+        cost: null,
+        agents: initialAgents,
+      }),
+    }),
+    createElement: makeNode,
+  };
+  const sent: Record<string, unknown>[] = [];
+  let calls = 0;
+  const harness = runInNewContext(
+    `let LIVE = {
+      isConnected: () => true,
+      saveAgents: async (payload) => {
+        sent.push(payload);
+        calls += 1;
+        if (calls === 1) {
+          return {
+            status: 409,
+            body: { ok: false, code: 'config_changed', generation: 2, message: 'changed', agents: refreshedAgents },
+          };
+        }
+        return {
+          status: 200,
+          body: { ok: true, generation: 3, inEffect: false, changes: [], delivery: [], agents: refreshedAgents },
+        };
+      },
+      publishAgents: (nextAgents) => { DATA.agents = nextAgents; },
+    };
+    ${source};
+    ({
+      draw: () => drawAgents(),
+      stageEdit: () => {
+        drawAgents();
+        agStageEdit(DATA.agents.report.workingFolder.matrix, {
+          agent: 'helper',
+          starter: 'codex',
+          remove: false,
+          callerModel: false,
+          models: [{ provider: 'openai', model: 'team/model', effort: 'xhigh' }],
+        });
+      },
+      state: () => ({
+        fp: AG_STATE.fingerprint,
+        stale: AG_STATE.stale,
+        stagedSize: AG_STATE.staged.size,
+        notice: AG_LIVE_NOTICE,
+      }),
+    })`,
+    {
+      document: doc,
+      show: () => {},
+      addArea: () => {},
+      arrow: () => null,
+      sent,
+      calls,
+      refreshedAgents,
+    },
+  );
+  harness.stageEdit();
+  assert.equal(harness.state().fp, oldFp);
+  const tree1 = harness.draw();
+  const save1 = findAll(
+    tree1,
+    (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+  )[0] as { listeners: Record<string, (() => void)[]> };
+  assert.ok(save1);
+  for (const fn of save1.listeners.click ?? []) fn();
+  await new Promise((r) => setImmediate(r));
+
+  // After 409 config_changed: staged choices stay visible, AG_STATE.stale stays null (no duplicate banner),
+  // AG_STATE.fingerprint advances to newFp, and Save stays enabled for Save #2!
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.expect, oldFp);
+  assert.equal(harness.state().fp, newFp);
+  assert.equal(harness.state().stale, null);
+  assert.equal(harness.state().stagedSize, 1);
+  assert.ok(harness.state().notice);
+
+  const tree2 = harness.draw();
+  assert.doesNotMatch(JSON.stringify(tree2), /Review my choices/u);
+  const save2 = findAll(
+    tree2,
+    (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+  )[0] as { listeners: Record<string, (() => void)[]> };
+  assert.ok(save2, 'Save button must remain visible on #/agents after 409 config_changed');
+  for (const fn of save2.listeners.click ?? []) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.expect, newFp);
+  assert.equal(harness.state().stagedSize, 0);
+});
+
+test('model names containing a slash (team/model and openai/custom) are accepted by agents.js and saved cleanly by set.ts', async (t) => {
   const project = makeProject(t, verifyOnly);
   const cfgPath = join(project.folder, 'temrax.config.json');
   const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
@@ -898,6 +1109,7 @@ test('Point 9: model names containing a slash (team/model and openai/custom) are
     `const LIVE = null; ${source};
     const tokenTeam = agModelToken({ provider: 'openai', model: 'team/model', effort: 'xhigh' }, new Set(), new Set(['team/model']));
     const tokenPrefixed = agModelToken({ provider: 'openai', model: 'openai/custom', effort: 'high' }, new Set(), new Set(['openai/custom']));
+    const reviewPrefixed = agReviewName({ catalog: { models: [] } }, 'openai', 'openai/custom');
     const action = agSetAction(
       [{ agent: 'helper', starter: 'codex', remove: false, callerModel: false, models: [{ provider: 'openai', model: 'team/model', effort: 'xhigh' }] }],
       ${JSON.stringify(fp)},
@@ -905,12 +1117,13 @@ test('Point 9: model names containing a slash (team/model and openai/custom) are
       [{ model: 'team/model' }],
     );
     const validTeam = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/u.test('team/model');
-    ({ tokenTeam, tokenPrefixed, action, validTeam });`,
+    ({ tokenTeam, tokenPrefixed, reviewPrefixed, action, validTeam });`,
     { document: doc, show: () => {}, standing: () => null, addArea: () => {} },
   );
   assert.equal(result.validTeam, true);
   assert.equal(result.tokenTeam, 'team/model:xhigh');
   assert.equal(result.tokenPrefixed, 'openai/openai/custom:high');
+  assert.equal(result.reviewPrefixed, 'openai/openai/custom');
 
   const live = await openLiveSession(project);
   t.after(() => live.page.stop());

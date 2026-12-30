@@ -1,4 +1,4 @@
-// Cross-process lock tests for V1.370 Part c Point 1:
+// Cross-process lock tests for `temrax.config.json` writes:
 // verifies the shared locked compare-and-replace helper (`replaceOwnConfig`) used by
 // `temrax agents set`, `apply`, `review`, and the live Save action. Proves two real processes
 // racing on the same `temrax.config.json` in both orders never lose a write with exit 0, locks
@@ -125,7 +125,7 @@ function spawnLockHolder(
   });
 }
 
-test('Point 1: two real CLI processes racing on the same fingerprint in both orders never lose a write with exit 0', async (t) => {
+test('two real CLI processes racing on the same fingerprint in both orders never lose a write with exit 0', async (t) => {
   // Order 1: `agents set` vs `agents set` racing simultaneously on the same checkout & fingerprint.
   const projectA = makeProject(t, verifyOnly);
   const cfgPathA = join(projectA.folder, 'temrax.config.json');
@@ -263,7 +263,7 @@ test('Point 1: two real CLI processes racing on the same fingerprint in both ord
   }
 });
 
-test('Point 1: live lock contention refuses with busy ("Try again") without writing, and dead-PID locks are retired immediately', async (t) => {
+test('live lock contention refuses with busy ("Try again") without writing, and dead-PID locks are retired immediately', async (t) => {
   const project = makeProject(t, verifyOnly);
   const cfgPath = join(project.folder, 'temrax.config.json');
   const before = readFileSync(cfgPath, 'utf8');

@@ -1,4 +1,4 @@
-// Tests for `POST /action/models-refresh` and offline Save (`localModelsOnly: true`) in V1.370 Part c.
+// Tests for `POST /action/models-refresh` and offline Save (`localModelsOnly: true`).
 // Covers closed source validation, access guards, unattended-session refusal, safe response fields
 // (zero executable paths/secrets), cached-startup cost preservation, offline Save (0 lookups),
 // static-file omission, and live UI button + disconnect disabling.
@@ -220,7 +220,7 @@ test('POST /action/models-refresh updates local model lists without leaking path
     ['gpt-6.1-sol', 'gpt-6.3-astra'],
   );
 
-  // Cached startup full cost figures survived the models-refresh snapshot update (Point 3).
+  // Cached startup full cost figures survived the models-refresh snapshot update.
   const snap = (await (
     await fetch(live.origin + '/snapshot', {
       method: 'POST',

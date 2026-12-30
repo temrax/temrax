@@ -177,9 +177,9 @@ async function connectPage(draw, command) {
           });
       }
       const next = await post('/snapshot', { generation: state.generation });
-      // A newer complete snapshot won the race. Leave the displayed one in place until the next read.
+      // A newer complete snapshot or action response won the race. Leave the displayed one in place.
       if (leaving) return;
-      if (!next) return waitingMs;
+      if (!next || state.generation <= generation) return waitingMs;
       present(next);
       generation = state.generation;
     }

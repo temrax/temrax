@@ -1,7 +1,7 @@
-// Tests for V1.370 Part c (`handleAgentSaveAction`): byte-for-byte parity with the CLI commands
-// across config versions 10 and 11 (TR-10 B6), stale-fingerprint rejection (B7), server-enforced
-// confirmation before ending a review or expanding provider data releases (B8), exact Git next-step
-// lines without touching main (B9), and closed-action refusal parity (B10 / TR-11 V4).
+// Tests for `handleAgentSaveAction`: byte-for-byte parity with the CLI commands across config
+// versions 10 and 11, stale-fingerprint rejection, server-enforced confirmation before ending a
+// review or expanding provider data releases, exact Git next-step lines without touching main,
+// and closed-action refusal parity.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
