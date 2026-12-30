@@ -88,7 +88,7 @@ After installing a version with this check, an operator of a personal machine ma
 the providers whose subscription may be used there:
 
 ```sh
-temrax host mark-personal --subscription openai,anthropic
+temrax host mark-personal --subscription "openai,anthropic"
 ```
 
 `temrax host unmark` removes the mark; `temrax doctor` shows its state.

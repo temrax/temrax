@@ -2,7 +2,7 @@
 
 ## Status
 
-The owner confirmed decisions 6 and 10 and the missing-credential stop in 4. The other provisions establish the security design. Record 0017 adds decision 11.
+The owner confirmed decisions 6 and 10 and the missing-credential stop in 4. The other provisions establish the security design. Record 0017 adds decision 11. Record 0018 amends decision 6 for an interactive `temrax ui` session started by a person.
 
 ## Context
 

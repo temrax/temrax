@@ -1142,7 +1142,7 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     const world = makeHost(t, ['openai']);
     const emptyOrigin = join(world.root, 'empty-origin-1.git');
     const fresh = join(world.root, 'fresh-project');
-    gitExec('init', '--quiet', '--bare', emptyOrigin);
+    gitExec('init', '--quiet', '--bare', '--initial-branch', 'main', emptyOrigin);
     gitExec('init', '--quiet', '--initial-branch', 'main', fresh);
     gitExec('-C', fresh, 'config', 'user.name', 'Example');
     gitExec('-C', fresh, 'config', 'user.email', 'e@example.invalid');
@@ -1167,12 +1167,10 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
       'claude',
     );
     assert.equal(applyOut.exit, EXIT.passed, applyOut.text);
-    const applyCmds = extractCommands(applyOut.text);
-    assert.equal(applyCmds.length, 4, applyOut.text);
-    assert.match(applyCmds[0]!, /^git add /u);
-    assert.match(applyCmds[1]!, /^git commit -m "Set up Temrax" /u);
-    assert.equal(applyCmds[2], 'git push -u origin main');
-    assert.equal(applyCmds[3], 'git remote set-head origin main');
+    const expectedUnbornWithOrigin =
+      /Not in effect yet\. This repository has no commits yet\. Add your project files, review "git status", make the first commit, push the main branch with "git push -u origin main" and run "git remote set-head origin --auto"\./u;
+    assert.match(applyOut.text, expectedUnbornWithOrigin);
+    assert.doesNotMatch(applyOut.text, /git remote set-head origin main/u);
 
     const setOut = await runFresh(
       'agents',
@@ -1187,13 +1185,14 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
       'gpt-6.1-sol:high',
     );
     assert.equal(setOut.exit, EXIT.passed, setOut.text);
-    const setCmds = extractCommands(setOut.text);
-    assert.equal(setCmds.length, 4, setOut.text);
-    assert.equal(setCmds[2], 'git push -u origin main');
-    assert.equal(setCmds[3], 'git remote set-head origin main');
+    assert.match(setOut.text, expectedUnbornWithOrigin);
+    assert.doesNotMatch(setOut.text, /git remote set-head origin main/u);
 
-    // Execute every printed step verbatim; afterwards `temrax agents` shows setup in effect on origin/main.
-    for (const line of setCmds) runPrinted(fresh, line, 'cmd');
+    // Follow the printed no_commits sequence; afterwards `temrax agents` shows setup in effect on origin/main.
+    gitExec('-C', fresh, 'add', '.');
+    gitExec('-C', fresh, 'commit', '--quiet', '-m', 'Initial project and Temrax setup');
+    runPrinted(fresh, 'git push -u origin main', 'cmd');
+    runPrinted(fresh, 'git remote set-head origin --auto', 'cmd');
     const shown = await runFresh('agents', '--repository', fresh);
     assert.equal(shown.exit, EXIT.passed, shown.text);
     assert.match(shown.text, /In effect on origin\/main /u);
@@ -1391,12 +1390,16 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     assert.equal(init.exit, EXIT.passed, init.text);
     const setRes = await runLocal('agents', 'set', '--repository', localOnly, '--budget', '15');
     assert.equal(setRes.exit, EXIT.passed, setRes.text);
-    const cmds = extractCommands(setRes.text);
-    assert.equal(cmds.length, 2, setRes.text);
-    assert.match(cmds[0]!, /^git add /u);
-    assert.match(cmds[1]!, /^git commit -m "Set up Temrax"/u);
-    assert.match(setRes.text, /git remote add origin <url>/u);
-    for (const line of cmds) runPrinted(localOnly, line, 'cmd');
+    assert.match(
+      setRes.text,
+      /Not in effect yet\. This repository has no commits yet\. Add your project files, review "git status", make the first commit, connect "origin" with "git remote add origin <repository-url>", push the main branch with "git push -u origin main", and run "git remote set-head origin --auto"\./u,
+    );
+    assert.doesNotMatch(setRes.text, /git add .*temrax\.config\.json/u);
+    assert.doesNotMatch(setRes.text, /git remote set-head origin main/u);
+    execFileSync(gitPath(), ['add', '.'], { cwd: localOnly });
+    execFileSync(gitPath(), ['commit', '--quiet', '-m', 'Initial project and Temrax setup'], {
+      cwd: localOnly,
+    });
   }
 
   // Situation 1c: local commits exist, but there is no origin remote at all (both before and after setup commit).

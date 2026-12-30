@@ -271,7 +271,7 @@ test('Finding 6: real gh --jq projection preserves non-array {} instead of turni
   commitAll(work, { 'a.txt': 'hello\n' });
   git(work, ['checkout', '--quiet', '-b', 'feature/one']);
   commitAll(work, { 'b.txt': 'world\n' });
-  const head = git(work, ['rev-parse', 'HEAD']).trim();
+  const base = git(work, ['rev-parse', 'main']).trim();
   git(work, ['remote', 'add', 'origin', `https://github.com/${NAME}.git`]);
 
   // Serve `{}` (or `[]` for control) for closed-PR lookup over local HTTP, piped through REAL `gh api --jq`.
@@ -291,7 +291,7 @@ test('Finding 6: real gh --jq projection preserves non-array {} instead of turni
     github: () => ({
       run: async (args) => {
         if (args.includes('graphql')) {
-          return { exit: 0, stdout: Buffer.from(defaultBranchAnswer('main', head, NAME)) };
+          return { exit: 0, stdout: Buffer.from(defaultBranchAnswer('main', base, NAME)) };
         }
         const resource = args.find((a) => a.startsWith('repos/'))!;
         const jqIndex = args.indexOf('--jq');

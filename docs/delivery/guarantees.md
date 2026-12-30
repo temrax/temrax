@@ -74,6 +74,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 | Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
 | Credentials and billing | Mechanics | Missing credentials stop paid calls; `subscription-only` excludes paid API calls; billing fallback requires an eligible failure and restoration before retrying writes. | [Attempt order](../../packages/router/test/claim-19-oracle.test.ts) |
 | Privacy | Mechanics | Observer records exclude prompts and answers, and team exports admit only listed fields. Local reports still need host protection. | [Privacy cases](../../packages/observer/test/claim-20-oracle.test.ts) |
+| Local page | Mechanics | Only an interactive `temrax ui` session started by a person can listen on `127.0.0.1`. The temporary service ends after the tab closes or on Ctrl+C. `--file`, `--no-open` and `TEMRAX_UI=file` open no port. | [UI command](../../packages/cli/test/ui-command.test.ts), [live service](../../packages/cli/test/ui-live.test.ts), [shutdown](../../packages/cli/test/ui-live-close.test.ts) |
 
 ## Contracts and reviews
 

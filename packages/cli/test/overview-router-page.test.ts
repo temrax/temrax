@@ -9,11 +9,13 @@ import { runInNewContext } from 'node:vm';
 import { ownerMerges, resolveConfig } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { providerDataOf } from '@temrax/router';
+import { applyTemplate } from '../src/agents/template.ts';
+import { agentsText } from '../src/agents/text.ts';
 import { EXIT } from '../src/outcome.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import type { CostModel, Outcome } from '../src/ui/cost-model.ts';
 import { overviewSummary } from '../src/ui/overview-model.ts';
-import { renderPage, type PageData } from '../src/ui/page.ts';
+import { liveShell, renderPage, type PageData } from '../src/ui/page.ts';
 import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
 import { dataOf } from './support/page.ts';
 import { gitPath } from './support/world.ts';
@@ -721,6 +723,78 @@ test('Smart API Router shows Set/Not set, no budget set (never 0 USD), accurate 
   assert.doesNotMatch(boxText.update, /git commit/u);
 });
 
+async function reviewDisplays(t: test.TestContext, file: object) {
+  const project = makeProject(t, file);
+  const agents = await agentsModel({ repository: project.folder, git: gitPath() }, project.host);
+  const show = (expression: string) =>
+    textOf(renderInVm({ ...BASE_FACTS, agents }, expression).result).replace(/\s+/gu, ' ');
+  return {
+    overview: show('ovInEffectCard(DATA.agents)'),
+    terminal: agentsText(agents.report, false),
+    table: () => show('agMatrixPanel(DATA.agents)'),
+    reviews: () => show('agCrossModelPanel(DATA.agents)'),
+  };
+}
+
+test('review coverage names a tagged reviewer even without a first review', async (t) => {
+  const file = example();
+  file.review.required = [];
+  file.review.second = { role: 'review', tags: ['security'] };
+  const tagged = await reviewDisplays(t, file);
+  assert.match(tagged.overview, /Reviews\s*changes tagged security by review/u);
+  assert.match(tagged.terminal, /review\s+\S+\s+reviews changes tagged security/u);
+  assert.doesNotMatch(tagged.terminal, /No model reviews/u);
+  const reviews = tagged.reviews();
+  assert.match(reviews, /A second review applies to security\./u);
+  assert.doesNotMatch(reviews, /No review is required/u);
+  file.review.second.role = 'audit';
+  const unassigned = await reviewDisplays(t, file);
+  assert.match(unassigned.terminal, /Changes tagged security need a review by audit\./u);
+  file.review.second.tags = [];
+  const none = await reviewDisplays(t, file);
+  assert.match(none.overview, /Reviews\s*off/u);
+  assert.match(none.terminal, /No model reviews/u);
+  assert.match(none.reviews(), /No review is required\. No risk tags require a second review\./u);
+});
+
+test('review coverage combines paths and includes a repository-wide audit', async (t) => {
+  const file = example();
+  file.router.assignments.push({ ...file.router.assignments[0], role: 'audit' });
+  file.review.familyPolicy.push({ role: 'audit', policy: 'other-family' });
+  file.review.required = [
+    { role: 'review', paths: ['a'] },
+    { role: 'audit', paths: 'repository' },
+  ];
+  const all = await reviewDisplays(t, file);
+  assert.match(all.overview, /Reviews\s*every change/u);
+  assert.match(all.terminal, /audit\s+\S+\s+reviews every change/u);
+  file.review.required[1].paths = ['a', 'b'];
+  assert.match((await reviewDisplays(t, file)).overview, /Reviews\s*2 paths/u);
+});
+
+test('review coverage shows both duties of a shared QA and review agent', async (t) => {
+  const role = 'qa-engineer';
+  const template = applyTemplate(
+    { ...example(), schemaVersion: 11 },
+    {
+      setup: 'review-and-qa',
+      writers: ['claude', 'gpt'],
+      pay: 'subscription',
+    },
+  );
+  const file = {
+    ...template,
+    review: { ...template.review, required: [{ role, paths: ['a'] }] },
+    qa: { required: [{ role, paths: ['b'] }] },
+  };
+  const shared = await reviewDisplays(t, file);
+  assert.match(
+    shared.terminal,
+    /qa-engineer\s+\S+\s+plans tests for changes under b and reviews changes under a/u,
+  );
+  assert.match(shared.table(), /qa-engineer\s*QA on b · Review on a/u);
+});
+
 test('every command printed by Smart API Router executes cleanly, stale --expect writes nothing, and key values never leak', async (t) => {
   const project = makeProject(t, example());
   const canary = 'CANARY-KEY-VALUE-4711';
@@ -1001,10 +1075,13 @@ test('Smart API Router holds its original --expect fingerprint and warns when th
   assert.equal(state.beforeDraftFp, '111111111111');
   assert.equal(state.afterDraftFp, '111111111111');
   assert.match(state.beforeText, /--expect 111111111111/u);
-  assert.doesNotMatch(state.beforeText, /changed on disk/u);
+  assert.doesNotMatch(state.beforeText, /changed while you were editing/u);
   assert.match(state.afterText, /--expect 111111111111/u);
   assert.doesNotMatch(state.afterText, /--expect fedcba987654/u);
-  assert.match(state.afterText, /changed on disk since you started editing/u);
+  assert.match(
+    state.afterText,
+    /temrax\.config\.json changed while you were editing\. Your changes are still here\. Check the latest settings before applying them\./u,
+  );
 });
 
 test('Agents in the Matrix explains how to add client agents only when every configured agent runs via the Smart API Router', () => {
@@ -2852,6 +2929,217 @@ test('Agents redraw helper preserves keyboard focus across editor and undo actio
   assert.ok(alertEl && alertEl.textContent.length > 0);
 });
 
+test('the live shell displays three complete observations and recovers from a missed read', async () => {
+  const elements = new Map(
+    ['data', 'main', 'areas', 'project', 'theme', 'live-status'].map((id) => [id, makeNode('div')]),
+  );
+  const root = { dataset: { theme: 'dark', connection: '' } };
+  const document = {
+    hidden: true,
+    documentElement: root,
+    getElementById: (id: string) => elements.get(id) ?? null,
+    createElement: makeNode,
+    createElementNS: (_ns: string, name: string) => makeNode(name),
+    querySelectorAll: () => [],
+  };
+  let generation = 1;
+  let offline = false;
+  let stall = false;
+  let timeout = 0;
+  let problem = '';
+  let tick = 0;
+  let next: (() => Promise<void>) | undefined;
+  let snapshots = 0;
+  const script = /<script>([\s\S]+?)<\/script>/u.exec(liveShell().html)![1]!;
+  const status = () => elements.get('live-status')!.textContent;
+  const project = () => elements.get('project')!.textContent;
+  const context = {
+    document,
+    URLSearchParams,
+    AbortSignal: {
+      timeout(ms: number) {
+        timeout = ms;
+        return AbortSignal.timeout(ms);
+      },
+    },
+    location: { hash: '', protocol: 'http:' },
+    sessionStorage: { getItem: () => 'toy' },
+    performance: { now: () => tick },
+    setTimeout: (callback: () => Promise<void>) => {
+      next = callback;
+    },
+    clearTimeout() {
+      next = undefined;
+    },
+    setInterval() {},
+    addEventListener() {},
+    fetch: async (path: string) => {
+      if (stall) {
+        tick += 15_000;
+        throw Error('request timed out');
+      }
+      if (offline) throw Error('no connection');
+      const cost = makeCostModel([makeOutcome({ id: 'LIVE.' + generation })]);
+      const data = {
+        ...BASE_FACTS,
+        cost,
+        overview: overviewSummary(cost),
+        project: { name: 'toy-' + generation, github: null },
+        collectedAt: generation === 1 ? null : '2030-01-0' + generation + 'T01:02:00Z',
+      };
+      if (path === '/snapshot') snapshots++;
+      const state = {
+        generation,
+        stale: !!problem,
+        problem,
+        refreshing: false,
+        overview: { ...data, cost: null, outcomeCount: 1 },
+      };
+      return { ok: true, json: () => (path === '/state' ? state : data) };
+    },
+  };
+  runInNewContext(script, context);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(project(), 'toy-1');
+  assert.match(status(), /Collection time unknown/u);
+  assert.equal(elements.get('areas')!.children.length, 5);
+  assert.ok(next);
+  generation++;
+  await next();
+  assert.equal(project(), 'toy-2');
+  assert.match(status(), /2030-01-02 01:02 UTC/u);
+  problem = 'Another collection is still running.';
+  await next();
+  assert.ok(status().includes(problem));
+  assert.equal(project(), 'toy-2');
+  offline = true;
+  await next();
+  assert.match(status(), /Reconnecting/u);
+  offline = false;
+  problem = '';
+  generation++;
+  tick += 1_000;
+  await next();
+  assert.equal(project(), 'toy-3');
+  assert.equal(snapshots, 3);
+  assert.match(status(), /2030-01-03 01:02 UTC/u);
+  stall = true;
+  await next();
+  assert.match(status(), /Reconnecting/u);
+  assert.equal(project(), 'toy-3');
+  stall = false;
+  tick += 1_000;
+  await next();
+  assert.match(status(), /Live[.]/u);
+  offline = true;
+  await next();
+  // A background tab can wake after the retry window. Give it a full read.
+  tick += 60_000;
+  offline = false;
+  await next();
+  assert.equal(timeout, 15_000);
+  assert.match(status(), /Live[.]/u);
+  offline = true;
+  await next();
+  const latePoll = next;
+  tick += 15_000;
+  await next();
+  assert.equal(root.dataset.connection, 'closed');
+  assert.match(status(), /Live updates stopped.*2030-01-03 01:02 UTC/u);
+  assert.equal(project(), 'toy-3');
+  assert.equal(next, undefined);
+  offline = false;
+  generation++;
+  await latePoll();
+  assert.match(status(), /Live updates stopped/u);
+  assert.equal(project(), 'toy-3');
+  assert.equal(next, undefined);
+});
+
+test('Cost waits for details and a live redraw keeps all rows, an open row and the search selection', () => {
+  const main = makeNode('main');
+  const data = makeNode('script');
+  const project = makeNode('span');
+  const location = { hash: '#/cost', protocol: 'http:' };
+  const figures = (count: number) =>
+    makeCostModel(Array.from({ length: count }, (_, i) => makeOutcome({ id: 'LIVE.' + i })));
+  data.textContent = JSON.stringify({ ...BASE_FACTS, outcomeCount: 14 });
+  let focused: FakeNode | undefined;
+  let selection: unknown[] = [];
+  const document = {
+    documentElement: { dataset: { theme: 'dark' } },
+    get activeElement() {
+      return focused;
+    },
+    getElementById(id: string) {
+      if (id === 'opening') return null;
+      if (id === 'main') return main;
+      if (id === 'data') return data;
+      return id === 'project' ? project : makeNode('div');
+    },
+    createElement(tag: string) {
+      const node = makeNode(tag);
+      if (tag === 'input')
+        Object.assign(node, {
+          type: 'search',
+          focus() {
+            focused = node;
+          },
+          setSelectionRange(...args: unknown[]) {
+            selection = args;
+          },
+        });
+      return node;
+    },
+    createElementNS: (_ns: string, name: string) => makeNode(name),
+  };
+  const search = () => findAll(main, (node) => node.attrs.type === 'search')[0]!;
+  main.contains = (target) => target === search();
+  main.querySelector = (selector) => (selector === 'input[type="search"]' ? search() : null);
+  const script = /<script>([\s\S]+?)<\/script>/u.exec(renderPage(BASE_FACTS))![1]!;
+  const redraw = runInNewContext(script + '\napplyGeneration', {
+    document,
+    location,
+    URLSearchParams,
+    addEventListener() {},
+    history: {
+      replaceState(_state: unknown, _title: string, hash: string) {
+        location.hash = hash;
+      },
+    },
+  });
+  assert.match(main.textContent, /Loading details/u);
+  assert.doesNotMatch(main.textContent, /No verified outcome yet/u);
+  redraw({ ...BASE_FACTS, cost: figures(14) });
+  focused = search();
+  Object.assign(focused, {
+    value: 'LIVE',
+    selectionStart: 1,
+    selectionEnd: 3,
+    selectionDirection: 'backward',
+  });
+  focused.listeners.input![0]!(null);
+  const more = findAll(
+    main,
+    (node) => node.textContent === 'Show all' && node.tag === 'button',
+  )[0]!;
+  more.listeners.click![0]!(null);
+  const first = findAll(main, (node) => node.attrs.class === 'ui-row')[0]!;
+  first.listeners.click![0]!({ detail: 0, target: { closest: () => first } });
+  const row = () =>
+    findAll(main, (node) => node.attrs['aria-expanded'] === 'true')[0]?.attrs['data-keep'];
+  const opened = row();
+  assert.ok(opened);
+  const before = focused;
+  redraw({ ...BASE_FACTS, cost: figures(15) });
+  assert.match(main.textContent, /15 of 15 shown/u);
+  assert.equal(row(), opened);
+  assert.notEqual(focused, before);
+  assert.equal(focused, search());
+  assert.equal(Reflect.get(search(), 'value'), 'LIVE');
+  assert.deepEqual(selection, [1, 3, 'backward']);
+});
+
 test('Router shows and copies the exact fractional budget per job', () => {
   const results = renderInVm(
     { ...BASE_FACTS, agents: makeAgentsData() as unknown as PageData['agents'] },
@@ -2965,4 +3253,163 @@ test('Image checker names the candidate side inherited from another operation', 
       panel,
       /OpenAI may receive project data for .*review.*\(base and candidate, with attachments\)/u,
     );
+});
+
+test('V1.384: cards switch to the new rule as soon as any post-update delivery exists while keeping pure-earlier and legacy views unchanged', () => {
+  const expensiveEarlier = makeOutcome({
+    id: 'OLD-1',
+    state: 'earlier',
+    cost: {
+      valued: 1,
+      min: '9000000000',
+      max: '9000000000',
+      upper: 0,
+      lower: 0,
+      interval: false,
+      gaps: {},
+    },
+  });
+  const cheapNew = (
+    id: string,
+    state: Outcome['state'],
+    landedAt: string | null = '2026-12-30T10:00:00.000Z',
+  ) =>
+    makeOutcome({
+      id,
+      state,
+      landedAt,
+      refusedAt: state === 'refused' ? '2026-12-30T10:00:00.000Z' : null,
+      cost: {
+        valued: 1,
+        min: '2000000000',
+        max: '2000000000',
+        upper: 0,
+        lower: 0,
+        interval: false,
+        gaps: {},
+      },
+    });
+
+  // 1. P132 tierA-54 / g10: 1 earlier + 1 proof_open (0 verified, proofsStarted: true)
+  const proofOpenModel = makeCostModel([expensiveEarlier, cheapNew('NEW-PO', 'proof_open')], true);
+  const poCompact = overviewSummary(proofOpenModel);
+  assert.ok(poCompact);
+  assert.equal(poCompact.previous, false);
+  assert.equal(poCompact.verified, 0);
+  assert.equal(poCompact.landed, 1);
+  assert.equal(poCompact.proofOpen, 1);
+  assert.equal(poCompact.oldCount, 1);
+  assert.equal(poCompact.outcomeCount, 1);
+  const poFromFull = textOf(
+    renderInVm({ ...BASE_FACTS, cost: proofOpenModel, overview: poCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  const poFromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: poCompact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(poFromCompact, poFromFull);
+  assert.match(poFromFull, /0 of 1 landed/u);
+  assert.match(poFromFull, /1 change with checks passed, proof open/u);
+  assert.match(poFromFull, /1 earlier before 1\.6\.0/u);
+  // Earlier $9.00 stays out of figuresOf recorded / lost (only new $2.00 appears)
+  const poFigs = renderInVm(
+    { ...BASE_FACTS, cost: proofOpenModel, overview: poCompact },
+    '(() => { const f = figuresOf(COST); return { previous: f.previous, verified: f.verified, landed: f.landed, proofOpen: f.proofOpen, oldCount: f.oldCount, recorded: money(f.recorded), lost: money(f.lost) }; })()',
+  ).result as {
+    previous: boolean;
+    verified: number;
+    landed: number;
+    proofOpen: number;
+    oldCount: number;
+    recorded: string | null;
+    lost: string | null;
+  };
+  assert.deepEqual(
+    { ...poFigs },
+    {
+      previous: false,
+      verified: 0,
+      landed: 1,
+      proofOpen: 1,
+      oldCount: 1,
+      recorded: '2.00',
+      lost: '2.00',
+    },
+  );
+
+  // 2. P132 tierA-498: 1 earlier + 1 not_verified (0 verified, proofsStarted: true)
+  const notVerModel = makeCostModel([expensiveEarlier, cheapNew('NEW-NV', 'not_verified')], true);
+  const nvCompact = overviewSummary(notVerModel);
+  assert.ok(nvCompact);
+  assert.equal(nvCompact.previous, false);
+  assert.equal(nvCompact.verified, 0);
+  assert.equal(nvCompact.landed, 1);
+  assert.equal(nvCompact.proofOpen, 0);
+  assert.equal(nvCompact.oldCount, 1);
+  const nvFromFull = textOf(
+    renderInVm({ ...BASE_FACTS, cost: notVerModel, overview: nvCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  const nvFromCompact = textOf(
+    renderInVm({ ...BASE_FACTS, cost: null, overview: nvCompact }, 'ovFiguresPanel()').result,
+  );
+  assert.equal(nvFromCompact, nvFromFull);
+  assert.match(nvFromFull, /0 of 1 landed/u);
+  assert.match(nvFromFull, /1 landed without proof/u);
+  assert.match(nvFromFull, /1 earlier before 1\.6\.0/u);
+
+  // 3. 1 earlier + 1 refused / 1 open (0 verified, proofsStarted: true)
+  const refOpenModel = makeCostModel(
+    [expensiveEarlier, cheapNew('NEW-REF', 'refused', null), cheapNew('NEW-OPEN', 'open', null)],
+    true,
+  );
+  const roCompact = overviewSummary(refOpenModel);
+  assert.ok(roCompact);
+  assert.equal(roCompact.previous, false);
+  assert.equal(roCompact.refused, 1);
+  assert.equal(roCompact.open, 1);
+  assert.equal(roCompact.oldCount, 1);
+  assert.equal(
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: null, overview: roCompact }, 'ovFiguresPanel()').result,
+    ),
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: refOpenModel, overview: roCompact }, 'ovFiguresPanel()')
+        .result,
+    ),
+  );
+
+  // 4. Valid counterpart A: project with nothing but earlier deliveries keeps the earlier-rule view unchanged
+  const pureEarlierModel = makeCostModel([expensiveEarlier], true);
+  const peCompact = overviewSummary(pureEarlierModel);
+  assert.ok(peCompact);
+  assert.equal(peCompact.previous, true);
+  assert.equal(peCompact.verified, 1);
+  assert.equal(peCompact.landed, 1);
+  assert.equal(peCompact.oldCount, 1);
+  const peOverview = textOf(
+    renderInVm({ ...BASE_FACTS, cost: pureEarlierModel, overview: peCompact }, 'ovFiguresPanel()')
+      .result,
+  );
+  assert.match(peOverview, /Changes with passed checks/u);
+  assert.match(peOverview, /1 of 1 landed/u);
+  assert.match(peOverview, /earlier rule before 1\.6\.0/u);
+
+  // 5. Valid counterpart B: pre-1.6.0 repo (proofsStarted: false) with earlier + not_verified keeps legacy view unchanged
+  const legacyModel = makeCostModel([expensiveEarlier, cheapNew('OLD-NV', 'not_verified')], false);
+  const legCompact = overviewSummary(legacyModel);
+  assert.ok(legCompact);
+  assert.equal(legCompact.previous, true);
+  assert.equal(legCompact.verified, 1);
+  assert.equal(legCompact.landed, 2);
+  assert.equal(legCompact.oldCount, 1);
+  assert.equal(
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: null, overview: legCompact }, 'ovFiguresPanel()').result,
+    ),
+    textOf(
+      renderInVm({ ...BASE_FACTS, cost: legacyModel, overview: legCompact }, 'ovFiguresPanel()')
+        .result,
+    ),
+  );
 });

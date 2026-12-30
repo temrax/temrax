@@ -6,10 +6,11 @@ Run `npx temrax init` on your default branch, commit and land the setup files, t
 
 ## Setup
 
-Temrax runs the Maven or Gradle test tasks configured in `temrax.config.json` (by default running
-the whole suite on every change; projects can narrow commands with declared paths) and reads the JUnit
-XML reports both tools write by themselves. JUnit 4, JUnit 5 and TestNG work the same way, with
-nothing extra to install. (Temrax ignores repo-local binaries on `PATH` other than tracked
+By default, Temrax runs the configured suite using the Maven or Gradle test tasks in
+`temrax.config.json`. Build filters can leave out tests. Projects can narrow commands with
+declared paths. Temrax reads the JUnit XML reports both tools write by themselves. JUnit 4,
+JUnit 5 and TestNG work the same way, with nothing extra to install.
+(Temrax ignores repo-local binaries on `PATH` other than tracked
 `mvnw`/`gradlew` wrappers, so an installed `mvn` or `gradle` must live outside the checkout.)
 
 `npx temrax init` recognizes `pom.xml`, `settings.gradle(.kts)` and `build.gradle(.kts)` and writes
@@ -69,8 +70,18 @@ Projects that need a choice:
 - A test that fails first and passes when Surefire repeats it counts as passed. The JSON output of
   delivery names it under `flaky`.
 
-To reach **Verified**, report each criterion value on the test's last line — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test:
+
+- **JUnit 5 with Gradle 9.4+** (`TestReporter reporter`):
+  `reporter.publishEntry("balance-after", "" + x);`
+- **Maven, older Gradle, JUnit 4, TestNG (Java 8+):**
+  `String p = System.getenv("TEMRAX_PROOF"); if (p != null) Files.write(Paths.get(p), ("balance-after=" + x + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);`
+- **Kotlin:**
+  `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }`
+
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
 
 If a module has test sources but runs no tests on purpose, or only helpers for other modules, take it
 out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as

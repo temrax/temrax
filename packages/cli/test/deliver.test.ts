@@ -106,10 +106,15 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
   }
   // A branch without a commit of its own has nothing to deliver.
   const empty = { ...target, head: world.base };
-  await assert.rejects(deliverProject(hostFor([{ ...row, head: world.base }]), empty), {
-    code: 'pull_refused',
-    message: /make exactly one .* ready/u,
-  });
+  git(world.work, ['reset', '--hard', world.base]);
+  try {
+    await assert.rejects(deliverProject(hostFor([{ ...row, head: world.base }]), empty), {
+      code: 'pull_refused',
+      message: /make exactly one .* ready/u,
+    });
+  } finally {
+    git(world.work, ['reset', '--hard', target.head]);
+  }
   // Only a pull request that fits in everything else is said to show another commit.
   const other = { ...row, head: world.base };
   for (const [changed, text] of [

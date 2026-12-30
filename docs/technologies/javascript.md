@@ -26,25 +26,30 @@ package manager and appends only the report flags for its test runner. The packa
 handles environment assignments (`TZ=UTC`, `cross-env`, `NODE_OPTIONS`), loaders (`dotenv -e`), and
 each workspace member's working directory.
 
-| Package manager                             | Root script invocation        | Workspace member invocation                     | Notes                                                                                                                                                                                                                                                |
-| ------------------------------------------- | ----------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **npm**                                     | `npm run <script> -- <flags>` | `npm --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags; `--silent` is added only for stdout Playwright runs                                                                                                                                                   |
-| **pnpm**                                    | `pnpm run <script> <flags>`   | `pnpm --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent; prepends `--config.manage-package-manager-versions=false` for pnpm 10+ and also `--config.verify-deps-before-run=false` for pnpm 11+ (from `packageManager` or `devEngines.packageManager`) |
-| **Yarn Classic (v1)**                       | `yarn run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`     | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                                                                    |
-| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`     | Always omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                                                              |
-| **Bun**                                     | `bun run <script> <flags>`    | `bun run <script> <flags>` (`cwd: <dir>`)       | Runs `bun test`, Jest, Vitest or Playwright scripts in the member's working directory (`bun --cwd` can exit 0 without writing a report); passes `--silent` only for stdout Playwright runs                                                           |
+| Package manager                             | Root script invocation        | Workspace member invocation                     | Notes                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------- | ----------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **npm**                                     | `npm run <script> -- <flags>` | `npm --workspace=<dir> run <script> -- <flags>` | `--` is required so npm forwards runner flags; `--silent` is added only for stdout Playwright runs                                                                                                                                                                                                                                                                                              |
+| **pnpm**                                    | `pnpm run <script> <flags>`   | `pnpm --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent; passes `--use-stderr` for stdout Playwright runs; prepends `--config.manage-package-manager-versions=false` for pnpm 10+ and `--config.verify-deps-before-run=false` for pnpm 11+ (from `packageManager` or `devEngines.packageManager`), while `runCommand` also sets `pnpm_config_verify_deps_before_run=false` for every `pnpm` run |
+| **Yarn Classic (v1)**                       | `yarn run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`     | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                                                                                                                                                                                                               |
+| **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`     | Always omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                                                                                                                                                                                                         |
+| **Bun**                                     | `bun run <script> <flags>`    | `bun run <script> <flags>` (`cwd: <dir>`)       | Runs `bun test`, Jest, Vitest or Playwright scripts in the member's working directory (`bun --cwd` can exit 0 without writing a report); passes `--silent` only for stdout Playwright runs                                                                                                                                                                                                      |
 
 For runners that write reports to files in `{reports}` (Jest, Vitest, Mocha, Bun, `node --test`),
 `temrax init` omits `--silent` so package-manager errors (such as `ERR_PNPM_UNSUPPORTED_ENGINE`)
-stay visible; it passes `--silent` only for Playwright, whose JUnit XML report goes to `stdout`
-(except Yarn Berry, which rejects `--silent`).
+stay visible. For Playwright reports on `stdout`, pnpm uses `--use-stderr` to keep errors visible.
+npm, Bun and Yarn Classic at the root use `--silent`. Yarn Berry omits `--silent`.
 Projects set up earlier keep their commands.
 
+With Yarn 4, start Temrax with `npx temrax`. Under Plug'n'Play, `yarn dlx` can prevent the
+native helper from starting. Recent Yarn versions can also delay access to new releases
+(`YN0016`).
+
 **pnpm 10 and 11 offline note:** `--config.manage-package-manager-versions=false` stops standalone
-pnpm 10 from downloading a different `packageManager` version offline; for pnpm 11+ (declared via
-`packageManager` or `devEngines.packageManager`, including semver ranges such as `>=11` or `>10`),
-`temrax init` also prepends `--config.verify-deps-before-run=false` so pnpm 11's default
-`verifyDepsBeforeRun: 'install'` does not abort non-interactive runs. Because pnpm 11 replaced
+pnpm 10 from downloading a different `packageManager` version offline; Temrax also sets
+`pnpm_config_verify_deps_before_run=false` whenever it runs `pnpm` (in addition to prepending
+`--config.verify-deps-before-run=false` when `packageManager` or `devEngines.packageManager`
+declares pnpm 11+) so pnpm 11's default `verifyDepsBeforeRun: 'install'` does not abort
+non-interactive runs. Because pnpm 11 replaced
 `manage-package-manager-versions` with `pmOnFail`, offline hosts running pnpm 11 against a
 different `packageManager` version still need matching pnpm installed or
 `pnpm_config_pm_on_fail=ignore`.
@@ -90,8 +95,10 @@ inline POSIX prefixes in npm/pnpm/Yarn 1 scripts (without ever reading `.env*` c
   line).
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Because Node ignores `--test-reporter` placed after positional file
-  or glob arguments, unwrapped `node --test <paths>` scripts keep direct `node` execution (and
-  wrapped ones refuse).
+  or glob arguments, Temrax runs unwrapped `node --test <paths>` scripts directly with `node`.
+  A wrapper around the main script can block setup if it prevents Temrax from placing the report
+  options before the paths. If the main suite can run, an extra script with this problem appears
+  under `notRun`.
 
 ## Config-only setups, workspaces, chains and task runners
 
@@ -154,12 +161,18 @@ precedence) support:
   `notRun`—never skipped silently. Interactive, watch, or debugger scripts (`--watch`, `--ui`,
   `--headed`, `--debug`, `--inspect`, `--inspect-brk`, `mocha inspect`, `cypress open`), `:local`
   variants, check/build scripts (`test-dts`, `test:lint`), separate Vitest scripts selecting
-  browser/E2E projects or chaining a build (`test-e2e`), Playwright suites without a working local
-  `webServer` (no `webServer` beside unit tests, solo with a `baseURL` or hardcoded `localhost` URL
-  and no `webServer`, an unbuilt local server binary, or a Vite proxy to an external local backend),
-  unhandled secondary test scripts, and
+  browser/E2E projects or chaining a build (`test-e2e`), Playwright browser suites beside unit
+  tests, solo Playwright suites without a working local server (a `baseURL` or hardcoded
+  `localhost` URL without a `webServer`, an unbuilt local server binary, or a Vite proxy to an
+  external local backend), unhandled secondary test scripts, and
   declared runners that no planned script starts are named under `notRun` rather than emitted as
-  commands or blocking a working main suite. Standalone config files without a script or
+  commands or blocking a working main suite.
+  When setup can build a command for a Playwright suite left out beside unit tests, it shows the
+  JSON entry for `evidence.stack.commands` and names `PLAYWRIGHT_BROWSERS_PATH` for
+  `evidence.stack.environment`. If your project uses the built-in `node` adapter, keep its
+  settings and read [Project test commands](../design/test-commands.md) before switching to
+  `"adapter": "command"`.
+  Standalone config files without a script or
   dependency (such as an unreferenced `vitest.e2e.config.ts`) and unconventional script names
   outside the test-like list remain outside automatic discovery; filters inside a test runner's own
   configuration file can also leave tests out (see [Known gaps](../delivery/gaps.md)). Mode-gated Vitest browser configs
@@ -170,7 +183,9 @@ precedence) support:
   `--project` flags and names every omitted project under `notRun`; `test:coverage` replaces the
   base command when the runner config sets coverage thresholds; uncovered runnable suites
   (`test:integration`, `test:e2e`, or sibling `test:*` scripts in packages without a root `test`
-  script) are emitted as additional commands.
+  script) are emitted as additional commands. An unfiltered `node --test` script can cover a
+  second one when each of its extra patterns matches tracked files and the first script already
+  selects all of those files.
 - **Multiple lockfiles:** When a repository contains more than one lockfile, Temrax picks the
   package manager declared in `packageManager` or `devEngines.packageManager` (otherwise `pnpm`
   when `pnpm-workspace.yaml` and `pnpm-lock.yaml` exist, else `npm`), writes explicit test commands
@@ -225,9 +240,22 @@ package such as `jest-junit` is required.
 - Cases that passed only after `jest.retryTimes()` (`invocations > 1` or non-empty `retryReasons`)
   count as passed and are named as flaky.
 
-To reach **Verified**, report each criterion value on the test's last line — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests) (Vitest, `node --test`,
-or `TEMRAX_PROOF`; Playwright with the simple setup cannot report values yet).
+## Reporting values for Verified
+
+Assert each result first, then report the measured value (never the expected text itself) at the
+end of the test under its `Criterion` name:
+
+- **Vitest 3.2+** (take `{ annotate }` from the test context, `async ({ annotate }) =>`):
+  `await annotate(String(x), 'balance-after');`
+- **`node --test`** (`async (t) =>`): `await t.test('balance-after=' + x, () => {});`
+- **Jest, Mocha, Bun, older or unknown Vitest, or Playwright (`playwright.config.*` project command,
+  from Node test code):** add `import * as fs from 'node:fs';` (or `const fs = require('node:fs');`
+  in CommonJS) at the top of the file and append
+  `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');`
+  (Playwright with the simple built-in adapter cannot report values yet).
+
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
 
 ## Caches, daemons, environment and Windows
 

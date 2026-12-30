@@ -183,6 +183,7 @@ export async function mergeTree(
   local: LocalRepository,
   base: string,
   head: string,
+  onConflict?: (files: readonly string[]) => void,
 ): Promise<MergeTree> {
   await requireCommits(local, base, head);
   await requirePlainMerge(local);
@@ -198,6 +199,8 @@ export async function mergeTree(
   const tree = answer.stdout.split('\n')[0] ?? '';
   if ((answer.code !== 0 && answer.code !== 1) || !objectId.test(tree))
     throw new LocalGitFailure('Git could not merge base and head');
+  // Git already lists the conflicting paths after the tree, quoting unusual names.
+  if (answer.code === 1) onConflict?.(answer.stdout.split('\n').slice(1).filter(Boolean));
   return answer.code === 1 ? { conflict: true } : { tree };
 }
 
@@ -331,8 +334,9 @@ export async function mergeCommit(
   local: LocalRepository,
   base: string,
   head: string,
+  onConflict?: (files: readonly string[]) => void,
 ): Promise<MergeCommit> {
-  const merged = await mergeTree(local, base, head);
+  const merged = await mergeTree(local, base, head, onConflict);
   if ('conflict' in merged) return merged;
   const answer = await runGit(
     local,

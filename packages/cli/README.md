@@ -24,20 +24,22 @@ For host prerequisites, common first-hour stops, and removal, see
   message unchanged) and adds a `"proof"` field.
 - `image` checks static pictures directly or from test runs with `image check`.
 - `qa` plans tests for a pull request from its merge base and order.
-- `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
-  `agents apply` turns review on or off in `temrax.config.json`, and `agents review` sets who reviews whose
-  work.
+- `agents` shows who works here, who reviews whom and what would stop a review.
+  `agents models` lists the available models and effort levels. `agents set` changes the choices
+  in `temrax.config.json`. `agents apply` turns review on or off and `agents review` assigns reviewers.
 - `keys` shows which vendors are connected by an API key, `keys set` asks for one hidden in the terminal
   and `keys remove` takes one out.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
-- `ui` collects like `observe` and shows the cost per verified outcome in the browser.
+- `ui` shows the last complete figures in your browser. The live page updates after a commit,
+  a delivery or a collection.
+  Use `ui --file` for a snapshot.
 - `team checkout` and `team check` run the required GitHub Actions workflow configured by `teamCheck`.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
-- `verify` plans, approves and runs the verification of a checkout against its base.
+- `verify` plans, approves, checks and runs the verification of a checkout against its base.
 - `review` plans and runs the round of a review role on a pull request, writes its record and
   reports it.
 - `gate` reports its decision and merges when allowed unless the project reserves the merge for its owner.
@@ -50,8 +52,9 @@ For host prerequisites, common first-hour stops, and removal, see
 Started with a Node.js before 24.12, every command names the version it needs on standard error and
 exits 3. Only `temrax observe hook` stays silent and exits 0.
 
-Help prints plain text, and so do `agents` without `--json`, `agents apply`, `agents review` and `keys`
-without `--json`. Every other command, and every refusal, writes one JSON line to standard output.
+Help, `agents apply`, `agents review`, `agents set` and `agents models` print plain text.
+So do `agents` and `keys` without `--json`. Every other command, and every refusal, writes one
+JSON line to standard output.
 Options are an allow-list: `--name value` or `--name` for a flag; positional arguments but for the vendor
 of `keys set` and `keys remove`, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
@@ -75,23 +78,36 @@ Use `temrax <command> --help` to see a command's usage without starting it.
 
 ## Places
 
-Every place derives from the home folder of the user who runs the CLI. No option, environment
-variable or repository file moves them.
+Temrax keeps local data under `<home>/.temrax` by default. The table shows the locations
+for the user running the CLI.
 
 | Place                                 | Content                                                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------ |
 | `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                      |
+| `<home>/.temrax/helpers`              | Versioned helpers. Set `TEMRAX_HELPER_STORE` to use another absolute folder          |
+| `<home>/.temrax/state/verify`         | Verification records and test reports                                                |
+| `<home>/.temrax/state/router`         | Review results and job records                                                       |
+| `<home>/.temrax/state/observation`    | Project journals and reports                                                         |
+| `<home>/.temrax/state/models`         | Local model lists                                                                    |
+| `<home>/.temrax/state/config-locks`   | Temporary locks for changes to project settings                                      |
+| `<home>/.temrax/state/team-rulesets`  | GitHub ruleset files for team setup                                                  |
 | `<home>/.temrax/state/tmp`            | Checked private root for disposable work, independent of the system temporary folder |
 | `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                           |
 | `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                    |
 | `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files          |
 | `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key   |
 | `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log            |
-| `<home>/.temrax/state/ui`             | The page of `temrax ui`, one file per project, replaced by each call                 |
+| `<home>/.temrax/state/ui`             | The last complete snapshot of `temrax ui`, one file per project                      |
 
-The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
-local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
-`<home>/.temrax/state/host/personal-host.json`.
+The settings `execution.slots.stateDir` and `evidence.verify.stateDir` choose a folder
+under `state/execution`. For `temrax observe`, command options and `TEMRAX_OBS_*` variables
+can name other sources and a store for the specified repository.
+
+On Windows, `temrax host` records the personal-host mark in
+`%LOCALAPPDATA%\Temrax\host\personal-host.json`. Elsewhere it uses
+`<home>/.temrax/state/host/personal-host.json`. On Linux a browser installed as a snap
+opens a copy of the page in `~/snap/<browser>/common/temrax/`. See
+[what Temrax writes and reads](https://github.com/temrax/temrax/blob/main/docs/delivery/needs.md#what-temrax-writes-and-reads-on-the-computer).
 
 On Windows the CLI creates `state` with an access list of its own that only the current user can
 write; the supervisor refuses a job directory that others can write. A job directory is the folder
@@ -166,7 +182,7 @@ real server. For `*.ghe.com` or Enterprise Server 3.21 or newer, sign in with Gi
 host, check the name reported by setup, and confirm it with `temrax init --github-host <hostname>`
 (an exact lowercase DNS hostname; malformed values refuse with `invalid_option` before checking
 `origin`, and `github_host_mismatch` names the expected host). Publish `githubHost` in
-configuration version 10 on the default branch, fetch that branch, and check that `origin/HEAD`
+configuration version 10 or newer on the default branch, fetch that branch, and check that `origin/HEAD`
 points to it (`git remote set-head origin --auto` after a rename). The origin must match the
 configured host exactly (local paths, `file://`, and `http://` URLs are refused). The GitHub App,
 team mode, `teamCheck` (`init --team` refuses an Enterprise origin with `team_check_host`), and the
@@ -201,8 +217,9 @@ otherwise empty `.husky/` folder without committed hooks does not stop verificat
 adds no line for that one, since only you know whether the folder belongs to the project.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
-PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
-as the fourteenth where Gemini CLI is used.
+PATH. In a typical fresh setup (without linked instruction files), setup writes all thirteen files
+even when only desktop apps are installed (plus `.gitignore` when updated, and `GEMINI.md` as the
+fourteenth where Gemini CLI is used).
 
 | Command         | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
@@ -225,13 +242,17 @@ it also ends with a short next step on standard error. Review the setup files be
 asking the client to deliver a change.
 
 Built-in presets configure JavaScript and TypeScript (npm, pnpm, Yarn, Bun; `node --test`, Vitest,
-Jest, Mocha, Playwright), Python (`uv`, Poetry, Hatch, Conda, pip/venv, and `unittest` via
-`.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gradle), .NET (SDK-style C#, F#
-and Visual Basic projects), Go, Rust, C and C++, PHP, Ruby (Bundler with RSpec `rspec-json` or
-Rails Minitest `minitest-junit`), Scala (sbt) and Swift (Swift Package Manager) automatically with
-no flags (up to 64 commands). Dart/Flutter and Elixir have no automatic setup preset: `temrax init`
-recognizes them and names their tests under `notRun` with the `--test-command` and `--test-reports`
-flags to copy. For any other stack or build layout, name the command and its reports:
+Jest, Mocha, Playwright), Python (`uv`, Poetry, Hatch, Conda, pip/venv, and `unittest` in `uv` or
+Poetry via `.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gradle), .NET
+(SDK-style C#, F# and Visual Basic projects), Go, Rust, C and C++, PHP, Ruby (Bundler with RSpec
+`rspec-json` or Rails Minitest `minitest-junit`), Scala (sbt) and Swift (Swift Package Manager)
+automatically with no flags (up to 64 commands). Swift packages can use XCTest or Swift Testing
+on Linux and XCTest on macOS.
+
+Dart/Flutter and Elixir have no automatic setup preset. Setup names omitted Dart, Flutter and
+Elixir tests under `notRun` when it can configure the other suites. If nothing would run, setup
+stops. It shows a command to copy when it can, or explains what to supply. For any other stack
+or build layout, name the command and its reports:
 
 ```sh
 temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
@@ -249,10 +270,11 @@ first 20 entries across `notCovered` and `notRun` (`omitted` gives the rest, and
 prints both lists in full). See [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
 for `--test-folder`, `--test-format`, `--test-environment` and the rules.
 
-For a team using GitHub Actions, `temrax init --team [--queue] --owner <@team-or-user>` sets
-`teamCheck` (`"workflow-pr"` or `"workflow-queue"`) in configuration version 10, generates
-`.github/workflows/temrax.yml` and `.github/CODEOWNERS`, and writes two GitHub ruleset JSON files
-under `~/.temrax/state/team-rulesets/`. See
+For a team using GitHub Actions, `temrax init --team [--queue] --owner "<@org/team>"` (or repeat
+`--owner "<@user>"` for at least two GitHub accounts; a single account is refused with
+`team_owner_single`) sets `teamCheck` (`"workflow-pr"` or `"workflow-queue"`) in configuration
+version 10 or newer, generates `.github/workflows/temrax.yml` and `.github/CODEOWNERS`, and writes
+two GitHub ruleset JSON files under `~/.temrax/state/team-rulesets/`. See
 [Required workflow check on GitHub](https://github.com/temrax/temrax/blob/main/docs/delivery/team.md).
 
 When a project that setup accepts cannot be verified as it stands, setup still writes its files and
@@ -260,7 +282,11 @@ says so at once. `hint` then holds one sentence with the cure, for a test script
 a project without a test, a test tool or compiler that is not installed or that no lockfile names, or
 a command that is not on PATH.
 
-Run it again to check the installation or to update files that a newer version installs.
+If you installed Temrax both globally and in this project, compare `temrax --version` and
+`npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
+configuration version 11 written by 1.6.0.
+
+Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
 An instruction section from an earlier version (between `<!-- temrax:start -->` and
 `<!-- temrax:end -->`) and an untouched default `temrax.config.json` from an earlier version are
@@ -413,7 +439,7 @@ earlier merge groups above `main`, if any, are single-parent commits), and leave
 there. Install the project's tools between the steps. Python projects need the same external
 interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
 
-Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
+Set `teamCheck` in configuration version 10 or newer with `operation.mode` set to `single-user`.
 With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
 `workflow-queue`, it admits a pull request without tests. Both modes test each merge group.
 A changed configuration must be usable and its commands must also pass on a judging run (using
@@ -543,8 +569,9 @@ In effect on origin/main (6691591c68ae, as last fetched):
   unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
   provider (`--caller-provider`) uses the subscription alone.
 - **On this computer** compares the agent with the clients found, the subscriptions you allowed with
-  `temrax host` and the keys that are set. It does not check whether a client is signed in. Before a
-  client reviews, Temrax checks with invented files that its model reads only what it may. Temrax
+  `temrax host` and the keys that are set. This table does not check sign-in.
+  A [model refresh](#temrax-agents-models) checks it before asking the client for models.
+  Before a client reviews, Temrax checks with invented files that its model reads only what it may. Temrax
   remembers that a model of Codex passed at this effort, for seven days or as long as
   `router.qualificationMaxAgeDays` says, and only then calls it `ready`. Below the table stands with
   which version of Codex it passed. After an update of Codex the next job checks once more.
@@ -592,18 +619,61 @@ with QA whatever its name. Another agent of Temrax without such a word stands wh
 example with review, and an agent of a client at the end in the order of the file. With `--json` the same table is
 `matrix` in `inEffect` and `workingFolder`.
 
+### Putting agent changes into effect
+
+`temrax agents apply`, `temrax agents review` and `temrax agents set` print the Git steps.
+Read them in order. A change takes effect when it reaches the default branch.
+
+- For the first setup, inspect the named files before committing. The list includes the files
+  from `temrax init` that still match setup. Temrax leaves out unrelated files and warns about
+  setup files with other edits or a different staged version. Check those separately.
+  The suggested commit takes the **whole** working copy of `temrax.config.json`.
+- If there is no `origin`, add it with `git remote add origin <url>`. For the first push,
+  follow the printed order for the setup commit, `git push -u origin <branch>` and
+  `git remote set-head origin <branch>`. Use your actual default branch name.
+- If the change needs a pull request, follow the steps for your Git host. On GitHub the
+  instructions use `gh pr create --fill`. Elsewhere open the request at the host.
+
+## `temrax agents models`
+
+```text
+temrax agents models [--refresh] [--repository <checkout>]
+```
+
+Run this in your project folder. Without `--refresh` the command reads only the local lists. Each
+client and each API vendor has its own list in `~/.temrax/state/models/`. Check the date and
+the source before choosing a model. After seven days the command shows the list's age.
+You can still use it or refresh it.
+
+Use `temrax agents models --refresh` to ask the installed clients and configured vendors again.
+On the live page, go to **Agents**, open **Model lists** and choose **Look up again**.
+Saving settings there uses the local lists.
+Temrax asks a client for models only after it confirms that you are signed in. An unclear answer,
+a timeout or an incomplete response leaves the last complete list and its date in place.
+Temrax removes the list on confirmed sign-out, uninstall or a missing key. A local write
+failure affects only that source. If a file is locked, an old list can remain even after
+sign-out. Check the storage folder and refresh again before choosing a model.
+
+If the project file cannot be read (`configuration_refused`), correct it before refreshing.
+For `key_name_shared`, check the [vendor key names](#temrax-keys).
+
+A complete empty list offers no models. With no list yet, Temrax marks names as unchecked.
+If the vendor confirms specific effort levels, choose one of them. Use `:none` when the
+source confirms that there is no effort setting. If the vendor does not say which levels are available,
+Temrax uses the adapter's levels and marks them as unconfirmed.
+
 ## `temrax agents apply`
 
 ```text
-temrax agents apply --setup verify|review|review-and-qa [--writers <names>]
-                   [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
+temrax agents apply --setup verify|review|review-and-qa [--writers "<names>"]
+                   [--reviewers "<model>:<effort>[,...]"] [--qa <model>:<effort>]
                    [--image on|off|<model>:<effort>]
-                   [--scope repository|<paths>] [--pay subscription|api]
+                   [--scope repository|"<paths>"] [--pay subscription|api]
                    [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
 Writes one of three setups into `temrax.config.json` of the working folder. The command is
-experimental.
+experimental. It does not consult the local model lists or accept `--unchecked`.
 
 | Setup           | What decides about a merge                                             |
 | --------------- | ---------------------------------------------------------------------- |
@@ -624,13 +694,18 @@ experimental.
   `off`. `on` defaults to `gpt-6.1-terra:max`. Only OpenAI models check pictures; pictures you check
   go to OpenAI, Temrax cannot redact pixels or metadata, and `attachments: true` covers every
   attachment to that provider.
-- `--scope` takes paths separated by commas. A path that is not there yet covers a folder and a file
-  of that name. `temrax.config.json` is added, so that a later change of these agents is reviewed too.
+- Put the entire comma-separated list in double quotes, including for `--writers` and `--reviewers`.
+  For two review folders, use `--scope "packages/a,packages/b"`. Without the quotes, PowerShell
+  can pass one path, `packages/a packages/b`, leaving both folders outside review. Check for two
+  separate paths in `review.required` before committing. A space inside a path stays part of it.
+- A path that does not exist yet covers a folder and a file of that name. Temrax adds
+  `temrax.config.json` so that a later change of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
   the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
-- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
-  stops when the file has changed since then (`config_changed`).
+- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder".
+  If the file has changed, the command refuses a new write (`config_changed`). If the requested
+  settings are already there, it writes nothing and shows the next Git steps.
 
 The file needs `schemaVersion` 7 or newer. An option you leave out keeps what the file says. The writers are then
 the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none.
@@ -650,10 +725,7 @@ and for an image check.
 What the project withholds from one provider (`exclude`) is withheld from a new one too.
 The output marks each new release and each protection that ends with `Check`.
 
-The first time, the printed commands also commit the files of `temrax init`. A file goes along only when Git would store the
-committed version or exactly what setup writes there. When somebody changed it since, or staged another version of it, the command
-names the file and leaves it out: look at it and commit it yourself. `temrax.config.json` goes along as a whole, and a
-sentence says so when it held other changes before.
+See [Putting agent changes into effect](#putting-agent-changes-into-effect) for the Git steps.
 
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
 family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
@@ -670,9 +742,9 @@ some gets none in the general list.
 ## `temrax agents review`
 
 ```text
-temrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]
-                     [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]
-                     [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+temrax agents review --written-by <vendor or model> --by "<vendor or model:effort>[,...]"
+                     [--second "<vendor or model:effort>[,...]"] [--written-by ... --by ...]
+                     [--unchecked] [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
 Says who reviews whose work, for each vendor or for one model. Without it every change goes to the
@@ -696,7 +768,13 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
   work, and later calls leave that one as it is.
 - `--expect` works as in `temrax agents apply`.
 
-The command writes `review.writtenBy`, which needs configuration version 10:
+For an explicit model in `--by` or `--second`, Temrax checks the vendor's saved list after
+checking the file fingerprint. This command never starts a lookup. A saved model and effort
+can stay in the same list for the same author, including beside a new fallback. Moving the
+choice to another author or from first to second review counts as a new choice. Use
+`--unchecked` to save an unlisted name. Effort checks still apply.
+
+The command writes `review.writtenBy`, which needs configuration version 10 or newer:
 
 ```json
 "writtenBy": [
@@ -712,19 +790,20 @@ model of its own family. When models with different lists wrote one change, the 
 
 It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
 the release of project data, the time and, over an API key, a budget. A project without a review turns
-it on first (`role_unassigned`).
+it on first (`role_unassigned`). See [Putting agent changes into effect](#putting-agent-changes-into-effect)
+for the Git steps.
 
 ## `temrax agents set`
 
 ```text
 temrax agents set --standard [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 temrax agents set [--agent <name> [--client claude-code|codex|antigravity]
-                   --models <model>:<effort>[,...] | --remove]...
+                   --models "<model>:<effort>[,...]" | --remove]...
                   [--pay subscription|api] [--budget <usd>] [--at-budget stop|warn]
                   [--timeout <minutes>]
-                  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...
+                  [--share "<provider>:<ops>:<sides>[:attachments|no-attachments]" | <provider>:none]...
                   [--image on|off|<model>:<effort>] [--merge default|owner]
-                  [--collect-after-delivery on|off]
+                  [--collect-after-delivery on|off] [--unchecked]
                   [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
@@ -741,21 +820,43 @@ files with several review agents or `review.writtenBy` lists).
   or `router.assignments` are never overwritten, router agents (`qa-engineer`, `image-checker`,
   `harness-architect`) and reviews are never turned on, and a computer with no supported client is
   refused (`client_missing`) without writing.
+- When a needed list is missing, the first edit tries to look it up. Client columns use that
+  client's list. Router and image choices use the vendor's list. See [model lists](#temrax-agents-models).
+- You can reorder saved choices or add a fallback even if the list no longer offers a saved
+  model or effort. Changing the effort or copying a choice into another cell triggers a new check.
+- If a list omits a new name, check the suggested spelling or refresh the list. To keep the
+  name anyway, repeat the command with `--unchecked`. It still checks effort levels. With
+  `--standard`, Temrax skips a cell with an unavailable choice and tells you how to refresh.
 - Repeat `--agent ...` to change several cells in one atomic write.
 - Omit `--client` to edit an agent started by the Smart API Router (`router.assignments`); pass
   `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
   try the caller's model before fallbacks.
-- For a model outside the price catalog, prefix its provider: `<provider>/<model>:<effort>`.
-- Use `--pay`, `--budget`, `--at-budget`, `--timeout`, `--share`, and `--image` to adjust payment
-  routing, per-job limits, provider data releases, or the OpenAI image checker.
+- Without `--client`, give the provider for a new model outside the price catalog, even with
+  `--unchecked`. Use `<provider>/<model>:<effort>`.
+- When you change a router assignment listed in `qa.required`, put an Anthropic model first.
+  This also applies to custom roles and to `image-checker` if listed there. `--unchecked` leaves
+  this rule in place. You can still read an older setup and change unrelated settings.
+- With `--pay api`, use `--budget` to set the amount in USD per job. If neither the command nor
+  `router.maxBudgetUsd` sets an amount, Temrax sets 10 USD and tells you. An explicit or saved
+  budget of zero stops the switch (`budget_exceeded`, exit 3, no write) under both `stop` and
+  `warn`. In an existing API setup, `warn` can still allow charges even at zero.
+- Use `--at-budget` for the budget policy, `--timeout` for the time limit and `--share` for the
+  project data a provider may receive.
+- `--image on` uses the [same default model and effort as agents apply](#temrax-agents-apply).
+  Only OpenAI models check images. Enabling the checker adds the `review` operation and allows
+  attachments for OpenAI. Check that release before committing. If `image-checker` is also a
+  required QA role, give QA a separate role before enabling image checks.
 - Use `--merge owner` (single-user projects only; upgrades `schemaVersion` to `11`) to reserve the
   final merge for the owner, or `--merge default` to return to direct delivery.
 - Use `--collect-after-delivery on|off` (configuration version 10 or newer) to toggle post-delivery
   background observation collection on GitHub.
-- `--expect` checks the 12-character fingerprint from `temrax agents` and writes nothing if the file
-  changed meanwhile (`config_changed`). Unrelated sections stay byte for byte, no API key value
+- `--expect` checks the 12-character fingerprint from `temrax agents`. If the file has changed,
+  the command refuses a new write (`config_changed`). If the requested settings are already there,
+  it writes nothing and shows the next Git steps. Unrelated sections stay byte for byte. No API key value
   ever enters the command or file, and notices mark when a review ends, a provider may receive more
   project data, or direct merges turn back on.
+
+See [Putting agent changes into effect](#putting-agent-changes-into-effect) for the Git steps.
 
 ## `temrax keys`
 
@@ -784,17 +885,22 @@ review; `--no-check` stores it without asking the vendor.
 file or not at all, and the agents of the project that use it. `temrax keys remove openai` takes the
 key out of the file. The key itself stays valid until you withdraw it at the vendor.
 
-- **Only a person gives a key.** It is taken from the question at a terminal and from nowhere else: no
-  option, no pipe and no variable. A call without a terminal, in a CI run or by a coding agent
-  (Claude Code, Codex or Antigravity) is refused with `terminal_required`. Temrax knows an agent by
-  the variables of its client, so type a key only in a terminal that you opened yourself.
-- **What you correct unseen.** Backspace, Delete, the arrows to the left and right, Home and End work as
+- **Only a person gives a key.** Use `temrax keys set` in a terminal you opened yourself or enter the
+  key on the live page you started there with `temrax ui`. The file, an agent, CI and SSH cannot take
+  a key through the page. `temrax keys set` accepts no key from an option, pipe or variable. It refuses
+  a call without a terminal, in CI or from a coding agent with `terminal_required`. Temrax recognises
+  an agent by the variables of its client.
+- **Editing at the terminal.** Backspace, Delete, the arrows to the left and right, Home and End work as
   in your shell, and Esc takes back everything. Other keys, such as Ctrl+Backspace or Ctrl+Z, can
   correct more in one shell than in another. After one of them Temrax stores nothing and says so
   (`key_unreadable`), unless nothing was left on the line.
-- **The key stays where it belongs.** It goes to the fixed address of its vendor, without following a
-  redirect, and into the key file. No output, message, log, session mark, report or page has it or
-  anything about it, such as its length.
+- **Where the key goes.** The live page hides the entry, asks the browser not to save it, clears the
+  field and sends the value only to the local service. Temrax uses the same storage and provider check
+  as `temrax keys set`. It contacts only the vendor's fixed address for that check and follows no
+  redirect. Temrax never returns the key to the page or includes it in output, logs, errors, reports,
+  session marks or saved page data. On the live page, **Set, not checked yet** means the key was
+  stored without confirmation. **Works** means the vendor confirmed the key. Neither proves
+  available credit or access to a particular model.
 - **The key file** belongs to you alone, on Windows by an access list of its own. It is replaced in
   one step, and the lines of all other names stay as they are, byte for byte. A link, a folder that
   others may write, a file with other names and one that Temrax cannot change safely are refused before
@@ -803,9 +909,21 @@ key out of the file. The key itself stays valid until you withdraw it at the ven
   away.
 - **The name** is the one that `temrax.config.json` in the project folder has for the vendor in
   `credentials.names`. Without one, and outside a project, it is `TEMRAX_ANTHROPIC_API_KEY`,
-  `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`, as `temrax agents apply --pay api` writes it.
+  `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`. Both `temrax agents apply --pay api` and
+  `temrax agents set --pay api` use these defaults.
 
-A key alone changes no payment. `temrax agents apply --pay api` lets the project use it.
+Give each vendor its own name. If two vendors share one or you assign another vendor's usual
+name, key management and the vendor lookup stop with `key_name_shared`. Correct
+`credentials.names` in the project file before trying again.
+
+When the stored key takes effect, `keys set` saves its complete model list. With `--no-check`,
+an unconfirmed answer or a failed save, it clears the previous list. `keys remove` also clears
+the list. A key set in the shell takes priority, so changing the stored key then leaves the
+active list alone. If an old list cannot be removed, fix the storage problem and run
+`temrax agents models --refresh` before choosing a model.
+
+A key alone changes no payment. Choose `--pay api` with `temrax agents apply` or
+`temrax agents set` to pay for jobs with a key.
 
 ## `temrax route`
 
@@ -1113,6 +1231,7 @@ those options, `status` checks authors and family eligibility before the first r
 ```text
 temrax review status
 temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>] [--request-file <file>]
+temrax review authorize [--request-file <file>]
 
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
@@ -1197,8 +1316,8 @@ correction outside them. Empty commits and dependency-only refreshes cost none. 
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 
-After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 50 in configuration version 10, 1 to 10 in versions 5 through 9, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
-options as `status` or with none from the checkout. Read the proposed delta and confirm at the terminal. In
+After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 50 in configuration version 10 or newer, 1 to 10 in versions 5 through 9, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
+options as `status` or with none from the checkout (pass `--request-file <file>` for an extra review with the original request, and supply the same words to `temrax review run`). Read the proposed delta and confirm at the terminal. In
 team mode the acting personal account must be listed. In single-user mode type your listed
 account. An empty response cancels. A successful confirmation records one permission in
 `refs/temrax/review-rounds` in the records repository. It grants no approval of the change.
@@ -1492,7 +1611,7 @@ resolving an unconfirmed job, or reaping a slot state.
 ## `temrax host`
 
 ```text
-temrax host mark-personal --subscription <provider ids>
+temrax host mark-personal --subscription "<provider ids>"
 temrax host unmark
 ```
 
@@ -1503,7 +1622,7 @@ jobs never switch to the subscription, and `doctor` runs no subscription probe; 
 uses the API route only.
 
 - `mark-personal` writes the mark for the comma-separated provider ids (for example
-  `openai,anthropic`), each once, in the registry's form, then reads it back with the router's
+  `"openai,anthropic"`), each once, in the registry's form, then reads it back with the router's
   reader. It is refused in a CI run (`host_in_ci`). The record holds the ids, the time, and a
   digest of the host name and the user name, never a key. A record the reader does not accept is
   removed again and the command exits 1 with the reader's reason.
@@ -1601,16 +1720,23 @@ npx temrax verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 If `temrax` is already on `PATH`, you can omit `npx`.
 
 ```text
+temrax verify plan
+temrax verify run
+temrax verify check   [--repository <dir>] [--command <name>]... [tools]
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
+                      [--enforcing <prefix>]...
 temrax verify approve --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
+                      [--enforcing <prefix>]...
+                      [--vcs local|github] [--ci github-actions|none] [--gh <file>]
 temrax verify confirm --repository <dir> --base <commit> --head <commit> --contract <file>
                       [tools] --approver-profile <id> --evidence <path>:<line>...
-                      [--exclude <group>]...
+                      [--exclude <group>]... [--enforcing <prefix>]...
+                      [--vcs local|github] [--ci github-actions|none] [--gh <file>]
 temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
                       [--git <file>]
 temrax verify run     --repository <dir> --base <commit> [--contract <file>] [tools]
-                      [--approval <digest> [--known-failing <digest>]]
+                      [--approval <digest> [--known-failing <digest>]] [--enforcing <prefix>]...
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest> --assign-candidate <commit>
 temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
@@ -1623,7 +1749,12 @@ tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
 `verify` composes `@temrax/verify`; the design note is
-[verify-command.md](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md). `--repository` is the candidate checkout,
+[verify-command.md](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md). Without
+options, `plan` and `run` use the enclosing Git checkout and the commit recorded locally at
+`origin/HEAD`; with options, supply both `--repository` and `--base`. `verify check` runs the
+configured test commands (from working-tree `temrax.config.json`) once on the checkout as it stands
+to check that setup works without writing delivery proof or evidence (`--command` repeats to run
+selected commands). `--repository` is the candidate checkout,
 its `HEAD` the candidate and `--base` the expected base commit. Single-user `plan`, `approve`
 and `run` default to repository scope. Teams supply `--contract` as a regular UTF-8 file
 of at most 64 KiB. The record reader rejects an unreadable or invalid contract
@@ -1714,10 +1845,12 @@ Several checkouts can verify at the same time. In one checkout a second verifica
 verification of this checkout left a job whose end nobody can prove. The message names its folder. See
 [one verification per checkout](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md#command).
 
-The step environment is a fixed list of variable names per platform (`stepEnvironment` in
-`src/verify-plan.ts`: the system, temporary-folder and search-path variables, no credential name), each taken once from the
-CLI's environment (`environment_ambiguous` for two spellings with different values); nothing else
-reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
+Each verification step inherits a fixed set of variables for its platform, including the search
+path, temporary folder and time zone (`TZ` on both Windows and POSIX). The lists in
+`src/verify-plan.ts` contain no credential names. On Windows, two spellings with different
+values for the same variable cause `environment_ambiguous`.
+
+State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
 store), `journal/<store key>` (one per approval store: the repository's common Git directory, the
 approval ref and the store's first commit, so a project cloned anew at the same place starts afresh), `results/<run pseudonym>/verify-result.json` (the recorded result, for
 `temrax observe --verify-results`) with `output-<command>.log` beside it for a test command that did
@@ -1775,19 +1908,24 @@ command, are later work.
 
 ```text
 temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
+               [--vcs local|github] [--ci github-actions|none] [--git <file>] [--gh <file>]
                [--stream operational|evaluation] [--main <ref>] [--delivery-pattern <pattern>]
                [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
                [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
-               [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
-               [--fetch]
+               [--antigravity-conversation <dir>]... [--verify-evidence <dir>]...
+               [--verify-results <dir>]... [--queue-runs <dir>]... [--record-repository <owner/name>]
+               [--github-repository <owner/name>] [--github-pull-request <n>]
+               [--expect <adapter>]... [--measurement-line <delivery>] [--report-version 2|3|4] [--fetch]
 temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]
+temrax observe emit --kind <kind> --repository <dir> --root <dir> [options]
+temrax observe hook --client claude-code
 ```
 
 Type `temrax observe` in the project folder after a delivery. It needs no option and ends with one
 sentence:
 
 ```text
-Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (estimate at API list prices)
+Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (estimate at API list prices).
 ```
 
 - **What did not land verified**, such as a change whose delivery was refused or whose proof stayed
@@ -1812,7 +1950,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
-  to `10` (if your `temrax.config.json` still uses `7`) and add
+  to `10` or newer (if your `temrax.config.json` still uses `7`) and add
   `"observation": { "collectAfterDelivery": false }`. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
   `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends
@@ -1982,11 +2120,17 @@ a trusted executable for the reads that accept it.
 ## `temrax ui`
 
 ```text
-temrax ui [--no-open]
+temrax ui [--file] [--no-open]
 ```
 
-Type `temrax ui` in the project folder. It collects once as `temrax observe` does, writes one HTML
-file to `<home>/.temrax/state/ui/` and opens it in your browser. The page has two areas:
+Run `temrax ui` yourself in a local terminal in the project folder. Leave the terminal open.
+The browser shows the last complete figures and their collection time while Temrax collects
+new ones. After a commit, a delivery or a collection the same tab updates. You can open a snapshot from
+`<home>/.temrax/state/ui/`.
+
+Start in **Overview** for the latest result and the next step. **Agents** shows who does
+each job. **Smart API Router** shows how Temrax pays for jobs, the limits and which providers
+may receive project data. Two more areas show what a delivery took.
 
 - **Cost per verified outcome:** what a verified outcome cost, which model at which effort delivers it
   for less (comparing only deliveries with the same kind of check), which changes landed **Verified**,
@@ -2019,14 +2163,41 @@ here.
 A median or an average needs three known values. Below that the page says "too few". The command is
 experimental.
 
-- **The first page can take some minutes** when many sessions are there. The command says so on standard
-  error, and every ten seconds or so that it goes on. While another collection runs, such as the one after a
-  delivery, the page shows what was stored before and says that costs can be missing.
-- **It is a file.** There is no server and no open port. Styles, fonts and data are inside the file, and
-  its content policy forbids every request. The page changes nothing. It shows commands to copy.
-- **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
-  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet, also when that
-  change still waits for its merge on GitHub.
+- **First use.** If there are no figures yet, the page says the first collection is running.
+  A complete collection can take minutes. While another collection runs, the page keeps the
+  earlier figures and their time. A missing cost stays unknown.
+- **Live page.** Only `temrax ui` started by a person in a local interactive terminal can start
+  a temporary service on `127.0.0.1` at a port chosen by the system. The page can talk only to
+  that service. The file shows commands to copy. On the live page you can also save agents, review
+  lists, payment choices, limits and data release settings to `temrax.config.json` in this
+  checkout. If the file has changed, read it again before saving. The page says "Not in effect
+  yet" until the change reaches the default branch. Saving settings uses the same checks as the
+  terminal commands and stays offline. To refresh the [model lists](#temrax-agents-models),
+  open **Model lists** on **Agents** and choose **Look up again**. In **Smart API Router**
+  you can enter, check or remove a key in `~/.temrax/keys.env`. The vendor check is the same
+  as for `temrax keys set`. The page remembers **Works** only during this live session.
+  When the connection ends, you cannot save, refresh lists or change keys.
+  The browser opens a private start file. Its one-time code stays out of program
+  arguments and command output. A browser installed as a snap opens a private copy of the start
+  file in its own folder. Temrax removes the file and any copy when the browser connects, after
+  30 seconds or when the command ends.
+- **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds
+  for a reload. After 90 seconds without contact the service stops. When the computer wakes,
+  the tab has 90 seconds to reconnect. Ctrl+C closes the listener. Give Temrax a moment to finish
+  writing. A second Ctrl+C ends the command immediately. If you close the tab before there is
+  a saved page, Temrax finishes the first collection and prints the file path.
+- **Reports.** The first successful collection writes its usual report. Automatic updates change the page
+  without creating a report for each update. On normal shutdown Temrax saves the last successful
+  update, if there was one.
+- **File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it and prints
+  its path without opening a browser. To use files on future calls, set `TEMRAX_UI=file` in your
+  user environment. Neither file mode opens a port. The file contains its styles, fonts and data.
+  Its content policy forbids network requests. Run the file command again for a new snapshot.
+  If a saved page opens while Temrax collects, reload it when the terminal says the update is
+  ready. A failed collection leaves the last complete figures in place and reports the problem
+  separately. If another command already saved newer figures, Temrax keeps those.
+- **After delivery**, run `git fetch`. The page tells you when it cannot see the change yet,
+  even if the merge is still waiting on GitHub.
 - **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
   as part of the all-in cost. The row stays until the change lands. When
   somebody merges it by hand under a title without its number after the main branch had moved, nothing shows that
@@ -2039,29 +2210,37 @@ experimental.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
-- **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Where the page is.** The command always names the file, since a browser that was started may still show
-  nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
-  without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
-  example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
-  Windows uses. Windows opens the page with `explorer.exe` from the Windows folder.
-  On Windows and WSL, `opened: true` means the page existed and Explorer started.
-  Explorer exited with code 0 or 1 or was still running after three seconds.
-  The command cannot confirm that the browser displayed the page.
-  WSL passes the path from `wslpath -w` to `explorer.exe`. WSL and Linux skip relative
-  search path entries, the checkout and `node_modules` when looking for desktop programs.
-- **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
-  your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
+- **If a collection fails**, the last complete figures and their time stay visible with the
+  reason. If the live connection ends, the tab tells you to run `temrax ui` again.
+- **Where the page is.** The command names the saved file. Agents, CI, SSH, WSL and sessions
+  without a terminal or a usable desktop get a file. In a Codespace, container or remote shell,
+  use the suggested copy command on your own computer.
+  If the service or browser cannot start, or the tab does not connect within 30 seconds, Temrax
+  closes any listener and names the file. A successful file result exits with 0 even without a
+  browser. You can copy the file to your computer with `scp` from a remote shell or `docker cp`
+  from a container.
+- **File mode on Windows and WSL.** Windows opens the file with `explorer.exe` from the Windows
+  folder. WSL also names the Windows path and passes it from `wslpath -w` to Explorer.
+  `opened: true` means the file existed and Explorer exited with code 0 or 1 or was still running
+  after three seconds. This does not confirm that the browser displayed the file. WSL and Linux
+  skip relative search path entries, the checkout and `node_modules` when looking for desktop
+  programs.
+- **File mode with a snap browser.** A browser installed as a snap, such as Firefox on Ubuntu,
+  may be unable to read hidden folders. When it is your default browser, the command opens a
+  private copy in `~/snap/<snap>/common/temrax/`.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
   opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
 
-The options that name the project and its records are those of `observe`. The command asks no network
-service, also where the host names a GitHub repository for `observe`. In a team project
-`--vcs github --gh <file>` asks GitHub for the account of the caller and for nothing else. A project that stores its journal
-in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
-is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
-refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
-`command`, `exit`, `page` (the file), `opened` (whether a browser was started), `journal` (`collected`,
-`stored` when the page shows an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or
-`null`).
+The project and record options are those of `observe`. The live tab talks only to its own local
+service. Naming a GitHub repository for `observe` does not make `ui` contact GitHub. In a team
+project `--vcs github --gh <file>` asks GitHub only for the caller's account. A project that stores
+its journal in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option
+and a folder that is no project are refused. Whatever else keeps Temrax from reading the project,
+such as a configuration it refuses or a missing Git, gives a page that names the reason.
+
+Standard output holds one JSON line when the result is ready. It gives `command`, `exit`, `page`
+(always the file path), `opened` (the live tab connected or the file launch succeeded), `journal`
+(`collected`, `stored` for an earlier state, `not_set_up` or `unreadable`) and `code` (the reason
+or `null`). A successful result has `exit` 0. The live command stays in the foreground. Ctrl+C
+ends that process with status 130. Messages go to standard error.

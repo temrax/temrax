@@ -131,11 +131,15 @@ export function branchProtectedMessage(target: string, host: string, head: strin
 }
 
 /** Refusal when the current commit is not yet pushed to the user's remote branch. */
-export function pushBranchFirstMessage(branch: string): string {
+export function pushBranchFirstMessage(branch: string, first: 'commit' | 'push' = 'push'): string {
   const word = shellWord(branch);
+  const step =
+    first === 'commit'
+      ? 'Nothing to deliver yet. Commit your changes, then push your branch'
+      : 'Push your branch first';
   return word !== null
-    ? `Push your branch first: git push -u origin ${word}. Then run "${temraxCommand('deliver')}" again.`
-    : `Push your branch first to origin so your Git hooks and server rules run, then run "${temraxCommand('deliver')}" again.`;
+    ? `${step}: git push -u origin ${word}. Then run "${temraxCommand('deliver')}" again.`
+    : `${step} to origin so your Git hooks and server rules run, then run "${temraxCommand('deliver')}" again.`;
 }
 
 /** Two-step refusal when the remote default branch moved (no rebase, no automatic retry). */
@@ -303,7 +307,7 @@ export const cures = {
       'Nothing has landed yet. This project reserves the merge for its owner (operation.merge in temrax.config.json).',
       'Temrax checked ' + head + ' against ' + target + ' at ' + base + '.',
       ...(asks.length ? ['The branch requires ' + demanded(asks) + '.'] : []),
-      'If either commit changes, this verification no longer applies. Run temrax deliver again.',
+      `If either commit changes, this verification no longer applies. Run ${temraxCommand('deliver')} again.`,
       how,
     ].join(' '),
   verified: (change: Verified) => {
@@ -364,15 +368,15 @@ export const cures = {
   planHolds:
     'The plan holds for the title and the text of the pull request as they are now. Leave them as they are and put evidence into a comment: a change of the title or the text needs a new plan.',
   planMissing: (role: string) =>
-    `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
+    `This change needs a current QA plan of the role "${role}". Run temrax qa, then ${temraxCommand('deliver')} again.`,
   planAndReviewMissing: (role: string, words = false) =>
-    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa${words ? '. ' + reviewWithWords : ', then temrax review run'}, then temrax deliver again. What is current costs nothing.`,
+    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa${words ? '. ' + reviewWithWords : ', then temrax review run'}, then ${temraxCommand('deliver')} again. What is current costs nothing.`,
   planBlocked: (role: string) =>
-    `The QA plan of the role "${role}" is blocked, and its findings say why. Correct what they name, commit, push and run temrax qa, then temrax deliver again.`,
+    `The QA plan of the role "${role}" is blocked, and its findings say why. Correct what they name, commit, push and run temrax qa, then ${temraxCommand('deliver')} again.`,
   reviewMissing: (role: string, words = false) =>
-    `This change needs a current review of the role "${role}". ${words ? reviewWithWords : 'Run temrax review run'}, then temrax deliver again.`,
+    `This change needs a current review of the role "${role}". ${words ? reviewWithWords : 'Run temrax review run'}, then ${temraxCommand('deliver')} again.`,
   changesRequested: (role: string, words = false) =>
-    `The review of the role "${role}" asks for changes. Correct the findings, commit${words ? ' and push. ' + reviewWithWords : ', push and run temrax review run'}, then temrax deliver again.`,
+    `The review of the role "${role}" asks for changes. Correct the findings, commit${words ? ' and push. ' + reviewWithWords : ', push and run temrax review run'}, then ${temraxCommand('deliver')} again.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redMissingNextest:
@@ -980,7 +984,7 @@ export function criteriaStop(
     next.push(
       missing || criteria
         ? 'Run "git fetch --unshallow" first.'
-        : 'Run "git fetch --unshallow", then "temrax deliver" again.',
+        : `Run "git fetch --unshallow", then "${temraxCommand('deliver')}" again.`,
     );
   }
   if (missing) {
@@ -1043,7 +1047,7 @@ export function criteriaStop(
     if (review) next.push('Commit and push.', reviewWithWords + '.');
     next.push(
       (review ? 'Run' : 'Commit, push and run') +
-        ' "temrax deliver" again. Temrax compares both values as text: 107.7 is not 107.70.',
+        ` "${temraxCommand('deliver')}" again. Temrax compares both values as text: 107.7 is not 107.70.`,
     );
   }
   return {

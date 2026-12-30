@@ -40,173 +40,144 @@ matching local run when files, inputs, tools, and policy are unchanged.
 
 ## When `npx temrax init` stops or prints a warning
 
-- **`notRun` (tests setup left out):** Setup configured your main tests (including in mixed
-  repositories where covered technologies hold at least as many test files as refused technologies
-  and markerless Python test folders), or stopped because no runnable test remained, and listed
-  skipped or refused suites with their folder, file, and reason (for example Rust doctests, Android
-  device tests, Dart/Elixir packages, or an unselected workspace member). Terminal output caps at 20
-  entries across `notCovered` and `notRun` (`omitted` gives the rest; run `temrax init --json` for
-  both lists in full). Inspect every `notRun` line; if you want those tests verified too, use the
-  printed `--test-command` / `--test-reports` flags or add a second command to `temrax.config.json`.
-- **`notCovered` (folders with no runnable tests):** Setup found a project folder (such as a helper
-  module or benchmark-only package) with no tests it could run.
-- For **`stack_unsupported` or `stack_unknown`**, [find the words in the setup message](#find-the-words-in-the-setup-message)
-  to choose the next step. If the example starts with `temrax` and you use `npx`, prefix it
-  with `npx`. Setup keeps existing test commands. Check them in `temrax.config.json`.
-- **`ignored` (setup files covered by `.gitignore`):** If a `.gitignore` rule hides
-  `temrax.config.json`, a helper file, or another file setup wrote, `temrax init` lists those paths
-  under `ignored` and prints the exact `git add --force` command so they enter the setup commit.
-- **Self-hiding tool folders (`gitignore`):** Tools such as Husky 9 (`.husky/_/`), pytest
-  (`.pytest_cache/`), Hypothesis (`.hypothesis/`), Ruff (`.ruff_cache/`), mypy (`.mypy_cache/`),
-  uv (`.venv/`), Gradle Kotlin (`.kotlin/`), Quarkus (`.quarkus/`), Meson build folders, and Claude
-  Code (`**/.claude/settings.local.json`, plus `CLAUDE.local.md`, `.claude/agent-memory-local/`,
-  `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/`, and `*.egg-info/` when present)
-  hide themselves from `git status` or belong to one person's computer. `temrax init` adds the
-  missing lines to the project's root `.gitignore` and names them under `gitignore` (or under
-  `open` if a closer `.gitignore` negates the rule or an unrecognized folder hides itself with its
-  own `.gitignore`).
-- **Environment setup notes:** When CI workflows, test helper scripts, `CONTRIBUTING.md`, tracked
-  `.env*` files, or Windows-incompatible inline POSIX script prefixes set variables outside the
-  configured test command, `temrax init` prints one-line notes naming the variables or files to pass
-  through `evidence.stack.environment` (without reading `.env*` contents).
-- **`init_conflict`:** A file setup manages (`AGENTS.md`, `temrax.config.json`, or a skill file)
-  was edited by hand or has uncommitted changes. Restore it from Git (or delete the section between
-  `<!-- temrax:start -->` and `<!-- temrax:end -->` in `AGENTS.md`) and run setup again.
-- **`branch_unsupported`:** The default branch name contains characters outside the supported
-  1–255 ASCII set (`A–Z`, `a–z`, `0–9`, `.`, `_`, `-`, `/`).
+- **`notRun` (tests setup left out):** Lists suites setup did not run, with folder, file, and
+  reason (for example browser suites like Playwright beside unit tests, Rust doctests, Android
+  device tests, Dart/Elixir packages, or unselected workspace members) along with the finished
+  entry or flags to include them. Terminal output shows up to 20 entries across `notCovered` and `notRun`;
+  run `temrax init --json` for the full lists.
+- **`notCovered` (folders with no runnable tests):** Folders such as helper modules or
+  benchmark-only packages where setup found no runnable test.
+- **`notes` (setup advice in both JSON and terminal):**
+  - **Ignored setup files (`ignored`):** When `.gitignore` hides files setup created, `notes` prints
+    the exact `git add --force ...` command so they enter the setup commit; pre-existing ignored
+    files are named separately to inspect first because they can hold personal settings.
+  - **Environment notes** name variables found in CI workflows, test scripts and `CONTRIBUTING.md`.
+    Setup checks the names of tracked `.env*` files without reading their contents. List needed
+    non-secret variables in `evidence.stack.environment`. When defining a project command at setup,
+    use `--test-environment <NAME>` with `--test-command` and `--test-reports`. Temrax passes `TZ`
+    from your shell on Windows and POSIX systems. On POSIX systems it also passes `LANG`.
+- **Self-hiding tool folders (`gitignore`):** Setup adds missing ignore rules for common tool
+  caches and local client settings (such as `.venv/`, `.pytest_cache/`, `.kotlin/`, and
+  `**/.claude/settings.local.json`) to the root `.gitignore` and lists them under `gitignore` (or
+  `open` if a closer `.gitignore` negates the rule).
+- **`stack_unsupported` or `stack_unknown`:** Match the refusal wording in
+  [Find the words in the setup message](#find-the-words-in-the-setup-message). Prefix printed
+  `temrax` examples with `npx` when you use `npx`. Setup keeps existing test commands.
+- **`init_conflict`:** A managed file (`AGENTS.md`, `temrax.config.json`, or a skill file) has
+  manual or uncommitted edits. Restore it from Git (or remove the `<!-- temrax:start -->` to
+  `<!-- temrax:end -->` block in `AGENTS.md`) and run setup again.
 
 ### Find the words in the setup message
 
-Match a phrase from the message to a row below. In a mixed repository, check each folder in the
-message. If you supply commands yourself, pair each `--test-command` with its own
-`--test-reports`. Use `--test-folder` for a command that runs below the repository root.
-[Project test commands](../design/test-commands.md#setup) shows how to combine them.
+Pair each `--test-command` with its own `--test-reports`, and add `--test-folder` for a command
+below the repository root ([Project test commands](../design/test-commands.md#setup)).
 
-| Words in the message                                                                  | Next step                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test` is a launcher of your own                                                      | Open the script that `test` starts. Make it pass failures back to the caller and write a report such as JUnit XML. Give setup the launcher command and the path it actually writes.                                                                       |
-| is not a recognized test runner                                                       | Follow the references in `package.json` to the command CI runs. Check its reporter and output path in the [JavaScript guide](../technologies/javascript.md#runner-flags-and-fallbacks).                                                                   |
-| includes build or check step / runs a test runner followed by                         | Keep the build and checks in order in a project script. Have it stop on failure. Run that script as one command. If the steps are independent test suites, give each a command and a separate report.                                                     |
-| Temrax recognizes no project here / matches a Python test filename                    | Check that you started in the right checkout and committed the project files. For Python, put the project's actual test settings in a file such as `pytest.ini` beside the suite. If the project uses a custom runner, name it and its report explicitly. |
-| Cannot determine how to test                                                          | Read the condition or missing package next to the [.NET project file](../technologies/dotnet.md#discovery-limits). Choose the framework and runner used in CI. Check that the command produces a TRX file and pass `--test-format trx`.                   |
-| Python tests keep suites apart                                                        | Copy the suite paths, exclusions and settings from the workflow or `tox.ini`. Keep separate environments in separate commands. Check the [Python selection rules](../technologies/python.md#discovery-limits) before widening the run.                    |
-| Minitest tests / Cucumber features                                                    | Check which [Ruby suites](../technologies/ruby.md#discovery-limits) run alongside RSpec. Give each suite its own command and reporter. For Minitest 5, the `minitest-junit` gem can write the XML report.                                                 |
-| Temrax has no preset for                                                              | Find the runner's report option. Run the suite once and check the [report format](../design/test-commands.md#reports), file location and test count before passing the command to setup.                                                                  |
-| does not match the detected test runner                                               | Follow the `test` script to the runner it starts. Check the report it writes, then pass the working command and file to `npx temrax init` with `--test-command` and `--test-reports`. For formats other than JUnit XML, add `--test-format`.              |
-| This Android project defines / This Android project applies an external Gradle script | Find the module and variant your CI tests in the list of [Gradle tasks](../technologies/java.md#setup). Choose the matching unit test task and its XML output directory.                                                                                  |
+| Words in the message                                                                  | Next step                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test` is a launcher of your own / is not a recognized test runner                    | Follow `package.json` to the underlying runner and keep your project's test paths and preparation steps. Plain-text or TAP runners (such as AVA or tap) need a JUnit XML reporter, adapter, or wrapper writing into `{reports}`. |
+| includes build or check step / runs a test runner followed by                         | Keep the build, checks, and test paths in order in one project script that stops on failure, or give each independent test suite its own `--test-command` and `--test-reports`.                                                  |
+| Found Deno configuration                                                              | Pass `deno test` with JUnit XML, or if `deno.json` is only for publishing, pass your actual test command and report path instead (including Deno tests if you run them).                                                         |
+| Temrax recognizes no project here / matches a Python test filename                    | Confirm the checkout and committed files. Put Python test settings in `pytest.ini` or `pyproject.toml`, or pass a custom runner with `--test-command` and `--test-reports`.                                                      |
+| Cannot determine how to test                                                          | Check the [.NET discovery limits](../technologies/dotnet.md#discovery-limits), pick the CI target framework and runner, and pass `--test-format trx` with a TRX report path.                                                     |
+| Python tests keep suites apart                                                        | Copy the suite paths and exclusions from CI or `tox.ini`, keeping separate environments in separate commands ([Python discovery limits](../technologies/python.md#discovery-limits)).                                            |
+| Minitest tests / Cucumber features                                                    | Check [Ruby discovery limits](../technologies/ruby.md#discovery-limits); give each suite its own command and JUnit reporter (for Minitest 5, `minitest-junit`).                                                                  |
+| Temrax has no preset for / does not match the detected test runner                    | Run the suite once to verify its JUnit XML (or other supported [report format](../design/test-commands.md#reports)), test paths, and test count, then pass that command and report path to setup.                                |
+| This Android project defines / This Android project applies an external Gradle script | Choose the matching unit test task and XML output folder from [Java and Kotlin setup](../technologies/java.md#setup).                                                                                                            |
 
-If you see **“CMakePresets.json has more than one test preset”**, choose the printed command
-for the preset your CI uses. If “`--test-command` takes a program on PATH” appears, use a
-program name or a tracked script such as `./test.sh` in the command's folder. Start the report
-pattern with a specific folder, for example `{reports}/*.xml`.
+If you see **“CMakePresets.json has more than one test preset”**, pick the printed command for the
+preset your CI runs.
 
 ## When `npx temrax deliver` stops
 
-- When `red_evidence` reports a test failure, check `failures` or the `failed` list under
-  `commands`. A test that passes on the automatic retry appears under `retried`. Fix the failure,
-  commit, push, and run `npx temrax deliver` again.
-- If **“The build stopped before the tests ran”** appears, read the last lines in the message
-  or the local log named in `output` (under `<home>/.temrax/state/verify/results/`). Fix the
-  build error before looking for a test report.
-- For `interrupted`, look for **“The command did not finish.”** under `problems`. Check the log
-  under `output` if available. Run the command in the same checkout to see where it stops.
-- **`skippedCommands` (path-scoped test commands):** When test commands declare `paths`, commands
-  whose paths were not touched appear under `skippedCommands` in the verification and gate output.
-- **`no_results`:** The test command exited `0`, but wrote no readable report or ran zero passing
-  tests (for example, all tests were skipped or a module wrote no XML file). Check your test runner
-  flags and report paths in `temrax.config.json`.
-- **`python_env_tracked`, `python_env_unignored`, `python_env_unsafe_home`, `python_env_invalid`, or
-  `python_env_ambiguous`:** An in-project Python virtual environment (such as `.venv/`) failed one
-  of its six checks: it contains Git-tracked files, is not ignored by a committed project
-  `.gitignore` (an uncommitted `.gitignore` edit does not count until committed), points `pyvenv.cfg`
-  `home` inside the checkout, has an invalid `pyvenv.cfg` or
-  interpreter, or more than one virtual environment exists in the checkout (activate the right one
-  with `VIRTUAL_ENV`). When accepted, `verify run` and `deliver` report the folder in
-  `pythonEnvironment`.
-- **`dirty_tree` or `tree_changed`:** The checkout has uncommitted changes, or the test run left
-  untracked build or cache files behind (such as `.venv/`, `.build/`, `target/`, `build/`,
-  `_build/`, or `.kotlin/`). Commit or discard your changes and add generated folders to the
-  project's `.gitignore` (your personal global ignore list and `.git/info/exclude` do not count
-  because they are not part of the commit; for OS files such as `.DS_Store`, `Thumbs.db`, or
-  `desktop.ini`, Temrax prints the exact line to add).
-- **`tool_missing` or `tool_not_executable`:** The required tool (`mvn`, `gradle`, `dotnet`, `go`,
-  `pnpm`, `gh`, and so on) is missing from `PATH` outside the checkout (on macOS or with version
-  managers such as `nvm`, `pyenv`, or Homebrew, if the tool works in your shell, start Temrax with
-  the same `PATH`), lives inside the checkout's (or an ancestor's) `node_modules`, npm global
-  `lib/node_modules`, or `npx` cache (Temrax skips those folders on `PATH` while accepting
-  independent external tool installations such as `pnpm/action-setup`), or a tracked wrapper script lacks its executable bit on Linux/macOS
-  (`git update-index --chmod=+x gradlew`). On Windows, tracked `mvnw.cmd` and `gradlew.bat` must
-  use lowercase names in Git.
-- **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (one-time stops per branch,
-  exit `1`):** Naming and reporting each have their own stop—at most two stops total per branch on
-  this computer, never the same gap twice and never a third: once for unnamed results before tests
-  (`Nothing was tested or merged yet.`), and once for named criteria that are unreadable, missing
-  from the commit, written into the test as a literal expected value (`Nothing was tested or merged
-yet.`, `The test writes the expected text itself for: <names>.`), unreported after passing
-  tests, or reported as a literal introduced by an automatic refresh from the default branch (`The tests
-passed. Nothing was merged yet.`, before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
-  part of the first stop together with any other visible gap—not a third stop (each stop saves every
-  gap it showed, and landing clears the saved notes). Follow the numbered steps in `next` (see
-  [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the next call,
-  Temrax skips every gap already shown, reuses a green run when no files changed, and can still
-  refuse for other reasons.
-- **`result_differs` (exit `1`):** `The tests are green, but a reported value differs from the
-expected one: ... Nothing was merged.` (When both are the same finite number written differently,
-  Temrax appends `Same number, written differently: report it as in the criterion.`) Fails
-  delivery like a red test until the code, test, or expected value matches.
-- **`assignment_missing` (`Not verified: this project requires a review, and none is recorded.
-Nothing was merged.`):** Run the `temrax review run --request-file <file>` command named in
-  `next` before retrying delivery (see [Criteria and Verified](criteria.md)). A request file must
-  lie outside the checkout (`request_in_checkout`), be UTF-8 text of 1 to 65536 bytes
-  (`request_unreadable`), and hold no secret (`request_refused`); if a review stops with
+- **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. `deliver` retries a
+  failed test step once and reports a pass on retry under `retried`. Fix the failure, commit,
+  push and run `npx temrax deliver` again.
+  If a test already fails on the default branch, you can split `evidence.stack.commands` by
+  area there. Set `paths` for each command so changes to the affected area still run its tests.
+  A change outside all listed paths runs all commands. Alternatively, mark just the broken
+  test as skipped on the default branch. A skipped test cannot prove a criterion.
+- **`red_evidence` (“The build stopped before the tests ran”):** Read the last lines in the hint or
+  the log named in `output` (under `<home>/.temrax/state/verify/results/`). If a test command needs
+  a non-secret variable from your shell, list its name under `evidence.stack.environment` in
+  `temrax.config.json` on the default branch.
+- **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
+  the same checkout to see why it exited or timed out.
+- **`no_results`** means Temrax could not use a test result. Check whether the command started
+  and finished. Read `problems` and `output` when available. If the command exited with `0`,
+  check for skipped tests, a missing restore step or a report path in `temrax.config.json`
+  that does not match the files the tool wrote.
+- **`python_env_*` (`tracked`, `unignored`, `unsafe_home`, `invalid`, `ambiguous`):** An in-project
+  `.venv/` must hold no Git-tracked files, be ignored by a **committed** `.gitignore`, point
+  `pyvenv.cfg` `home` and interpreter links outside the checkout, and be unambiguous (activate one
+  via `VIRTUAL_ENV`). Accepted environments appear in `pythonEnvironment`.
+- **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
+  or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
+  committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
+- **`tool_missing` or `tool_not_executable`:** Start Temrax with the same `PATH` as your shell,
+  keeping required tools outside `node_modules` / `npx` caches. On Linux/macOS, mark tracked
+  wrappers executable (`git update-index --chmod=+x gradlew`); on Windows, keep `mvnw.cmd` and
+  `gradlew.bat` lowercase in Git.
+- **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (one-time stops per branch):**
+  Temrax stops at most twice per branch on this computer—once for unnamed results before tests, and
+  once for unreadable, missing, or hardcoded literal expected values (`The test writes the expected text itself for: <names>.`). Follow `next`: assert the result first, report the measured value
+  with your tool's line (`Vitest 3.2+`, `Go 1.25+`, `pytest` parameter + `junit_family = xunit1`,
+  `fs` import for JS `TEMRAX_PROOF`; see [Criteria and Verified](criteria.md)), push, and run
+  `temrax deliver` again.
+- **`result_differs`:** `The tests are green, but a reported value differs from the expected one: ... Nothing was merged.`
+  Fix the code, test, or expected value (if the same number was formatted differently, report it as
+  written in the criterion).
+- **`assignment_missing`:** Follow `hint` to get the required QA plan or review, then run
+  `temrax deliver` again. If the hint calls for `temrax review run --request-file <file>`, put the
+  user's exact words in a UTF-8 file outside the checkout (1–65536 bytes, no secrets). On
   `history_incomplete`, run `git fetch --unshallow` first.
-- For **`base_changed`, `verify_stale` or `stale_base`**, fetch the latest default branch with
-  `git fetch origin`. Merge it into your change branch (for example, `git merge origin/main`),
-  push your branch, and run delivery again.
-- **`record_stale` (merge queue after an upgrade):** After an update on your computer, update the
-  Temrax version in the queue workflow too, then submit again; a new review does not help.
-- For **`push_failed`**, check the target branch on the remote before retrying. If it already
-  contains your tested commit, do not push it again.
-- **`no_change`:** The pull request has no file changes compared to `main`.
-- **`wrapper_changed`:** A build wrapper (such as `mvnw` or `gradlew`) changed in the same pull
-  request as other files. Deliver the build changes and the wrapper upgrade in separate pull
-  requests.
-- **Protected default branch without a merge queue:** When rules (such as `PULL_REQUEST`) or
-  repository merge settings disallow a direct fast-forward, `temrax deliver` no longer stops with
-  `queue_required`; it runs verification and the gate, exits `0` with `outcome: "verified"`, and
-  prints the head-bound merge command in `next.merge` when an allowed merge method exists. Before
-  running tests, delivery also checks whether the local clone matches GitHub (naming
-  `git remote set-url`, `GH_TOKEN`/`GITHUB_TOKEN` mismatches, or behind/ahead/diverged
-  `pull_refused` states).
-- **`update_unconfirmed`:** GitHub did not confirm whether the branch update landed. Check the pull
-  request and `main` on GitHub before retrying.
-- **Windows `occupied` after an upgrade:** On Windows, if an older version of Temrax reports
-  `occupied` during a review, a QA run or `temrax route` after a newer version has run, update every
-  installation of Temrax on that computer.
-- **GitHub proxy (HTTP 407), organization SAML/SSO (HTTP 403), or rate limits:** Temrax distinguishes
-  a corporate proxy failure (pointing to `HTTPS_PROXY` instead of `gh auth login`), an organization
-  SSO requirement (`gh repo view <owner>/<repo>`), and GitHub rate limits or failed closed-PR lookups
-  (`github_unavailable`, keeping your work and saved verification intact).
+- On **`merge_conflict`**, commit local edits, run `git fetch origin`, then merge the default
+  branch into yours (for example `git merge origin/main`). Resolve the conflicts and run
+  `git add -- <file>` for each resolved file. Run `git commit`, `git push` and `temrax deliver`
+  again.
+- **`base_changed`, `verify_stale`, or `stale_base`:** Run `git fetch origin`, merge the default
+  branch (for example `git merge origin/main`), push, and run delivery again.
+- **`record_stale`:** Changing a criterion can invalidate a review. Follow `hint` to renew the
+  required review or QA plan, then run `temrax deliver` again. If the merge queue uses an older
+  version of Temrax than you do locally, update the workflow to match and submit again.
+- **`merge_refused` with `merge.refused` set to `update_unconfirmed` on GitHub.** GitHub did
+  not confirm the merge. The target branch may have moved. Check whether the pull request
+  merged. Only if it is still open, run `git fetch origin`, merge the target into your branch
+  (for example `git merge origin/main`), push your branch, and run `temrax deliver` again.
+- **`push_failed` or `update_unconfirmed` during a push.** Check the target branch on the
+  remote named in the message. If your commit has already landed, do not push it again.
+- If `temrax deliver` was interrupted and now says that the branch has no commits ahead of `main`,
+  run `git fetch origin` and compare. If `origin/main` already holds your commit, it has landed.
+  It has no recorded proof, so Temrax does not count it as Verified.
+- **`wrapper_changed`:** Deliver build-wrapper changes (`mvnw`, `gradlew`) in their own pull
+  request, separate from other code changes.
+- **`pull_refused` or `github_unavailable`:** Check that the local remote, `GH_TOKEN`/`GITHUB_TOKEN`,
+  proxy (`HTTPS_PROXY` on HTTP 407), or organization SSO (`gh repo view <owner>/<repo>` on HTTP 403)
+  matches GitHub; rate limits keep your work and saved verification intact.
+
+## When the live page or an agent command stops
+
+- **`stale_generation`** means the page updated while you were choosing. Check the current
+  settings and try the action again.
+- **`config_changed`** means someone updated `temrax.config.json`. Read the latest file, keep
+  the other changes and repeat your choice on the updated page. In the terminal, run
+  `temrax agents` and use the new command.
+- **`config_unwritable`** means Temrax could not lock or write the file. Check the project
+  file permissions and close programs locking it. For a lock error, check that Temrax can create and
+  protect `~/.temrax/state/config-locks/` for your account. Then try again.
+- **`busy` while saving** means another command is updating this checkout. Let it finish,
+  then check the latest file before trying again.
+- **`confirmation_required`** asks you to review the warnings. Choose **Confirm and save**
+  only if you want those changes. Otherwise cancel and revise your choices.
+- **`key_name_changed`** means the name for this vendor changed. Check `credentials.names`
+  and reopen the entry for that vendor before trying again.
+- **`key_name_shared`** means two vendors would use the same name. Give each vendor its own
+  name in `credentials.names`. Check model entries and the other vendors' default names too.
+  Keep key values out of the project.
 
 ## More help
 
 - Ten most common first-hour stops: [When the first check stops](first-check.md)
-- Full list of pre-run refusal codes: [Refusals before anything runs](../design/test-commands.md#refusals-before-anything-runs)
+- [Project test commands that stop before running](../design/test-commands.md#refusals-before-anything-runs)
+- Image check stops and limits: [Image checks](../image-checks.md)
 - Known platform and language limits: [Open gaps](gaps.md)
 - Removing Temrax cleanly from a project: [Remove Temrax from a project](remove.md)
-
-### Image check stops (`#526`)
-
-When [image checks](../image-checks.md) are configured or requested by tests or a QA plan:
-
-- **`image_check_required`:** Inspect the named picture and run `temrax image check --from-tests`
-  before retrying `temrax deliver`.
-- **`image_batch_missing` / `image_report_invalid`:** Verification produced no batch or an invalid
-  request/picture under `TEMRAX_IMAGE_REPORTS` (regular ASCII file names, <= 16 KiB per JSON
-  request, <= 256 requests, <= 8 distinct static PNG/JPEG/WebP pictures <= 5 MiB each).
-- **`image_demand_missing` / `image_demand_invalid` / `image_demand_unreadable`:** A QA plan's
-  `IMAGE` demand did not match the test request, was malformed, or the plan could not be read.
-- **`image_limit_exceeded` / `image_too_large` / `image_unreadable` / `image_invalid` /
-  `image_answer_invalid`:** Direct or batch image inputs violated size/count/format checks (exit 3)
-  or the model returned an invalid answer (exit 2). Pictures taller than 2048 px warn with
-  `tall_picture`.

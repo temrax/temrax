@@ -269,6 +269,10 @@ test('under a required queue gate plain gate refuses before it judges; observing
   const before = refsOf(required);
   assert.equal(await required.run(required.gateArgs()), EXIT.refused);
   assert.equal(required.last().refusal, 'queue_gate_selected');
+  assert.match(
+    required.last().message,
+    /temrax gate --preliminary --repository .*--repository-name .*--pull-request/u,
+  );
   assert.deepEqual(refsOf(required), before, 'no decision, report or merge');
   assert.equal(required.main(), required.base);
   // The preliminary judgement works under it and names the stage.

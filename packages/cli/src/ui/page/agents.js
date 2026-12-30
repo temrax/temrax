@@ -39,6 +39,9 @@ const AG_STATE = {
   openStats: new Set(),
   examplesOpen: false,
   standardOpen: false,
+  modelsOpen: false,
+  modelsRefreshing: false,
+  modelsStatus: null,
 };
 
 const AG_PLAIN_CLIENT_ROLES = new Set(['architect', 'implementer', 'advisor', 'helper']);
@@ -389,8 +392,12 @@ function agProvidersByModel(catalogModels = [], existingModels = [], modelLists 
 }
 
 function agModelToken(item, providersByModel) {
+  const firstSegment = item.model.includes('/') ? item.model.split('/')[0] : null;
+  const needsProviderPrefix =
+    firstSegment !== null && Object.hasOwn(AG_PROVIDER_FAMILY, firstSegment);
   const providers = providersByModel.get(item.model);
-  const unambiguous = providers && providers.size === 1 && providers.has(item.provider);
+  const unambiguous =
+    !needsProviderPrefix && providers && providers.size === 1 && providers.has(item.provider);
   const head = unambiguous ? item.model : `${item.provider}/${item.model}`;
   return `${head}:${item.effort}`;
 }
@@ -403,31 +410,55 @@ function agBuildSetCommand(
   existingModels = [],
   modelLists = null,
 ) {
+  return agSetAction(edits, fingerprint, catalogModels, existingModels, modelLists).commandText;
+}
+
+// Derive the clipboard text and the service request from the same choices.
+// Never send a command string to the service or offer Save without a fingerprint.
+function agSetAction(
+  edits,
+  fingerprint,
+  catalogModels = [],
+  existingModels = [],
+  modelLists = null,
+) {
   const providersByModel = agProvidersByModel(catalogModels, existingModels, modelLists);
   const parts = ['temrax', 'agents', 'set'];
+  const payload = { kind: 'set', expect: fingerprint, edits: [] };
   for (const edit of edits) {
     if (edit.agent === 'image-checker' && edit.starter === 'temrax') {
       const image = edit.models[0];
-      parts.push(
-        '--image',
-        edit.remove ? 'off' : agShellQuote(agModelToken(image, providersByModel)),
-      );
+      payload.image = edit.remove ? 'off' : agModelToken(image, providersByModel);
+      parts.push('--image', agShellQuote(payload.image));
       continue;
     }
-    parts.push('--agent', agShellQuote(edit.agent));
-    if (edit.starter !== 'temrax') parts.push('--client', agShellQuote(edit.starter));
+    const cell = { agent: edit.agent };
+    parts.push('--agent', agShellQuote(cell.agent));
+    if (edit.starter !== 'temrax') {
+      cell.client = edit.starter;
+      parts.push('--client', agShellQuote(cell.client));
+    }
     if (edit.remove) {
+      cell.remove = true;
       parts.push('--remove');
     } else {
-      const tokens = [
-        ...(edit.callerModel ? ['caller'] : []),
-        ...edit.models.map((item) => agModelToken(item, providersByModel)),
-      ];
+      cell.models = edit.models.map((item) => agModelToken(item, providersByModel));
+      if (edit.callerModel) cell.callerModel = true;
+      const tokens = cell.callerModel ? ['caller', ...cell.models] : cell.models;
       parts.push('--models', agShellQuote(tokens.join(',')));
     }
+    payload.edits.push(cell);
   }
   if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
-  return parts.join(' ');
+  return { commandText: parts.join(' '), savePayload: fingerprint ? payload : null };
+}
+
+// A response can arrive after another edit. Clear only the entries actually sent.
+function agSavedEntries(staged) {
+  const submitted = new Map(staged);
+  return () => {
+    for (const [key, value] of submitted) if (staged.get(key) === value) staged.delete(key);
+  };
 }
 
 function agImagePermission(shares = []) {
@@ -523,20 +554,37 @@ function agSetNotices(edits, workingMatrix, catalogModels = [], agentsData) {
   return notices;
 }
 
-/** Pure command builder for `temrax agents apply` (whole setup chooser). */
 function agBuildApplyCommand(choice, fingerprint) {
-  const parts = ['temrax', 'agents', 'apply', '--setup', choice.setup];
+  return agApplyAction(choice, fingerprint).commandText;
+}
+
+function agApplyAction(choice, fingerprint) {
+  const payload = { kind: 'apply', expect: fingerprint, setup: choice.setup };
+  const parts = ['temrax', 'agents', 'apply', '--setup', payload.setup];
   if (choice.setup !== 'verify') {
-    if (choice.writers.length > 0) parts.push('--writers', agShellQuote(choice.writers.join(',')));
-    if (choice.reviewers.length > 0)
-      parts.push('--reviewers', agShellQuote(choice.reviewers.join(',')));
-    if (choice.setup === 'review-and-qa' && choice.qa) parts.push('--qa', agShellQuote(choice.qa));
-    if (choice.scope && choice.scope !== 'repository')
-      parts.push('--scope', agShellQuote(choice.scope));
-    if (choice.pay) parts.push('--pay', choice.pay);
+    if (choice.writers.length > 0) {
+      payload.writers = [...choice.writers];
+      parts.push('--writers', agShellQuote(payload.writers.join(',')));
+    }
+    if (choice.reviewers.length > 0) {
+      payload.reviewers = [...choice.reviewers];
+      parts.push('--reviewers', agShellQuote(payload.reviewers.join(',')));
+    }
+    if (choice.setup === 'review-and-qa' && choice.qa) {
+      payload.qa = choice.qa;
+      parts.push('--qa', agShellQuote(payload.qa));
+    }
+    if (choice.scope && choice.scope !== 'repository') {
+      payload.scope = choice.scope;
+      parts.push('--scope', agShellQuote(payload.scope));
+    }
+    if (choice.pay) {
+      payload.pay = choice.pay;
+      parts.push('--pay', payload.pay);
+    }
   }
   if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
-  return parts.join(' ');
+  return { commandText: parts.join(' '), savePayload: fingerprint ? payload : null };
 }
 
 function agCellKey(agent, starter) {
@@ -869,6 +917,7 @@ function agOpenEditor(agentsData, mode, agent, starter, initialChoice, returnFoc
 }
 
 function agStageEdit(workingMatrix, edit) {
+  if (typeof agClearEffectiveBanner === 'function') agClearEffectiveBanner();
   const key = agCellKey(edit.agent, edit.starter);
   const original = workingMatrix?.matrix.find((row) => row.agent === edit.agent)?.set[edit.starter];
   const nextChoice = agEditToChoice(edit);
@@ -1382,12 +1431,27 @@ function agEditorPanel(agentsData, workingMatrix) {
   );
 }
 
+function agAcceptConflictFingerprint(freshAgents) {
+  const nextFp = freshAgents?.report?.workingFolder?.fingerprint ?? null;
+  if (!nextFp) return;
+  const hasActiveDraft =
+    Boolean(AG_STATE.editor) ||
+    AG_STATE.staged.size > 0 ||
+    Boolean(AG_STATE.review.author) ||
+    AG_STATE.reviewEdits.size > 0 ||
+    Boolean(AG_STATE.setup?.edited);
+  AG_STATE.fingerprint = nextFp;
+  if (!hasActiveDraft && AG_STATE.stale) {
+    agReconsiderDraft();
+  }
+}
+
 function agPendingPanel(agentsData, workingMatrix) {
   if (AG_STATE.staged.size === 0) return null;
   const edits = [...AG_STATE.staged.values()];
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
-  const cmd = agBuildSetCommand(
+  const action = agSetAction(
     edits,
     fingerprint,
     agentsData.catalog?.models ?? [],
@@ -1407,13 +1471,18 @@ function agPendingPanel(agentsData, workingMatrix) {
     return `Set ${edit.agent} in ${place} to ${list.join(' → ')}`;
   };
 
+  const live = Boolean(agLiveConnection());
   return h(
     'div',
     { class: 'tx-pad ui-rm-pending', role: 'region', 'aria-label': 'Staged agent changes' },
     h(
       'div',
       { class: 'ui-rm-editor-head' },
-      h('h3', null, `Changes to copy (${plural(edits.length, 'cell')})`),
+      h(
+        'h3',
+        null,
+        `${live ? 'Pending changes' : 'Changes to copy'} (${plural(edits.length, 'cell')})`,
+      ),
       h(
         'button',
         {
@@ -1464,7 +1533,11 @@ function agPendingPanel(agentsData, workingMatrix) {
             h(
               'div',
               { class: entry.check ? 'tx-note tx-warn' : 'tx-note ui-rm-info' },
-              h('strong', null, entry.check ? 'Check before copying' : 'Note'),
+              h(
+                'strong',
+                null,
+                entry.check ? (live ? 'Check before saving' : 'Check before copying') : 'Note',
+              ),
               h('p', null, entry.text),
             ),
           ),
@@ -1473,7 +1546,9 @@ function agPendingPanel(agentsData, workingMatrix) {
     problem
       ? h('p', { class: 'tx-note tx-warn' }, problem)
       : agActionBar({
-          commandText: cmd,
+          ...action,
+          onSaved: agSavedEntries(AG_STATE.staged),
+          onConfigChanged: agAcceptConflictFingerprint,
           upgrade: edits.some((edit) => edit.starter !== 'temrax' && !edit.remove)
             ? agUpgrade(agentsData, 10)
             : null,
@@ -1481,6 +1556,12 @@ function agPendingPanel(agentsData, workingMatrix) {
         }),
     agDeliveryBox(),
   );
+}
+
+function agSharedDuties(entry) {
+  if (!entry?.reviewPaths) return null;
+  const paths = (scope) => (scope === 'repository' ? 'every change' : scope.join(', '));
+  return sub(`QA on ${paths(entry.required)} · Review on ${paths(entry.reviewPaths)}`);
 }
 
 function agMatrixPanel(agentsData) {
@@ -1680,7 +1761,12 @@ function agMatrixPanel(agentsData) {
         h(
           'tr',
           { class: 'ui-row ui-ag-agent-row', onclick: rowClicked },
-          h('th', { scope: 'row' }, toggleBtn),
+          h(
+            'th',
+            { scope: 'row' },
+            toggleBtn,
+            agSharedDuties(active?.agents?.find((entry) => entry.agent === agent)),
+          ),
           cells,
         ),
       );
@@ -1919,25 +2005,36 @@ function agReviewDetails(matrix, pairings) {
 
 // Review changes share a single fingerprint. Omitting --second preserves a project's
 // existing rule. A replacement belongs to the same vendor as the first model.
-function agBuildReviewCommand(rows, fingerprint) {
+function agReviewAction(rows, fingerprint) {
   if (!rows.length || !fingerprint) return null;
   const args = ['temrax', 'agents', 'review'];
+  const payload = { kind: 'review', expect: fingerprint, rows: [] };
   for (const { author, by, fallback, second } of rows) {
     if (!by || by.provider === author.provider || (fallback && fallback.provider !== by.provider))
       return null;
-    args.push(
-      '--written-by',
-      agShellQuote(author.nameToken ?? author.model ?? author.provider),
-      '--by',
-      agShellQuote([by.token, fallback?.token].filter(Boolean).join(',')),
-    );
-    if (second) args.push('--second', agShellQuote(second.token));
+    const row = {
+      writtenBy: author.nameToken ?? author.model ?? author.provider,
+      by: [by.token, fallback?.token].filter(Boolean),
+    };
+    args.push('--written-by', agShellQuote(row.writtenBy), '--by', agShellQuote(row.by.join(',')));
+    if (second) {
+      row.second = [second.token];
+      args.push('--second', agShellQuote(second.token));
+    }
+    payload.rows.push(row);
   }
   args.push('--expect', agShellQuote(fingerprint));
-  return args.join(' ');
+  return { commandText: args.join(' '), savePayload: payload };
+}
+
+function agBuildReviewCommand(rows, fingerprint) {
+  return agReviewAction(rows, fingerprint)?.commandText ?? null;
 }
 
 function agReviewName(data, provider, model) {
+  const firstSegment = model.includes('/') ? model.split('/')[0] : null;
+  if (firstSegment !== null && Object.hasOwn(AG_PROVIDER_FAMILY, firstSegment))
+    return provider + '/' + model;
   const providersByModel = agProvidersByModel(
     data.catalog?.models ?? [],
     data.workingConfig?.existingModels ?? [],
@@ -2076,7 +2173,7 @@ function agReviewEditor(data, mode, matrix) {
     agRedraw('ag-Work written by');
   };
   const rows = [...staged.values()];
-  const reviewCommand = agBuildReviewCommand(rows, data.report.workingFolder.fingerprint);
+  const rawAction = agReviewAction(rows, data.report.workingFolder.fingerprint);
   const changes = rows.flatMap((row) => {
     const cell = { author: row.author, starter: 'temrax', remove: false };
     return [
@@ -2084,9 +2181,9 @@ function agReviewEditor(data, mode, matrix) {
       ...(row.second ? [{ ...cell, agent: config.secondReviewRole, models: [row.second] }] : []),
     ];
   });
-  const payment = reviewCommand ? agReviewPayment(data, false) : {};
+  const payment = rawAction ? agReviewPayment(data, false) : {};
   const problem = payment.problem ?? agChangesProblem(data, changes, 'review');
-  const cmd = problem ? null : reviewCommand;
+  const action = problem ? null : rawAction;
   const notices = agSetNotices(changes, matrix, data.catalog.models, data).filter((n) => n.check);
   return h(
     'div',
@@ -2191,21 +2288,23 @@ function agReviewEditor(data, mode, matrix) {
       : null,
     problem ? h('p', { class: 'tx-note tx-warn' }, problem) : null,
     notices.map((n) => h('p', { class: 'tx-note tx-warn' }, n.text)),
-    cmd ? muted(payment.text) : null,
-    cmd && rows.some((row) => row.second)
+    action ? muted(payment.text) : null,
+    action && rows.some((row) => row.second)
       ? muted('A new second review rule requires a different model.')
       : null,
     rows.some((row) => row.second) && !config.secondReviewTags.length
       ? h('p', { class: 'tx-note tx-warn' }, 'No risk tags require a second review yet.')
       : null,
-    cmd
+    action
       ? agActionBar({
-          commandText: cmd,
+          ...action,
+          onSaved: agSavedEntries(staged),
+          onConfigChanged: agAcceptConflictFingerprint,
           upgrade: agUpgrade(data, 10),
           lead: 'Run in your project folder. Each row replaces its first review list.',
         })
       : null,
-    cmd ? agDeliveryBox() : null,
+    action ? agDeliveryBox() : null,
   );
 }
 
@@ -2349,7 +2448,9 @@ function agCrossModelPanel(agentsData) {
       muted(
         config.firstReviews.length
           ? 'A model rule takes priority over the vendor rule. Only a model from the same vendor can replace an unavailable reviewer. '
-          : 'No review is required. ',
+          : config.secondReviewTags.length
+            ? ''
+            : 'No review is required. ',
         config.secondReviewTags.length
           ? 'A second review applies to ' + config.secondReviewTags.join(', ') + '.'
           : 'No risk tags require a second review.',
@@ -2580,6 +2681,7 @@ function agEmptyPanel(agentsData) {
   const s = agInitSetup(agentsData);
   const working = agentsData.report.workingFolder;
   const fingerprint = working.state === 'read' ? working.fingerprint : null;
+  const action = agApplyAction(s, fingerprint);
   const review = s.setup !== 'verify';
   const payment = review ? agReviewPayment(agentsData, true) : {};
 
@@ -2590,9 +2692,7 @@ function agEmptyPanel(agentsData) {
       'div',
       { class: 'tx-pad ui-head' },
       h('h2', { id: 'ag-empty-title' }, 'No agents configured yet'),
-      muted(
-        'Choose how Temrax should check changes in this project, then run the command in your project folder.',
-      ),
+      muted('Choose how Temrax should check changes in this project.'),
     ),
     h(
       'div',
@@ -2658,10 +2758,18 @@ function agEmptyPanel(agentsData) {
       payment.problem
         ? h('p', { class: 'tx-note tx-warn' }, payment.problem)
         : agActionBar({
-            commandText: agBuildApplyCommand(s, fingerprint),
+            ...action,
             technical: review,
             upgrade: s.setup === 'review-and-qa' ? agUpgrade(agentsData, 8) : null,
             lead: 'Run this command in your project folder.',
+            onConfigChanged: agAcceptConflictFingerprint,
+            onSaved: () => {
+              if (
+                AG_STATE.setup === s &&
+                agApplyAction(s, fingerprint).commandText === action.commandText
+              )
+                AG_STATE.setup = null;
+            },
           }),
       payment.problem ? null : agDeliveryBox(),
     ),
@@ -3025,6 +3133,112 @@ function agOptionalAgents(offer, fingerprint, data) {
   ];
 }
 
+const AG_MODEL_STATUS_LINES = {
+  updated: 'List refreshed.',
+  fresh: 'The saved list is still current.',
+  no_key: 'No key is set. Add one in Smart API Router, then look up again.',
+  not_signed_in: 'Sign in to this client, then look up again.',
+  not_installed: 'Temrax could not find this client. Check the installation.',
+  timeout: 'The lookup took too long. Try again.',
+  partial_page: 'Only part of the list arrived. Try again.',
+  malformed: 'Temrax could not read the reply. Check for a client update.',
+  unconfirmed: 'Temrax could not confirm the list. Try again later.',
+  store_failed:
+    'Temrax could not update the list on this computer. Check that you can write to ~/.temrax/state/models.',
+};
+
+function agModelRefreshLine(entry) {
+  const label = entry?.label || entry?.source || 'Model list';
+  const status = entry?.status;
+  const retained =
+    status !== 'updated' &&
+    status !== 'fresh' &&
+    status !== 'no_key' &&
+    status !== 'not_signed_in' &&
+    typeof entry?.fetchedAt === 'string' &&
+    entry.fetchedAt.length > 0;
+  const suffix = retained ? ' The previous list is still available.' : '';
+  if (status === 'refused') {
+    return [
+      `${label} · The vendor refused the key. Check the key in your shell or run `,
+      code(`temrax keys set ${entry.source}`),
+      `.${suffix}`,
+    ];
+  }
+  const message = AG_MODEL_STATUS_LINES[status] ?? 'The list is unavailable. Try again later.';
+  return [`${label} · ${message}${suffix}`];
+}
+
+async function agRunModelsRefresh() {
+  const live = agLiveConnection();
+  if (!live || !live.refreshModels || !live.isConnected() || AG_STATE.modelsRefreshing) return;
+  AG_STATE.modelsRefreshing = true;
+  AG_STATE.modelsStatus = null;
+  show();
+  const res = await live.refreshModels({});
+  AG_STATE.modelsRefreshing = false;
+  if (res.status === 200 && res.body?.ok) {
+    const results = Array.isArray(res.body.results) ? res.body.results : [];
+    AG_STATE.modelsStatus = {
+      ok: true,
+      heading: 'Model lists',
+      lines: results.length
+        ? results.map(agModelRefreshLine)
+        : [['No model lists were reported. Try “Look up again”.']],
+    };
+    if (res.body.agents) live.publishAgents(res.body.agents, res.body.generation);
+    else show();
+    return;
+  }
+  AG_STATE.modelsStatus = {
+    ok: false,
+    text: res.body?.message || 'Could not refresh model lists.',
+    lines: [],
+  };
+  show();
+}
+
+function agRefreshModelsControl(staticLead) {
+  const live = agLiveConnection();
+  if (!live || !live.refreshModels) {
+    return [command('temrax agents models --refresh'), staticLead ? muted(staticLead) : null];
+  }
+  const connected = live.isConnected();
+  const busy = AG_STATE.modelsRefreshing;
+  const status = AG_STATE.modelsStatus;
+  return [
+    h(
+      'div',
+      { class: 'tx-row ui-live-action-row' },
+      h(
+        'button',
+        {
+          class: 'tx-btn tx-primary',
+          type: 'button',
+          'data-live-action': 'models-refresh',
+          disabled: !connected || busy,
+          onclick: () => void agRunModelsRefresh(),
+        },
+        busy ? 'Looking up models…' : 'Look up again',
+      ),
+      !connected ? muted('Live updates stopped. Run temrax ui again.') : null,
+    ),
+    status
+      ? h(
+          'div',
+          {
+            class: status.ok ? 'tx-note ui-rm-info' : 'tx-note tx-warn',
+            role: 'status',
+          },
+          status.heading ? h('p', null, h('strong', null, status.heading)) : null,
+          ...(status.lines ?? []).map((parts) => h('p', null, ...parts)),
+          status.text ? h('p', null, status.text) : null,
+        )
+      : null,
+    muted('Or run in the project folder: ', code('temrax agents models --refresh')),
+  ];
+}
+
 function agModelLists(data) {
   const providers = AG_PROVIDERS.map(([provider, label]) => [provider, label + ' API']);
   const rows = [...AG_STARTERS.slice(0, 3), ...providers].map(([source, title]) => {
@@ -3038,7 +3252,13 @@ function agModelLists(data) {
   });
   return h(
     'details',
-    { class: 'tx-panel ui-ag-examples' },
+    {
+      class: 'tx-panel ui-ag-examples',
+      open: AG_STATE.modelsOpen,
+      ontoggle: ({ currentTarget }) => {
+        if (currentTarget.isConnected) AG_STATE.modelsOpen = currentTarget.open;
+      },
+    },
     h('summary', { class: 'tx-pad' }, 'Model lists'),
     h(
       'div',
@@ -3050,9 +3270,8 @@ function agModelLists(data) {
       muted(
         'Where a list gives no effort levels, the adapter suggests levels not confirmed by the vendor.',
       ),
-      h('h3', null, 'Look up again'),
-      command('temrax agents models --refresh'),
-      muted('Run in the project folder, then reopen the page with temrax ui.'),
+      agLiveConnection()?.refreshModels ? null : h('h3', null, 'Look up again'),
+      ...agRefreshModelsControl('Run in the project folder, then reopen the page with temrax ui.'),
     ),
   );
 }
@@ -3071,7 +3290,7 @@ function agSkippedCells(offer) {
       ),
     ),
     muted('Update ' + clients.join(', ') + ' and look up the models again.'),
-    command('temrax agents models --refresh'),
+    ...agRefreshModelsControl(null),
   ];
 }
 
@@ -3120,6 +3339,7 @@ function agStandardPanel(data) {
 }
 
 function drawAgents() {
+  if (typeof agSyncSavedBanner === 'function') agSyncSavedBanner(DATA.agents);
   const head = h(
     'div',
     { class: 'tx-intro' },
@@ -3200,10 +3420,13 @@ function drawAgents() {
     ];
   if (report.workingFolder.state === 'missing' && !hasAny)
     return [head, note(report.workingFolder.cause, report.workingFolder.next)];
-  if (!hasAny && AG_STATE.stale) return [head, muted('No agents configured yet.')];
+  if (!hasAny && AG_STATE.stale)
+    return [head, agSavedBanner(), agLiveNoticeBanner(), muted('No agents configured yet.')];
   if (!hasAny)
     return [
       head,
+      agSavedBanner(),
+      agLiveNoticeBanner(),
       agStandardPanel(agentsData),
       agExamples(agentsData),
       agModelLists(agentsData),
@@ -3212,6 +3435,8 @@ function drawAgents() {
   return [
     head,
     agNeedsSchemaUpgrade(agentsData) ? agSchemaUpgradeNote() : null,
+    agSavedBanner(),
+    agLiveNoticeBanner(),
     agMatrixPanel(agentsData),
     agExamples(agentsData),
     agStandardPanel(agentsData),

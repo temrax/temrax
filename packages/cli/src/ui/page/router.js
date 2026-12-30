@@ -7,6 +7,7 @@ const RT_DEFAULT_BUDGET = 10;
 
 const RT_STATE = {
   keyFor: null,
+  keyFeedback: null,
   draft: null,
   draftFingerprint: null,
 };
@@ -71,11 +72,21 @@ function rtCurrent(agentsData, draft = RT_STATE.draft) {
   const base = rtBaseline(agentsData);
   if (!draft) return base;
   const pay = draft.pay ?? base.pay;
+  const timeoutMinutes =
+    draft.timeoutMinutes !== undefined ? draft.timeoutMinutes : base.timeoutMinutes;
+  const timeoutMs =
+    draft.timeoutMinutes !== undefined
+      ? draft.timeoutMinutes === null
+        ? base.timeoutMs
+        : draft.timeoutMinutes * 60_000
+      : base.timeoutMs;
   return {
     ...base,
     ...draft,
     pay,
     ...rtBudget(base, draft.typedBudget, pay),
+    timeoutMs,
+    timeoutMinutes,
     shares: { ...base.shares, ...draft.shares },
   };
 }
@@ -182,33 +193,72 @@ function rtChanges(base, draft) {
 
 /** Pure command builder for Smart API Router and delivery changes. */
 function rtBuildCommand(changes, fingerprint) {
-  if (changes.length === 0) return null;
+  return rtSetAction(changes, null, fingerprint).commandText;
+}
+
+/** Paired CLI command and structured live-service payload built from the exact same router changes. */
+function rtSetAction(changes, current, fingerprint) {
+  if (changes.length === 0) return { commandText: null, savePayload: null };
   const parts = ['temrax', 'agents', 'set'];
+  const payload = { kind: 'set', expect: fingerprint };
+  const shares = [];
   for (const change of changes) {
     for (const token of change.flag) parts.push(agShellQuote(token));
+    if (!current) continue;
+    if (change.key === 'pay') payload.pay = current.pay;
+    else if (change.key === 'budget') payload.budget = current.budget;
+    else if (change.key === 'atBudget') payload.atBudget = current.atBudget;
+    else if (change.key === 'timeoutMinutes') payload.timeoutMinutes = current.timeoutMinutes;
+    else if (change.key === 'merge') payload.merge = current.merge;
+    else if (change.key === 'collectAfterDelivery')
+      payload.collectAfterDelivery = current.collectAfterDelivery;
+    else if (change.provider) {
+      const after = current.shares[change.provider];
+      shares.push(
+        after.operations.length === 0
+          ? { provider: change.provider, remove: true }
+          : {
+              provider: change.provider,
+              operations: [...after.operations],
+              sides: [...after.sides],
+              attachments: Boolean(after.attachments),
+            },
+      );
+    }
   }
+  if (shares.length > 0) payload.shares = shares;
   if (fingerprint) parts.push('--expect', agShellQuote(fingerprint));
-  return parts.join(' ');
+  return { commandText: parts.join(' '), savePayload: fingerprint && current ? payload : null };
 }
 
 function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep = null) {
+  if (typeof agClearEffectiveBanner === 'function') agClearEffectiveBanner();
   const base = rtBaseline(agentsData);
-  const next = { ...RT_STATE.draft, shares: { ...RT_STATE.draft?.shares } };
+  const prev = RT_STATE.draft ?? {};
+  const nextDraft = {
+    ...prev,
+    shares: { ...(prev.shares ?? {}) },
+  };
+  const setOrClear = (field, nextValue) => {
+    if (base[field] === nextValue) delete nextDraft[field];
+    else nextDraft[field] = nextValue;
+  };
   if (key.startsWith('share:')) {
     const provider = key.slice('share:'.length);
-    next.shares[provider] = value;
+    const baseShare = base.shares[provider] ?? { operations: [], sides: [], attachments: false };
+    if (rtShareEquals(baseShare, value)) delete nextDraft.shares[provider];
+    else nextDraft.shares[provider] = value;
   } else if (key === 'pay') {
-    next.pay = value;
-    if (value === 'subscription') next.typedBudget = null;
+    setOrClear('pay', value);
+    if (value === 'subscription') delete nextDraft.typedBudget;
   } else if (key === 'budget') {
-    next.typedBudget = value;
-  } else if (key === 'timeoutMinutes') {
-    next.timeoutMinutes = value;
-    next.timeoutMs = value === null ? base.timeoutMs : value * 60_000;
+    if (value === null) delete nextDraft.typedBudget;
+    else nextDraft.typedBudget = value;
   } else {
-    next[key] = value;
+    setOrClear(key, value);
   }
-  const hasChanges = rtChanges(base, rtCurrent(agentsData, next)).length > 0;
+  if (Object.keys(nextDraft.shares).length === 0) delete nextDraft.shares;
+  const hasChanges = rtChanges(base, rtCurrent(agentsData, nextDraft)).length > 0;
   if (!hasChanges) {
     RT_STATE.draft = null;
     RT_STATE.draftFingerprint = null;
@@ -217,7 +267,7 @@ function rtSetField(agentsData, key, value, preferredKeep = null, fallbackKeep =
       const working = agentsData?.report?.workingFolder;
       RT_STATE.draftFingerprint = working?.state === 'read' ? working.fingerprint : null;
     }
-    RT_STATE.draft = next;
+    RT_STATE.draft = nextDraft;
   }
   agRedraw(preferredKeep, fallbackKeep);
 }
@@ -255,6 +305,8 @@ function rtUsedBy(agentsData, matrix, providerId) {
 
 function rtKeysPanel(agentsData) {
   const matrix = agActiveMatrix(agentsData?.report);
+  const live = agLiveConnection();
+  const verifiedSet = new Set(agentsData?.verifiedKeys ?? []);
   const rows = AG_PROVIDERS.map(([id, label]) => {
     const keyName = agKeyNameFor(agentsData, id);
     const keyState = agKeyStateFor(agentsData, id);
@@ -268,7 +320,11 @@ function rtKeysPanel(agentsData) {
       null,
       h('th', { scope: 'row' }, label),
       h('td', { 'data-label': 'Name' }, code(keyName)),
-      h('td', { 'data-label': 'Status' }, agKeyStatusBadge(keyState, keySource, keyNeeded)),
+      h(
+        'td',
+        { 'data-label': 'Status' },
+        agKeyStatusBadge(keyState, keySource, keyNeeded, verifiedSet.has(keyName)),
+      ),
       h('td', { 'data-label': 'Used by' }, rtUsedBy(agentsData, matrix, id)),
       h(
         'td',
@@ -282,6 +338,7 @@ function rtKeysPanel(agentsData) {
             'data-keep': `rt-key:${id}`,
             onclick: () => {
               RT_STATE.keyFor = open ? null : id;
+              RT_STATE.keyFeedback = null;
               agRedraw(`rt-key:${id}`);
             },
           },
@@ -296,19 +353,43 @@ function rtKeysPanel(agentsData) {
   const openCanRemove =
     openSource === 'key_file' || openSource === 'key_file_present' || openSource === 'environment';
   const startedWithRepository = Boolean(DATA.project?.startedWithRepository);
+  const openKeyName = openVendor ? agKeyNameFor(agentsData, openVendor) : null;
+  const liveKeyControls =
+    openVendor && live?.renderKeyEntry
+      ? live.renderKeyEntry({
+          vendor: openVendor,
+          keyName: openKeyName,
+          label: agProviderLabel(openVendor),
+          canRemove: openSource === 'key_file' || openSource === 'key_file_present',
+          feedback: RT_STATE.keyFeedback,
+          onFeedback: (fb) => {
+            RT_STATE.keyFeedback = fb;
+          },
+          h,
+          code,
+          show,
+        })
+      : null;
   const drawer = openVendor
     ? h(
         'div',
         { class: 'tx-pad ui-end ui-ag-drawer' },
+        liveKeyControls,
         h(
           'p',
           null,
-          h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
-          startedWithRepository
-            ? "Run it in this project's folder. It asks for the key hidden, checks it once with the vendor, and stores it in "
-            : 'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
-          code('~/.temrax/keys.env'),
-          ':',
+          live
+            ? startedWithRepository
+              ? "Or run this in this project's folder:"
+              : 'Or run this in your terminal:'
+            : [
+                h('strong', null, `Connect ${agProviderLabel(openVendor)}. `),
+                startedWithRepository
+                  ? "Run it in this project's folder. It asks for the key hidden, checks it once with the vendor, and stores it in "
+                  : 'Run this in your terminal. It asks for the key hidden, checks it once with the vendor, and stores it in ',
+                code('~/.temrax/keys.env'),
+                ':',
+              ],
         ),
         command(`temrax keys set ${openVendor}`),
         openCanRemove
@@ -336,7 +417,9 @@ function rtKeysPanel(agentsData) {
       { class: 'tx-pad ui-head' },
       h('h2', { id: 'rt-keys-title' }, 'API keys'),
       muted(
-        'One key for each vendor. You type it in your terminal, hidden; it is stored in your home folder, readable only by you, and never enters this page, the clipboard, the project or an agent.',
+        live
+          ? 'One key for each vendor. Enter it hidden here or in your terminal; it is stored only in your home folder, readable only by you, and never enters a saved file, the project or an agent.'
+          : 'One key for each vendor. You type it in your terminal, hidden; it is stored in your home folder, readable only by you, and never enters this page, the clipboard, the project or an agent.',
       ),
     ),
     h(
@@ -943,10 +1026,18 @@ function rtPendingPanel(agentsData, base, current, changes) {
     liveFingerprint !== null &&
     RT_STATE.draftFingerprint !== liveFingerprint;
   const isFirstSetup = agentsData?.report?.inEffect?.state === 'missing';
-  const cmd = rtBuildCommand(changes, expectFingerprint);
+  const action = rtSetAction(changes, current, expectFingerprint);
+  const submittedDraft = RT_STATE.draft;
   const activeMatrix = agActiveMatrix(agentsData?.report);
   const imageChecker = agImageCheckerOf(activeMatrix);
 
+  const liveConn = agLiveConnection();
+  const live = Boolean(liveConn);
+  const zeroApiBlocked =
+    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
+  const saveAvailable = Boolean(
+    liveConn && liveConn.isConnected() && action.savePayload && !zeroApiBlocked,
+  );
   const upgrade = changes.some((c) => c.key === 'collectAfterDelivery')
     ? 10
     : changes.some((c) => c.key === 'atBudget')
@@ -955,11 +1046,11 @@ function rtPendingPanel(agentsData, base, current, changes) {
   const notices = [];
   if (staleDraft) {
     notices.push(
-      'temrax.config.json changed on disk since you started editing. Discard these changes and apply them again so you do not overwrite newer settings.',
+      saveAvailable
+        ? 'temrax.config.json changed while you were editing. Your changes are still here. Click Save to review the latest settings before saving again.'
+        : 'temrax.config.json changed while you were editing. Your changes are still here. Check the latest settings before applying them.',
     );
   }
-  const zeroApiBlocked =
-    current.pay === 'api' && current.budget === 0 && changes.some((c) => c.key === 'pay');
   if (current.pay === 'api' && current.budget === 0 && !zeroApiBlocked) {
     notices.push(
       current.atBudget === 'warn'
@@ -1013,7 +1104,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
         h(
           'h3',
           { id: 'rt-pending-title' },
-          `Changes to copy (${plural(changes.length, 'setting change')})`,
+          `${live ? 'Pending changes' : 'Changes to copy'} (${plural(changes.length, 'setting change')})`,
         ),
         h(
           'button',
@@ -1060,7 +1151,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
               h(
                 'div',
                 { class: 'tx-note tx-warn' },
-                h('strong', null, 'Check before copying'),
+                h('strong', null, live ? 'Check before saving' : 'Check before copying'),
                 h('p', null, text),
               ),
             ),
@@ -1079,7 +1170,17 @@ function rtPendingPanel(agentsData, base, current, changes) {
             ),
           )
         : agActionBar({
-            commandText: cmd,
+            ...action,
+            onSaved: () => {
+              if (RT_STATE.draft === submittedDraft) {
+                RT_STATE.draft = null;
+                RT_STATE.draftFingerprint = null;
+              }
+            },
+            onConfigChanged: (freshAgents) => {
+              const working = freshAgents?.report?.workingFolder;
+              RT_STATE.draftFingerprint = working?.state === 'read' ? working.fingerprint : null;
+            },
             upgrade:
               !changes.some((c) => c.key === 'merge') && upgrade
                 ? agUpgrade(agentsData, upgrade)
@@ -1096,6 +1197,7 @@ function rtPendingPanel(agentsData, base, current, changes) {
 }
 
 function drawRouter() {
+  if (typeof agSyncSavedBanner === 'function') agSyncSavedBanner(DATA.agents);
   const head = h(
     'div',
     { class: 'tx-intro' },
@@ -1155,6 +1257,15 @@ function drawRouter() {
   return [
     head,
     needsUpgrade ? agSchemaUpgradeNote() : null,
+    agSavedBanner(),
+    agLiveNoticeBanner(),
+    report.workingFolder.state === 'refused'
+      ? note(`Working folder temrax.config.json refused: ${report.workingFolder.cause}`, [
+          code(report.workingFolder.code),
+          ' ',
+          report.workingFolder.next,
+        ])
+      : null,
     rtKeysPanel(agentsData),
     rtPaymentAndLimits(agentsData, current, editable),
     rtSharesPanel(agentsData, current, editable),

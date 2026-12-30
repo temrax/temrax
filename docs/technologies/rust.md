@@ -154,5 +154,8 @@ Setup adds `CARGO_HOME`, `RUSTUP_HOME`, `APPDATA`, `INCLUDE`, `LIB` and
 and linker tools on PATH. Verification uses the local Cargo cache.
 The preset passes no registry credentials or Rust flags.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF`:
+`if let Ok(p) = std::env::var("TEMRAX_PROOF") { use std::io::Write; writeln!(std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap(), "balance-after={x}").unwrap(); }`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

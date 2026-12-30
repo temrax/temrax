@@ -1,9 +1,10 @@
 # Remove Temrax from a project
 
-Temrax installs no Git hook, changes no Git setting, starts no service and pushes no refs of its
-own. Existing merges stay on the default branch, whether you or Temrax made them. Removing Temrax means three things: the files of `temrax init` in the repository,
-a few refs in your clone, and one folder in your home (plus, on Windows, the personal-host mark if
-you set it).
+Temrax installs no Git hook, changes no Git setting and pushes no refs of its own. If `temrax ui`
+is still running, press Ctrl+C in its terminal before removing Temrax. It leaves no permanent service.
+Existing merges stay on the default branch, whether you or Temrax made them. To remove Temrax,
+clean up the files of `temrax init` in the repository, a few refs in your clone and local data in
+your home folder. Windows also keeps a personal-host mark if you set it.
 
 Check the original `temrax init` result or the setup diff before removing files. Setup leaves
 existing imports alone. If you cannot tell who added an import, keep it.
@@ -15,13 +16,13 @@ the skill files that setup created fresh by exact file name (never delete whole 
 so any file of yours sharing a skill folder stays untouched):
 
 ```sh
-rm -f temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-spec/agents/openai.yaml .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-define/agents/openai.yaml .claude/skills/temrax-ship/SKILL.md .claude/skills/temrax-ship/agents/openai.yaml .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
+rm -f temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-ship/SKILL.md .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
 ```
 
 In Windows PowerShell, `rm -f` fails because `rm` is an alias for `Remove-Item`. Use:
 
 ```powershell
-'temrax.config.json','.claude/skills/temrax-spec/SKILL.md','.claude/skills/temrax-spec/agents/openai.yaml','.claude/skills/temrax-define/SKILL.md','.claude/skills/temrax-define/agents/openai.yaml','.claude/skills/temrax-ship/SKILL.md','.claude/skills/temrax-ship/agents/openai.yaml','.agents/skills/temrax-spec/SKILL.md','.agents/skills/temrax-spec/agents/openai.yaml','.agents/skills/temrax-define/SKILL.md','.agents/skills/temrax-define/agents/openai.yaml','.agents/skills/temrax-ship/SKILL.md','.agents/skills/temrax-ship/agents/openai.yaml' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Remove-Item -Force
+'temrax.config.json','.claude/skills/temrax-spec/SKILL.md','.claude/skills/temrax-define/SKILL.md','.claude/skills/temrax-ship/SKILL.md','.agents/skills/temrax-spec/SKILL.md','.agents/skills/temrax-spec/agents/openai.yaml','.agents/skills/temrax-define/SKILL.md','.agents/skills/temrax-define/agents/openai.yaml','.agents/skills/temrax-ship/SKILL.md','.agents/skills/temrax-ship/agents/openai.yaml' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Remove-Item -Force
 ```
 
 If `changed` also named a new helper file such as `.config/nextest.toml`,
@@ -42,7 +43,9 @@ Empty folders such as `.claude/skills`, `.agents/skills`, `.claude` or `.agents`
 does not track them.
 
 Do not use `git restore .` or `git clean` for this: both also take uncommitted work in other files,
-and setup runs beside such work. `temrax init` creates nothing outside the repository.
+and setup runs beside such work. Plain `temrax init` leaves nothing persistent outside the
+repository (`temrax init --team` also writes ruleset templates under
+`~/.temrax/state/team-rulesets/`).
 
 ## Setup is committed
 
@@ -55,8 +58,13 @@ git revert <setup commit>
 ```
 
 After real use, `git revert` commonly reports a conflict — for example because `temrax.config.json`
-changed later (via `temrax agents apply` or an upgrade from 1.0.0), or because `AGENTS.md` or
-`.gitignore` was edited. Run `git revert --abort` and take the parts out by hand:
+changed later (via `temrax agents apply`, `temrax agents review`, `temrax agents set`, or an upgrade from 1.0.0), or because `AGENTS.md` or
+`.gitignore` was edited. Run `git revert --abort` and take the parts out by hand.
+
+Check `git show --name-status <setup commit>` first. The example covers both locations for
+projects with linked skill folders. Keep only paths that setup added and that you have not
+changed since. In particular, omit any `agents/openai.yaml` file that belongs to your project.
+Run the edited command with `--dry-run` first and check the list before removing the files.
 
 ```sh
 git rm --ignore-unmatch temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-spec/agents/openai.yaml .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-define/agents/openai.yaml .claude/skills/temrax-ship/SKILL.md .claude/skills/temrax-ship/agents/openai.yaml .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
@@ -156,9 +164,21 @@ them.
 ### 3. The folder in your home
 
 `<home>/.temrax` holds the process helper, the records of verifications, the output of failed test
-commands, the cost journal and, if you created it, the key file `keys.env`. The output of test
-commands can contain private data of your project. Nothing runs in the background: after a delivery
-a collection runs for a few seconds and ends by itself.
+commands, the cost journal, saved model lists, the `temrax ui` pages and, if you created it, the
+key file `keys.env`. The output of test commands can contain private data of your project. After a
+GitHub delivery a background collection can run briefly and end by itself. The live page runs in
+the foreground. Press Ctrl+C in its terminal and let any pending write finish before cleanup.
+
+To remove just one stored key, run `temrax keys remove openai` (or use `anthropic` or `google`)
+or choose **Remove from key file** in **Smart API Router** on the live page. Removing the active
+key also clears its saved model list in `~/.temrax/state/models/`. If the shell supplies the
+active key, its list stays in place. The removed key stays valid at the vendor until you revoke it.
+
+At the rate of our sample of 250 deliveries and 400 sessions per project each quarter, five
+projects would add about 470 MiB of journal data in a year, before reports and verification
+evidence. A successful `temrax observe` or file collection adds one Markdown report and one JSON
+report. The live page saves the same pair for the first successful collection. On normal shutdown
+it saves one more pair for the last successful update, if there was one.
 
 On Linux and macOS (or Git Bash on Windows):
 
@@ -175,6 +195,10 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.temrax"
 This takes the records of every project on this computer, and `keys.env` with them. Delete the
 folder only when no other project uses Temrax, and move `keys.env` away first if you want to keep
 the keys you put there.
+
+On Linux, if your default browser is a snap, `temrax ui` can also save a private copy of the
+project page in `~/snap/<browser>/common/temrax/`. Removing `~/.temrax` leaves that copy in place.
+Check the filenames and remove only the pages you no longer need.
 
 On Windows, the [places](../../packages/cli/README.md#places) of the command keep one more file
 outside `.temrax`: the personal-host mark of `temrax host`, which exists only if you ran

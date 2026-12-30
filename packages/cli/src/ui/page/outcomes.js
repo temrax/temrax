@@ -135,11 +135,11 @@ function earlierChanges() {
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
 }
 
-/** Commits pushed straight to the main branch without Temrax and without a pull request since the first recorded delivery. */
+/** Commits on the main branch without a matching delivery record in this clone since the first recorded delivery. */
 function directCommitsNote() {
   const count = COST?.directCommits ?? 0;
   if (count === 0) return null;
-  return `At least ${plural(count, 'commit')} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+  return `At least ${plural(count, 'commit')} on the main branch ${count === 1 ? 'has' : 'have'} no matching delivery record in this clone since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
 }
 
 /** Work of no outcome can be that of a change whose landing says nothing about it. `null`: no sign of one. */
@@ -447,7 +447,7 @@ function outcomeTable(area, items, view, { limit, linked, onSort, onMore, clear 
             { class: 'tx-pad tx-row ui-more tx-screen' },
             h('span', { class: 'tx-muted' }, `${count} of ${all.length} shown`),
             left > MORE ? more(`Show ${MORE} more`, count + MORE) : null,
-            left > 0 ? more('Show all', all.length) : more('Show fewer', FIRST),
+            left > 0 ? more('Show all', Infinity) : more('Show fewer', FIRST),
           ),
   );
 }
@@ -512,7 +512,7 @@ function choice(options, attributes = {}) {
 /** The filters, the key figures, the outcomes that the filters leave, and the area's other panels. */
 function outcomeList(area, query, named) {
   const view = viewOf(area, query);
-  let limit = FIRST;
+  area.limit ??= FIRST;
   let linked = named;
   if (linked) OPENED.add(`${area.id}/${linked.id}`);
   const results = h('div', { class: 'ui-results' });
@@ -522,7 +522,7 @@ function outcomeList(area, query, named) {
     controls[key] = control;
     control.value = view[key];
     control.addEventListener('input', () => {
-      limit = FIRST;
+      area.limit = FIRST;
       change({ [key]: control.value });
     });
     return h('label', { class: `tx-field ui-${key}` }, label, control);
@@ -584,10 +584,12 @@ function outcomeList(area, query, named) {
     const [figures, ...others] =
       shown.outcomes.length === 0 ? [area.unbound?.(shown)] : area.panels(shown, view, change);
     const table = outcomeTable(area, shown.outcomes, view, {
-      ...{ limit, linked, clear },
+      limit: area.limit,
+      linked,
+      clear,
       onSort: (sort, dir) => change({ sort, dir }),
       onMore(wanted) {
-        limit = wanted;
+        area.limit = wanted;
         show();
       },
     });
@@ -602,7 +604,7 @@ function outcomeList(area, query, named) {
   }
   function clear() {
     for (const [key, control] of Object.entries(controls)) control.value = FILTERS[key];
-    limit = FIRST;
+    area.limit = FIRST;
     change(FILTERS);
     controls.period.focus();
   }

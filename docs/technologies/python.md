@@ -66,8 +66,7 @@ such as Ruby. The `notCovered` list identifies their project folders.
   `tox.ini`, `noxfile.py`, `justfile`, and `.github/workflows/*.yml` as text only:
   - When the project's own build or workflow file declares a single plain narrow command (for
     example a unit directory, `--ignore=...`, or `-m "..."`, or `./tests/` beside `--doctest-glob`),
-    `temrax init` emits that narrow command and lists every excluded suite, filter, or doctest set
-    under `notRun`.
+    `temrax init` emits that narrow command and lists the exclusions it recognizes under `notRun`.
   - When suites are kept apart without a single plain narrow command — or CI runs a custom wrapper
     script such as `scripts/run_tests.sh` instead of bare `pytest` — `temrax init` refuses (or
     lists the Python part under `notRun` beside a larger covered technology) and prints the
@@ -230,9 +229,17 @@ In every other project two options work cleanly:
 2. **Manual reporter command:** install a JUnit reporter package such as `unittest-xml-reporting`
    (`xmlrunner`) and configure `temrax init --test-command ... --test-reports ...` explicitly.
 
-To reach **Verified**, report each criterion value on the test's last line with `record_property`
-(or `TEMRAX_PROOF` in plain `unittest`) — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test:
+
+- **pytest:** add `record_property` as a test parameter (`def test_...(record_property):`) and call
+  `record_property("balance-after", str(x))` once per name. If warnings under `xunit2` fail the
+  test, set `junit_family` to `xunit1` in your existing pytest configuration.
+- **Python `unittest` (without pytest):**
+  `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()`
+
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
 
 ## What the base decides vs what a pull request can change (`addopts`)
 

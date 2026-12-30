@@ -42,11 +42,12 @@ agent skill files locally, and prints an honest summary note:
 > You can use setup, verify run, observe, ui and single-user deliver here. Reviews on the request,
 > team mode and a merge queue are not available on this host.
 
-When `origin` is a readable credential-free HTTPS address, an absolute local path, or a `file://`
-URL, plain `npx temrax init` compares local `refs/heads/main` against the remote and stops with
-`base_changed` before writing if they differ. For SSH origins, credential-bearing URLs, or explicit
-`npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that `main`
-was not checked.
+When `origin` is a reachable credential-free HTTPS or SSH address, a local path, or a `file://`
+URL, plain `npx temrax init` compares the local default branch (`origin/HEAD`, `HEAD`, or `main`)
+against `origin` non-interactively and stops with `base_changed` before writing if they differ. For
+credential-bearing URLs, unreachable remotes, or explicit
+`npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that the
+branch was not checked against `origin`.
 
 Commit the generated setup files on the default branch and push them:
 
@@ -128,10 +129,14 @@ npx temrax observe
 npx temrax ui --no-open
 ```
 
-Drop `--no-open` to open the local HTML page in your browser. `observe` and `ui` distinguish the
-same repository path across different hosts, ports, and nested groups (while matching HTTPS and SSH
+Use `npx temrax ui --file` to open the snapshot in your browser. For live updates, run
+`npx temrax ui` yourself in a local terminal. `observe` and `ui` distinguish the same repository
+path across different hosts, ports, and nested groups (while matching HTTPS and SSH
 addresses on the same host and port), omit any username from displayed URLs, and do not generate
 GitHub pull-request links for non-GitHub hosts.
+
+On GitLab, Bitbucket and other non-GitHub hosts with `operation.merge` set to `"owner"`,
+`observe` and `ui` do not count a later manual merge with Git's default merge message as a delivery.
 
 ## GitHub Enterprise
 
@@ -157,7 +162,7 @@ quotes:
 npx temrax init --repository "<absolute-path-to-repo>" --github-host ghe.example.com
 ```
 
-Temrax writes `"schemaVersion": 10` and `"githubHost": "ghe.example.com"` into
+Temrax writes `"schemaVersion": 10` (or keeps `11` if already set) and `"githubHost": "ghe.example.com"` into
 `temrax.config.json`. Commit and push the setup files on the default branch.
 
 Once the default branch pins `githubHost` (on `origin/HEAD`, `origin/main`, `main`, or a fetched
@@ -175,7 +180,7 @@ npx temrax deliver
 ```
 
 Temrax verifies the merge locally and uses `gh` on the pinned Enterprise host.
-If you reserved the merge, follow the pull request link to finish there. Local inspection works the same way (`npx temrax observe` and `npx temrax ui`).
+If you reserved the merge, follow the pull request link to finish there. Local inspection works the same way (`npx temrax observe`, `npx temrax ui` in a local terminal, or `npx temrax ui --file` for a snapshot).
 
 ## What does not work yet
 
@@ -187,6 +192,8 @@ If you reserved the merge, follow the pull request link to finish there. Local i
 - **Single-user mode with required verification and gate only:** `temrax init --team`, `teamCheck`,
   team mode, `review.required`, `qa.required`, `approvers`, and merge queues are refused
   (`delivery_mode` or `team_check_host`).
+- **Manual merges:** With `operation.merge` set to `"owner"`, a later manual merge with Git's
+  default merge message does not appear as a delivery in `observe` or `ui`.
 - **Fast-forward only:** If the remote default branch moved, `deliver` refuses with `base_changed`
   or `stale_base` instead of rebasing or retrying. Merge the default branch into your branch, push,
   and run `npx temrax deliver` again.

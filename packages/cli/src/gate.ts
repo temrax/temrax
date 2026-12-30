@@ -1,4 +1,5 @@
 import { orderReader } from './qa-order.ts';
+import { temraxCommand } from './cli-name.ts';
 // `temrax gate`: the merge path (REQ-GATE-001, -009, -017, REQ-CORE-005), and
 // `temrax gate accept`, the only way an acceptance is made (REQ-GATE-004, -005): interactive, at a
 // terminal, by an approver. The pull request comes from the VCS adapter (the
@@ -358,9 +359,10 @@ const BASE_MOVED_REASONS: ReadonlySet<string> = new Set([
 
 /** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
 export function staleBaseHint(main?: string): string {
+  const deliver = temraxCommand('deliver');
   if (main !== undefined)
-    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
-  return 'The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
+    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${deliver}" again.`;
+  return `The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "${deliver}" again.`;
 }
 
 export function decisionSummary(answer: Decided, main?: string) {
@@ -604,13 +606,15 @@ async function judgeAndMerge(
 }
 
 function staleBaseMergeMessage(main?: string): string {
+  const deliver = temraxCommand('deliver');
   if (main !== undefined)
-    return `GitHub's recorded pull request base is behind ${main}. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
-  return 'GitHub\'s recorded pull request base is behind the default branch. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
+    return `GitHub's recorded pull request base is behind ${main}. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${deliver}" again.`;
+  return `GitHub's recorded pull request base is behind the default branch. Fetch the default branch, merge it into this branch, push, and run "${deliver}" again.`;
 }
 
 /** Recovery sentence when GitHub did not confirm the direct branch update. */
 export function updateUnconfirmedMergeMessage(main?: string): string {
+  const deliver = temraxCommand('deliver');
   if (
     main !== undefined &&
     main.length > 0 &&
@@ -618,8 +622,8 @@ export function updateUnconfirmedMergeMessage(main?: string): string {
     !main.endsWith('/') &&
     shellWord(`origin/${main}`) === `origin/${main}`
   )
-    return `GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, run "git fetch origin", "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
-  return 'GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, fetch the default branch, merge it into this branch, push the branch, and run "temrax deliver" again.';
+    return `GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, run "git fetch origin", "git merge origin/${main}", push the branch, and run "${deliver}" again.`;
+  return `GitHub did not confirm the update because the target may have moved; check whether the pull request is merged, and if it is still open, fetch the default branch, merge it into this branch, push the branch, and run "${deliver}" again.`;
 }
 
 function mergeRefusedMessage(reason: string, main?: string): string | undefined {
@@ -826,7 +830,7 @@ function refuseUnderRequiredQueueGate(config: EffectiveConfig): void {
   if (stageAtBase(config) === 'required')
     throw new CliRefusal(
       'queue_gate_selected',
-      'the queue gate is required at the base, so only its run decides: run temrax gate --preliminary',
+      'the queue gate is required at the base, so only its run decides: run temrax gate --preliminary --repository <dir> --repository-name <owner/name> --pull-request <n> (with the same contract and VCS options, without --green or --checkout)',
     );
 }
 
@@ -1044,14 +1048,14 @@ async function decide(
       if (expected.fixedBase)
         throw new CliRefusal(
           'pull_changed',
-          'Main moved after the branch push. Run "temrax deliver" again.',
+          `Main moved after the branch push. Run "${temraxCommand('deliver')}" again.`,
         );
       const knownBase =
         (await resolveCommit(delivery.repository, pull.base).catch(() => null)) === pull.base;
       if (!knownBase)
         throw new CliRefusal(
           'pull_changed',
-          `The default branch ${expected.main} moved during verification. Run "git fetch origin", then "git merge origin/${expected.main}" if needed, push the branch, and run "temrax deliver" again.`,
+          `The default branch ${expected.main} moved during verification. Run "git fetch origin", then "git merge origin/${expected.main}" if needed, push the branch, and run "${temraxCommand('deliver')}" again.`,
         );
     }
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
@@ -1108,7 +1112,7 @@ async function decide(
   if (owner && (delivery.adapter.vcs !== 'github' || !land))
     throw new CliRefusal(
       'delivery_mode',
-      'The project reserves the merge for its owner. Use temrax deliver.',
+      `The project reserves the merge for its owner. Use ${temraxCommand('deliver')}.`,
     );
   if (
     expected &&

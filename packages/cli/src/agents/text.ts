@@ -116,13 +116,23 @@ const SETUPS = {
   'review-and-qa': 'Review before merge, and a QA plan before work starts.',
 } as const;
 
-const scopeOf = ({ required, risks, duty }: AgentEntry) => {
-  if (duty === 'work' || duty === 'image') return ', when you start it';
-  if (required === null && risks.length > 0) return ` changes tagged ${risks.join(', ')}`;
-  if (required === null) return ', not required';
-  if (required === 'repository') return ' every change';
-  return ` changes under ${required.length === 1 ? required[0]! : `${required.length} paths`}`;
-};
+function scopeOf(paths: NonNullable<AgentEntry['required']>): string {
+  if (paths === 'repository') return 'every change';
+  return `changes under ${paths.length === 1 ? paths[0] : `${paths.length} paths`}`;
+}
+
+function dutiesOf({ required, risks, duty, reviewPaths }: AgentEntry): string {
+  if (duty === 'work' || duty === 'image') return DUTIES[duty] + ', when you start it';
+  const paths = duty === 'review' ? required : reviewPaths;
+  const reviews = [
+    ...(paths ? [scopeOf(paths)] : []),
+    ...(risks.length ? [`changes tagged ${risks.join(', ')}`] : []),
+  ];
+  const duties = [];
+  if (duty === 'qa' && required) duties.push(`${DUTIES.qa} ${scopeOf(required)}`);
+  if (reviews.length) duties.push(`${DUTIES.review} ${reviews.join(' or ')}`);
+  return duties.join(' and ') || DUTIES[duty] + ', not required';
+}
 const DUTIES = {
   review: 'reviews',
   qa: 'plans tests for',
@@ -183,7 +193,7 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
     ...shown.map((entry) => [
       all && later.has(listName(entry)) ? `${listName(entry)} ${entry.place}` : listName(entry),
       unitOf(entry),
-      DUTIES[entry.duty] + scopeOf(entry),
+      dutiesOf(entry),
       labelOf(entry.provider),
       entry.access.payments.map((payment) => PAYMENTS[payment]).join(', then '),
       readyText(entry.access),
@@ -257,10 +267,13 @@ function limitsLine({ limits, agents }: AgentMatrix): string {
 }
 
 function matrixLines(matrix: AgentMatrix, all = false): string[] {
-  const { agents, pairings, shares, hints } = matrix;
+  const { agents, pairings, shares, hints, taggedReview } = matrix;
+  const tags = taggedReview
+    ? ` Changes tagged ${taggedReview.tags.join(', ')} need a review by ${taggedReview.role}.`
+    : '';
   const byClient = matrix.matrix.some(({ set }) => Object.keys(set).some((at) => at !== 'temrax'));
   return [
-    `  ${SETUPS[matrix.setup]}`,
+    `  ${SETUPS[matrix.setup]}${tags}`,
     ...(byClient ? ['', ...matrixTable(matrix.matrix, all)] : []),
     ...(pairings.length > 0 ? ['', '  Cross-model review', ...pairingsTable(pairings)] : []),
     ...(agents.length > 0 ? ['', ...agentsTable(agents, all), limitsLine(matrix)] : []),
@@ -311,6 +324,8 @@ export interface Applied {
         readonly kind: 'setup';
         readonly files: readonly string[];
         readonly knowsCriteria?: boolean;
+        readonly committed?: boolean;
+        readonly pushed?: boolean;
         readonly firstPush?: {
           readonly branch: string;
           readonly pushBeforeSetup: boolean;
@@ -318,7 +333,12 @@ export interface Applied {
           readonly committedSetup?: 'direct' | 'needs-pr';
         };
       }
-    | { readonly kind: 'wait'; readonly reason: Exclude<Reading['state'], 'read'> }
+    | {
+        readonly kind: 'wait';
+        readonly reason: Exclude<Reading['state'], 'read'>;
+        readonly cause?: string;
+        readonly next?: string;
+      }
     | {
         readonly kind: 'pr';
         readonly branch: string;
@@ -326,22 +346,80 @@ export interface Applied {
         readonly needsQa: boolean;
         readonly knowsCriteria?: boolean;
         readonly github?: boolean;
+        readonly committed?: boolean;
+        readonly pushed?: boolean;
+        readonly onBranch?: boolean;
       };
 }
 
 const CRITERION_NONE = ' -m "Criterion none: only Temrax settings"';
 
+export interface DeliveryStep {
+  readonly kind: 'command' | 'text';
+  readonly text: string;
+}
+
+interface DeliveryEntry extends DeliveryStep {
+  readonly step?: boolean;
+}
+
+const cmd = (text: string): DeliveryEntry => ({ kind: 'command', text, step: true });
+const prose = (text: string, step = false): DeliveryEntry =>
+  step ? { kind: 'text', text, step: true } : { kind: 'text', text };
+
 // The commands work in PowerShell, cmd and a POSIX shell alike. A commit names its files, so what somebody
 // has staged beside them stays out.
-const delivery = (branch: string, needsQa: boolean, knowsCriteria: boolean, github = true) => [
-  `git switch -c ${branch}`,
-  'git add temrax.config.json',
-  `git commit -m "Set who reviews changes"${knowsCriteria ? CRITERION_NONE : ''} temrax.config.json`,
-  `git push -u origin ${branch}`,
-  ...(github ? ['gh pr create --fill'] : ['Open a pull request for this branch at your Git host.']),
-  ...(needsQa ? ['temrax qa'] : []),
-  'temrax deliver',
-];
+const delivery = (
+  branch: string,
+  needsQa: boolean,
+  knowsCriteria: boolean,
+  github = true,
+  progress: {
+    readonly committed?: boolean;
+    readonly pushed?: boolean;
+    readonly onBranch?: boolean;
+  } = {},
+): DeliveryEntry[] => {
+  const word = shellWord(branch);
+  return [
+    ...(progress.onBranch
+      ? []
+      : [
+          word !== null
+            ? cmd(`git switch -c ${word}`)
+            : prose('Create a branch for this change.', true),
+        ]),
+    ...(progress.committed
+      ? []
+      : [
+          cmd('git add temrax.config.json'),
+          cmd(
+            `git commit -m "Set who reviews changes"${knowsCriteria ? CRITERION_NONE : ''} temrax.config.json`,
+          ),
+        ]),
+    ...(progress.pushed
+      ? []
+      : [word !== null ? cmd(`git push -u origin ${word}`) : cmd('git push')]),
+    ...(progress.onBranch && progress.pushed
+      ? []
+      : progress.onBranch
+        ? [
+            prose(
+              github
+                ? 'Open a pull request (gh pr create --fill) if none is open yet, or update the open pull request.'
+                : 'Open a pull request for this branch at your Git host, or update the open pull request.',
+              true,
+            ),
+          ]
+        : [
+            github
+              ? cmd('gh pr create --fill')
+              : prose('Open a pull request for this branch at your Git host.', true),
+          ]),
+    ...(needsQa ? [cmd('temrax qa')] : []),
+    cmd('temrax deliver'),
+  ];
+};
 
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
 const setup = (
@@ -353,45 +431,62 @@ const setup = (
     readonly hasOrigin?: boolean;
     readonly committedSetup?: 'direct' | 'needs-pr';
   },
-) => {
+  progress: { readonly committed?: boolean; readonly pushed?: boolean } = {},
+): DeliveryEntry[] => {
   const words = files.flatMap((path) => shellWord(path) ?? []).join(' ');
-  const commit = [
-    `git add ${words}`,
-    `git commit -m "${firstPush?.committedSetup ? 'Set who reviews changes' : 'Set up Temrax'}"${knowsCriteria ? CRITERION_NONE : ''} ${words}`,
-  ];
+  const commit = progress.committed
+    ? []
+    : [
+        cmd(`git add ${words}`),
+        cmd(
+          `git commit -m "${firstPush?.committedSetup ? 'Set who reviews changes' : 'Set up Temrax'}"${knowsCriteria ? CRITERION_NONE : ''} ${words}`,
+        ),
+      ];
   const branch = firstPush ? shellWord(firstPush.branch) : null;
   if (firstPush && branch !== null) {
     if (firstPush.hasOrigin === false) return files.length > 0 ? commit : [];
     if (firstPush.committedSetup) {
-      const pushInitial = [`git push -u origin ${branch}`, `git remote set-head origin ${branch}`];
-      return files.length > 0 ? [...pushInitial, ...commit, 'git push'] : pushInitial;
+      const pushInitial = progress.pushed
+        ? []
+        : [cmd(`git push -u origin ${branch}`), cmd(`git remote set-head origin ${branch}`)];
+      return files.length > 0 && !progress.committed
+        ? [...pushInitial, ...commit, cmd('git push')]
+        : pushInitial;
     }
+    if (progress.pushed) return commit;
     return firstPush.pushBeforeSetup
       ? [
-          `git push -u origin ${branch}`,
-          `git remote set-head origin ${branch}`,
+          cmd(`git push -u origin ${branch}`),
+          cmd(`git remote set-head origin ${branch}`),
           ...commit,
-          'git push',
+          cmd('git push'),
         ]
-      : [...commit, `git push -u origin ${branch}`, `git remote set-head origin ${branch}`];
+      : [
+          ...commit,
+          cmd(`git push -u origin ${branch}`),
+          cmd(`git remote set-head origin ${branch}`),
+        ];
   }
-  return [...commit, 'git push'];
+  return progress.pushed ? commit : [...commit, cmd('git push')];
 };
 
-function deliveryLines({ main, inEffect, next }: Applied): string[] {
+function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
   const place =
     main ?? (next.kind === 'setup' && next.firstPush ? next.firstPush.branch : 'the main branch');
-  if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
+  if (inEffect) return [prose(`It is in effect on ${place}, as last fetched.`)];
   if (next.kind === 'wait') {
     if (next.reason === 'missing')
-      return [`Bring the setup commit with temrax.config.json to ${place} first.`];
+      return [prose(`Bring the setup commit with temrax.config.json to ${place} first.`)];
     if (next.reason === 'refused')
-      return [`Correct the invalid temrax.config.json on ${place} first.`];
+      return [prose(`Correct the invalid temrax.config.json on ${place} first.`)];
+    if (next.cause && next.next) return [prose(`Not in effect yet. ${next.cause} ${next.next}`)];
     return [
-      "Not in effect yet. Git cannot identify origin's main branch. In the top folder of the project, run:",
-      '  git fetch origin',
-      '  git remote set-head origin --auto',
-      'Then run this command again.',
+      prose(
+        "Not in effect yet. Git cannot identify origin's main branch. In the top folder of the project, run:",
+      ),
+      cmd('git fetch origin'),
+      cmd('git remote set-head origin --auto'),
+      prose('Then run this command again.'),
     ];
   }
   // Without the file there is nothing to bring, and a commit without names would take what is staged.
@@ -401,10 +496,14 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
     !next.files.includes('temrax.config.json')
   )
     return [
-      `Not in effect yet. Git ignores temrax.config.json, so it cannot come to ${place}. Take it out of the ignored files and run this command again.`,
+      prose(
+        `Not in effect yet. Git ignores temrax.config.json, so it cannot come to ${place}. Take it out of the ignored files and run this command again.`,
+      ),
     ];
   const noOriginBranch =
-    next.kind === 'setup' && next.firstPush?.hasOrigin === false ? next.firstPush.branch : null;
+    next.kind === 'setup' && next.firstPush?.hasOrigin === false
+      ? shellWord(next.firstPush.branch)
+      : null;
   if (
     noOriginBranch !== null &&
     next.kind === 'setup' &&
@@ -413,43 +512,89 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
   ) {
     const pushSteps = `add your origin remote (git remote add origin <url>), run git push -u origin ${noOriginBranch}, and run git remote set-head origin ${noOriginBranch}`;
     return [
-      next.firstPush.committedSetup === 'needs-pr'
-        ? `Not in effect yet. First ${pushSteps}, then run this command again for the pull-request steps.`
-        : `Not in effect yet. First ${pushSteps}.`,
+      prose(
+        next.firstPush.committedSetup === 'needs-pr'
+          ? `Not in effect yet. First ${pushSteps}, then run this command again for the pull-request steps.`
+          : `Not in effect yet. First ${pushSteps}.`,
+      ),
     ];
   }
   return [
-    next.kind === 'setup'
-      ? next.firstPush?.committedSetup === 'needs-pr'
-        ? `Not in effect yet. Push ${place} first so origin has its main branch, then run this command again for the pull-request steps, in the top folder of the project:`
-        : next.firstPush?.committedSetup === 'direct'
-          ? next.files.length > 0
-            ? noOriginBranch !== null
-              ? `Not in effect yet. To bring temrax.config.json to ${place}, in the top folder of the project:`
-              : `Not in effect yet. Push ${place} first, then bring temrax.config.json to ${place}, in the top folder of the project:`
-            : `Not in effect yet. Push ${place} first so origin has its main branch, in the top folder of the project:`
-          : next.firstPush?.pushBeforeSetup
-            ? `Not in effect yet. Push ${place} first, then bring all files of temrax init to ${place}, in the top folder of the project:`
-            : `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
-      : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
+    prose(
+      next.kind === 'setup'
+        ? next.firstPush?.committedSetup === 'needs-pr'
+          ? `Not in effect yet. Push ${place} first so origin has its main branch, then run this command again for the pull-request steps, in the top folder of the project:`
+          : next.firstPush?.committedSetup === 'direct'
+            ? next.files.length > 0
+              ? noOriginBranch !== null
+                ? `Not in effect yet. To bring temrax.config.json to ${place}, in the top folder of the project:`
+                : `Not in effect yet. Push ${place} first, then bring temrax.config.json to ${place}, in the top folder of the project:`
+              : `Not in effect yet. Push ${place} first so origin has its main branch, in the top folder of the project:`
+            : next.firstPush?.pushBeforeSetup
+              ? `Not in effect yet. Push ${place} first, then bring all files of temrax init to ${place}, in the top folder of the project:`
+              : `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
+        : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
+    ),
     ...(next.kind === 'setup'
-      ? setup(next.files, next.knowsCriteria ?? false, next.firstPush)
-      : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false, next.github ?? true)
-    ).map((line) => `  ${line}`),
+      ? setup(next.files, next.knowsCriteria ?? false, next.firstPush, {
+          committed: next.committed,
+          pushed: next.pushed,
+        })
+      : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false, next.github ?? true, {
+          committed: next.committed,
+          pushed: next.pushed,
+          onBranch: next.onBranch,
+        })),
     ...(noOriginBranch !== null
       ? [
-          `Then add your origin remote (git remote add origin <url>), run git push -u origin ${noOriginBranch}, and run git remote set-head origin ${noOriginBranch}.`,
+          prose(
+            `Then add your origin remote (git remote add origin <url>), run git push -u origin ${noOriginBranch}, and run git remote set-head origin ${noOriginBranch}.`,
+          ),
         ]
       : []),
     ...(next.kind === 'pr' && next.isReviewed
       ? [
-          `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,
+          prose(
+            `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,
+          ),
         ]
       : []),
   ];
 }
 
+export function deliverySteps(raw: Applied): DeliveryStep[] {
+  return deliveryEntries(plain(raw)).map(({ kind, text }) => ({ kind, text }));
+}
+
+export function deliveryLines(applied: Applied): string[] {
+  return deliveryEntries(applied).map((entry) => (entry.step ? `  ${entry.text}` : entry.text));
+}
+
 const noticeLine = ({ check, text }: Notice) => `  ${check ? `${LEVELS.warning}: ` : ''}${text}`;
+
+export interface AgentWritePolicy {
+  readonly confirmed?: boolean;
+  readonly localModelsOnly?: boolean;
+  readonly writePreNotice?: boolean;
+  readonly requireLock?: boolean;
+}
+
+export type AgentWriteOutcome =
+  | {
+      readonly status: 'confirmation_required';
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly status: 'saved';
+      readonly changed: boolean;
+      readonly fingerprint: string;
+      readonly changes: readonly string[];
+      readonly notices: readonly Notice[];
+      readonly inEffect: boolean;
+      readonly delivery: readonly string[];
+      readonly deliverySteps: readonly DeliveryStep[];
+      readonly output: string;
+    };
 
 export function appliedText(raw: Applied): string {
   const applied = plain(raw);

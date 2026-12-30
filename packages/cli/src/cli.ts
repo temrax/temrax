@@ -13,7 +13,7 @@ import { hostCommand } from './host-mark.ts';
 import { init } from './init.ts';
 import { keys, KEYS_WORDS } from './keys-command.ts';
 import { observe } from './observe.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, heldCode } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
@@ -77,7 +77,7 @@ Copy a message or number the user gave exactly as written. Never report the expe
     'temrax doctor [--git <file>] [--config-dir <dir>] [--probe-profiles] [options]\nCheck the launcher, configured clients, WSL and slot state. Supply client settings for profile probes.',
   observe:
     'temrax observe [--repository <dir>] [--root <dir>] [options]\nJournal repository activity and write its report. Use emit --kind <kind> for one operation, session --role <name> for the role of the calling session or hook --client claude-code for one time marker.',
-  ui: 'temrax ui [--no-open]\nCollect as observe does and show the cost per verified outcome of this project in the browser.\nThe page is one local file. With --no-open the command only names it.',
+  ui: 'temrax ui [--file] [--no-open]\nShow the last complete project figures, then refresh this tab on a local terminal.\nUse --file or TEMRAX_UI=file for a static file. With --no-open, write the file without opening a browser.',
   slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
   verify:
     'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
@@ -206,9 +206,6 @@ export const USAGE = [
   '',
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');
-
-/** What Windows answers while another program holds a file or folder. */
-const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
 
 const PROGRESS_INTERVAL_MS = 55_000;
 
@@ -344,13 +341,13 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.
-    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const code = heldCode(error);
     host.write(
       JSON.stringify({
         command: name,
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
-        ...(typeof code === 'string' && HELD_CODES.includes(code) ? { code } : {}),
+        ...(code ? { code } : {}),
       }),
     );
     return EXIT.failed;

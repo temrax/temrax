@@ -37,6 +37,7 @@ import {
   githubCheckout,
   gitSettings,
   isAncestor,
+  workingTreeDifference,
   changedPaths,
   mergeBase,
   repositoryHead,
@@ -47,6 +48,7 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import { rememberDefaultBranch, startCollection } from './collection.ts';
+import { temraxCommand } from './cli-name.ts';
 import { checkTipHost, githubSite, pinnedGithubHost, type InitSite } from './github-site.ts';
 import { commandsOf, isCheckFormat } from './commands/settings.ts';
 import { imageDelivery } from './commands/image-delivery.ts';
@@ -61,6 +63,7 @@ import {
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
+import { GITHUB_WAIT_SECONDS, waitForNetwork } from './network-wait.ts';
 import { parseOptions } from './options.ts';
 import {
   baseCure,
@@ -72,6 +75,7 @@ import {
   gateCure,
   pushBranchFirstMessage,
   targetBranchMovedMessage,
+  untrackedCure,
 } from './cures.ts';
 import type { VerifiedCases } from './red-steps.ts';
 import { baseBranchMessage } from './init-advice.ts';
@@ -82,7 +86,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
-import { verifyMerge } from './verify.ts';
+import { safeDirtyTreeStatus, treeDifferenceHint, verifyMerge } from './verify.ts';
 import {
   prepareProof,
   withGateProof,
@@ -246,13 +250,21 @@ function readCheckedGit(repo: GitRepository, args: readonly string[]): string | 
   return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
 }
 
+function notCheckoutMessage(repo: GitRepository): string {
+  const deliver = temraxCommand('deliver');
+  return readCheckedGit(repo, ['rev-parse', '--is-bare-repository'])?.trim() === 'true'
+    ? `This folder is a bare Git repository, not a working checkout. Clone it first, then run "${deliver}" in the clone's root folder.`
+    : `This folder is not a Git repository. Clone your repository first, then run "${deliver}" in its root folder.`;
+}
+
 async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false): Promise<string> {
+  const deliver = temraxCommand('deliver');
+  const verifyRun = temraxCommand('verify run');
   const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    return 'This folder is not a Git repository. Clone your repository first, then run "temrax deliver" in its root folder.';
+  if (top === null) return notCheckoutMessage(repo);
   try {
     if (realpathSync.native(top.trim()) !== realpathSync.native(repo.repository))
-      return 'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.';
+      return `Run "${deliver}" from the root folder of your Git repository, not a subfolder.`;
   } catch {
     /* Fall through to configuration and remote checks. */
   }
@@ -270,48 +282,74 @@ async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false
     .filter(Boolean);
   // Never echo the remote URL itself in case it contains credentials.
   if (urls.length === 0)
-    return 'This repository has no "origin" remote. Connect it with "git remote add origin <repository-url>" and run "temrax deliver" again.';
+    return `This repository has no "origin" remote. Connect it with "git remote add origin <repository-url>" and run "${deliver}" again.`;
   if (urls.length > 1)
-    return 'The "origin" remote has multiple URLs; temrax deliver needs one repository URL on "origin", or run "temrax verify run" locally.';
+    return `The "origin" remote has multiple URLs; ${deliver} needs one repository URL on "origin", or run "${verifyRun}" locally.`;
   if (
     !matchedOrigin &&
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!)
   )
-    return 'The "origin" remote is not a GitHub repository. Check the origin and configured host, or run "temrax verify run" locally.';
+    return `The "origin" remote is not a GitHub repository. Check the origin and configured host, or run "${verifyRun}" locally.`;
   if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
-    return 'This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "temrax deliver" again.';
-  return 'Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "temrax verify run" locally.';
+    return `This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "${deliver}" again.`;
+  if (readCheckedGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) === null)
+    return `This branch has no commits yet. Add your project files and make the first commit before running "${deliver}" again.`;
+  return `Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "${verifyRun}" locally.`;
 }
 
-export async function project(
-  host: Host,
-  root: string,
-  gh = githubProgram(host, installedProgram, root),
-  init?: InitSite,
-) {
-  const git = gitExecutable(host, parseOptions([], {}));
+export async function project(host: Host, root: string, providedGh?: string, init?: InitSite) {
+  let git: string;
+  try {
+    git = gitExecutable(host, parseOptions([], {}));
+  } catch (error) {
+    // Preserve missing_gh precedence when git cannot be located on the simulated platform.
+    if (providedGh === undefined) githubProgram(host, installedProgram, root);
+    throw error;
+  }
   const repo = { repository: root, git };
   let keys: readonly string[] = [];
   let matchedOrigin = false;
-  try {
-    checkProvenance(root, [
-      { role: 'verifier', location: verifierLocation },
-      { role: 'git', location: git },
-      { role: 'git', location: gh },
-    ]);
-  } catch {
-    throw new CliRefusal(
-      'checkout_refused',
-      'Temrax, git, and gh must be installed outside the repository checkout. Move the tools outside the checkout and run "temrax deliver" again.',
-    );
-  }
+  const checkTools = (
+    tools: readonly { readonly role: 'verifier' | 'git'; readonly location: string }[],
+  ) => {
+    try {
+      checkProvenance(root, tools);
+    } catch {
+      throw new CliRefusal(
+        'checkout_refused',
+        `Temrax, git, and gh must be installed outside the repository checkout. Move the tools outside the checkout and run "${temraxCommand('deliver')}" again.`,
+      );
+    }
+  };
+  checkTools([
+    { role: 'verifier', location: verifierLocation },
+    { role: 'git', location: git },
+    ...(providedGh === undefined ? [] : [{ role: 'git' as const, location: providedGh }]),
+  ]);
+  const resolveGh = () => {
+    const gh = providedGh ?? githubProgram(host, installedProgram, root);
+    if (providedGh === undefined)
+      checkTools([
+        { role: 'verifier', location: verifierLocation },
+        { role: 'git', location: git },
+        { role: 'git', location: gh },
+      ]);
+    return gh;
+  };
   try {
     keys = await untrustedConfigurationKeys(repo);
     if (keys.length === 0) {
+      const address = readSingleOriginUrl(repo);
+      const isGithubOrigin =
+        address !== null &&
+        parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias)).kind ===
+          'github';
+      const resolvedGh = isGithubOrigin ? resolveGh() : undefined;
       const { host: githubHost, hostBranch, name } = await githubSite(repo, init ?? 'checkout');
       matchedOrigin = name !== null;
+      const gh = matchedOrigin ? (resolvedGh ?? resolveGh()) : undefined;
       const checkout = await githubCheckout(repo, githubHost);
-      if (checkout) return { ...checkout, repo, gh, githubHost, hostBranch };
+      if (checkout) return { ...checkout, repo, gh: gh ?? resolveGh(), githubHost, hostBranch };
     }
   } catch (error) {
     if (
@@ -392,18 +430,20 @@ async function readGithub(
   let retryAfter: string | undefined;
   try {
     const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
-    const answer = await runner.run(
-      [
-        'api',
-        '--hostname',
-        target.githubHost,
-        'repos/' + target.name + '/' + resource,
-        '--include',
-        '--jq',
-        select,
-      ],
-      null,
-      16384,
+    const answer = await waitForNetwork(host, target.githubHost, GITHUB_WAIT_SECONDS, () =>
+      runner.run(
+        [
+          'api',
+          '--hostname',
+          target.githubHost,
+          'repos/' + target.name + '/' + resource,
+          '--include',
+          '--jq',
+          select,
+        ],
+        null,
+        16384,
+      ),
     );
     const classified = classifyGhResult(answer.exit, answer.stdout);
     failure = answer.failure ?? classified.failure;
@@ -441,11 +481,13 @@ async function defaultBranch(host: Host, target: Project) {
   const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
   let branch;
   try {
-    branch = await githubDefaultBranch({
-      repository: target.name,
-      runner,
-      host: target.githubHost,
-    });
+    branch = await waitForNetwork(host, target.githubHost, GITHUB_WAIT_SECONDS, () =>
+      githubDefaultBranch({
+        repository: target.name,
+        runner,
+        host: target.githubHost,
+      }),
+    );
   } catch (error) {
     if (error instanceof AdapterRefusal && error.reason === 'missing_repository')
       throw new CliRefusal(
@@ -522,13 +564,20 @@ function isSameRepo(row: { readonly source?: unknown; readonly target?: unknown 
   );
 }
 
+// Only advice to change or publish the branch can be superseded by a dirty checkout.
+class BranchAdvice extends CliRefusal {}
+
 function genericPullRefusal(purpose: 'deliver' | 'qa' | 'review', main: string) {
-  return new CliRefusal(
+  return new BranchAdvice(
     'pull_refused',
     purpose === 'deliver'
       ? `Push this branch and make exactly one same-repository pull request to ${main} ready.`
       : `Push this branch and open one pull request to ${main} in the same repository.`,
   );
+}
+
+async function hasNoOwnCommit(repo: GitRepository, head: string, tip: string) {
+  return head === tip || (await isAncestor(repo, head, tip).catch(() => false));
 }
 
 export async function checkoutPull(
@@ -647,18 +696,28 @@ export async function checkoutPull(
     const mergedElsewhere = mergedRows[0];
     if (mergedElsewhere) {
       const other = safeBranch(mergedElsewhere.ref);
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'pull_refused',
         `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
       );
     }
+    if (purpose === 'deliver' && (await hasNoOwnCommit(target.repo, head, tip))) {
+      const start =
+        branch === main
+          ? ' Create a branch for your change first with "git switch -c <name>".'
+          : '';
+      throw new BranchAdvice(
+        'pull_refused',
+        `Nothing to deliver yet.${start} Commit your changes and run "${temraxCommand('deliver')}" again.`,
+      );
+    }
     if (branch === main) {
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'pull_refused',
         `This checkout is on the default branch ${main}. Create a branch for your change, push it, and open a pull request to ${main} in the same repository.`,
       );
     }
-    throw new CliRefusal(
+    throw new BranchAdvice(
       'pull_refused',
       `No open pull request found for ${branchLabel} to ${main}. Push this branch and open one pull request to ${main} in the same repository.`,
     );
@@ -698,19 +757,20 @@ export async function checkoutPull(
   if (purpose === 'deliver' && pull.draft)
     throw new CliRefusal(
       'pull_refused',
-      `Pull request #${pull.number} to ${main} is still a draft. Mark it ready for review and run "temrax deliver" again.`,
+      `Pull request #${pull.number} to ${main} is still a draft. Mark it ready for review and run "${temraxCommand('deliver')}" again.`,
     );
   if (typeof pull.base !== 'string' || !COMMIT_ID.test(pull.base))
     throw genericPullRefusal(purpose, main);
   // Only the post-push confirmation may observe the previous head. Return the
   // actual value so that it cannot be mistaken for the verified head.
-  if (typeof pull.head !== 'string' || (pull.head !== head && pull.head !== previousHead))
-    throw new CliRefusal(
-      'pull_refused',
+  if (typeof pull.head !== 'string' || (pull.head !== head && pull.head !== previousHead)) {
+    const advice =
       typeof pull.head === 'string' && COMMIT_ID.test(pull.head)
         ? await otherHead(target.repo, head, pull.head)
-        : cures.aheadOfGithub,
-    );
+        : cures.aheadOfGithub;
+    if (advice === cures.behindGithub) throw new CliRefusal('pull_refused', advice);
+    throw new BranchAdvice('pull_refused', advice);
+  }
   if (purpose === 'deliver' && (pull.base === head || tip === head))
     throw genericPullRefusal(purpose, main);
   return { number: pull.number, base: tip, pullBase: pull.base, head: pull.head, main };
@@ -804,7 +864,7 @@ async function nonGithubOrigin(host: Host, root: string): Promise<PushOrigin | n
   } catch {
     throw new CliRefusal(
       'checkout_refused',
-      'Temrax and git must be installed outside the repository checkout. Move the tools outside the checkout and run "temrax deliver" again.',
+      `Temrax and git must be installed outside the repository checkout. Move the tools outside the checkout and run "${temraxCommand('deliver')}" again.`,
     );
   }
   const repo = { repository: root, git };
@@ -830,19 +890,20 @@ async function nonGithubOrigin(host: Host, root: string): Promise<PushOrigin | n
   // Never steal a configured GitHub Enterprise checkout from the GitHub path.
   if ((await pinnedGithubHost(repo)) !== null) return null;
   if (parsed.kind === 'refused') {
+    const deliver = temraxCommand('deliver');
     const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
     if (top === null) throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
     try {
       if (realpathSync.native(top.trim()) !== realpathSync.native(root))
         throw new CliRefusal(
           'checkout_refused',
-          'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.',
+          `Run "${deliver}" from the root folder of your Git repository, not a subfolder.`,
         );
     } catch (error) {
       if (error instanceof CliRefusal) throw error;
       throw new CliRefusal(
         'checkout_refused',
-        'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.',
+        `Run "${deliver}" from the root folder of your Git repository, not a subfolder.`,
       );
     }
     const untrusted = await untrustedConfigurationKeys(repo);
@@ -851,8 +912,8 @@ async function nonGithubOrigin(host: Host, root: string): Promise<PushOrigin | n
     throw new CliRefusal(
       'checkout_refused',
       parsed.reason === 'credentials_in_url'
-        ? 'The "origin" remote contains a password in its URL. Remove the password from "origin" and use a Git credential helper or SSH, then run "temrax deliver" again.'
-        : 'This delivery target is not supported in this version: Temrax delivers over HTTPS or SSH only. Nothing was changed. Change the "origin" remote to an https:// or SSH address, or run "temrax verify run" locally.',
+        ? `The "origin" remote contains a password in its URL. Remove the password from "origin" and use a Git credential helper or SSH, then run "${deliver}" again.`
+        : `This delivery target is not supported in this version: Temrax delivers over HTTPS or SSH only. Nothing was changed. Change the "origin" remote to an https:// or SSH address, or run "${temraxCommand('verify run')}" locally.`,
     );
   }
   return parsed.origin;
@@ -955,10 +1016,59 @@ function writeBlockedVerification(
   return EXIT.domainBlocked;
 }
 
-function missingBaseMessage(repo: GitRepository, target: string, host: string) {
+function missingBaseRefusal(repo: GitRepository, target: string, host: string) {
   if (readCheckedGit(repo, ['rev-parse', '--is-shallow-repository'])?.trim() === 'true')
-    return 'This clone holds only part of the branch history. Run "git fetch --unshallow", then "temrax deliver" again.';
-  return targetBranchMovedMessage(target, host);
+    return new CliRefusal(
+      'base_changed',
+      `This clone holds only part of the branch history. Run "git fetch --unshallow", then "${temraxCommand('deliver')}" again.`,
+    );
+  return new BranchAdvice('base_changed', targetBranchMovedMessage(target, host));
+}
+
+async function handleBranchAdvice(host: Host, repo: GitRepository, head: string, error: unknown) {
+  if (!(error instanceof BranchAdvice)) throw error;
+  if (await blockDirtyTree(host, repo, head)) return EXIT.domainBlocked;
+  if (error.code !== 'merge_conflict') throw error;
+  host.write(
+    JSON.stringify({
+      command: 'deliver',
+      exit: EXIT.domainBlocked,
+      outcome: 'merge_refused',
+      merge: { refused: 'merge_conflict' },
+      message: error.message,
+      judgements: 0,
+      decision: null,
+      report: null,
+    }),
+  );
+  return EXIT.domainBlocked;
+}
+
+/** Refine an existing stop only. A failed lookup must leave the original refusal intact. */
+async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
+  const difference = await workingTreeDifference(repo, head).catch(() => null);
+  if (difference === null) return false;
+  let hint: string;
+  if (difference === 'dirty_tree_line_endings') {
+    hint = treeDifferenceHint(difference, null);
+  } else {
+    const dirty = await safeDirtyTreeStatus(repo);
+    const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
+    hint =
+      (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
+      treeDifferenceHint(difference, dirty);
+  }
+  host.write(
+    JSON.stringify({
+      command: 'deliver',
+      exit: EXIT.domainBlocked,
+      outcome: 'blocked',
+      stage: 'admission',
+      reason: difference,
+      hint,
+    }),
+  );
+  return true;
 }
 
 /**
@@ -968,6 +1078,7 @@ function missingBaseMessage(repo: GitRepository, target: string, host: string) {
  * from its exact verified base via an isolated conditional push.
  */
 export async function deliverGitHost(host: Host, root: string, origin: PushOrigin) {
+  const deliver = temraxCommand('deliver');
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
   try {
@@ -978,26 +1089,22 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   } catch {
     throw new CliRefusal(
       'checkout_refused',
-      'Temrax and git must be installed outside the repository checkout. Move the tools outside the checkout and run "temrax deliver" again.',
+      `Temrax and git must be installed outside the repository checkout. Move the tools outside the checkout and run "${deliver}" again.`,
     );
   }
   const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    throw new CliRefusal(
-      'checkout_refused',
-      'This folder is not a Git repository. Clone your repository first, then run "temrax deliver" in its root folder.',
-    );
+  if (top === null) throw new CliRefusal('checkout_refused', notCheckoutMessage(repo));
   try {
     if (realpathSync.native(top.trim()) !== realpathSync.native(repo.repository))
       throw new CliRefusal(
         'checkout_refused',
-        'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.',
+        `Run "${deliver}" from the root folder of your Git repository, not a subfolder.`,
       );
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
     throw new CliRefusal(
       'checkout_refused',
-      'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.',
+      `Run "${deliver}" from the root folder of your Git repository, not a subfolder.`,
     );
   }
   const untrusted = await untrustedConfigurationKeys(repo);
@@ -1009,7 +1116,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (branch === null)
     throw new CliRefusal(
       'checkout_refused',
-      'This checkout is on a detached HEAD, not a branch. Run "git switch <branch>" or "git switch -c <branch>", then run "temrax deliver" again.',
+      `This checkout is on a detached HEAD, not a branch. Run "git switch <branch>" or "git switch -c <branch>", then run "${deliver}" again.`,
     );
   if (!isBranchName(branch))
     throw new CliRefusal(
@@ -1020,28 +1127,40 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (head === null)
     throw new CliRefusal(
       'checkout_refused',
-      'This branch has no commits yet. Commit your changes, push your branch, and run "temrax deliver" again.',
+      `This branch has no commits yet. Commit your changes, push your branch, and run "${deliver}" again.`,
     );
 
+  return deliverToRemote(host, repo, origin, branch, head).catch((error: unknown) =>
+    handleBranchAdvice(host, repo, head, error),
+  );
+}
+
+async function deliverToRemote(
+  host: Host,
+  repo: GitRepository,
+  origin: PushOrigin,
+  branch: string,
+  head: string,
+) {
+  const deliver = temraxCommand('deliver');
   const objectFormat = head.length === 64 ? 'sha256' : 'sha1';
   const remote = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
-  if (branch === remote.target)
-    throw new CliRefusal(
+  if (branch === remote.target) {
+    throw new BranchAdvice(
       'pull_refused',
-      `This checkout is on the default branch ${remote.target}. Create a branch for your change, push it, and run "temrax deliver" again.`,
+      `This checkout is on the default branch ${remote.target}. Create a branch for your change, push it, and run "${deliver}" again.`,
     );
+  }
   // The isolated push runs no local hooks, so require that the user already pushed this exact commit.
-  if (remote.branchTip !== head)
-    throw new CliRefusal('branch_unpushed', pushBranchFirstMessage(branch));
+  if (remote.branchTip !== head) {
+    const first = (await hasNoOwnCommit(repo, head, remote.targetTip)) ? 'commit' : 'push';
+    throw new BranchAdvice('branch_unpushed', pushBranchFirstMessage(branch, first));
+  }
 
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${remote.target}`);
 
   const localTarget = await resolveCommit(repo, remote.targetTip);
-  if (localTarget === null)
-    throw new CliRefusal(
-      'base_changed',
-      missingBaseMessage(repo, remote.target, origin.displayHost),
-    );
+  if (localTarget === null) throw missingBaseRefusal(repo, remote.target, origin.displayHost);
 
   let unusable: string | null = null;
   const configuration = await checkedBase(repo, remote.targetTip).catch((error: unknown) => {
@@ -1058,18 +1177,20 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       unusable = baseCure(error.stop, error.detail);
     return null;
   });
-  if (!configuration)
-    throw new CliRefusal(
+  if (!configuration) {
+    if (unusable !== null) throw new CliRefusal('base_changed', unusable);
+    throw new BranchAdvice(
       'base_changed',
-      unusable ?? targetBranchMovedMessage(remote.target, origin.displayHost),
+      targetBranchMovedMessage(remote.target, origin.displayHost),
     );
+  }
 
   const { config } = configuration;
   // Defense-in-depth: never push on the non-GitHub path if the discovered base pins Enterprise.
   if (fromVersion10(config) && config.githubHost !== undefined)
     throw new CliRefusal(
       'github_host_mismatch',
-      `The default branch pins GitHub host ${config.githubHost}, so temrax deliver requires a single origin on ${config.githubHost} (origin points to ${origin.displayHost}). Check "git remote -v" or update githubHost on the default branch.`,
+      `The default branch pins GitHub host ${config.githubHost}, so ${deliver} requires a single origin on ${config.githubHost} (origin points to ${origin.displayHost}). Check "git remote -v" or update githubHost on the default branch.`,
     );
   const governance = mergeGovernanceSettings(config);
   if (
@@ -1098,16 +1219,14 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `Required reviews, QA plans, approvals, and merge queues are not supported on ${origin.displayHost} yet.`,
     );
 
-  if (remote.targetTip === head)
-    throw new CliRefusal(
+  if (remote.targetTip === head) {
+    throw new BranchAdvice(
       'base_changed',
-      `This branch has no commits ahead of ${remote.target}. Commit your changes, push your branch, and run "temrax deliver" again.`,
+      `This branch has no commits ahead of ${remote.target}. Commit your changes, push your branch, and run "${deliver}" again.`,
     );
+  }
   if (!(await isAncestor(repo, remote.targetTip, head)))
-    throw new CliRefusal(
-      'base_changed',
-      missingBaseMessage(repo, remote.target, origin.displayHost),
-    );
+    throw missingBaseRefusal(repo, remote.target, origin.displayHost);
 
   const checkedPython =
     configuration.settings.stack.adapter === 'python'
@@ -1174,7 +1293,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (ownerMerges(config)) {
     const current = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
     if (current.target !== remote.target || current.targetTip !== remote.targetTip)
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'stale_base',
         targetBranchMovedMessage(remote.target, origin.displayHost),
       );
@@ -1219,7 +1338,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   });
   if (push.outcome === 'refused') {
     if (push.kind === 'stale_base')
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'stale_base',
         targetBranchMovedMessage(remote.target, origin.displayHost),
       );
@@ -1231,17 +1350,17 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
     if (push.kind === 'auth_required')
       throw new CliRefusal(
         'auth_required',
-        `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "temrax deliver" again.`,
+        `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "${deliver}" again.`,
       );
     const reason = push.reason ?? 'unknown';
     const pushMessage =
       reason === 'not_allowed'
-        ? `The push to ${remote.target} on ${origin.displayHost} failed (not allowed: write access was refused). Check your push permissions on ${origin.displayHost}, then run "temrax deliver" again.`
+        ? `The push to ${remote.target} on ${origin.displayHost} failed (not allowed: write access was refused). Check your push permissions on ${origin.displayHost}, then run "${deliver}" again.`
         : reason === 'hook_refused'
-          ? `The push to ${remote.target} on ${origin.displayHost} failed (hook refused by the remote). Run "git fetch origin" and check the repository hooks or commit rules on ${origin.displayHost} before running "temrax deliver" again.`
+          ? `The push to ${remote.target} on ${origin.displayHost} failed (hook refused by the remote). Run "git fetch origin" and check the repository hooks or commit rules on ${origin.displayHost} before running "${deliver}" again.`
           : reason === 'protected'
-            ? `The push to ${remote.target} on ${origin.displayHost} failed (protected by remote rules). Run "git fetch origin" and check the branch protection rules for ${remote.target} on ${origin.displayHost} before running "temrax deliver" again.`
-            : `The push to ${remote.target} on ${origin.displayHost} failed (reason unknown). Run "git fetch origin" to check whether ${remote.target} moved, is protected, or rejected the push on ${origin.displayHost} before running "temrax deliver" again.`;
+            ? `The push to ${remote.target} on ${origin.displayHost} failed (protected by remote rules). Run "git fetch origin" and check the branch protection rules for ${remote.target} on ${origin.displayHost} before running "${deliver}" again.`
+            : `The push to ${remote.target} on ${origin.displayHost} failed (reason unknown). Run "git fetch origin" to check whether ${remote.target} moved, is protected, or rejected the push on ${origin.displayHost} before running "${deliver}" again.`;
     throw new CliRefusal('push_failed', pushMessage);
   }
   if (push.outcome === 'unconfirmed')
@@ -1325,7 +1444,7 @@ export async function deliverProject(host: Host, target: Project, git = branchGi
     decide(host, target, git, (config, pullRequest, main) => {
       if (!ownerMerges(config) && collectsAfterDelivery(config))
         delivered.push({ pullRequest, main });
-    }),
+    }).catch((error: unknown) => handleBranchAdvice(host, target.repo, target.head, error)),
   );
   const { repo, name, gh } = target;
   const completed = delivered[0];
@@ -1339,6 +1458,17 @@ export async function deliverProject(host: Host, target: Project, git = branchGi
       gh,
     });
   return exit;
+}
+
+function conflictMessage(files: readonly string[], main: string): string {
+  const names = files.slice(0, 5).join(', ');
+  const more = files.length > 5 ? ` and ${files.length - 5} more` : '';
+  const conflict = names ? `Merge conflict in ${names}${more}.` : 'Merge conflict.';
+  return (
+    `${conflict} Run "git fetch origin", then "git merge origin/${main}". ` +
+    'Resolve the conflicts, run "git add -- <file>" for each resolved file, then "git commit" and "git push". ' +
+    `Run "${temraxCommand('deliver')}" again.`
+  );
 }
 
 async function decide(
@@ -1369,13 +1499,16 @@ async function decide(
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
-  if (!configuration || !base)
-    throw new CliRefusal('base_changed', unusable ?? staleBaseHint(pull.main));
-  if (base === head)
-    throw new CliRefusal(
+  if (!configuration || !base) {
+    if (unusable !== null) throw new CliRefusal('base_changed', unusable);
+    throw new BranchAdvice('base_changed', staleBaseHint(pull.main));
+  }
+  if (base === head) {
+    throw new BranchAdvice(
       'base_changed',
-      `This branch has no commits ahead of ${pull.main}. Commit your changes and run "temrax deliver" again.`,
+      `This branch has no commits ahead of ${pull.main}. Commit your changes and run "${temraxCommand('deliver')}" again.`,
     );
+  }
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||
     configuration.settings.verify.effectLevel !== 'required' ||
@@ -1394,25 +1527,16 @@ async function decide(
       );
   }
   // The gate needs this merge in any case. What keeps Git from it is said before the tests.
-  const merged = await mergeCommit(repo, pull.base, head).catch((error: unknown) => {
+  let conflicts: readonly string[] = [];
+  const merged = await mergeCommit(repo, pull.base, head, (files) => {
+    conflicts = files;
+  }).catch((error: unknown) => {
     throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
   });
   let moved: readonly string[] = [];
   if (base !== pull.base) {
-    if ('conflict' in merged) {
-      host.write(
-        JSON.stringify({
-          command: 'deliver',
-          exit: EXIT.domainBlocked,
-          outcome: 'merge_refused',
-          merge: { refused: 'merge_conflict' },
-          judgements: 0,
-          decision: null,
-          report: null,
-        }),
-      );
-      return EXIT.domainBlocked;
-    }
+    if ('conflict' in merged)
+      throw new BranchAdvice('merge_conflict', conflictMessage(conflicts, pull.main));
     const authored = new Set(await changedPaths(repo, base, head));
     moved = await changedPaths(repo, base, pull.base);
     if (moved.some((path) => authored.has(path)))
@@ -1492,16 +1616,16 @@ async function decide(
         );
       });
     }
-    if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    if (impact !== null) throw new BranchAdvice('base_changed', staleBaseHint(pull.main));
     if (older)
-      throw new CliRefusal(
+      throw new BranchAdvice(
         'base_changed',
-        `GitHub still records an older base for pull request #${pull.number} while ${pull.main} moved. Run "git fetch origin", then "git merge origin/${pull.main}", push the branch, and run "temrax deliver" again.`,
+        `GitHub still records an older base for pull request #${pull.number} while ${pull.main} moved. Run "git fetch origin", then "git merge origin/${pull.main}", push the branch, and run "${temraxCommand('deliver')}" again.`,
       );
   } else if (pull.pullBase !== pull.base) {
-    throw new CliRefusal(
+    throw new BranchAdvice(
       'base_changed',
-      `GitHub still records an older base for pull request #${pull.number} than ${pull.main}. Push or wait a few seconds for GitHub to refresh the pull request, then run "temrax deliver" again.`,
+      `GitHub still records an older base for pull request #${pull.number} than ${pull.main}. Push or wait a few seconds for GitHub to refresh the pull request, then run "${temraxCommand('deliver')}" again.`,
     );
   }
   configured(configuration.config, pull.number, pull.main);
@@ -1592,7 +1716,7 @@ async function verifyAndDeliver(
             : (reason ?? verification?.result.reason ?? 'verification_failed'),
         // JSON leaves out what verification did not say.
         detail,
-        hint: refresh ? [hint, localMergeHint].filter(Boolean).join(' ') : hint,
+        hint: refresh ? [hint, localMergeHint()].filter(Boolean).join(' ') : hint,
         failures,
         ...found,
       }),
@@ -1601,7 +1725,7 @@ async function verifyAndDeliver(
   }
   if ((verification ? verification.result.candidate : originalCandidate) !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const finish = await proof.compare(green, head, refresh ? localMergeHint : undefined);
+  const finish = await proof.compare(green, head, refresh ? localMergeHint() : undefined);
   if (!finish) return EXIT.domainBlocked;
   const verifiedCases = collectVerifiedCases(
     originalCases,

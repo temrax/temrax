@@ -1169,6 +1169,17 @@ test('G15: project() supplies its checkout root across deliver, qa and init with
     join(world.repository, 'package.json'),
     JSON.stringify({ scripts: { test: 'node --test' } }),
   );
+  git(world.repository, ['add', 'package.json']);
+  git(world.repository, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Add package.json',
+  ]);
   const otherCwd = makeWorld(t).repository;
   t.mock.method(process, 'cwd', () => otherCwd);
 
@@ -1178,6 +1189,7 @@ test('G15: project() supplies its checkout root across deliver, qa and init with
   await assert.rejects(project(world.host, world.repository, localGh), {
     code: 'checkout_refused',
   });
+  rmSync(localGh);
 
   // Synthetic manager integration on Linux and Windows (macOS has no added manager locations).
   if (process.platform !== 'linux' && process.platform !== 'win32') return;

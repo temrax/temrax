@@ -112,6 +112,7 @@ export {
   gitlinkPaths,
   isAncestor,
   isWorkingTreeClean,
+  workingTreeDifference,
   mergeBase,
   refTips,
   resolveCommit,

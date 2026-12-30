@@ -627,6 +627,7 @@ test('B1/B11 row gaps: fetched Enterprise pin wins even alongside unpinned origi
 
   // Remote-only pin (no local Enterprise ref at all; only the discovered remote default tip pins
   // Enterprise) performs one read-only ls-remote inspection, refuses github_host_mismatch, and pushes zero times.
+  local('clean', '-fd', '--quiet');
   local('update-ref', '-d', 'refs/remotes/origin/release+1');
   local('update-ref', '-d', 'refs/remotes/origin/main');
   local('remote', 'set-url', 'origin', 'https://gitlab.example/team/app.git');

@@ -30,3 +30,11 @@ export class CliRefusal extends Error {
     this.code = code;
   }
 }
+
+/** What Windows answers while another program holds a file or folder. */
+const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
+
+export function heldCode(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && HELD_CODES.includes(code) ? code : undefined;
+}

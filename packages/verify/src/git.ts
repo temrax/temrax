@@ -205,7 +205,7 @@ async function searchReports(
   target: GitRepository,
   commit: string,
   name: string,
-  output: '-q' | '-h',
+  output: '-q' | '-z',
 ) {
   if (!isAbsolute(target.git) || !isAbsolute(target.repository))
     throw new VerifyRefusal('unresolvable_source');
@@ -229,6 +229,7 @@ async function searchReports(
       '`' + name + '`',
       '-e',
       name + '=',
+      ...(output === '-z' ? ['-e', name + ' ='] : []),
       commit,
       '--',
     ],
@@ -239,6 +240,14 @@ async function searchReports(
 }
 
 const quotes = ["'", '"', '`'] as const;
+const writing = /TEMRAX_PROOF|append|write|\bf?puts?\b|put_contents|print|\becho\b|<<|\.test\(/iu;
+const interpPrefix = /(?:^|[^\w$])(?:[rR]?[fF]|[fF][rR]|[@$]\$|\$@?|[sS])$/u;
+const quotedString =
+  /(['"`])((?:[$#]\{(?:\s*"(?:\\.|[^"\\])*"\s*|\s*'(?:\\.|[^'\\])*'\s*|[^}"'`;,\r\n]*)\}|\{\s*'(?:\\.|[^'\\])*'\s*\}|\\\([^)\r\n]*\)|\\(?:[\s\S]|$)|(?!\1)[^\\])*)(\1|$)/gu;
+const trimSpaces = (value: string) => value.replace(/^ +| +$/gu, '');
+const skipFile = (file: string, line: string) =>
+  (/\.(?:md|mdx|rst|adoc|txt|csv|snap)$/iu.test(file) && !/(?:^|\/)CMakeLists\.txt$/u.test(file)) ||
+  (/\.(?:json|ya?ml|toml)$/iu.test(file) && !line.includes('TEMRAX_PROOF'));
 
 function escapePattern(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -252,8 +261,8 @@ function literalText(value: string, quote: string) {
   return escapePattern(escapedText(value, quote));
 }
 
-function quoted(value: string) {
-  return '(?:' + quotes.map((q) => q + literalText(value, q) + q).join('|') + ')';
+function quoted(value: string, pad = '') {
+  return '(?:' + quotes.map((q) => q + pad + literalText(value, q) + pad + q).join('|') + ')';
 }
 
 function joinedOperand(tail: string) {
@@ -265,7 +274,7 @@ function joinedOperand(tail: string) {
 }
 
 function startsNewLine(operand: string) {
-  return /^(?:['"`](?:\\r)?\\n|(?:(?:os\.)?EOL|os\.linesep|PHP_EOL|Environment\.NewLine|(?:std::)?endl)\b|(?:System\.)?lineSeparator\s*\(\s*\))/u.test(
+  return /^(?:['"`] *(?:\\r)?\\n|(?:(?:os\.)?EOL|os\.linesep|PHP_EOL|Environment\.NewLine|(?:std::)?endl)\b|(?:System\.)?lineSeparator\s*\(\s*\))/u.test(
     operand,
   );
 }
@@ -281,11 +290,15 @@ function endsValue(tail: string) {
 function fixedOperand(tail: string, expected: string, bare: boolean) {
   const suffix = tail.trimStart();
   const list = suffix.startsWith(',');
-  const operand = list ? suffix.slice(1).trimStart() : joinedOperand(suffix);
+  let operand = list ? suffix.slice(1).trimStart() : joinedOperand(suffix);
   if (!operand) return false;
+  const wrap = /^(?:String|str|fmt\.Sprint)?\s*\(\s*/u.exec(operand);
+  if (wrap) operand = operand.slice(wrap[0].length);
 
   const endsOperand = (rest: string) => {
-    const next = rest.trimStart();
+    let next = rest.trimStart();
+    if (wrap && !next.startsWith(')')) return false;
+    if (wrap) next = next.slice(1).trimStart();
     if (list && next.startsWith(',')) {
       const argument = next.slice(1).trimStart();
       // Python print options are separate from the positional values.
@@ -294,10 +307,14 @@ function fixedOperand(tail: string, expected: string, bare: boolean) {
     return endsValue(next);
   };
   for (const quote of quotes) {
-    const start = quote + escapedText(expected, quote);
-    if (!operand.startsWith(start)) continue;
-    const rest = operand.slice(start.length);
-    return /^(?:\\r)?\\n/u.test(rest) || (rest.startsWith(quote) && endsOperand(rest.slice(1)));
+    const body = operand.startsWith(quote) ? operand.slice(1).replace(/^ +/u, '') : null;
+    const text = escapedText(expected, quote);
+    if (body === null || !body.startsWith(text)) continue;
+    const rest = body.slice(text.length).replace(/^ +/u, '');
+    return (
+      (!wrap && /^(?:\\r)?\\n/u.test(rest)) ||
+      (rest.startsWith(quote) && endsOperand(rest.slice(1)))
+    );
   }
   if (!bare || !operand.startsWith(expected)) return false;
   const rest = operand.slice(expected.length).trimStart();
@@ -307,25 +324,56 @@ function fixedOperand(tail: string, expected: string, bare: boolean) {
 
 // A quoted write can contain several name=value lines. Consume escaped backslashes
 // in pairs so that a literal backslash followed by n never starts a new entry.
-function* literalReports(line: string, name: string, expected: string, bare: boolean) {
-  const prefix = name + '=';
-  for (const match of line.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/gu)) {
+function* literalReports(line: string, name: string, expect: string, bare: boolean, ph: RegExp[]) {
+  const hasWord = writing.test(line);
+  const strings = new RegExp(quotedString);
+  for (let match: RegExpExecArray | null; (match = strings.exec(line));) {
     const quote = match[1]!;
     const body = match[2]!;
-    if (!body.includes(prefix)) continue;
-    const fixed = prefix + escapedText(expected, quote);
+    if (!match[3]) strings.lastIndex = match.index + 1;
+    if (!body.includes(name)) continue;
+    const before = line.slice(Math.max(0, match.index - 3), match.index);
+    if (!match[3] && quote !== '`' && !before.endsWith('@') && !before.endsWith(quote + quote))
+      continue;
     let start = 0;
     for (const end of body.matchAll(/\\\\|(?:\\r)?\\n|$/gu)) {
       if (end[0] === '\\\\') continue;
-      if (body.startsWith(prefix, start)) {
-        const entry = body.slice(start, end.index);
+      const entry = body.slice(start, end.index);
+      const eq = entry.indexOf('=');
+      if (eq >= 0 && trimSpaces(entry.slice(0, eq)) === name) {
+        const endsLine = end[0] !== '' || !match[3];
+        const val = trimSpaces(entry.slice(eq + 1));
         const tail = line.slice(match.index + match[0].length);
-        if (end[0] !== '') yield entry === fixed;
-        else if (entry === prefix) yield fixedOperand(tail, expected, bare);
-        else yield entry === fixed && endsValue(tail);
+        const fixedText = escapedText(expect, quote);
+        const prefixed = interpPrefix.test(before);
+        const same = val === fixedText || ph[0]!.test(val) || (prefixed && ph[1]!.test(val));
+        const ok = endsLine
+          ? same
+          : val === ''
+            ? fixedOperand(tail, expect, bare)
+            : same && endsValue(tail);
+        const computed =
+          !ok && (val === '' ? joinedOperand(tail) !== null : /\{[^{}]*\}|\\\(|\$\w/u.test(val));
+        yield [ok, endsLine || hasWord || computed] as const;
       }
       start = end.index + end[0].length;
     }
+  }
+}
+
+// Latin-1 maps each byte to one character until the file and comment filters have run.
+function* reportLines(data: Buffer, commit: string) {
+  for (let start = 0; start < data.length;) {
+    const sep = data.indexOf(0, start);
+    const lf = data.indexOf(10, sep + 1);
+    if (sep < 0 || lf < 0) return;
+    const file = data.toString('latin1', start + commit.length + 1, sep);
+    for (const row of data.toString('latin1', sep + 1, lf).split('\r')) {
+      if (skipFile(file, row) || /^\s*(?:\/\/|#|\*(?:\s|\/|$)|\/\*.*\*\/\s*$)/u.test(row)) continue;
+      const bytes = Buffer.from(row, 'latin1');
+      yield isUtf8(bytes) ? bytes.toString('utf8') : row;
+    }
+    start = lf + 1;
   }
 }
 
@@ -339,31 +387,39 @@ export async function reportsFixedValue(
   name: string,
   expected: string,
 ): Promise<boolean> {
-  const { stdout } = await searchReports(target, commit, name, '-h');
-  if (!stdout.length || !isUtf8(stdout)) return false;
+  const { stdout } = await searchReports(target, commit, name, '-z');
 
   const key = quoted(name);
   const bare = /^(?:-?\d+(?:\.\d+)?|true|false|True|False)$/u.test(expected);
-  const value = bare
-    ? '(?:' + quoted(expected) + '|' + escapePattern(expected) + ')'
-    : quoted(expected);
+  const qv = quoted(expected, ' *');
+  const v = bare ? `(?:${qv}|${escapePattern(expected)})` : qv;
+  const expr = `(?:${v}|\\(\\s*${v}\\s*\\)|(?:String|str|fmt\\.Sprint)\\s*\\(\\s*${v}\\s*\\)|(?:''|"")\\s*\\+\\s*${v})`;
   const property = new RegExp(
-    '\\b(?:Attr|record_property|publishEntry)\\s*\\(\\s*' + key + '\\s*,',
+    `\\b(?:(?:Attr|publishEntry)\\s*\\(\\s*|record_property\\s*\\(\\s*(?:name\\s*=\\s*)?)${key}\\s*,`,
     'gu',
   );
-  const lastValue = new RegExp('^\\s*' + value + '\\s*(?:,\\s*)?\\)', 'u');
+  const lastValue = new RegExp(`^\\s*(?:value\\s*=\\s*)?${expr}\\s*(?:,\\s*)?\\)`, 'u');
   const secondName = new RegExp(',\\s*' + key + '\\s*[,)]', 'u');
-  const annotation = new RegExp('^\\s*' + value + '\\s*' + secondName.source, 'u');
+  const annotation = new RegExp('^\\s*' + expr + '\\s*' + secondName.source, 'u');
+  const ph = [
+    new RegExp(`^(?:(?:\\$\\{|#\\{)\\s*${v}\\s*\\}|\\\\\\(\\s*${v}\\s*\\))$`, 'u'),
+    new RegExp(`^\\{\\s*${v}\\s*\\}$`, 'u'),
+  ];
+  const soloName = new RegExp(key, 'u');
   let found = false;
-  for (const [line] of stdout.toString('utf8').matchAll(/[^\r\n]+/gu)) {
-    if (/^\s*(?:\/\/|#|\/\*.*\*\/\s*$)/u.test(line)) continue;
+  let weak = 0;
+  let solo = false;
+  for (const line of reportLines(stdout, commit)) {
+    if (soloName.test(line)) solo = true;
     for (const match of line.matchAll(property)) {
       if (!lastValue.test(line.slice(match.index + match[0].length))) return false;
       found = true;
     }
-    for (const fixed of literalReports(line, name, expected, bare)) {
-      if (!fixed) return false;
-      found = true;
+    for (const [fixed, strong] of literalReports(line, name, expected, bare, ph)) {
+      if (strong) {
+        if (!fixed) return false;
+        found = true;
+      } else if (weak >= 0) weak = fixed ? 1 : -1;
     }
     // Vitest puts the name second. A conditional before it is not a literal.
     for (const args of line.split(/\bannotate\s*\(/u).slice(1)) {
@@ -372,7 +428,7 @@ export async function reportsFixedValue(
       found = true;
     }
   }
-  return found;
+  return found || (!solo && weak > 0);
 }
 
 /** The internal release rule never trusts the candidate's paths, working tree or scripts. */

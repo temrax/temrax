@@ -1552,3 +1552,493 @@ test('only the approving profile of this change names the reviewer and the share
   for (const text of [named('anthropic', 12), named('anthropic', 11, '9'.repeat(40))])
     assert.equal(text, tests + 'A second model compared the criteria with your request.');
 });
+
+test('V1.382: lower-bound totals omit shares and role bars, and mark upper child rows with ≤', () => {
+  const renderCost = (outcomes: Outcome[], unbound: CostModel['unbound'] = []) => {
+    const model: CostModel = {
+      outcomes,
+      proofsStarted: true,
+      earlier: 0,
+      startKnown: true,
+      unfetched: 0,
+      unbound,
+      setup: null,
+      unnamed: false,
+      current: [],
+      matrix: [],
+      changes: [],
+    };
+    const data = { ...FACTS, cost: model };
+    const makeEl = (tag: string) => {
+      const attrs: Record<string, string> = {};
+      const styles: Record<string, string> = {};
+      return {
+        tag,
+        attrs,
+        styles,
+        classList: {
+          names: new Set<string>(),
+          add(...cls: string[]) {
+            for (const c of cls) this.names.add(c);
+          },
+        },
+        style: {
+          setProperty(k: string, v: unknown) {
+            styles[k] = String(v);
+          },
+        },
+        children: [] as unknown[],
+        setAttribute(k: string, v: string) {
+          attrs[k] = v;
+        },
+        addEventListener() {},
+        append(...items: unknown[]) {
+          this.children.push(...items);
+        },
+        querySelector() {
+          return { setAttribute() {}, append() {} };
+        },
+      };
+    };
+    const textOf = (node: unknown): string => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join('');
+      return textOf((node as { children?: unknown }).children);
+    };
+    const findAll = (
+      node: unknown,
+      pred: (el: Record<string, unknown>) => boolean,
+    ): Record<string, unknown>[] => {
+      const out: Record<string, unknown>[] = [];
+      const walk = (n: unknown) => {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) {
+          for (const item of n) walk(item);
+          return;
+        }
+        const el = n as Record<string, unknown>;
+        if (pred(el)) out.push(el);
+        walk(el.children);
+      };
+      walk(node);
+      return out;
+    };
+    const src = [
+      read('parts.js'),
+      read('figures.js'),
+      read('outcomes.js'),
+      read('detail.js'),
+      read('cost.js'),
+      '({ figs: keyFigures(figuresOf({ outcomes: COST.outcomes, unbound: COST.unbound, proofsStarted: true }), COST), roles: rolePanel({ outcomes: COST.outcomes }), detail: COST.outcomes[0] ? costByRole(COST.outcomes[0]) : null })',
+    ].join('\n');
+    const res = runInNewContext(src, {
+      document: {
+        getElementById: () => ({ textContent: JSON.stringify(data) }),
+        createElement: makeEl,
+      },
+      location: { hash: '#/cost', protocol: 'http:' },
+      Intl,
+      URLSearchParams,
+    }) as { figs: unknown; roles: unknown; detail: unknown };
+    return {
+      figsText: textOf(res.figs),
+      rolesNode: res.roles,
+      detailNode: res.detail,
+      textOf,
+      findAll,
+    };
+  };
+
+  const makeOutcome = (
+    id: string,
+    state: Outcome['state'],
+    cost: Amount,
+    work: Outcome['work'],
+  ): Outcome => ({
+    id,
+    pullRequest: 1,
+    state,
+    level: state === 'verified' ? 'tests + review' : null,
+    queued: false,
+    direct: false,
+    reasons: [],
+    landedAt: state === 'verified' ? '2026-01-20T00:00:00.000Z' : null,
+    refusedAt: null,
+    lastUsageAt: '2026-01-20T00:00:00.000Z',
+    cost,
+    work,
+    absence: { ...NOTHING_USED, qa: 'earlier', review: 'earlier' },
+    reviewsKept: true,
+    notYet: [],
+    demanded: [],
+    implementer: { model: 'claude-opus-5-6', effort: 'high' },
+    sessionSeconds: {},
+    findings: 0,
+    startToLandedSeconds: null,
+    secondsByPhase: {},
+    secondsWaited: {},
+    spans: {},
+    complete: Object.keys(cost.gaps).length === 0,
+    begunBefore: false,
+    headless: false,
+    missing: {},
+    evidence: { verification: [], reviews: [], gate: [], merges: [] },
+  });
+
+  const workEntry = (
+    role: 'implementer' | 'review',
+    model: string,
+    effort: string,
+    cost: Amount,
+  ): Outcome['work'][number] => ({
+    role,
+    name: null,
+    caller: null,
+    model,
+    effort,
+    client: role === 'review' ? 'router' : 'claude-code',
+    runs: 1,
+    priced: 1,
+    paidBy: [role === 'review' ? 'api' : 'subscription'],
+    billed: 1,
+    switched: 0,
+    tokens: { input: 1000, cached: 0, output: 100, open: 0 },
+    cost,
+    from: '2026-01-20T00:00:00.000Z',
+    to: '2026-01-20T00:01:00.000Z',
+    seconds: 60,
+    timed: 1,
+  });
+
+  const exact100: Amount = {
+    valued: 1,
+    min: '1000000000',
+    max: '1000000000',
+    upper: 0,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const upper225: Amount = {
+    valued: 1,
+    min: '0',
+    max: '2250000000',
+    upper: 1,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const lower010: Amount = {
+    valued: 1,
+    min: '100000000',
+    max: '0',
+    upper: 0,
+    lower: 1,
+    interval: false,
+    gaps: { missing_usage: 1 },
+  };
+  const verifiedLowerCost: Amount = {
+    valued: 2,
+    min: '1100000000',
+    max: '1000000000',
+    upper: 0,
+    lower: 1,
+    interval: false,
+    gaps: { missing_usage: 1 },
+  };
+
+  // Case A (with a lower-bound Google partial attempt): lost ($2.25 upper) > recorded (>= $1.10 lower),
+  // and Review group (>= $0.10 lower) has upper child gpt-6.3-astra ($2.25 upper).
+  const lowerView = renderCost([
+    makeOutcome('P-1', 'verified', verifiedLowerCost, [
+      workEntry('implementer', 'claude-opus-5-6', 'high', exact100),
+      workEntry('review', 'gemini-helium', 'high', lower010),
+    ]),
+    makeOutcome('P-2', 'open', upper225, [
+      workEntry('review', 'gpt-6.3-astra', 'medium', upper225),
+    ]),
+  ]);
+
+  assert.doesNotMatch(lowerView.figsText, /\d+\s*%\s*of the recorded cost/u);
+  const lowerBars = lowerView.findAll(lowerView.rolesNode, (el) =>
+    ((el.attrs as Record<string, string> | undefined)?.class ?? '').includes('ui-bar'),
+  );
+  assert.equal(lowerBars.length, 0);
+  const lowerRows = lowerView
+    .findAll(lowerView.rolesNode, (el) => el.tag === 'tr')
+    .slice(1)
+    .map((tr) =>
+      lowerView
+        .findAll(tr, (el) => el.tag === 'th' || el.tag === 'td')
+        .map((cell) => lowerView.textOf(cell)),
+    );
+  for (const row of lowerRows) {
+    assert.doesNotMatch(
+      row[2] ?? '',
+      /%/u,
+      `expected no percent share for row ${JSON.stringify(row)}`,
+    );
+    assert.equal(row[2], '–unknown', `expected dash share for row ${JSON.stringify(row)}`);
+  }
+  const astraRow = lowerRows.find((r) => (r[0] ?? '').includes('gpt-6.3-astra'));
+  assert.ok(astraRow, 'gpt-6.3-astra row present');
+  assert.equal(astraRow[1], '≤ 2.25');
+
+  // Case B (valid counterparts with NO lower-bound attempt): shares, bars, and non-lower rendering unchanged.
+  const completeOutcome = (
+    id: string,
+    state: Outcome['state'],
+    cost: Amount,
+    work: Outcome['work'],
+  ): Outcome => ({
+    ...makeOutcome(id, state, cost, work),
+    absence: NOTHING_USED,
+    implementer: work.some((w) => w.role === 'implementer')
+      ? { model: 'claude-opus-5-6', effort: 'high' }
+      : 'unused',
+  });
+  const upperOnlyView = renderCost([
+    completeOutcome('P-1', 'verified', exact100, [
+      workEntry('implementer', 'claude-opus-5-6', 'high', exact100),
+    ]),
+    completeOutcome('P-2', 'open', upper225, [
+      workEntry('review', 'gpt-6.3-astra', 'medium', upper225),
+    ]),
+  ]);
+  assert.match(upperOnlyView.figsText, /69 %\s+of the recorded cost/u);
+  const upperBars = upperOnlyView.findAll(upperOnlyView.rolesNode, (el) =>
+    ((el.attrs as Record<string, string> | undefined)?.class ?? '').includes('ui-bar'),
+  );
+  assert.equal(upperBars.length, 2);
+  const upperRows = upperOnlyView
+    .findAll(upperOnlyView.rolesNode, (el) => el.tag === 'tr')
+    .slice(1)
+    .map((tr) =>
+      upperOnlyView
+        .findAll(tr, (el) => el.tag === 'th' || el.tag === 'td')
+        .map((cell) => upperOnlyView.textOf(cell)),
+    );
+  const astraUpper = upperRows.find((r) => (r[0] ?? '').includes('gpt-6.3-astra'));
+  assert.ok(astraUpper);
+  assert.equal(astraUpper[1], '≤ 2.25');
+  assert.equal(astraUpper[2], '69 %');
+
+  // Incomplete non-lower outcome keeps shares, bars, and sure=false upper display (no ≤) unchanged.
+  const incompleteOutcome = makeOutcome(
+    'P-3',
+    'verified',
+    { ...exact100, gaps: { 'cost/unpriced_model': 1 } },
+    [workEntry('implementer', 'claude-opus-5-6', 'high', exact100)],
+  );
+  const incompleteView = renderCost([
+    incompleteOutcome,
+    makeOutcome('P-2', 'open', upper225, [
+      workEntry('review', 'gpt-6.3-astra', 'medium', upper225),
+    ]),
+  ]);
+  assert.match(incompleteView.figsText, /69 %\s+of the recorded cost/u);
+  const incompleteRows = incompleteView
+    .findAll(incompleteView.rolesNode, (el) => el.tag === 'tr')
+    .slice(1)
+    .map((tr) =>
+      incompleteView
+        .findAll(tr, (el) => el.tag === 'th' || el.tag === 'td')
+        .map((cell) => incompleteView.textOf(cell)),
+    );
+  const astraIncomplete = incompleteRows.find((r) => (r[0] ?? '').includes('gpt-6.3-astra'));
+  assert.ok(astraIncomplete);
+  assert.equal(astraIncomplete[1], '2.25');
+  assert.equal(astraIncomplete[2], '69 %');
+
+  // Case C (expanded outcome detail.js costByRole): lower-bound outcome ($1.00 lower + $2.25 upper)
+  // must omit >100 % shares (render dash) while exact/upper non-lower outcome keeps shares unchanged.
+  const mixedOutcomeCost: Amount = {
+    valued: 2,
+    min: '1000000000',
+    max: '2250000000',
+    upper: 1,
+    lower: 1,
+    interval: false,
+    gaps: { missing_usage: 1 },
+  };
+  const lowerDetailView = renderCost([
+    {
+      ...makeOutcome('P-4', 'verified', mixedOutcomeCost, [
+        workEntry('implementer', 'gemini-helium', 'high', {
+          ...lower010,
+          min: '1000000000',
+        }),
+        workEntry('review', 'gpt-6.3-astra', 'medium', upper225),
+      ]),
+      absence: NOTHING_USED,
+    },
+  ]);
+  const lowerDetailRows = lowerDetailView
+    .findAll(lowerDetailView.detailNode, (el) => el.tag === 'tr')
+    .slice(1, -1)
+    .map((tr) =>
+      lowerDetailView
+        .findAll(tr, (el) => el.tag === 'th' || el.tag === 'td')
+        .map((cell) => lowerDetailView.textOf(cell)),
+    );
+  assert.equal(lowerDetailRows.length, 2);
+  for (const row of lowerDetailRows) {
+    assert.doesNotMatch(
+      row[6] ?? '',
+      /%/u,
+      `expected no percent in detail row ${JSON.stringify(row)}`,
+    );
+    assert.equal(row[6], '–unknown', `expected dash share in detail row ${JSON.stringify(row)}`);
+  }
+
+  const exactDetailCost: Amount = {
+    valued: 2,
+    min: '1000000000',
+    max: '3250000000',
+    upper: 1,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const validDetailView = renderCost([
+    completeOutcome('P-5', 'verified', exactDetailCost, [
+      workEntry('implementer', 'claude-opus-5-6', 'high', exact100),
+      workEntry('review', 'gpt-6.3-astra', 'medium', upper225),
+    ]),
+  ]);
+  const validDetailRows = validDetailView
+    .findAll(validDetailView.detailNode, (el) => el.tag === 'tr')
+    .slice(1, -1)
+    .map((tr) =>
+      validDetailView
+        .findAll(tr, (el) => el.tag === 'th' || el.tag === 'td')
+        .map((cell) => validDetailView.textOf(cell)),
+    );
+  assert.equal(validDetailRows[0]?.[6], '31 %');
+  assert.equal(validDetailRows[1]?.[6], '69 %');
+});
+
+test('V1.384: Cost card counts post-update proof_open and not_verified changes while excluding earlier cost', () => {
+  const exact900: Amount = {
+    valued: 1,
+    min: '9000000000',
+    max: '9000000000',
+    upper: 0,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const exact200: Amount = {
+    valued: 1,
+    min: '2000000000',
+    max: '2000000000',
+    upper: 0,
+    lower: 0,
+    interval: false,
+    gaps: {},
+  };
+  const mkOutcome = (id: string, state: Outcome['state'], cost: Amount): Outcome => ({
+    id,
+    pullRequest: 1,
+    state,
+    level: state === 'earlier' ? 'tests' : null,
+    queued: false,
+    direct: false,
+    reasons: [],
+    landedAt: '2026-12-30T10:00:00.000Z',
+    refusedAt: null,
+    lastUsageAt: '2026-12-30T10:00:00.000Z',
+    cost,
+    work: [],
+    absence: { ...NOTHING_USED, qa: 'unused', review: 'unused' },
+    reviewsKept: true,
+    notYet: [],
+    demanded: [],
+    implementer: { model: 'claude-opus-5-6', effort: 'high' },
+    sessionSeconds: {},
+    findings: 0,
+    startToLandedSeconds: null,
+    secondsByPhase: {},
+    secondsWaited: {},
+    spans: {},
+    complete: true,
+    begunBefore: false,
+    headless: false,
+    missing: {},
+    evidence: { verification: [], reviews: [], gate: [], merges: [] },
+  });
+  const renderCard = (outcomes: Outcome[], proofsStarted: boolean) => {
+    const model: CostModel = {
+      outcomes,
+      proofsStarted,
+      earlier: 0,
+      startKnown: true,
+      unfetched: 0,
+      unbound: [],
+      setup: null,
+      unnamed: false,
+      current: [],
+      matrix: [],
+      changes: [],
+    };
+    const data = { ...FACTS, cost: model };
+    const makeEl = (tag: string) => ({
+      tag,
+      classList: { add() {} },
+      style: { setProperty() {} },
+      children: [] as unknown[],
+      setAttribute() {},
+      addEventListener() {},
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      querySelector() {
+        return { setAttribute() {}, append() {} };
+      },
+    });
+    const textOf = (node: unknown): string => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join(' ');
+      return textOf((node as { children?: unknown }).children);
+    };
+    const src = [
+      read('parts.js'),
+      read('figures.js'),
+      read('outcomes.js'),
+      read('detail.js'),
+      read('cost.js'),
+      '(() => { const f = figuresOf({ outcomes: COST.outcomes, unbound: COST.unbound, proofsStarted: COST.proofsStarted }); return [keyFigures(f, COST), proofNotes(f)]; })()',
+    ].join('\n');
+    const res = runInNewContext(src, {
+      document: {
+        getElementById: () => ({ textContent: JSON.stringify(data) }),
+        createElement: makeEl,
+      },
+      location: { hash: '#/cost', protocol: 'http:' },
+      Intl,
+      URLSearchParams,
+    });
+    return textOf(res);
+  };
+
+  const earlier = mkOutcome('OLD-1', 'earlier', exact900);
+  const poCard = renderCard([earlier, mkOutcome('NEW-PO', 'proof_open', exact200)], true);
+  assert.match(poCard, /0 of 1 landed/u);
+  assert.match(poCard, /1 change passed its checks with the proof open\./u);
+  assert.match(poCard, /1 change landed before 1\.6\.0 under the earlier rule\./u);
+  assert.match(poCard, /2\.00/u);
+  assert.doesNotMatch(poCard, /9\.00|11\.00/u);
+
+  const nvCard = renderCard([earlier, mkOutcome('NEW-NV', 'not_verified', exact200)], true);
+  assert.match(nvCard, /0 of 1 landed/u);
+  assert.match(nvCard, /1 landed without a proof recorded here\./u);
+  assert.match(nvCard, /2\.00/u);
+  assert.doesNotMatch(nvCard, /9\.00|11\.00/u);
+
+  const pureEarlierCard = renderCard([earlier], true);
+  assert.match(pureEarlierCard, /Changes with passed checks/u);
+  assert.match(pureEarlierCard, /1 of 1 landed/u);
+  assert.match(pureEarlierCard, /9\.00/u);
+});

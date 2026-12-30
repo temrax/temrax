@@ -5,10 +5,10 @@ import type { EffectiveConfig } from '@temrax/core/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import type { Host } from '../host.ts';
 import { parseOptions, requiredValue } from '../options.ts';
-import { CliRefusal } from '../outcome.ts';
+import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { shellWord } from '../shell-word.ts';
-import { changeAgents, invalid, tokenItemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
+import { executeChangeAgents, invalid, tokenItemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
 import { readUnit, checkChoice, savedProfiles, type Selection } from './set.ts';
 import { localLists } from './selection.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
@@ -16,7 +16,7 @@ import { SECOND_REVIEW } from './hints.ts';
 import type { Author, Pairing } from './matrix.ts';
 import { reviewerOf, reviewRoleOf, secondRoleOf, withReviewers } from './template.ts';
 import type { ConfigFile, Reviewers, Unit } from './template.ts';
-import type { Notice } from './text.ts';
+import type { AgentWriteOutcome, AgentWritePolicy, Notice } from './text.ts';
 
 const WORK = '--written-by';
 const WORK_OPTIONS = { [WORK]: 'value', '--by': 'value', '--second': 'value' } as const;
@@ -200,7 +200,11 @@ function noticesOf(
   ];
 }
 
-export async function reviewAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function executeReviewAgents(
+  argv: readonly string[],
+  host: Host,
+  policy: AgentWritePolicy = {},
+): Promise<AgentWriteOutcome> {
   const optionsOnly = argv.filter((word) => word !== '--unchecked');
   const flagCount = argv.length - optionsOnly.length;
   if (flagCount > 1) throw new CliRefusal('invalid_option', 'option --unchecked is given twice');
@@ -211,61 +215,72 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
   if (beforeWork !== undefined)
     throw new CliRefusal('invalid_option', `option ${beforeWork} must follow ${WORK}`);
   const options = parseOptions(common, WRITE_OPTIONS);
-  return changeAgents(options, host, (file, config) => {
-    // This edits settings. It reads saved lists only, after the file fingerprint check.
-    const selection: Selection = {
-      lists: localLists(host),
-      unchecked: flagCount === 1,
-      messages: new Set(),
-    };
-    const rows = worksOf(works, file, config, selection);
-    const { length } = file.review?.required ?? [];
-    if (length === 0) {
-      const writers = Object.values(PROVIDERS).flatMap(({ family, writer }) =>
-        rows.some((row) => row.family === family) ? [writer] : [],
-      );
-      throw new CliRefusal(
-        'role_unassigned',
-        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.length > 0 ? (shellWord(writers.join(',')) ?? '<names>') : '<names>'}${file.review?.familyMode === 'single-family' ? ' --reviewers <model>:<effort>' : ''}. Nothing was written.`,
-      );
-    }
-    if (length > 1)
-      throw new CliRefusal(
-        'agents_unsupported',
-        'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
-      );
-    if (reviewRoleOf(file) === secondRoleOf(file) && rows.some(({ second }) => second))
-      throw new CliRefusal(
-        'agents_unsupported',
-        `The first review has the name ${secondRoleOf(file)} here, which a second one would need. Name the second one in review.second.role first. Nothing was written.`,
-      );
-    const rowOf = ({ family, model }: Author) =>
-      rows.find((row) => row.family === family && row.model === model);
-    return {
-      next: withReviewers(file, rows),
-      // A second review is asked about only where this call names it.
-      isAuthor: (author, agent) => {
-        const row = rowOf(author);
-        return agent === reviewRoleOf(file)
-          ? row !== undefined
-          : agent === secondRoleOf(file) && !!row?.second;
-      },
-      option: '--by',
-      named: ({ agent, writtenBy }) => {
-        const row = writtenBy === null ? undefined : rowOf({ ...writtenBy, named: false });
-        return (
-          (agent === reviewRoleOf(file)
-            ? row?.by
-            : agent === secondRoleOf(file)
-              ? row?.second
-              : null) ?? []
+  return executeChangeAgents(
+    options,
+    host,
+    (file, config) => {
+      // This edits settings. It reads saved lists only, after the file fingerprint check.
+      const selection: Selection = {
+        lists: localLists(host),
+        unchecked: flagCount === 1,
+        messages: new Set(),
+      };
+      const rows = worksOf(works, file, config, selection);
+      const { length } = file.review?.required ?? [];
+      if (length === 0) {
+        const writers = Object.values(PROVIDERS).flatMap(({ family, writer }) =>
+          rows.some((row) => row.family === family) ? [writer] : [],
         );
-      },
-      notices: ({ pairings }) => [
-        ...[...selection.messages].map((text) => ({ check: false, text })),
-        ...rows.flatMap((row) => unknownModel(row, config)),
-        ...noticesOf(file, rowOf, pairings),
-      ],
-    };
-  });
+        throw new CliRefusal(
+          'role_unassigned',
+          `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.length > 0 ? (shellWord(writers.join(',')) ?? '<names>') : '<names>'}${file.review?.familyMode === 'single-family' ? ' --reviewers <model>:<effort>' : ''}. Nothing was written.`,
+        );
+      }
+      if (length > 1)
+        throw new CliRefusal(
+          'agents_unsupported',
+          'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
+        );
+      if (reviewRoleOf(file) === secondRoleOf(file) && rows.some(({ second }) => second))
+        throw new CliRefusal(
+          'agents_unsupported',
+          `The first review has the name ${secondRoleOf(file)} here, which a second one would need. Name the second one in review.second.role first. Nothing was written.`,
+        );
+      const rowOf = ({ family, model }: Author) =>
+        rows.find((row) => row.family === family && row.model === model);
+      return {
+        next: withReviewers(file, rows),
+        // A second review is asked about only where this call names it.
+        isAuthor: (author, agent) => {
+          const row = rowOf(author);
+          return agent === reviewRoleOf(file)
+            ? row !== undefined
+            : agent === secondRoleOf(file) && !!row?.second;
+        },
+        option: '--by',
+        named: ({ agent, writtenBy }) => {
+          const row = writtenBy === null ? undefined : rowOf({ ...writtenBy, named: false });
+          return (
+            (agent === reviewRoleOf(file)
+              ? row?.by
+              : agent === secondRoleOf(file)
+                ? row?.second
+                : null) ?? []
+          );
+        },
+        notices: ({ pairings }) => [
+          ...[...selection.messages].map((text) => ({ check: false, text })),
+          ...rows.flatMap((row) => unknownModel(row, config)),
+          ...noticesOf(file, rowOf, pairings),
+        ],
+      };
+    },
+    policy,
+  );
+}
+
+export async function reviewAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const outcome = await executeReviewAgents(argv, host, { confirmed: true });
+  if (outcome.status === 'saved') host.write(outcome.output);
+  return EXIT.passed;
 }

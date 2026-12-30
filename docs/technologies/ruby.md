@@ -93,5 +93,8 @@ suites, or Minitest outside Rails, supply a JUnit-producing command with `--test
 - **Empty or all-pending suites:** Zero examples and suites where every example is `pending` or
   `skip` (`xit`) produce zero passed cases and block the run (`no_results`), never green.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF`:
+`File.open(ENV["TEMRAX_PROOF"], "a:UTF-8") { |f| f.write("balance-after=#{x}\n") } if ENV["TEMRAX_PROOF"]`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

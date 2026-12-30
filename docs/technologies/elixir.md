@@ -58,8 +58,11 @@ keep Elixir visible in `notRun`.
   `fixtures/`, `examples/`, `samples/`, `docs/`, `templates/`, `.github/`, and `node_modules/` are
   skipped during discovery.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF`:
+`if p = System.get_env("TEMRAX_PROOF"), do: File.write!(p, "balance-after=#{x}\n", [:append, :utf8])`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
 
 ## Environment and limits
 
