@@ -169,7 +169,10 @@ test('first use opens the finished page once, then an interrupted early view kee
   assert.equal(dataOf(shown[2]!).generatedAt, complete.generatedAt);
   assert.equal(last().page, file);
   assert.ok(!('collectionStartedAt' in dataOf(html())));
-  assert.match(world.output.stderr, /Updated\. Reload the page in your browser\./);
+  assert.equal(
+    world.output.stderr.trimEnd().split('\n').at(-1),
+    `Updated. Reload the page in your browser, or open this file: ${file}`,
+  );
 });
 
 test('a journal alone is not a page, but the next call from an agent with a desktop opens early', async (t) => {
@@ -298,6 +301,10 @@ test('two calls can share the same file while one of them is busy', async (t) =>
       assert.deepEqual([last().opened, last().page, last().code], [true, page, 'busy']);
       assert.equal(dataOf(html()).collectedAt, old.collectedAt);
       assert.doesNotMatch(world.output.stderr, /Updated\./);
+      assert.equal(
+        world.output.stderr.trimEnd().split('\n').at(-1),
+        `Reload the page for details, or open this file: ${page}`,
+      );
     } finally {
       held.lease.release();
     }

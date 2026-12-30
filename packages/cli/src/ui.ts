@@ -245,7 +245,6 @@ export async function ui(
         await updateBrowserCopy(page, host.platform, host.environment, project.repository);
       } catch {
         copyFailed = true;
-        say(`Could not update the browser copy. Open this file instead: ${page}`);
       }
     }
     if (view?.deliveryHint) say(view.deliveryHint);
@@ -261,12 +260,15 @@ export async function ui(
           : `Not refreshed (${code}). ${journal.message ?? 'Check the repository and run temrax ui again.'}`,
       );
     }
-    if (copyFailed) return EXIT.passed;
+    if (copyFailed) {
+      say(`Could not update the browser copy. Open this file instead: ${page}`);
+      return EXIT.passed;
+    }
     if (sameTab) {
       say(
         state === 'collected' || snapshot.newer
-          ? 'Updated. Reload the page in your browser.'
-          : 'Reload the page for details.',
+          ? `Updated. Reload the page in your browser, or open this file: ${page}`
+          : `Reload the page for details, or open this file: ${page}`,
       );
     } else {
       say(
