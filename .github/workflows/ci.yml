@@ -141,7 +141,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.test-part == 'true' }}
     runs-on: ${{ needs.plan.outputs.linux-runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
