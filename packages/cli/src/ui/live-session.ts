@@ -192,6 +192,7 @@ function watchPublications(
   let busy = false;
   let lockMoved = false;
   let projectChanged = true;
+  let collectAgentsEpoch = 0;
   const retries = [2_000, 5_000, 10_000];
   let failures = 0;
   let stream: string | undefined;
@@ -203,6 +204,7 @@ function watchPublications(
     pending = false;
     if (!projectChanged && read && coversCurrentInput(read)) return;
     projectChanged = false;
+    collectAgentsEpoch = page.agentsEpoch?.() ?? 0;
     running = Promise.withResolvers<void>();
     lockMoved = false;
     page.refreshing();
@@ -258,7 +260,16 @@ function watchPublications(
         }
         read = message.read;
       }
-      page.publish(withVerifiedKeys(message.snapshot.data, host, verifiedKeys));
+      const preservedAgents =
+        page.publish(
+          withVerifiedKeys(message.snapshot.data, host, verifiedKeys),
+          undefined,
+          collectAgentsEpoch,
+        ) === true;
+      if (message.phase === 'fresh' && preservedAgents) {
+        projectChanged = true;
+        pending = true;
+      }
       if (message.phase === 'prior') page.refreshing();
       const { page: file, data } = message.snapshot;
       announce({

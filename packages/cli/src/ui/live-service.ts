@@ -47,7 +47,8 @@ export interface LivePage {
   readonly consumed: AbortSignal;
   readonly claimed: Promise<boolean>;
   readonly closed: Promise<void>;
-  publish(data: PageData, encoded?: Buffer): void;
+  agentsEpoch?(): number;
+  publish(data: PageData, encoded?: Buffer, startedAgentsEpoch?: number): boolean | void;
   refreshing(): void;
   stale(problem?: string): void;
   readerStopped(reason: string): void;
@@ -150,21 +151,42 @@ export async function startLivePage(
   let stopping = false;
   let actionQueue: Promise<void> = Promise.resolve();
   let actionInFlight = 0;
+  let agentsEpoch = 0;
   let keySync: Promise<void> | null = null;
   let lastTick = clock();
   let deadline = lastTick + START_MS;
 
-  function publish(data: PageData, encoded?: Buffer): number {
-    if (stopping) return current?.generation ?? 0;
-    current = publication(data, (current?.generation ?? 0) + 1, encoded);
+  function currentData(): PageData | undefined {
+    if (!current) return undefined;
+    return current.encodedFull
+      ? (JSON.parse(current.full.toString('utf8')) as PageData)
+      : current.data;
+  }
+
+  function publish(data: PageData, encoded?: Buffer, startedAgentsEpoch?: number): boolean {
+    if (stopping) return false;
+    const base = currentData();
+    const preserveAgents =
+      base?.agents !== undefined &&
+      startedAgentsEpoch !== undefined &&
+      (startedAgentsEpoch < agentsEpoch || actionInFlight > 0);
+    if (preserveAgents) {
+      const incoming: PageData = encoded
+        ? (JSON.parse(encoded.toString('utf8')) as PageData)
+        : data;
+      current = publication({ ...incoming, agents: base.agents }, current!.generation + 1);
+    } else {
+      current = publication(data, (current?.generation ?? 0) + 1, encoded);
+    }
     stale = false;
     problem = undefined;
     refreshing = false;
-    return current.generation;
+    return preserveAgents;
   }
 
   function publishAgentsUpdate(data: PageData): number {
     if (stopping) return current?.generation ?? 0;
+    agentsEpoch += 1;
     current = publication(data, (current?.generation ?? 0) + 1);
     return current.generation;
   }
@@ -363,9 +385,8 @@ export async function startLivePage(
         const outcome = await handler(payload);
         deadline = Math.max(deadline, contactTime() + ABSENT_MS);
         if (stopping || !current) return refuse(response);
-        const baseData: PageData = current.encodedFull
-          ? (JSON.parse(current.full.toString('utf8')) as PageData)
-          : current.data;
+        const baseData = currentData();
+        if (!baseData) return refuse(response);
         const nextGeneration =
           outcome.nextAgents !== undefined
             ? publishAgentsUpdate({ ...baseData, agents: outcome.nextAgents })
@@ -387,8 +408,11 @@ export async function startLivePage(
     consumed: openingFile.signal,
     claimed: claimed.promise,
     closed: closed.promise,
-    publish(data, encoded) {
-      publish(data, encoded);
+    agentsEpoch() {
+      return agentsEpoch;
+    },
+    publish(data, encoded, startedAgentsEpoch) {
+      return publish(data, encoded, startedAgentsEpoch);
     },
     refreshing() {
       refreshing = true;
