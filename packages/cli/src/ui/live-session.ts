@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import type { Host } from '../host.ts';
 import { mainCheckoutFolder, rootState } from '../observe-root.ts';
 import { liveShell, type PageData } from './page.ts';
+import { hasPendingInput, stopRequested, positionOf, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LivePage } from './live-service.ts';
 
 type OpenBrowser = (address: string) => Promise<boolean>;
@@ -48,18 +49,23 @@ type ReaderNotice =
       readonly kind: 'snapshot';
       readonly snapshot: PublishedPage;
       readonly phase: 'prior' | 'fresh';
-      readonly streamFolder?: string;
+      readonly read?: ReadPosition;
     }
+  | { readonly kind: 'released' }
   | { readonly kind: 'failed' | 'done'; readonly result?: Result };
 
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
-function watchProject(repository: string, changed: () => void) {
+function watchProject(repository: string, changed: (store: boolean) => void) {
   const watchers: FSWatcher[] = [];
-  function observe(folder: string, accept: RegExp, recursive = false) {
+  function observe(folder: string, accept: RegExp, recursive = false, store = false) {
     try {
       if (rootState(process.platform, folder) !== 'folder') return;
       const listener = watch(folder, { recursive }, (_event, file) => {
-        if (!file || accept.test(file.replaceAll('\\', '/'))) changed();
+        const name = file?.replaceAll('\\', '/');
+        if (!name || accept.test(name))
+          changed(
+            store || !!(recursive && name?.startsWith('temrax/') && name.endsWith('/journal')),
+          );
       });
       listener.on('error', () => listener.close());
       watchers.push(listener);
@@ -79,9 +85,9 @@ function watchProject(repository: string, changed: () => void) {
   return {
     stream(folder: string) {
       for (const previous of watchers.splice(permanent)) previous.close();
-      observe(folder, /^(?:inbox|journal)$/u);
-      observe(join(folder, 'inbox'), /\.json$/u);
-      observe(join(folder, 'journal'), /\.jsonl$/u);
+      observe(folder, /^(?:inbox|journal)$/u, false, true);
+      observe(join(folder, 'inbox'), /\.json$/u, false, true);
+      observe(join(folder, 'journal'), /\.jsonl$/u, false, true);
     },
     close() {
       for (const listener of watchers) listener.close();
@@ -98,8 +104,10 @@ function watchPublications(
   failed: (result?: Result) => void,
 ): () => Promise<void> {
   const module = import.meta.url.endsWith('.ts') ? './live-reader.ts' : './live-reader.js';
+  const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const released = Promise.withResolvers<void>();
   const reader = new Worker(new URL(module, import.meta.url), {
-    workerData: argv,
+    workerData: { argv, flag },
     stdout: true,
     stderr: true,
   });
@@ -107,28 +115,48 @@ function watchPublications(
   reader.stderr.resume();
   let running = false;
   let pending = false;
+  let projectChanged = true;
+  let read: ReadPosition | undefined;
   let stopped = false;
   let scheduled: NodeJS.Timeout | undefined;
   function refresh() {
-    if (stopped) return;
-    if (running) {
-      pending = true;
-      return;
-    }
+    if (stopped || running) return;
+    pending = false;
+    if (!projectChanged && read?.position != null && read.position === positionOf(read)) return;
+    projectChanged = false;
     running = true;
     page.refreshing();
     reader.postMessage('collect');
   }
-  function changed() {
+  function changed(store: boolean) {
     if (stopped) return;
+    if (!store) projectChanged = true;
+    pending = true;
+    if (running) return;
     clearTimeout(scheduled);
     scheduled = setTimeout(refresh, 500);
   }
   const watchers = watchProject(repository, changed);
   reader.on('message', (message: ReaderNotice) => {
+    if (message.kind === 'released') {
+      released.resolve();
+      return;
+    }
     if (stopped) return;
     if (message.kind === 'snapshot') {
-      if (message.streamFolder) watchers.stream(message.streamFolder);
+      if (message.read) {
+        if (read?.folder !== message.read.folder) {
+          watchers.stream(message.read.folder);
+          // On first attachment a new entry may already have arrived while the file was being rendered.
+          if (
+            message.read.position === null
+              ? hasPendingInput(message.read.folder)
+              : positionOf(message.read) !== message.read.position
+          )
+            changed(true);
+        }
+        read = message.read;
+      }
       page.publish(message.snapshot.data);
       if (message.phase === 'prior') page.refreshing();
       const { page: file, data } = message.snapshot;
@@ -141,22 +169,22 @@ function watchPublications(
     }
     if (message.kind === 'failed') failed(message.result);
     running = false;
-    if (pending) {
-      pending = false;
-      changed();
-    }
+    if (pending) changed(true);
   });
+  // The tab keeps its last figures and tells the user to restart when the reader dies.
   reader.on('error', () => {
-    if (!stopped) failed();
+    if (!stopped) void page.stop();
   });
   reader.once('exit', () => {
-    if (!stopped) failed();
+    released.resolve();
+    if (!stopped) void page.stop();
   });
   refresh();
   return async () => {
     stopped = true;
     clearTimeout(scheduled);
     watchers.close();
+    if (stopRequested(flag)) await released.promise;
     await reader.terminate();
   };
 }
@@ -175,6 +203,13 @@ export async function runLivePage(
     return false;
   }
   let finish: (() => Promise<void>) | undefined;
+  let exit: number | undefined;
+  const interrupt = (signal: NodeJS.Signals) => {
+    exit = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
+    void page.stop();
+  };
+  const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const;
+  for (const signal of signals) process.on(signal, interrupt);
   try {
     const launched = Promise.resolve()
       .then(() => open(page.address))
@@ -214,5 +249,7 @@ export async function runLivePage(
   } finally {
     await page.stop();
     await finish?.();
+    for (const signal of signals) process.off(signal, interrupt);
+    if (exit !== undefined) process.exit(exit);
   }
 }

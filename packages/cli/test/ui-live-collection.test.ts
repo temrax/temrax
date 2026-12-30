@@ -1,0 +1,89 @@
+// Closing a page can race a collection. Use real segments, an isolated inbox and invented records.
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { acquireLock, collect, readJournal } from '@temrax/observer';
+import { intervention, observation, world } from '../../observer/test/support/world.ts';
+import { positionOf, stopRequested, writer } from '../src/ui/live-inputs.ts';
+
+test('the final read covers our own append, but a concurrent inbox entry and later append stay visible', async (t) => {
+  const root = world(t, { repository: false });
+  const stream = observation(root, { destination: 'file' });
+  const store = { folder: stream.streamFolder(), repository: root, ref: null };
+  const first = intervention();
+  const next = intervention();
+  stream.emit(first);
+  assert.equal((await stream.collect()).appended, 1);
+  const covered = positionOf(store);
+  assert.notEqual(covered, null);
+  assert.equal((await readJournal(stream.destination)).entries.length, 1);
+  assert.equal(positionOf(store), covered);
+  stream.emit(next);
+  assert.equal(positionOf(store), null);
+  assert.equal((await stream.collect()).appended, 1);
+  const latest = positionOf(store);
+  assert.notEqual(latest, null);
+  assert.notEqual(latest, covered);
+  assert.deepEqual(
+    (await readJournal(stream.destination)).entries.map((entry) => entry.event.eventId),
+    [first.eventId, next.eventId],
+  );
+});
+
+test('stop during an append waits for the lock, keeps a complete journal and permits another reader immediately', async (t) => {
+  const root = world(t, { repository: false });
+  const stream = observation(root, { destination: 'file' });
+  const { destination, settings } = stream;
+  const folder = stream.streamFolder();
+  const lock = join(folder, 'collector.lock');
+  const retired = join(folder, 'retired-locks');
+  const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  let released = false;
+  const control = writer(flag, () => {
+    assert.equal(existsSync(lock), false);
+    released = true;
+  });
+  const first = intervention();
+  const second = intervention();
+  stream.emit(first);
+  const append = destination.appendAll.bind(destination);
+  destination.appendAll = async (lines) => {
+    assert.equal(existsSync(lock), true);
+    assert.equal(stopRequested(flag), true);
+    assert.equal(released, false);
+    await append(lines);
+    stream.emit(second);
+  };
+  control.enter();
+  try {
+    await assert.rejects(
+      collect({ root, settings, stream: stream.stream, destination, working: control.working }),
+      /Page closed/u,
+    );
+  } finally {
+    control.leave();
+  }
+  assert.equal(released, true);
+  assert.throws(control.enter, /Page closed/u);
+  const next = acquireLock(folder, { retired });
+  assert.equal(next.status, 'acquired');
+  assert.equal(next.lease.recovered, null);
+  next.lease.release();
+  const again = observation(root, { destination: 'file' });
+  assert.equal((await again.collect()).status, 'collected');
+  const journal = await readJournal(again.destination);
+  assert.deepEqual([journal.invalid, journal.outOfChain], [0, 0]);
+  assert.deepEqual(
+    journal.entries.map((entry) => entry.event.eventId),
+    [first.eventId, second.eventId],
+  );
+  assert.equal(existsSync(lock), false);
+});
+
+test('a close before acquisition prevents a later writer from entering', () => {
+  const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const control = writer(flag, () => assert.fail('No writer started'));
+  assert.equal(stopRequested(flag), false);
+  assert.throws(control.enter, /Page closed/u);
+});

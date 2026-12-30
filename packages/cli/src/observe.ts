@@ -90,6 +90,7 @@ import {
   commonGitFolder,
   hostedOrigin,
   GitReadFailure,
+  type CollectOptions,
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
@@ -2760,10 +2761,6 @@ export async function observedProject(host: Host, options: ParsedOptions) {
         /** `null`: the journal belongs to one member of a team, and nothing says to whom. */
         account,
         collect: () => collectProject(host, options, project),
-        streamFolder() {
-          const layout = streamLayout(request.root, settings, request.stream);
-          return join(layout.root, ...layout.streamLevels);
-        },
         async stored(): Promise<JournalView | null> {
           if (account === null) return null;
           const layout = {
@@ -3243,7 +3240,7 @@ async function collectProject(
   }
   // The last collection before this one: the newest report a collection of the stream wrote.
   const previous = readCollectionState(request.root, local, request.stream).lastReport;
-  const collection: CollectResult = await collect({
+  const collectOptions: CollectOptions = {
     ...(team ? {} : { attempts: { seen: knownAttempts, open: attempts } }),
     root: request.root,
     settings: local,
@@ -3290,8 +3287,20 @@ async function collectProject(
     stream,
     destination,
     seen,
-    working: () => alive(() => 'Still sorting what was stored by change.'),
-  });
+    working: () => {
+      host.liveCollection?.working();
+      alive(() => 'Still sorting what was stored by change.');
+    },
+  };
+  const live = host.liveCollection;
+  live?.enter();
+  const collection: CollectResult = await collect(collectOptions).finally(() => live?.leave());
+  // Take the position before, never after, the final read. Later changes still need another read.
+  live?.beforeRead(
+    request.repository,
+    join(layout.root, ...layout.streamLevels),
+    settings.destination === 'git-ref' ? layout.ref : null,
+  );
   const { privateRead, selected, readEntry } = await readStored(
     destination,
     stream,

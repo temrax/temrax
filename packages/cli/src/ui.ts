@@ -25,7 +25,6 @@ const UI_OPTIONS = {
 } as const;
 
 interface Reading {
-  readonly streamFolder?: () => string;
   readonly view: JournalView | null;
   readonly journal: PageData['journal'];
 }
@@ -54,8 +53,7 @@ async function readJournalOf(
   try {
     const collected = await opened.collect();
     view = collected.view;
-    if (collected.status === 'collected')
-      return { view, streamFolder: opened.streamFolder, journal: { ...none, state: 'collected' } };
+    if (collected.status === 'collected') return { view, journal: { ...none, state: 'collected' } };
     code = collected.status;
   } catch (error) {
     if (error instanceof CliRefusal) code = error.code;
@@ -92,7 +90,7 @@ async function writePage(host: Host, name: string, html: string): Promise<string
 export async function ui(
   argv: readonly string[],
   host: Host,
-  publish?: (snapshot: PublishedPage, phase: 'prior' | 'fresh', streamFolder?: string) => void,
+  publish?: (snapshot: PublishedPage, phase: 'prior' | 'fresh') => void,
 ): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
   if (options.flag('--file')) argv = argv.filter((arg) => arg !== '--file');
@@ -114,7 +112,7 @@ export async function ui(
     options.value('--git'),
   );
   const say = (words: string) => host.output('stderr', Buffer.from(`${words}\n`));
-  const { view, journal, streamFolder } = await readJournalOf(project, say);
+  const { view, journal } = await readJournalOf(project, say);
   // Settings named on the command line say nothing about what the project had earlier.
   const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
@@ -132,7 +130,7 @@ export async function ui(
     cost: view === null ? null : costModel(view, history, plans),
   };
   const page = await writePage(host, project.folder, renderPage(data));
-  if (journal.state === 'collected') publish?.({ page, data }, 'fresh', streamFolder?.());
+  if (journal.state === 'collected') publish?.({ page, data }, 'fresh');
   const opened =
     !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;

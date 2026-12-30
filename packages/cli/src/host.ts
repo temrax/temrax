@@ -11,6 +11,7 @@ import type { GitHubRunner } from '@temrax/vcs-github';
 import type { GitPushRunner } from './git-push.ts';
 import { hiddenAnswer } from './hidden-answer.ts';
 import type { NativeSlotSeams } from './native-slot.ts';
+import type { LiveCollection } from './ui/live-inputs.ts';
 import { liveBrowser, showPage } from './ui/browser.ts';
 import type { DenyLookups } from './job-run.ts';
 
@@ -39,6 +40,7 @@ export interface ShellAnswer {
 // the home folder, the environment, the HTTP transport, the output and the
 // executions.
 export interface Host {
+  readonly liveCollection?: LiveCollection;
   readonly platform: NodeJS.Platform;
   readonly environment: Readonly<Record<string, string | undefined>>;
   // The user's home folder, the root of the CLI's places.
