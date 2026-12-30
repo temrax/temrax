@@ -57,13 +57,13 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   code with your request. If another round needs authorization, give `temrax review authorize`
   and `temrax review run` the same `--request-file <file>`. Keep the original file to avoid
   changing the request when copying it between systems.
-- **Fixed values that slip through.** When Temrax detects a hardcoded expected value in a
-  reporting call, it leaves that criterion open (`fixed_value`). It can recognize several
-  literal results in one write. The [one-time stops](criteria.md) give you a chance to report a
-  measurement. Retrying with the same literal cannot prove the criterion.
-  Temrax looks for common patterns in the source. It can miss a constant passed through a
-  variable or helper. A second call that computes a result for the same name can also hide
-  a fixed value. Review the test code to check that it reports the value it measured.
+- **Fixed values that slip through.** Temrax stops once and does not count a single-line literal
+  expected value written directly in a reporting call as proof (`fixed_value`), leaving the
+  delivery **Checks passed, proof open**. Because it does not parse the language, some hardcoded
+  values can still slip through—for example a value passed through a variable, constant, or helper
+  line, or paired with a second computed reporting call for the same name. Require an independent
+  code review or inspect the test diff when you need to confirm that tests compute what they
+  report.
 - **Visual appearance and pictures.** Criteria are proven only by a test-reported text value, a
   required check command, or a newly added line in a file; separate
   [image checks](../image-checks.md) cannot prove a criterion. Mark visual or layout requirements
