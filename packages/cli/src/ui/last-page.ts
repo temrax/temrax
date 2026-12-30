@@ -120,6 +120,15 @@ function block(html: Buffer, tag: string) {
 const stamp = (opening: Opening) =>
   ',' + encodePage({ saved: opening.saved, refreshing: opening.refreshing }).slice(1);
 
+function fileBytes(opening: Opening, fields: Buffer) {
+  const frame = pageFrame(opening);
+  return Buffer.concat([
+    Buffer.from(frame.before),
+    fields,
+    Buffer.from(stamp(opening) + frame.after),
+  ]);
+}
+
 function readPage(page: string) {
   const html = readFile(page);
   if (!html) return null;
@@ -167,12 +176,7 @@ export async function lastPage(
     if (saved.digest !== digest(scope, summary, fields)) return null;
     if (prepare) {
       const opening = { ...summary, saved, refreshing: Date.now() };
-      const frame = pageFrame(opening);
-      const html = Buffer.concat([
-        Buffer.from(frame.before),
-        fields,
-        Buffer.from(stamp(opening) + frame.after),
-      ]);
+      const html = fileBytes(opening, fields);
       await replacePage(folder, basename(page), html, host.platform);
     }
     let full: PageData | undefined;
@@ -249,14 +253,7 @@ export async function publishPage(
       const summary = openingOf(data);
       const fields = Buffer.from(encodePage(data).slice(0, -1));
       const saved = { team: account !== undefined, digest: digest(scope, summary, fields) };
-      // Match the field order of openingOf({...data, saved}) on a fresh rendering.
-      const opening = openingOf({ ...data, saved });
-      const frame = pageFrame(opening);
-      output = Buffer.concat([
-        Buffer.from(frame.before),
-        fields,
-        Buffer.from(stamp(opening) + frame.after),
-      ]);
+      output = fileBytes(openingOf({ ...data, saved }), fields);
     } catch {
       // No stable checkout identity. The new page is useful but cannot be reused on startup.
       output = renderPage(data);

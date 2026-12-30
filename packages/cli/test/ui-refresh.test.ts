@@ -40,7 +40,13 @@ test('a file-only refresh is complete when the command returns and never opens a
     const host = { ...world.host, now: () => new Date(at), showPage };
     assert.equal(await run([...args, '--no-open'], host), EXIT.passed);
     assert.deepEqual([last().opened, last().journal], [false, 'collected']);
-    const page = dataOf(html());
+    const saved = html();
+    const page = dataOf(saved);
+    assert.equal(saved.match(/<script type="application\/json"/gu)?.length, 1);
+    assert.deepEqual(
+      JSON.parse(/<script type="application\/json"[^>]*>(.*?)<\/script>/su.exec(saved)![1]!),
+      page,
+    );
     assert.equal(page.generatedAt, at);
     return page;
   };
@@ -300,6 +306,9 @@ test('an earlier team observation cannot be reused for another account or anothe
     /account changed/,
   );
   const file = readFileSync(original.page, 'utf8');
+  assert.ok(file.includes('"outcomeCount":1'));
+  writeFileSync(original.page, file.replace('"outcomeCount":1', '"outcomeCount":8'));
+  assert.equal(await read('one'), null);
   assert.ok(file.includes('TOY.1'));
   writeFileSync(original.page, file.replaceAll('TOY.1', 'TOY.2'));
   assert.equal(await read('one'), null);

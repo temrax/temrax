@@ -56,7 +56,8 @@ export const openingOf = (data: FilePage) => ({
   outcomeCount: data.cost?.outcomes.length ?? 0,
 });
 
-export const openingTag = '<script type="application/json" id="opening">';
+// Readers of the file still find one application/json block, with the entire observation.
+export const openingTag = '<script type="application/vnd.temrax.opening+json" id="opening">';
 export const dataTag = '<script type="application/json" id="data">';
 
 /** Only inert JSON goes between these two parts. The script can draw a summary before reading details. */
