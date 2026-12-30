@@ -644,10 +644,10 @@ Temrax uses the adapter's levels and marks them as unconfirmed.
 ## `temrax agents apply`
 
 ```text
-temrax agents apply --setup verify|review|review-and-qa [--writers <names>]
-                   [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
+temrax agents apply --setup verify|review|review-and-qa [--writers "<names>"]
+                   [--reviewers "<model>:<effort>[,...]"] [--qa <model>:<effort>]
                    [--image on|off|<model>:<effort>]
-                   [--scope repository|<paths>] [--pay subscription|api]
+                   [--scope repository|"<paths>"] [--pay subscription|api]
                    [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
@@ -673,8 +673,12 @@ experimental. It does not consult the local model lists or accept `--unchecked`.
   `off`. `on` defaults to `gpt-6.1-terra:max`. Only OpenAI models check pictures; pictures you check
   go to OpenAI, Temrax cannot redact pixels or metadata, and `attachments: true` covers every
   attachment to that provider.
-- `--scope` takes paths separated by commas. A path that is not there yet covers a folder and a file
-  of that name. `temrax.config.json` is added, so that a later change of these agents is reviewed too.
+- Put the entire comma-separated list in double quotes, including for `--writers` and `--reviewers`.
+  For two review folders, use `--scope "packages/a,packages/b"`. Without the quotes, PowerShell
+  can pass one path, `packages/a packages/b`, leaving both folders outside review. Check for two
+  separate paths in `review.required` before committing. A space inside a path stays part of it.
+- A path that does not exist yet covers a folder and a file of that name. Temrax adds
+  `temrax.config.json` so that a later change of these agents is reviewed too.
 - `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
   Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
   the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
@@ -716,8 +720,8 @@ some gets none in the general list.
 ## `temrax agents review`
 
 ```text
-temrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]
-                     [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]
+temrax agents review --written-by <vendor or model> --by "<vendor or model:effort>[,...]"
+                     [--second "<vendor or model:effort>[,...]"] [--written-by ... --by ...]
                      [--unchecked] [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 ```
 
@@ -772,10 +776,10 @@ for the Git steps.
 ```text
 temrax agents set --standard [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
 temrax agents set [--agent <name> [--client claude-code|codex|antigravity]
-                   --models <model>:<effort>[,...] | --remove]...
+                   --models "<model>:<effort>[,...]" | --remove]...
                   [--pay subscription|api] [--budget <usd>] [--at-budget stop|warn]
                   [--timeout <minutes>]
-                  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...
+                  [--share "<provider>:<ops>:<sides>[:attachments|no-attachments]" | <provider>:none]...
                   [--image on|off|<model>:<effort>] [--merge default|owner]
                   [--collect-after-delivery on|off] [--unchecked]
                   [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
@@ -1576,7 +1580,7 @@ resolving an unconfirmed job, or reaping a slot state.
 ## `temrax host`
 
 ```text
-temrax host mark-personal --subscription <provider ids>
+temrax host mark-personal --subscription "<provider ids>"
 temrax host unmark
 ```
 
@@ -1587,7 +1591,7 @@ jobs never switch to the subscription, and `doctor` runs no subscription probe; 
 uses the API route only.
 
 - `mark-personal` writes the mark for the comma-separated provider ids (for example
-  `openai,anthropic`), each once, in the registry's form, then reads it back with the router's
+  `"openai,anthropic"`), each once, in the registry's form, then reads it back with the router's
   reader. It is refused in a CI run (`host_in_ci`). The record holds the ids, the time, and a
   digest of the host name and the user name, never a key. A record the reader does not accept is
   removed again and the command exits 1 with the reader's reason.
