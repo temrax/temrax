@@ -255,8 +255,8 @@ first 20 entries across `notCovered` and `notRun` (`omitted` gives the rest, and
 prints both lists in full). See [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
 for `--test-folder`, `--test-format`, `--test-environment` and the rules.
 
-For a team using GitHub Actions, `temrax init --team [--queue] --owner <@org/team>` (or repeat
-`--owner <@user>` for at least two GitHub accounts; a single account is refused with
+For a team using GitHub Actions, `temrax init --team [--queue] --owner "<@org/team>"` (or repeat
+`--owner "<@user>"` for at least two GitHub accounts; a single account is refused with
 `team_owner_single`) sets `teamCheck` (`"workflow-pr"` or `"workflow-queue"`) in configuration
 version 10 or newer, generates `.github/workflows/temrax.yml` and `.github/CODEOWNERS`, and writes
 two GitHub ruleset JSON files under `~/.temrax/state/team-rulesets/`. See
@@ -809,7 +809,8 @@ files with several review agents or `review.writtenBy` lists).
 - Omit `--client` to edit an agent started by the Smart API Router (`router.assignments`); pass
   `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
   try the caller's model before fallbacks.
-- For a model outside the price catalog, prefix its provider: `<provider>/<model>:<effort>`.
+- Without `--client`, give the provider for a new model outside the price catalog, even with
+  `--unchecked`. Use `<provider>/<model>:<effort>`.
 - When you change a router assignment listed in `qa.required`, put an Anthropic model first.
   This also applies to custom roles and to `image-checker` if listed there. `--unchecked` leaves
   this rule in place. You can still read an older setup and change unrelated settings.
@@ -880,7 +881,8 @@ key out of the file. The key itself stays valid until you withdraw it at the ven
   away.
 - **The name** is the one that `temrax.config.json` in the project folder has for the vendor in
   `credentials.names`. Without one, and outside a project, it is `TEMRAX_ANTHROPIC_API_KEY`,
-  `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`, as `temrax agents apply --pay api` writes it.
+  `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`. Both `temrax agents apply --pay api` and
+  `temrax agents set --pay api` use these defaults.
 
 Give each vendor its own name. If two vendors share one or you assign another vendor's usual
 name, key management and the vendor lookup stop with `key_name_shared`. Correct
@@ -892,7 +894,8 @@ the list. A key set in the shell takes priority, so changing the stored key then
 active list alone. If an old list cannot be removed, fix the storage problem and run
 `temrax agents models --refresh` before choosing a model.
 
-A key alone changes no payment. `temrax agents apply --pay api` lets the project use it.
+A key alone changes no payment. Choose `--pay api` with `temrax agents apply` or
+`temrax agents set` to pay for jobs with a key.
 
 ## `temrax route`
 

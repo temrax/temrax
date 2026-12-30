@@ -71,7 +71,7 @@ A supplied executable is never evidence of a passed probe.
 | `route reap` | `--job --worktree --git` |
 | `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |
 | `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --request-file --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
-| `review authorize` | Pull + App + `--git --role --operation --profile --authors --author --contract --request-file` |
+| `review authorize` | Pull + `--git --role --operation --profile --authors --author --contract --request-file` |
 | `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
