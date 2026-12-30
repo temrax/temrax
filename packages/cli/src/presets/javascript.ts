@@ -677,14 +677,14 @@ function testSelection(
     }
     if (
       runner === 'jest' &&
-      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--colors?|--no-color|--verbose|--silent)$/u.test(
+      /^(?:--ci|--detectOpenHandles|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--colors?|--no-color|--verbose|--silent(?:=false)?)$/u.test(
         arg,
       )
     )
       continue;
     if (
       runner === 'vitest' &&
-      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--color|--no-color|--silent)$/u.test(
+      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--color|--no-color|--silent(?:=false)?)$/u.test(
         arg,
       )
     )
@@ -824,7 +824,8 @@ function coversExclusions(existing: PlannedTarget, target: PlannedTarget): boole
   const args = target.args ?? [];
   if (!args.some((arg) => splitFlag(arg)[0] === '--exclude')) return false;
   const before = existing.args ?? [];
-  if ((existing.config ?? configArgFrom(before)) !== configArgFrom(args)) return false;
+  if ((existing.config ?? configArgFrom(before)) !== (target.config ?? configArgFrom(args)))
+    return false;
   for (const side of [args, before]) {
     if (side.filter((arg) => /^-(?:c|-config)(?:=|$)/u.test(arg)).length > 1) return false;
   }
@@ -845,6 +846,42 @@ function opensWindow({ args = [] }: PlannedTarget): boolean {
       arg === '--browser.headless=false' ||
       (arg === '--browser.headless' && args[i + 1] === 'false'),
   );
+}
+
+// Only compare plain node --test file lists. A missing match, a filter or an
+// unsupported pattern leaves the second script in the plan.
+function nodeFilesCovered(
+  existing: PlannedTarget,
+  target: PlannedTarget,
+  paths: readonly string[],
+): boolean {
+  if (existing.scope !== target.scope) return false;
+  const patterns = ({ args = [] }: PlannedTarget) => {
+    if (args[0] !== '--test' || args.length < 2) return null;
+    const files = args.slice(1).map((arg) => arg.replace(/^\.\//u, ''));
+    return files.every(
+      (arg) =>
+        /^[\w.*?@/][\w.*?@/-]*$/u.test(arg) &&
+        !arg.startsWith('/') &&
+        !arg.split('/').includes('..'),
+    )
+      ? files
+      : null;
+  };
+  const first = patterns(existing);
+  const second = patterns(target);
+  if (!first || !second) return false;
+  const prefix = target.scope === '.' ? '' : target.scope + '/';
+  const matched = new Set<string>();
+  for (const path of paths) {
+    if (!path.startsWith(prefix)) continue;
+    const file = path.slice(prefix.length);
+    const hits = second.filter((pattern) => posix.matchesGlob(file, pattern));
+    if (!hits.length) continue;
+    if (!first.some((pattern) => posix.matchesGlob(file, pattern))) return false;
+    for (const hit of hits) matched.add(hit);
+  }
+  return second.every((pattern) => matched.has(pattern));
 }
 
 function isTargetCovered(
@@ -901,6 +938,7 @@ function isTargetCovered(
     if (runner === 'mocha') {
       return mochaCovers(existingArgs, existing.config, args);
     }
+    if (runner === 'node' && nodeFilesCovered(existing, target, paths)) return true;
     if ((!coverage || existing.coverage) && coversExclusions(existing, target)) return true;
     if (filtered || hasSuiteFilter(existingArgs)) {
       return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
@@ -944,6 +982,7 @@ function isTargetCovered(
         !coverage ||
         Boolean(existing.coverage) ||
         existingSelection === '' ||
+        (runner === 'jest' && testSelection(existing, { ignoreConfig: true }) === '') ||
         (runner === 'vitest' && vitestProjectArgs(args).length > 0)
       );
     }
@@ -1392,6 +1431,28 @@ function scanExtraScripts(
           if (targetsSkippedMember) {
             continue;
           }
+          // Check a secondary script before it can replace a working main command.
+          if (planned.length && ctx.pm && ctx.rootDeps) {
+            const preview = emitTarget(
+              target,
+              ctx.pm,
+              [],
+              memberMap.get(target.scope),
+              ctx.rootDeps,
+              paths.includes('pnpm-workspace.yaml'),
+              new Set(),
+              false,
+              0,
+            );
+            if (typeof preview === 'string') {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `does not run the separate "${key}" script. ${preview.split(' Name its test command')[0]}`,
+              });
+              continue;
+            }
+          }
           if (!isRealTestScript(scripts['test'])) {
             const syntheticIndex = planned.findIndex(
               (entry) =>
@@ -1429,7 +1490,10 @@ function scanExtraScripts(
               !isInteractiveScript(value, key, scripts)
             ) {
               const visible = planned.findIndex(
-                (entry) => opensWindow(entry) && sameTestSelection(entry, target),
+                (entry) =>
+                  opensWindow(entry) &&
+                  (!entry.coverage || target.coverage) &&
+                  sameTestSelection(entry, target),
               );
               if (visible >= 0) {
                 planned[visible] = target;

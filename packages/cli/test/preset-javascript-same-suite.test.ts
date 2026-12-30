@@ -168,3 +168,137 @@ test('keep selection values, unknown options and the end of options intact', () 
     ['test:unit', 'test:unit'],
   );
 });
+
+function nodePlan(scripts: Record<string, string>, paths: string[]) {
+  const files = new Map(paths.map((path) => [path, '']));
+  files.set('package.json', JSON.stringify({ name: 'sample', scripts }));
+  files.set('package-lock.json', '{"lockfileVersion":3}');
+  return commands({ paths: [...files.keys()].sort(), read: (file) => files.get(file) ?? null });
+}
+
+test('a wrapped second script cannot block the main Node suite or hide its own omission', () => {
+  const paths = ['checks/one.test.js', 'more/extra.test.js'];
+  const wrapped = 'c8 --all node --test more/*.test.js';
+  const answer = nodePlan(
+    { test: 'node --test checks/*.test.js', 'test:coverage': wrapped },
+    paths,
+  );
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.equal(answer.commands.length, 1);
+  assert.ok(answer.commands[0]?.args?.includes('checks/*.test.js'));
+  assert.ok(
+    answer.notRun?.some(
+      (item) => item.reason.includes('"test:coverage"') && item.reason.includes('wrapper'),
+    ),
+  );
+  assert.match(
+    String(nodePlan({ test: wrapped }, paths)),
+    /cannot forward report flags after a wrapper/u,
+  );
+});
+
+test('a full Jest suite keeps its script unless the project requires coverage', () => {
+  const scripts = {
+    test: 'jest --silent=false',
+    'test:coverage': 'jest --silent=false --coverage',
+  };
+  assert.deepEqual(plan(scripts), ['test']);
+  assert.deepEqual(
+    plan(scripts, {
+      'jest.config.js': 'module.exports = { coverageThreshold: { global: { lines: 75 } } }',
+    }),
+    ['test:coverage'],
+  );
+  assert.deepEqual(
+    plan({ test: 'vitest --silent=false', 'test:coverage': 'vitest --silent=false --coverage' }),
+    ['test'],
+  );
+  assert.deepEqual(
+    plan({ test: 'jest --silent=false', 'test:more': 'jest --silent --shard=1/2' }),
+    ['test', 'test:more'],
+  );
+});
+
+test('Jest handle diagnostics leave full-suite coverage and genuine filters unchanged', () => {
+  const main = 'jest --runInBand --detectOpenHandles';
+  assert.deepEqual(
+    plan({
+      test: main,
+      'test:folder': main + ' checks/slow',
+      'test:live': 'USE_LIVE=1 ' + main + ' checks/live',
+    }),
+    ['test'],
+  );
+  assert.deepEqual(plan({ test: main + ' --shard=1/2', 'test:all': main }), ['test', 'test:all']);
+});
+
+test('Node file patterns cover only nonempty matches in the tracked files', () => {
+  const paths = ['checks/one/a.test.js', 'checks/two/b.test.js', 'checks/extra.test.mjs'];
+  const full = 'node --test checks/**/*.test.js checks/*.test.mjs';
+  const subset = 'node --test checks/one/*.test.js checks/two/*.test.js';
+  const result = nodePlan(
+    {
+      test: full,
+      'test:part': subset,
+      'test:file': 'node --test checks/extra.test.mjs',
+      'test:coverage': 'c8 --all ' + subset,
+    },
+    paths,
+  );
+  if (typeof result === 'string') assert.fail(result);
+  assert.equal(result.commands.length, 1);
+  assert.ok(result.notRun?.some((item) => item.reason.includes('"test:coverage"')));
+  const separate = nodePlan({ test: subset, 'test:all': full }, paths);
+  if (typeof separate === 'string') assert.fail(separate);
+  assert.equal(separate.commands.length, 2);
+  for (const second of [
+    'node --test checks/one/*.test.js checks/missing/*.test.js',
+    'node --test --test-name-pattern=one checks/one/*.test.js',
+    'node --test checks/one/a.test.js checks/extra.test.mjs',
+    'node --test checks/one/*.test.js checks/other.test.js',
+  ]) {
+    const answer = nodePlan(
+      { test: 'node --test checks/**/*.test.js', 'test:other': second },
+      paths,
+    );
+    if (typeof answer === 'string') assert.fail(answer);
+    assert.equal(answer.commands.length, 2, second);
+  }
+});
+
+test('a filtered Node run cannot stand in for a file matched by its glob', () => {
+  const answer = nodePlan(
+    {
+      test: 'node --test --test-name-pattern=one checks/*.test.js',
+      'test:file': 'node --test checks/a.test.js',
+    },
+    ['checks/a.test.js'],
+  );
+  if (typeof answer === 'string') assert.fail(answer);
+  assert.equal(answer.commands.length, 2);
+});
+
+test('the same explicit Jest config still runs the whole suite, unless it sets a threshold', () => {
+  const scripts = {
+    test: 'jest --config checks.cjs',
+    'test:coverage': 'jest --config checks.cjs --coverage',
+  };
+  assert.deepEqual(plan(scripts, { 'checks.cjs': 'module.exports = {}' }), ['test']);
+  assert.deepEqual(
+    plan(scripts, { 'checks.cjs': 'module.exports = { coverageThreshold: {global:{lines:80}} }' }),
+    ['test:coverage'],
+  );
+});
+
+test('a headless replacement cannot discard required coverage', () => {
+  const scripts = {
+    test: 'vitest --browser.headless=false --coverage',
+    'test:ci': 'vitest --browser.headless=true',
+  };
+  assert.deepEqual(
+    plan(scripts, {
+      'vitest.config.ts': 'export default {test:{coverage:{thresholds:{lines:75}}}}',
+    }),
+    ['test'],
+  );
+});
