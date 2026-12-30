@@ -9,12 +9,15 @@ that need additional permissions.
 
 - Temrax is a command line. It starts only when someone calls it, with the rights of that person.
   After delivery on GitHub a short-lived background process can collect the cost figures.
-- It installs no service and no autostart, needs no administrator rights, opens no network port
-  itself and sends nothing to us: there is no Temrax server, no telemetry and no update check.
+- It installs no service or autostart and needs no administrator rights. Only `temrax ui` can open
+  a port. Its [live page](#network) uses `127.0.0.1` until you close the tab or press Ctrl+C.
+  Use `--file` for one call or set `TEMRAX_UI=file` for future calls.
+- Temrax sends nothing to us. There is no telemetry or update check.
 - It runs the project tests. On GitHub it uses `git` and `gh`. On other supported Git hosts,
   a single user can deliver through Git with permission to advance the default branch.
 - To count tokens it reads the local session files of Claude Code, Codex and Antigravity. They hold
-  whole conversations; Temrax keeps only figures and a few short text fields, and sends nothing.
+  whole conversations. Temrax keeps only figures and a few short text fields. The live page
+  receives the report on this computer. It receives no conversations.
 - A review by an AI model is off until the project releases files for a provider. The model then
   reads a copy of the released files and nothing else. Where a client such as Codex does the
   reading, its own sandbox or permission rules hold it to that copy, and Temrax tests this first.
@@ -122,7 +125,7 @@ terminal, for a client and on Linux for `xdg-open`, it skips every folder of the
 | --- | --- | --- | --- |
 | `git`, `gh` | `git` in nearly every command; `gh` in `init`, `deliver`, `qa`, `doctor`, and in `observe` with GitHub | Read the state of the repository and write Temrax's own records to `refs/temrax/*`; ask the GitHub API; land the change | The caller's environment. `gh` runs without `GH_HOST`, `GH_REPO`, `GH_DEBUG` and `DEBUG` and uses its own sign-in. The checking calls of `git` run without hooks and without the configuration of the user and the system |
 | The test tools of the project | See the table above | The tests, as the configuration on the main branch names them | A short fixed list of variables and the names that the project lists; no tokens |
-| `node`, the same program that runs Temrax | Everywhere; after `deliver`, one run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
+| `node`, the same program that runs Temrax | Everywhere. After `deliver`, one run in the background. During live `temrax ui`, one foreground service | Short helper programs of our own. The live command serves the page and refreshes the figures. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
 | The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py` (and a separate `python.exe` child started by a Node worker running `check-storage.py`), on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run; on Windows `check-storage.py` checks folder ownership and access lists once helper provisioning makes the reader active | No sign-in |
 | Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | During `init`, while provisioning the helper before the `python.exe` storage reader is active, and whenever a folder under `~/.temrax` is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
 | Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind, or to check whether a cloned repository belongs to Administrators | Read the state of Smart App Control, which goes into the record; name the processes that were left; advise when a checkout belongs to Administrators | Reading only |
@@ -147,16 +150,34 @@ command), an installer, or anything with raised rights.
 | --- | --- | --- |
 | The configured Git server for direct delivery | `git` | `init` when checking the HTTPS origin, `deliver` when reading the remote, pushing and confirming the default branch |
 | `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
+| `127.0.0.1` on a port chosen by the system | The browser tab opened by `temrax ui` | Only while a person runs the live page from a local interactive terminal |
 | `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, or `temrax keys set openai` (unless `--no-check`) to check the model list |
 | `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, or `temrax keys set google` (unless `--no-check`) to check the model list |
 | `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it; or Temrax itself in `temrax keys set anthropic` | Only with a review or QA billed over an Anthropic API key (Temrax refuses the job if the environment names another address), or `temrax keys set anthropic` (unless `--no-check`) |
 | The addresses of Claude Code, Codex and Antigravity | The client | Only with a review or QA through this client on its subscription, and Temrax uses a personal subscription only on a computer that somebody marked with `temrax host mark-personal`. Their makers name the addresses |
 | The npm registry or your mirror | `npm` | When you install, and with `npx` |
 
-A custom provider gateway is not supported yet. `temrax ui` writes one file that the
-browser opens, and the content policy of the page forbids every request. Temrax itself opens no
-network port: on macOS the keeper uses a local socket in a folder that only the user can read, and
-with a resource that needs Docker it is Docker that publishes a database on `127.0.0.1`.
+A custom provider gateway is not supported yet.
+
+**Live page.** Only `temrax ui` started by a person in a local interactive terminal can listen on
+a network port. The page can contact only its own service on `127.0.0.1`. Other pages cannot read
+the report. Closing the tab gives you 15 seconds to reload it. After 90 seconds without contact
+the service stops. When the computer wakes, the tab has 15 seconds to reconnect. Ctrl+C closes
+the listener and lets a pending write finish. A second Ctrl+C ends the command immediately.
+If you close the tab before the first page is ready, the command finishes that collection
+and prints the file path. Press Ctrl+C to cancel it.
+
+The browser opens a private start file with a one-time code. Only the file name goes to the
+browser as a program argument. Temrax removes the start file when the code is exchanged, after
+30 seconds or when the command ends. A new start clears files left by stopped commands.
+
+**File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it without opening
+it. Set `TEMRAX_UI=file` in your user environment to keep using files. Agents, CI, SSH and
+sessions without a terminal or a usable browser get the file and a reason. File mode opens no port.
+The file contains its own styles, fonts and data. Its content policy forbids every network request.
+
+On macOS the keeper uses a local socket in a folder that only the user can read. For resources
+that need Docker, Docker publishes the database on `127.0.0.1`.
 
 **GitHub Enterprise (one user).** With `githubHost` configured on the default branch for a
 `*.ghe.com` or GitHub Enterprise Server 3.21+ repository, `gh` and `git` connect to that confirmed
@@ -209,7 +230,7 @@ client that Temrax starts does not get the proxy and certificate variables today
 | `~/.temrax/state/verify/` | The records of verification runs, among them the test reports of the project and the output of failed test commands. They can hold data of the project | No; see [Before you approve](#before-you-approve) |
 | `~/.temrax/state/router/`; with the routed worker also `~/.temrax/codex-native/` and `temrax/work/v1` in the Git folder | The result and the job record of every review; with the routed worker its whole answer and its work state | No |
 | `~/.temrax/state/observation/<project>/` | The journal and the reports of the cost figures | No |
-| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the page of `temrax ui`. On Linux with a browser that is installed as a snap, a copy of that page lies in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
+| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the last complete snapshot of `temrax ui`. The saved snapshot contains no access code. The separate start file is temporary. A Linux browser installed as a snap can open a private copy in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
 | `~/.temrax/state/host/personal-host.json`; on Windows `%LOCALAPPDATA%\Temrax\host\personal-host.json` | The mark "this computer is personal" | With `temrax host unmark` |
 | In the repository, only by `temrax init` | `temrax.config.json`; a section in `AGENTS.md`; a line in `CLAUDE.md` and, where Gemini CLI is used, in `GEMINI.md`; twelve read restrictions in `.claude/settings.json`; three commands under `.claude/skills/` and `.agents/skills/` (including each skill's `agents/openai.yaml` metadata under `.agents/skills/`); missing `.gitignore` lines for self-hiding tool and local agent files (`**/.claude/settings.local.json`, `.husky/_/`, `.pytest_cache/`, `.hypothesis/`, `.ruff_cache/`, `.mypy_cache/`, `.venv/`, `.kotlin/`, `.quarkus/`, local Meson build folders, and `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/`, and `*.egg-info/` when present); plus stack helper files where used (`.config/nextest.toml` for Rust, `.cmake/temrax-ctest.cmake` for C/C++). `init` creates and extends files and replaces only what it wrote itself, and uses temporary `temrax-init-*` folders in the system temp directory to test `.gitignore` rules before removing them | No. They are files of the project |
 | In the Git folder of the clone | Refs under `refs/temrax/*`: verification records, verdicts, decisions and review reports | No. For one user they are never pushed |
@@ -241,15 +262,16 @@ of the system, or the data of a browser.
 | Opened | Session files of the clients: under `~/.claude/projects/` the folders whose name fits this project; under `~/.codex/sessions` and `archived_sessions` every file, read from its start in pieces of up to 1 MiB; `~/.gemini/antigravity/` and `~/.gemini/antigravity-cli/`. These files hold whole conversations. If `TEMRAX_OBS_*` environment variables are explicitly set in the caller's shell, `temrax observe` also honors those folder overrides |
 | Processed | Sessions whose first entry names a folder of this project, and sessions that began elsewhere and called a Temrax command for this project. Every line passes a fixed list of allowed fields |
 | Kept | Figures: model, effort, tokens, times. Free fields can hold field names, the first word of a merge subject and parts of paths. The store keeps an entry after the client has deleted its file |
-| Sent | Nothing |
+| Sent | The live page receives the report on this computer. The session files stay on this computer |
 
 Direct Git delivery starts no background collector. After GitHub delivery, a background `node`
 process can fetch the landed state
 (`git fetch`, 35 seconds at most), ask GitHub for the times of this pull request, read the
-figures and exit. `"observation": { "collectAfterDelivery": false }` turns off only this run. No
-setting stops the reading altogether: `temrax observe` and `temrax ui` read these files when
-somebody calls them, and `verify run`, `review run`, `qa` and `deliver` note which session called
-them.
+figures and exit. `"observation": { "collectAfterDelivery": false }` turns off only this run.
+`temrax observe` and `temrax ui` read the session files when called. The live command also refreshes
+the figures after a commit, a delivery or a collection. The first report and the report of the
+last successful update on shutdown are kept. `verify run`, `review run`, `qa` and `deliver` note which session
+called them.
 
 ## Required workflow check (`temrax init --team`)
 
@@ -278,4 +300,4 @@ demand, on hosted runners, and reported nothing. That result applies only to tho
 | --- | --- | --- |
 | `python.exe` in a folder of the user; Python in a software inventory | On Windows the keeper is a script on the unchanged 3.15.3 embeddable runtime from python.org (33 files; OpenSSL and SQLite modules are omitted) | Application control lets it run only with a rule |
 | Advisories for Python 3.15.3 standard-library modules from a scanner that reads the Windows runtime | They name parts of the runtime that the keeper never loads | `keeper.py` imports only `ctypes`, `os`, `queue`, `re`, `sys`, `threading`, `time` and `uuid`; `check-storage.py` imports only `ctypes`, `ntpath`, `re`, `sys` and `ctypes.wintypes`. Neither opens a network connection, unpacks an archive or reads a database |
-| A `node` process keeps running after the command and reads `~/.claude`, `~/.codex`, `~/.gemini` | The cost figures | It ends by itself and can be switched off. None of it leaves the computer |
+| A `node` process reads `~/.claude`, `~/.codex`, `~/.gemini` | Cost figures after GitHub delivery or during live `temrax ui` | The delivery collector ends by itself and can be switched off. Close the tab or press Ctrl+C to stop the live command. The figures stay on this computer |

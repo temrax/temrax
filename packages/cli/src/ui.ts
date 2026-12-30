@@ -1,5 +1,4 @@
-// `temrax ui`: one local HTML file with what this computer recorded about the project, opened in the
-// browser. No server, no port and no request. The page never writes.
+// Show complete local project figures in the browser, or write a self-contained snapshot.
 import { getSystemErrorMessage } from 'node:util';
 import { ObservationPathError, observerProgram } from '@temrax/observer';
 import { isCiEnvironment } from '@temrax/router';
@@ -17,7 +16,15 @@ import { parseOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { agentsModel } from './ui/agents-model.ts';
-import { browserFor, updateBrowserCopy, whereToOpen } from './ui/browser.ts';
+import { displayFor, runLivePage } from './ui/live-session.ts';
+import { temraxCommand } from './cli-name.ts';
+import {
+  browserFor,
+  hasContainerDisplay,
+  remoteFileHint,
+  updateBrowserCopy,
+  whereToOpen,
+} from './ui/browser.ts';
 import { configHistory } from './ui/config-history.ts';
 import { baseOf, costModel } from './ui/cost-model.ts';
 import { overviewSummary } from './ui/overview-model.ts';
@@ -25,7 +32,12 @@ import type { PageData } from './ui/page.ts';
 import { lastPage, publishPage, type PageSnapshot } from './ui/last-page.ts';
 import { planChanges } from './ui/plan-changes.ts';
 
-const UI_OPTIONS = { ...SOURCE_OPTIONS, '--gh': 'value', '--no-open': 'flag' } as const;
+const UI_OPTIONS = {
+  ...SOURCE_OPTIONS,
+  '--gh': 'value',
+  '--no-open': 'flag',
+  '--file': 'flag',
+} as const;
 
 interface Reading {
   readonly account?: string | undefined;
@@ -53,7 +65,7 @@ function collectionAdvice(code: string): string | null {
   }
 }
 
-function failureOf(error: unknown) {
+export function failureOf(error: unknown) {
   if (error instanceof CliRefusal) return error;
   if (error instanceof ObservationPathError)
     return {
@@ -142,12 +154,41 @@ export async function ui(
 ): Promise<ExitCode> {
   const options = parseOptions(argv, UI_OPTIONS);
   const say = (words: string) => host.output('stderr', Buffer.from(`${words}\n`));
+  if (options.flag('--file')) argv = argv.filter((arg) => arg !== '--file');
+  const quick =
+    !options.flag('--no-open') || onSnapshot
+      ? await previousPageProject(host, options).catch(() => null)
+      : null;
+  let checked: Awaited<ReturnType<typeof observedProject>> | undefined;
+  let fallback = false;
+  const remote = remoteFileHint(host.environment, host.inContainer);
+  let fileReason: string | undefined;
+  if (!remote && !options.flag('--no-open') && !options.flag('--file')) {
+    if (!quick) {
+      checked = await observedProject(host, options);
+      await checked.check();
+    }
+    const repository = quick?.repository ?? checked!.repository;
+    const choice = displayFor(host, repository);
+    if ('reason' in choice) {
+      fileReason = choice.reason;
+    } else {
+      const start = await runLivePage(host, argv, repository, choice.open, () =>
+        quick ? lastPage(host, quick, argv) : Promise.resolve(null),
+      );
+      if (start === 'live') return EXIT.passed;
+      fileReason =
+        start === 'port-refused'
+          ? `This computer refused the local port. Run "${temraxCommand('ui --file')}" to open a snapshot.`
+          : 'The live page could not start. Open the file instead.';
+      fallback = true;
+    }
+  }
   const { environment } = host;
   const mayOpen =
     !options.flag('--no-open') &&
-    !environment.SSH_TTY &&
-    !environment.SSH_CONNECTION &&
-    !environment.SSH_CLIENT &&
+    (!remote || (options.flag('--file') && hasContainerDisplay(environment))) &&
+    !fallback &&
     !isCiEnvironment(environment);
   const desktop = mayOpen ? host.showPage : undefined;
   let early: boolean | undefined;
@@ -171,8 +212,6 @@ export async function ui(
     const at = previous.at;
     say(`Last complete observation: ${at ?? 'time unknown'}. Updating the figures.`);
   };
-  const quick =
-    desktop || onSnapshot ? await previousPageProject(host, options).catch(() => null) : null;
   if (quick) await preview(quick);
   let announced = false;
   const announce = () => {
@@ -184,8 +223,8 @@ export async function ui(
   const progress = setInterval(() => say('Still collecting the figures for this project.'), 12_000);
   progress.unref();
   try {
-    const project = await observedProject(host, options);
-    await project.check();
+    const project = checked ?? (await observedProject(host, options));
+    if (!checked) await project.check();
     // Remember what was on disk before this call, even when it opens no browser.
     if (!quick) previous = await lastPage(host, project, argv);
     const { name: github, host: githubHost } = await observedSite(
@@ -248,7 +287,11 @@ export async function ui(
         copyFailed = true;
       }
     }
-    if (view?.deliveryHint) say(view.deliveryHint);
+    if (journal.message) host.liveCollection?.problem?.(journal.message);
+    if (view?.deliveryHint) {
+      if (host.liveCollection) host.liveCollection.warn(view.deliveryHint);
+      else say(view.deliveryHint);
+    }
     host.write(
       JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),
     );
@@ -261,6 +304,7 @@ export async function ui(
           : `Not refreshed (${code}). ${journal.message ?? 'Check the repository and run temrax ui again.'}`,
       );
     }
+    if (fileReason) say(fileReason);
     if (copyFailed) {
       say(`Could not update the browser copy. Open this file instead: ${page}`);
       return EXIT.passed;
@@ -275,7 +319,7 @@ export async function ui(
       say(
         opened && !early
           ? `Opened in your browser. If you do not see the page, open this file: ${page}`
-          : whereToOpen(page, host.environment),
+          : whereToOpen(page, host.environment, undefined, remote),
       );
     }
     return EXIT.passed;

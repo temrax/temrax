@@ -84,6 +84,8 @@ function note(title, ...children) {
 
 /** When the page was made and whether its figures are fresh. */
 function standing() {
+  if (document.documentElement?.dataset?.connection)
+    return [muted('Generated ' + utc(DATA.generatedAt) + ' UTC'), setupDay(), undecidableShared()];
   const { state, code: reason, message, lastCollection } = DATA.journal;
   const at = DATA.collectedAt ?? lastCollection;
   const time = at ? `Figures from ${utc(at)} UTC.` : 'Collection time unknown.';

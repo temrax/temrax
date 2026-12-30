@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import type { FilePage } from '../src/ui/page.ts';
 import { lastPage, publishPage } from '../src/ui/last-page.ts';
@@ -355,6 +355,23 @@ test('a retry opens the saved figures without the previous busy notice', async (
     held.lease.release();
   }
   const failed = dataOf(html());
+  const page = JSON.parse(world.lines.at(-1)!).page;
+  const saved = await lastPage(
+    world.host,
+    {
+      repository: project.repository,
+      folder: basename(page, '.html'),
+      account: async () => undefined,
+    },
+    args.slice(1),
+  );
+  assert.ok(saved);
+  const { overview, full } = saved.live();
+  assert.deepEqual(overview.journal, old.journal);
+  const restored = JSON.parse(full.toString('utf8'));
+  assert.deepEqual(restored.journal, old.journal);
+  assert.deepEqual(restored.cost, old.cost);
+  assert.equal(restored.collectedAt, old.collectedAt);
   let opened = false;
   const showPage = async (path: string) => {
     const early = dataOf(readFileSync(path, 'utf8'));

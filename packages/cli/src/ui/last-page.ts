@@ -24,7 +24,8 @@ export interface PageSnapshot {
   readonly data: PageData;
 }
 
-interface PreviousPage extends PageSnapshot {
+export interface PreviousPage extends PageSnapshot {
+  live(): { overview: PageData; full: Buffer };
   readonly scope: string;
   readonly at: string | null;
   readonly account: string | undefined;
@@ -212,6 +213,14 @@ function matchingPage(
     account,
     scope,
     at: summary.collectedAt ?? summary.journal.lastCollection,
+    // Only the checked observation bytes go to the tab. The file stamp stays on disk.
+    live() {
+      if (summary.journal.state === 'stored') {
+        const restored = this.data;
+        return { overview: openingOf(restored), full: Buffer.from(encodePage(restored)) };
+      }
+      return { overview: summary, full: Buffer.concat([fields, Buffer.from('}')]) };
+    },
     get data(): PageData {
       if (full) return full;
       const data: PageData = JSON.parse(fields.toString('utf8') + '}');

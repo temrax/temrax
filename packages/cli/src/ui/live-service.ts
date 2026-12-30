@@ -1,0 +1,252 @@
+// One foreground UI, one IPv4 loopback listener. The public shell is independent of the project.
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { openingOf, type PageData } from './page.ts';
+
+const ADDRESS = '127.0.0.1';
+const START_MS = 30_000;
+const RELOAD_MS = 15_000;
+const ABSENT_MS = 90_000;
+const MAX_REQUEST = 512;
+const randomRight = () => randomBytes(32).toString('base64url');
+
+export interface Shell {
+  readonly html: string;
+  readonly policy: string;
+}
+
+export interface LivePage {
+  readonly address: string;
+  readonly consumed: AbortSignal;
+  readonly claimed: Promise<boolean>;
+  readonly closed: Promise<void>;
+  publish(data: PageData, encoded?: Buffer): void;
+  refreshing(): void;
+  stale(problem?: string): void;
+  readerStopped(reason: string): void;
+  stop(): Promise<void>;
+}
+
+function matches(given: unknown, expected: string): boolean {
+  if (typeof given !== 'string' || Buffer.byteLength(given) !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+}
+
+function header(request: IncomingMessage, name: string): string | undefined {
+  const values = request.headersDistinct[name];
+  return values?.length === 1 ? values[0] : undefined;
+}
+
+function refuse(response: ServerResponse): void {
+  response.writeHead(403, { 'Content-Length': 0, Connection: 'close' }).end();
+}
+
+/** The live page sends one small JSON object, never a form, stream, path or command. */
+async function bodyOf(request: IncomingMessage): Promise<Record<string, unknown> | null> {
+  const length = Number(header(request, 'content-length'));
+  if (!Number.isInteger(length) || length < 2 || length > MAX_REQUEST) return null;
+  const pieces: Buffer[] = [];
+  let size = 0;
+  for await (const piece of request) {
+    size += piece.length;
+    if (size > length) return null;
+    pieces.push(piece);
+  }
+  if (size !== length) return null;
+  const parsed: unknown = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(pieces)),
+  );
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
+}
+
+interface Publication {
+  readonly generation: number;
+  readonly overview: Omit<PageData, 'cost'> & {
+    readonly cost: null;
+    readonly outcomeCount?: number;
+  };
+  readonly full: Buffer;
+}
+
+/** Only a complete publication advances the generation. A failed read leaves the old one intact. */
+function publication(data: PageData, generation: number, encoded?: Buffer): Publication {
+  return {
+    generation,
+    overview: data.cost ? openingOf(data) : { ...data, cost: null },
+    full: encoded ?? Buffer.from(JSON.stringify(data)),
+  };
+}
+
+export async function startLivePage(
+  shell: Shell,
+  clock = () => performance.now(),
+): Promise<LivePage> {
+  const server = createServer({
+    maxHeaderSize: 8192,
+    headersTimeout: 5_000,
+    requestTimeout: 5_000,
+    keepAliveTimeout: 5_000,
+    connectionsCheckingInterval: 1_000,
+  });
+  server.maxConnections = 16;
+  server.listen({ host: ADDRESS, port: 0, exclusive: true });
+  await once(server, 'listening');
+  const bound = server.address();
+  if (!bound || typeof bound === 'string' || bound.address !== ADDRESS) {
+    server.close();
+    throw new Error('No local UI address');
+  }
+  const host = ADDRESS + ':' + bound.port;
+  const origin = 'http://' + host;
+  const code = randomRight();
+  const right = randomRight();
+  const openingFile = new AbortController();
+  const claimed = Promise.withResolvers<boolean>();
+  const closed = Promise.withResolvers<void>();
+  let current: Publication | undefined;
+  let stale = false;
+  let problem: string | undefined;
+  let refreshing = true;
+  let terminalProblem: string | undefined;
+  let exchanged = false;
+  let connected = false;
+  let stopping = false;
+  let lastTick = clock();
+  let deadline = lastTick + START_MS;
+
+  function stop(): Promise<void> {
+    if (!stopping) {
+      stopping = true;
+      clearInterval(timer);
+      openingFile.abort();
+      claimed.resolve(false);
+      current = undefined;
+      server.close(() => closed.resolve());
+      server.closeAllConnections();
+    }
+    return closed.promise;
+  }
+
+  function contactTime() {
+    const now = clock();
+    // A suspended computer cannot send a heartbeat. Allow the tab to resume once timers run again.
+    if (connected && now - lastTick > START_MS) deadline = Math.max(deadline, now + RELOAD_MS);
+    lastTick = now;
+    return now;
+  }
+  const timer = setInterval(() => {
+    if (contactTime() >= deadline) void stop();
+  }, 1_000);
+  server.on('error', () => void stop());
+  server.on('checkContinue', (_request, response) => refuse(response));
+  server.on('checkExpectation', (_request, response) => refuse(response));
+  server.on('clientError', (_error, socket) => socket.destroy());
+
+  async function respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    response.setHeader('Cache-Control', 'no-store');
+    // With no-referrer, Firefox and WebKit send a null Origin even for a same-origin POST.
+    response.setHeader('Referrer-Policy', 'same-origin');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    response.setHeader('Content-Security-Policy', shell.policy);
+    if (stopping || header(request, 'host') !== host) return refuse(response);
+    const route = request.url;
+    if (request.method === 'GET' && route === '/') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(shell.html);
+      return;
+    }
+    if (
+      request.method !== 'POST' ||
+      header(request, 'origin') !== origin ||
+      header(request, 'content-type') !== 'application/json'
+    )
+      return refuse(response);
+    const opening = route === '/open';
+    if (!opening && (!exchanged || !matches(header(request, 'authorization'), 'Bearer ' + right)))
+      return refuse(response);
+    const body = await bodyOf(request);
+    const now = contactTime();
+    if (!body || stopping || now >= deadline) return refuse(response);
+    const fields = Object.keys(body);
+    const json = (value: object) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    };
+    if (opening) {
+      if (exchanged || fields.length !== 1 || !matches(body.code, code)) return refuse(response);
+      exchanged = true;
+      openingFile.abort();
+      json({ right });
+    } else if (route === '/close' && connected && !fields.length) {
+      deadline = now + RELOAD_MS;
+      json({});
+    } else if (route === '/state' && fields.length === 1 && Number.isSafeInteger(body.since)) {
+      // A tab unable to save the right cannot resume. Require its first authenticated read.
+      connected = true;
+      claimed.resolve(true);
+      if (terminalProblem) {
+        response.once('finish', () => void stop());
+        json({ stopped: terminalProblem });
+        return;
+      }
+      deadline = now + ABSENT_MS;
+      const generation = current?.generation ?? 0;
+      json({
+        generation,
+        stale,
+        problem,
+        refreshing,
+        overview: body.since === generation ? undefined : current?.overview,
+      });
+    } else if (
+      route === '/snapshot' &&
+      connected &&
+      fields.length === 1 &&
+      current &&
+      Number.isSafeInteger(body.generation)
+    ) {
+      if (body.generation !== current.generation) {
+        response.writeHead(409).end();
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(current.full);
+    } else {
+      refuse(response);
+    }
+  }
+  server.on('request', (request, response) => {
+    void respond(request, response).catch(() => {
+      if (response.headersSent) response.destroy();
+      else refuse(response);
+    });
+  });
+  return {
+    address: origin + '/#open=' + code,
+    consumed: openingFile.signal,
+    claimed: claimed.promise,
+    closed: closed.promise,
+    publish(data, encoded) {
+      if (stopping) return;
+      current = publication(data, (current?.generation ?? 0) + 1, encoded);
+      stale = false;
+      problem = undefined;
+      refreshing = false;
+    },
+    refreshing() {
+      refreshing = true;
+    },
+    stale(reason) {
+      stale = true;
+      problem = reason;
+      refreshing = false;
+    },
+    readerStopped(reason) {
+      terminalProblem = reason;
+      // Give the authenticated tab one poll to learn the cause, even without a first snapshot.
+      deadline = Math.min(deadline, clock() + RELOAD_MS);
+    },
+    stop,
+  };
+}

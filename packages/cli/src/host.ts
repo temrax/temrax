@@ -11,7 +11,8 @@ import type { GitHubRunner } from '@temrax/vcs-github';
 import type { GitPushRunner } from './git-push.ts';
 import { hiddenAnswer } from './hidden-answer.ts';
 import type { NativeSlotSeams } from './native-slot.ts';
-import { showPage } from './ui/browser.ts';
+import type { LiveCollection } from './ui/live-inputs.ts';
+import { inContainer, liveBrowser, showPage } from './ui/browser.ts';
 import type { DenyLookups } from './job-run.ts';
 
 // Where a shell runs inside a WSL distribution.
@@ -39,6 +40,7 @@ export interface ShellAnswer {
 // the home folder, the environment, the HTTP transport, the output and the
 // executions.
 export interface Host {
+  readonly liveCollection?: LiveCollection;
   readonly platform: NodeJS.Platform;
   readonly environment: Readonly<Record<string, string | undefined>>;
   // The user's home folder, the root of the CLI's places.
@@ -90,6 +92,10 @@ export interface Host {
   readonly gitPush?: (git: string) => GitPushRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
+  readonly inContainer?: typeof inContainer;
+  readonly liveBrowser?: (
+    repository: string,
+  ) => ((address: string, consumed: AbortSignal) => Promise<boolean>) | null;
   readonly showPage?: (file: string, repository: string) => Promise<boolean>;
 }
 
@@ -267,6 +273,8 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
+    inContainer,
+    liveBrowser: (repository) => liveBrowser(process.platform, process.env, repository),
     showPage: (file, repository) => showPage(file, process.platform, process.env, repository),
     background: startAlone(MAIN),
   };
