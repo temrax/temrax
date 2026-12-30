@@ -11,6 +11,7 @@ import { liveShell, type PageData } from '../src/ui/page.ts';
 import { startLivePage } from '../src/ui/live-service.ts';
 import { remoteFileHint, whereToOpen } from '../src/ui/browser.ts';
 import { displayFor } from '../src/ui/live-session.ts';
+import { fetchAndClose } from './support/fetch-and-close.ts';
 import { MAIN, observed, PATTERN } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
 import { makeWorld } from './support/world.ts';
@@ -178,7 +179,7 @@ test('the live page gives the browser a usable port when the system first choose
   const url = new URL(page.address);
   assert.equal(url.hostname, '127.0.0.1');
   assert.ok(!['6000', '10080'].includes(url.port));
-  assert.equal((await fetch(url.origin)).status, 200);
+  assert.equal((await fetchAndClose(url.origin)).status, 200);
 });
 
 test('the live page gives up and closes its listener when every assigned port is blocked', async (t) => {
@@ -290,7 +291,7 @@ test('one launch admits one tab and only its own origin can read the complete fi
   assert.equal(Buffer.from(code, 'base64url').length, 32);
   const headers = { origin, 'content-type': 'application/json' };
   const post = (path: string, body: object, extra: Record<string, string> = {}) =>
-    fetch(origin + path, {
+    fetchAndClose(origin + path, {
       method: 'POST',
       headers: { ...headers, ...extra },
       body: JSON.stringify(body),
@@ -302,7 +303,7 @@ test('one launch admits one tab and only its own origin can read the complete fi
     assert.equal((await response.text()).length, 0);
   }
   page.publish(first);
-  const shell = await fetch(origin);
+  const shell = await fetchAndClose(origin);
   assert.equal(shell.status, 200);
   assert.equal(shell.headers.get('cache-control'), 'no-store');
   assert.equal(shell.headers.get('referrer-policy'), 'same-origin');
@@ -404,7 +405,7 @@ test('one launch admits one tab and only its own origin can read the complete fi
   assert.deepEqual(await state(3), { generation: 3, stale: false, refreshing: false });
   seconds(90);
   await page.closed;
-  await assert.rejects(fetch(origin));
+  await assert.rejects(fetchAndClose(origin));
   await page.stop();
   await page.closed;
 });
