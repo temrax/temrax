@@ -379,23 +379,34 @@ const delivery = (
     readonly pushed?: boolean;
     readonly onBranch?: boolean;
   } = {},
-): DeliveryEntry[] => [
-  ...(progress.onBranch ? [] : [cmd(`git switch -c ${branch}`)]),
-  ...(progress.committed
-    ? []
-    : [
-        cmd('git add temrax.config.json'),
-        cmd(
-          `git commit -m "Set who reviews changes"${knowsCriteria ? CRITERION_NONE : ''} temrax.config.json`,
-        ),
-      ]),
-  ...(progress.pushed ? [] : [cmd(`git push -u origin ${branch}`)]),
-  github
-    ? cmd('gh pr create --fill')
-    : prose('Open a pull request for this branch at your Git host.', true),
-  ...(needsQa ? [cmd('temrax qa')] : []),
-  cmd('temrax deliver'),
-];
+): DeliveryEntry[] => {
+  const word = shellWord(branch);
+  return [
+    ...(progress.onBranch
+      ? []
+      : [
+          word !== null
+            ? cmd(`git switch -c ${word}`)
+            : prose('Create a branch for this change.', true),
+        ]),
+    ...(progress.committed
+      ? []
+      : [
+          cmd('git add temrax.config.json'),
+          cmd(
+            `git commit -m "Set who reviews changes"${knowsCriteria ? CRITERION_NONE : ''} temrax.config.json`,
+          ),
+        ]),
+    ...(progress.pushed
+      ? []
+      : [word !== null ? cmd(`git push -u origin ${word}`) : cmd('git push')]),
+    github
+      ? cmd('gh pr create --fill')
+      : prose('Open a pull request for this branch at your Git host.', true),
+    ...(needsQa ? [cmd('temrax qa')] : []),
+    cmd('temrax deliver'),
+  ];
+};
 
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
 const setup = (
@@ -477,7 +488,9 @@ function deliveryEntries({ main, inEffect, next }: Applied): DeliveryEntry[] {
       ),
     ];
   const noOriginBranch =
-    next.kind === 'setup' && next.firstPush?.hasOrigin === false ? next.firstPush.branch : null;
+    next.kind === 'setup' && next.firstPush?.hasOrigin === false
+      ? shellWord(next.firstPush.branch)
+      : null;
   if (
     noOriginBranch !== null &&
     next.kind === 'setup' &&

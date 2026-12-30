@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { deliveryLines, deliverySteps } from '../src/agents/text.ts';
+import type { Applied } from '../src/agents/text.ts';
 import { run } from '../src/cli.ts';
 import { NETWORK_WAIT_NOTICE_MS } from '../src/network-wait.ts';
 import { diagnoseMissingOrigin, missingOriginNextStep } from '../src/origin-default.ts';
@@ -588,5 +590,94 @@ test('V1.378 R1 Finding 3: keys set attaches wait notice to each bounded page re
     p2Gate.resolve(new Response(page2, { status: 200 }));
     assert.equal(await done, EXIT.passed);
     t.mock.timers.reset();
+  }
+});
+
+test('agents delivery steps quote shell-special branches and fall back when no shell word exists', () => {
+  const baseApplied = (next: Applied['next']): Applied => ({
+    changes: [],
+    notices: [],
+    matrix: {
+      schemaVersion: 11,
+      gate: 'required',
+      setup: 'verify',
+      matrix: [],
+      agents: [],
+      pairings: [],
+      shares: [],
+      limits: { maxBudgetUsd: 0, budgetPolicy: 'stop', timeoutMs: 0 },
+      hints: [],
+    },
+    fingerprint: '123456789abc',
+    main: 'main',
+    inEffect: false,
+    next,
+  });
+
+  // Special shell characters (& and parentheses) must be double-quoted via shellWord.
+  for (const branch of ['fix&calc', 'fix(ui)']) {
+    const steps = deliverySteps(
+      baseApplied({ kind: 'pr', branch, isReviewed: false, needsQa: false, github: true }),
+    );
+    const commands = steps.filter((s) => s.kind === 'command').map((s) => s.text);
+    assert.ok(
+      commands.includes(`git switch -c "${branch}"`),
+      `expected quoted switch for ${branch}, got: ${JSON.stringify(commands)}`,
+    );
+    assert.ok(
+      commands.includes(`git push -u origin "${branch}"`),
+      `expected quoted push for ${branch}, got: ${JSON.stringify(commands)}`,
+    );
+    assert.ok(!commands.includes(`git switch -c ${branch}`));
+    assert.ok(!commands.includes(`git push -u origin ${branch}`));
+  }
+
+  // Plain branches stay unquoted.
+  {
+    const commands = deliverySteps(
+      baseApplied({
+        kind: 'pr',
+        branch: 'temrax-agents',
+        isReviewed: false,
+        needsQa: false,
+        github: true,
+      }),
+    )
+      .filter((s) => s.kind === 'command')
+      .map((s) => s.text);
+    assert.ok(commands.includes('git switch -c temrax-agents'));
+    assert.ok(commands.includes('git push -u origin temrax-agents'));
+  }
+
+  // Unsafe branches (no shellWord) never appear in copyable commands; push falls back to git push.
+  {
+    const unsafe = 'fix-$(id)';
+    const steps = deliverySteps(
+      baseApplied({ kind: 'pr', branch: unsafe, isReviewed: false, needsQa: false, github: true }),
+    );
+    const commands = steps.filter((s) => s.kind === 'command').map((s) => s.text);
+    assert.ok(
+      commands.every((line) => !line.includes(unsafe)),
+      `unsafe branch leaked into commands: ${JSON.stringify(commands)}`,
+    );
+    assert.ok(commands.includes('git push'));
+    const lines = deliveryLines(
+      baseApplied({ kind: 'pr', branch: unsafe, isReviewed: false, needsQa: false, github: true }),
+    ).join('\n');
+    assert.ok(!lines.includes(`git switch -c ${unsafe}`));
+    assert.ok(!lines.includes(`git push -u origin ${unsafe}`));
+  }
+
+  // Local-only setup prose also quotes shell-special branches via shellWord.
+  {
+    const lines = deliveryLines(
+      baseApplied({
+        kind: 'setup',
+        files: ['temrax.config.json'],
+        firstPush: { branch: 'fix&calc', pushBeforeSetup: false, hasOrigin: false },
+      }),
+    ).join('\n');
+    assert.ok(lines.includes('git push -u origin "fix&calc"'), lines);
+    assert.ok(lines.includes('git remote set-head origin "fix&calc"'), lines);
   }
 });
