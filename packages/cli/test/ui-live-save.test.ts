@@ -1533,7 +1533,17 @@ test('non-GitHub pull-request delivery prose never enters the copied shell comma
   );
   assert.equal(applyRes.exit, 0, applyRes.text);
   execFileSync(git, ['-C', project.folder, 'add', 'temrax.config.json']);
-  execFileSync(git, ['-C', project.folder, 'commit', '-m', 'Enable review']);
+  execFileSync(git, [
+    '-c',
+    'user.name=Example',
+    '-c',
+    'user.email=e@example.invalid',
+    '-C',
+    project.folder,
+    'commit',
+    '-m',
+    'Enable review',
+  ]);
   execFileSync(git, ['-C', project.folder, 'update-ref', 'refs/remotes/origin/main', 'HEAD']);
 
   const fp = fingerprintOf(readFileSync(cfgPath, 'utf8'));
@@ -1714,7 +1724,17 @@ test('saved banner follows live Git state across save -> commit -> push -> lande
   );
   assert.equal(applyRes.exit, 0, applyRes.text);
   execFileSync(git, ['-C', project.folder, 'add', 'temrax.config.json']);
-  execFileSync(git, ['-C', project.folder, 'commit', '-m', 'Enable review']);
+  execFileSync(git, [
+    '-c',
+    'user.name=Example',
+    '-c',
+    'user.email=e@example.invalid',
+    '-C',
+    project.folder,
+    'commit',
+    '-m',
+    'Enable review',
+  ]);
   execFileSync(git, ['-C', project.folder, 'push', 'origin', 'main']);
 
   // Step 1: Save on the live page -> Not in effect yet, includes git add & git commit & git push.
@@ -1796,7 +1816,17 @@ test('saved banner follows live Git state across save -> commit -> push -> lande
   // Step 2: Commit on feature branch -> redraw + switch Overview -> Agents: NO git add / git commit!
   execFileSync(git, ['-C', project.folder, 'switch', '-c', 'temrax/agents-p6']);
   execFileSync(git, ['-C', project.folder, 'add', 'temrax.config.json']);
-  execFileSync(git, ['-C', project.folder, 'commit', '-m', 'Update timeout']);
+  execFileSync(git, [
+    '-c',
+    'user.name=Example',
+    '-c',
+    'user.email=e@example.invalid',
+    '-C',
+    project.folder,
+    'commit',
+    '-m',
+    'Update timeout',
+  ]);
   const afterCommit = await agentsModel({ repository: project.folder, git }, project.host);
   harness.updateAgents(afterCommit);
   harness.drawOverview();
