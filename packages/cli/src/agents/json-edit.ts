@@ -8,12 +8,16 @@ const isContainer = (value: unknown): value is Container =>
 const sameKind = (a: unknown, b: unknown): boolean =>
   isContainer(a) && isContainer(b) && Array.isArray(a) === Array.isArray(b);
 
-/** What an entry of a list is about: its id, role or provider, or the entry itself. */
+/** What an entry of a list is about: its id, agent/role (with client or author) or provider. */
 function nameOf(entry: unknown): string {
-  const { id, role, provider, family, model } = (entry ?? {}) as Readonly<Record<string, unknown>>;
+  const { id, agent, role, client, provider, family, model } = (entry ?? {}) as Readonly<
+    Record<string, unknown>
+  >;
+  if (typeof agent === 'string' && typeof client === 'string') return `${agent}@${client}`;
+  if (typeof role === 'string' && typeof client === 'string') return `${role}@${client}`;
   // A role has one list for each author.
   const author = family === undefined ? model && `model ${model}` : `family ${family}`;
-  const name = id ?? (role && author ? `${role}, ${author}` : (role ?? provider));
+  const name = id ?? agent ?? (role && author ? `${role}, ${author}` : (role ?? provider));
   return typeof name === 'string' ? name : JSON.stringify(entry);
 }
 

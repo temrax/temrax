@@ -709,6 +709,41 @@ It makes the same checks as `temrax agents apply` and writes the same things tha
 the release of project data, the time and, over an API key, a budget. A project without a review turns
 it on first (`role_unassigned`).
 
+## `temrax agents set`
+
+```text
+temrax agents set [--agent <name> [--client claude-code|codex|antigravity]
+                   --models <model>:<effort>[,...] | --remove]...
+                  [--pay subscription|api] [--budget <usd>] [--at-budget stop|warn]
+                  [--timeout <minutes>]
+                  [--share <provider>:<ops>:<sides>[:attachments|no-attachments] | <provider>:none]...
+                  [--image on|off|<model>:<effort>] [--merge default|owner]
+                  [--collect-after-delivery on|off]
+                  [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Changes one or more cells of the whole agent matrix (`agents` and `router.assignments`), Smart API
+Router settings (payment, per-job limits, provider data releases, image checker), merge handover
+(`operation.merge`), or background observation collection (`observation.collectAfterDelivery`) in
+`temrax.config.json` of the working folder. Works on configuration versions 7 through 11 (including
+files with several review agents or `review.writtenBy` lists).
+
+- Repeat `--agent ...` to change several cells in one atomic write.
+- Omit `--client` to edit an agent started by the Smart API Router (`router.assignments`); pass
+  `--client` to edit a client agent (`agents`). For a client cell, include `caller` in `--models` to
+  try the caller's model before fallbacks.
+- For a model outside the price catalog, prefix its provider: `<provider>/<model>:<effort>`.
+- Use `--pay`, `--budget`, `--at-budget`, `--timeout`, `--share`, and `--image` to adjust payment
+  routing, per-job limits, provider data releases, or the OpenAI image checker.
+- Use `--merge owner` (single-user projects only; upgrades `schemaVersion` to `11`) to reserve the
+  final merge for the owner, or `--merge default` to return to direct delivery.
+- Use `--collect-after-delivery on|off` (configuration version 10 or newer) to toggle post-delivery
+  background observation collection on GitHub.
+- `--expect` checks the 12-character fingerprint from `temrax agents` and writes nothing if the file
+  changed meanwhile (`config_changed`). Unrelated sections stay byte for byte, no API key value
+  ever enters the command or file, and notices mark when a review ends, a provider may receive more
+  project data, or direct merges turn back on.
+
 ## `temrax keys`
 
 Connects a vendor by its API key. Type this in a terminal of your own and paste the key at the
