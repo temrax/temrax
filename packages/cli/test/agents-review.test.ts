@@ -60,6 +60,32 @@ function reviewersOf(
     : answer.reason.code;
 }
 
+test('agents review keeps an existing QA stop visible while changing reviewers', async (t) => {
+  const project = await reviewed(t);
+  const file = fileOf(project);
+  file.schemaVersion = 10;
+  file.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+  const model = file.models.find((m: { provider: string }) => m.provider === 'openai');
+  const assignment = { role: 'qa-engineer', profiles: [model.id] };
+  file.router.assignments.push(assignment);
+  project.write(file);
+  const stop = /STOPS: The first model of the agent qa-engineer must be one of Anthropic/u;
+  assert.match((await project.show()).text, stop);
+  const text = await written(project, 'review', '--written-by', 'openai', '--by', 'anthropic');
+  assert.match(text, stop);
+  assert.deepEqual(
+    fileOf(project).router.assignments.find(
+      (entry: { role: string }) => entry.role === 'qa-engineer',
+    ),
+    assignment,
+  );
+  assert.equal(fileOf(project).review.writtenBy[0].family, 'gpt');
+  const before = textOf(project);
+  const invalid = await write(project, 'review', '--written-by', 'openai', '--by', 'openai');
+  assert.equal(invalid.exit, EXIT.refused);
+  assert.equal(textOf(project), before);
+});
+
 test('a whole matrix of reviewers for three vendors and one model chooses exactly these agents', async (t) => {
   const project = await reviewed(t);
   const others = ['--by', `${OPUS},${FABLE},${NEON}`, '--second', `${ASTRA},${OPUS},${CARBON}`];

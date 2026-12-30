@@ -4,12 +4,13 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import { deriveRequired } from '@temrax/gate';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
-import { enforcingCovers, resolveCommit } from '@temrax/verify';
+import { enforcingCovers, isAncestor, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { configuredKeyNames } from '../keys.ts';
 import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
@@ -39,6 +40,7 @@ import {
   readFile,
   readMain,
 } from './read.ts';
+import type { FileRead } from './read.ts';
 import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
 import {
   applyTemplate,
@@ -47,14 +49,15 @@ import {
   OWN_FILE,
   qaRoleOf,
   reviewRoleOf,
+  routeAfter,
   sameUnit,
   secondRolesOf,
   SETUPS,
   writersIn,
 } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
-import { appliedText, deliveryLines } from './text.ts';
-import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
+import { appliedText, deliveryLines, deliverySteps } from './text.ts';
+import type { AgentWriteOutcome, AgentWritePolicy, Applied, DeliveryStep, Notice } from './text.ts';
 
 /** The options of a command that writes the file. */
 export const WRITE_OPTIONS = {
@@ -136,16 +139,20 @@ export async function deliveryPlanFor(
   const files = await projectFiles(host, root);
   const branch = main.file.state === 'unknown' ? currentBranch(root, git) : null;
   const safeBranch = branch !== null && shellWord(branch) !== null ? branch : null;
-  const unpushedWithCommits =
+  const hasOrigin = main.file.state === 'unknown' ? hasOriginRemote(root, git) : true;
+  const unpushedOrigin =
     head !== null &&
     main.file.state === 'unknown' &&
     safeBranch !== null &&
     isUnpushedOrigin(root, git);
+  const localOnlyWithCommits =
+    head !== null && main.file.state === 'unknown' && safeBranch !== null && !hasOrigin;
+  const unpushedWithCommits = unpushedOrigin || localOnlyWithCommits;
   const firstPush =
     main.file.state === 'unknown' && safeBranch !== null
-      ? head === null
-        ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin: hasOriginRemote(root, git) }
-        : unpushedWithCommits
+      ? head === null || localOnlyWithCommits
+        ? { branch: safeBranch, pushBeforeSetup: false, hasOrigin }
+        : unpushedOrigin
           ? { branch: safeBranch, pushBeforeSetup: true, hasOrigin: true }
           : undefined
       : undefined;
@@ -158,10 +165,6 @@ export async function deliveryPlanFor(
       ? await setupFilesFor(root, git, host, files, commands, own)
       : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
-  const changed =
-    setup?.foreign ??
-    (canDeliver ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
-  const foreign = changed.filter((path) => path !== OWN_FILE);
   // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
   const settingsOnlyCriteria =
     (await headInBase(root, head, main.commit, git)) &&
@@ -175,7 +178,7 @@ export async function deliveryPlanFor(
       ...(firstPush ? { firstPush } : {}),
     };
   else if (unpushedWithCommits && safeBranch !== null) {
-    // Setup is already committed locally on `HEAD`, but `origin` still holds zero pushed refs.
+    // Setup is already committed locally on `HEAD`, but `origin` still holds no pushed branch (or no remote).
     const headConfig = await readFile(
       { kind: 'base', repository: root, commit: head!, gitExecutable: git },
       '',
@@ -193,8 +196,8 @@ export async function deliveryPlanFor(
       knowsCriteria: settingsOnlyCriteria,
       firstPush: {
         branch: safeBranch,
-        pushBeforeSetup: true,
-        hasOrigin: true,
+        pushBeforeSetup: hasOrigin,
+        hasOrigin,
         committedSetup: headRequiresPr ? 'needs-pr' : 'direct',
       },
     };
@@ -209,6 +212,12 @@ export async function deliveryPlanFor(
       github: !(await isNonGithubOrigin(root, git, host.home)),
     };
   }
+  const commitsOwnFile =
+    canDeliver || (next.kind === 'setup' && setup === null && next.files.includes(OWN_FILE));
+  const changed =
+    setup?.foreign ??
+    (commitsOwnFile ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
+  const foreign = changed.filter((path) => path !== OWN_FILE);
   const notices: Notice[] = [
     ...(left.length > 0
       ? [
@@ -244,6 +253,143 @@ export async function deliveryPlanFor(
       : []),
   ];
   return { main, next, notices };
+}
+
+/**
+ * Computes the remaining Git delivery steps for a working-tree `temrax.config.json` that differs
+ * from the default branch, omitting steps already completed (commit, push) so the live UI stays
+ * accurate across commit -> push -> landed refreshes.
+ */
+export async function workingDeliverySteps(
+  root: string,
+  git: string,
+  host: Host,
+  main: {
+    readonly branch: string | null;
+    readonly commit: string | null;
+    readonly file: FileRead;
+  },
+  workingFingerprint: string,
+  workingConfig: EffectiveConfig,
+): Promise<readonly DeliveryStep[] | null> {
+  const head = await resolveCommit({ repository: root, git }, 'HEAD');
+  const headConfig =
+    head === null
+      ? null
+      : await readFile(
+          { kind: 'base', repository: root, commit: head, gitExecutable: git },
+          '',
+          '',
+        );
+  const committed = headConfig?.state === 'read' && headConfig.fingerprint === workingFingerprint;
+  const branch = currentBranch(root, git);
+  const safeBranch = branch !== null && shellWord(branch) !== null ? branch : null;
+  const defaultShort = main.branch?.replace(/^(?:refs\/remotes\/)?origin\//u, '') ?? null;
+  const onFeatureBranch = Boolean(safeBranch && defaultShort && safeBranch !== defaultShort);
+
+  let pushed = false;
+  if (committed && head !== null && safeBranch !== null) {
+    const remoteCommit =
+      (await resolveCommit({ repository: root, git }, `refs/remotes/origin/${safeBranch}`)) ??
+      (await resolveCommit({ repository: root, git }, '@{u}'));
+    if (remoteCommit === head) {
+      pushed = true;
+    } else if (
+      remoteCommit !== null &&
+      (await isAncestor({ repository: root, git }, head, remoteCommit))
+    ) {
+      const remoteConfig = await readFile(
+        { kind: 'base', repository: root, commit: remoteCommit, gitExecutable: git },
+        '',
+        '',
+      );
+      pushed = remoteConfig.state === 'read' && remoteConfig.fingerprint === workingFingerprint;
+    }
+  }
+
+  let next: Applied['next'];
+  if (!committed) {
+    let edited: string;
+    try {
+      edited = readOwnConfigFile(join(root, OWN_FILE));
+    } catch {
+      return null;
+    }
+    const commands =
+      'evidence' in workingConfig && workingConfig.evidence.stack.adapter === 'command'
+        ? (workingConfig.evidence.stack.commands ?? [])
+        : [];
+    const planned = await deliveryPlanFor(root, git, host, commands, {
+      edited,
+      edit: () => null,
+    });
+    next =
+      planned.next.kind === 'pr' && onFeatureBranch && safeBranch
+        ? { ...planned.next, branch: safeBranch, onBranch: true }
+        : planned.next;
+  } else if (main.file.state === 'unknown' && safeBranch !== null && isUnpushedOrigin(root, git)) {
+    next = {
+      kind: 'setup',
+      files: [],
+      committed: true,
+      pushed,
+      firstPush: {
+        branch: safeBranch,
+        pushBeforeSetup: true,
+        hasOrigin: true,
+        committedSetup: 'direct',
+      },
+    };
+  } else if (main.file.state !== 'read') {
+    next = { kind: 'wait', reason: main.file.state };
+  } else {
+    const assignments = deriveRequired({
+      config: main.file.config,
+      changed: [OWN_FILE],
+      contract: null,
+    }).assignments;
+    if (assignments.length === 0 && !onFeatureBranch) {
+      next = {
+        kind: 'setup',
+        files: [OWN_FILE],
+        committed: true,
+        pushed,
+      };
+    } else {
+      const targetBranch = onFeatureBranch && safeBranch ? safeBranch : await freeBranch(root, git);
+      next = {
+        kind: 'pr',
+        branch: targetBranch,
+        isReviewed: assignments.some(({ qa }) => qa !== 'only'),
+        needsQa: assignments.some(({ qa }) => qa !== undefined),
+        knowsCriteria: await baseKnowsCriteria(root, main.commit, git),
+        github: !(await isNonGithubOrigin(root, git, host.home)),
+        committed: true,
+        pushed: onFeatureBranch && pushed,
+        onBranch: onFeatureBranch,
+      };
+    }
+  }
+
+  return deliverySteps({
+    changes: [],
+    notices: [],
+    matrix: {
+      schemaVersion: workingConfig.schemaVersion,
+      gate: 'required',
+      setup: 'verify',
+      matrix: [],
+      agents: [],
+      pairings: [],
+      shares: [],
+      limits: { maxBudgetUsd: 0, budgetPolicy: 'stop', timeoutMs: 0 },
+      hints: [],
+    },
+    fingerprint: workingFingerprint,
+    main: main.branch,
+    inEffect: false,
+    next,
+  });
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -397,12 +543,12 @@ function choiceOf(
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
-  const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
+  const { payment } = routeAfter(file, { setup, pay });
   const checker = imageOf(image, config, payment);
   if (
     payment === 'api' &&
     file.router?.maxBudgetUsd === 0 &&
-    (setup !== 'verify' || checker !== undefined)
+    (setup !== 'verify' || checksPictures)
   )
     throw new CliRefusal(
       'budget_exceeded',
@@ -500,8 +646,29 @@ function checkSetup(
       ((active.includes(entry.agent) && !known.has(placeOf(entry))) ||
         named(entry).some((unit) => sameUnit(unit, entry))),
   );
+  // A single hint can stand for several authors. Check the requested author even
+  // when the explanation for the whole role has not changed.
+  const newlyWaiting = pairings.some(
+    ({ agent, author, code }) =>
+      agent === role &&
+      isAuthor(author, agent) &&
+      code === 'first_review_missing' &&
+      !before.pairings.some(
+        (old) =>
+          old.agent === agent &&
+          old.code === code &&
+          old.author.family === author.family &&
+          old.author.model === author.model,
+      ),
+  );
+  const priorHints = option === '--by' ? before.hints : [];
   const stop =
-    hints.find(({ level }) => level === 'blocking') ??
+    hints.find(
+      (hint) =>
+        hint.level === 'blocking' &&
+        ((newlyWaiting && hint.code === 'first_review_missing') ||
+          !priorHints.some((old) => isDeepStrictEqual(old, hint))),
+    ) ??
     (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)
     throw new CliRefusal(
@@ -763,6 +930,7 @@ export async function executeChangeAgents(
     notices,
     inEffect,
     delivery: deliveryLines(applied),
+    deliverySteps: deliverySteps(applied),
     output: appliedText(applied),
   };
 }

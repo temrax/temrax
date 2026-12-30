@@ -38,7 +38,7 @@ import {
   sourceLabel,
 } from './selection.ts';
 import type { Lists } from './selection.ts';
-import { appliedText, deliveryLines } from './text.ts';
+import { appliedText, deliveryLines, deliverySteps } from './text.ts';
 import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
 
 type ClientName = ClientAgent['client'];
@@ -713,13 +713,14 @@ function ensureReleases(
       if (at >= 0) releases = releases.filter((r) => r.provider !== share.provider);
       continue;
     }
-    const existingEntry = at >= 0 ? releases[at]! : null;
+    const previous = existing?.find((entry) => entry.provider === share.provider);
+    const exclude = previous ? previous.exclude : withheld.length > 0 ? withheld : undefined;
     const nextEntry: Release = {
       provider: share.provider,
       operations: [...share.operations],
       sides: [...share.sides],
       attachments: share.attachments,
-      ...(existingEntry?.exclude ? { exclude: existingEntry.exclude } : {}),
+      ...(exclude ? { exclude } : {}),
     };
     if (at >= 0) releases[at] = nextEntry;
     else releases.push(nextEntry);
@@ -1141,6 +1142,11 @@ function noticesFor(
       notices.push({ check: false, text: `${labelOf(provider)} no longer receives project data.` });
       continue;
     }
+    if (!old && now.withheld.length > 0 && routerEdits.shares.some((s) => s.provider === provider))
+      notices.push({
+        check: false,
+        text: `${labelOf(provider)} inherited ${now.withheld.length} exclusion pattern${now.withheld.length === 1 ? '' : 's'} from the other vendors.`,
+      });
     const more =
       now.operations.some((op) => !old?.operations.includes(op)) ||
       now.sides.some((side) => !old?.sides.includes(side)) ||
@@ -1352,6 +1358,7 @@ export async function executeSetAgents(
     notices: allNotices,
     inEffect,
     delivery: deliveryLines(applied),
+    deliverySteps: deliverySteps(applied),
     output: appliedText(applied),
   };
 }

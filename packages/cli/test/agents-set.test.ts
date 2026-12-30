@@ -186,6 +186,34 @@ function wholeMatrixConfig() {
   };
 }
 
+test('an explicit share inherits the union of exclusions only for a new vendor', async (t) => {
+  const file = wholeMatrixConfig();
+  const exclude = [
+    ['internal/**', 'shared/**'],
+    ['shared/**', 'private/**'],
+  ];
+  const providerData = file.security.providerData.map((entry, i) => ({
+    ...entry,
+    exclude: exclude[i],
+  }));
+  const project = makeProject(t, { ...file, security: { ...file.security, providerData } });
+  const text = await runSet(project, '--share', 'google:review:base,candidate:no-attachments');
+  const saved = fileOf(project).security.providerData;
+  assert.deepEqual(saved[2].exclude, ['internal/**', 'shared/**', 'private/**']);
+  assert.deepEqual(saved.slice(0, 2), providerData);
+  assert.match(text, /Google.*3 exclusion patterns/u);
+  assert.ok(text.includes('without internal/**, shared/**, private/**'));
+
+  const edited = await runSet(project, '--share', 'openai:review:base:no-attachments');
+  assert.deepEqual(fileOf(project).security.providerData[1].exclude, ['shared/**', 'private/**']);
+  assert.doesNotMatch(edited, /inherited/u);
+
+  project.write(file);
+  const plain = await runSet(project, '--share', 'google:review:base,candidate:no-attachments');
+  assert.equal(fileOf(project).security.providerData[2].exclude, undefined);
+  assert.doesNotMatch(plain, /inherited/u);
+});
+
 test('temrax agents set edits client and router cells atomically and preserves unrelated sections and writtenBy', async (t) => {
   const project = makeProject(t, wholeMatrixConfig());
   const beforeText = textOf(project);
@@ -1272,6 +1300,7 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     const second = await runRepo('agents', 'set', '--repository', repo, '--budget', '17');
     assert.equal(second.exit, EXIT.passed, second.text);
     assert.doesNotMatch(second.text, /fetch the default branch first/u);
+    assert.doesNotMatch(second.text, /commit the whole file/u);
     const cmds = extractCommands(second.text);
     assert.equal(cmds[0], 'git push -u origin main');
     assert.equal(cmds[1], 'git remote set-head origin main');
@@ -1284,6 +1313,61 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     assert.match(shown.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
   }
 
+  // Situation 2c: setup committed locally with empty origin, another version of temrax.config.json staged
+  // (with and without further hand edits) warns that the commands commit the whole file.
+  {
+    const { root, host, lines } = makeHost(t);
+    const bare = join(root, 'origin-committed-staged.git');
+    const repo = join(root, 'committed-unpushed-staged');
+    mkdirSync(bare, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    execFileSync(gitPath(), ['init', '--quiet', '--bare', '--initial-branch=main'], { cwd: bare });
+    execFileSync(gitPath(), ['init', '--quiet', '--initial-branch=main'], { cwd: repo });
+    execFileSync(gitPath(), ['config', 'user.name', 'Test User'], { cwd: repo });
+    execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], { cwd: repo });
+    execFileSync(gitPath(), ['config', 'commit.gpgsign', 'false'], { cwd: repo });
+    execFileSync(gitPath(), ['remote', 'add', 'origin', bare], { cwd: repo });
+    writeFileSync(
+      join(repo, 'package.json'),
+      JSON.stringify({ name: 'committed-unpushed-staged', scripts: { test: 'node --test' } }),
+    );
+    execFileSync(gitPath(), ['add', 'package.json'], { cwd: repo });
+    execFileSync(gitPath(), ['commit', '--quiet', '-m', 'Initial commit'], { cwd: repo });
+    const runRepo = async (...args: string[]) => {
+      const start = lines.length;
+      const exit = await run(args, host);
+      return { exit, text: lines.slice(start).join('\n') };
+    };
+    assert.equal((await runRepo('init', '--repository', repo)).exit, EXIT.passed);
+    assert.equal(
+      (await runRepo('agents', 'set', '--repository', repo, '--budget', '16')).exit,
+      EXIT.passed,
+    );
+    execFileSync(gitPath(), ['add', '--all'], { cwd: repo });
+    execFileSync(gitPath(), ['commit', '--quiet', '-m', 'Set up Temrax'], { cwd: repo });
+    // Stage another version of temrax.config.json, then also hand-edit the working copy.
+    const cfgPath = join(repo, 'temrax.config.json');
+    const stagedCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    stagedCfg.router.maxBudgetUsd = 25;
+    writeFileSync(cfgPath, JSON.stringify(stagedCfg, null, 2) + '\n');
+    execFileSync(gitPath(), ['add', 'temrax.config.json'], { cwd: repo });
+    const stagedOnly = await runRepo('agents', 'set', '--repository', repo, '--budget', '17');
+    assert.equal(stagedOnly.exit, EXIT.passed, stagedOnly.text);
+    assert.match(
+      stagedOnly.text,
+      /temrax\.config\.json already held changes.*commit the whole file/u,
+    );
+    const handEdited = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    handEdited.router.timeoutMs = 900_000;
+    writeFileSync(cfgPath, JSON.stringify(handEdited, null, 2) + '\n');
+    const stagedAndEdited = await runRepo('agents', 'set', '--repository', repo, '--budget', '18');
+    assert.equal(stagedAndEdited.exit, EXIT.passed, stagedAndEdited.text);
+    assert.match(
+      stagedAndEdited.text,
+      /temrax\.config\.json already held changes.*commit the whole file/u,
+    );
+  }
+
   // Situation 1b: unborn HEAD with no origin remote omits git push and tells the user to add origin first.
   {
     const { root, host, lines } = makeHost(t);
@@ -1292,6 +1376,7 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     execFileSync(gitPath(), ['init', '--quiet', '--initial-branch=main'], { cwd: localOnly });
     execFileSync(gitPath(), ['config', 'user.name', 'Test User'], { cwd: localOnly });
     execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], { cwd: localOnly });
+    execFileSync(gitPath(), ['config', 'commit.gpgsign', 'false'], { cwd: localOnly });
     writeFileSync(
       join(localOnly, 'package.json'),
       JSON.stringify({ name: 'local-only', scripts: { test: 'node --test' } }),
@@ -1313,14 +1398,101 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     for (const line of cmds) runPrinted(localOnly, line, 'cmd');
   }
 
-  // Situation 3: an ordinary clone whose default branch cannot be read still gets today's sentence.
+  // Situation 1c: local commits exist, but there is no origin remote at all (both before and after setup commit).
+  {
+    const { root, host, lines } = makeHost(t);
+    const localCommitted = join(root, 'local-committed-no-origin');
+    const bare = join(root, 'later-origin.git');
+    mkdirSync(localCommitted, { recursive: true });
+    mkdirSync(bare, { recursive: true });
+    execFileSync(gitPath(), ['init', '--quiet', '--bare', '--initial-branch=main'], { cwd: bare });
+    execFileSync(gitPath(), ['init', '--quiet', '--initial-branch=main'], { cwd: localCommitted });
+    execFileSync(gitPath(), ['config', 'user.name', 'Test User'], { cwd: localCommitted });
+    execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], {
+      cwd: localCommitted,
+    });
+    execFileSync(gitPath(), ['config', 'commit.gpgsign', 'false'], { cwd: localCommitted });
+    writeFileSync(
+      join(localCommitted, 'package.json'),
+      JSON.stringify({ name: 'local-committed', scripts: { test: 'node --test' } }),
+    );
+    execFileSync(gitPath(), ['add', 'package.json'], { cwd: localCommitted });
+    execFileSync(gitPath(), ['commit', '--quiet', '-m', 'Initial commit'], { cwd: localCommitted });
+    const runLocal = async (...args: string[]) => {
+      const start = lines.length;
+      const exit = await run(args, host);
+      return { exit, text: lines.slice(start).join('\n') };
+    };
+    const init = await runLocal('init', '--repository', localCommitted);
+    assert.equal(init.exit, EXIT.passed, init.text);
+    const setRes = await runLocal(
+      'agents',
+      'set',
+      '--repository',
+      localCommitted,
+      '--budget',
+      '15',
+    );
+    assert.equal(setRes.exit, EXIT.passed, setRes.text);
+    assert.doesNotMatch(setRes.text, /git fetch origin|cannot identify origin's main branch/u);
+    const cmds = extractCommands(setRes.text);
+    assert.equal(cmds.length, 2, setRes.text);
+    assert.match(cmds[0]!, /^git add /u);
+    assert.match(cmds[1]!, /^git commit -m "Set up Temrax"/u);
+    assert.match(setRes.text, /git remote add origin <url>/u);
+    assert.match(setRes.text, /git push -u origin main/u);
+    assert.match(setRes.text, /git remote set-head origin main/u);
+    for (const line of cmds) runPrinted(localCommitted, line, 'cmd');
+
+    // Setup committed locally, still no origin: no-op edit emits no broken empty git add; new edit emits add+commit.
+    const sameRes = await runLocal(
+      'agents',
+      'set',
+      '--repository',
+      localCommitted,
+      '--budget',
+      '15',
+    );
+    assert.equal(sameRes.exit, EXIT.passed, sameRes.text);
+    assert.doesNotMatch(sameRes.text, /git add/u);
+    assert.match(sameRes.text, /git remote add origin <url>/u);
+
+    const editRes = await runLocal(
+      'agents',
+      'set',
+      '--repository',
+      localCommitted,
+      '--budget',
+      '17',
+    );
+    assert.equal(editRes.exit, EXIT.passed, editRes.text);
+    const editCmds = extractCommands(editRes.text);
+    assert.deepEqual(editCmds, [
+      'git add temrax.config.json',
+      'git commit -m "Set who reviews changes" temrax.config.json',
+    ]);
+    assert.match(editRes.text, /git remote add origin <url>/u);
+    for (const line of editCmds) runPrinted(localCommitted, line, 'cmd');
+
+    // Adding origin and running the told push + set-head brings the setup into effect.
+    execFileSync(gitPath(), ['remote', 'add', 'origin', bare], { cwd: localCommitted });
+    execFileSync(gitPath(), ['push', '-u', 'origin', 'main'], { cwd: localCommitted });
+    execFileSync(gitPath(), ['remote', 'set-head', 'origin', 'main'], { cwd: localCommitted });
+    const shown = await runLocal('agents', '--repository', localCommitted);
+    assert.equal(shown.exit, EXIT.passed, shown.text);
+    assert.match(shown.text, /In effect on origin\/main /u);
+    assert.match(shown.text, /In the working folder \([0-9a-f]{12}\): the same\./u);
+  }
+
+  // Situation 3: an ordinary clone whose default branch cannot be read gets working recovery commands.
   const clone = makeProject(t, verifyOnly);
   clone.recordMain('--delete');
   const setWait = await runSet(clone, '--budget', '15');
-  assert.match(
-    setWait,
-    /Git cannot identify origin's main branch, so fetch the default branch first\./u,
-  );
+  assert.deepEqual(extractCommands(setWait), [
+    'git fetch origin',
+    'git remote set-head origin --auto',
+  ]);
+  assert.match(setWait, /Then run this command again\./u);
   assert.doesNotMatch(setWait, /Set up Temrax/u);
   const applyWait = await clone.run(
     'agents',
@@ -1333,11 +1505,18 @@ test('new project guidance distinguishes unborn HEAD, unpushed local commits, an
     'claude',
   );
   assert.equal(applyWait.exit, EXIT.passed, applyWait.text);
-  assert.match(
-    applyWait.text,
-    /Git cannot identify origin's main branch, so fetch the default branch first\./u,
-  );
+  assert.deepEqual(extractCommands(applyWait.text), [
+    'git fetch origin',
+    'git remote set-head origin --auto',
+  ]);
+  assert.match(applyWait.text, /Then run this command again\./u);
   assert.doesNotMatch(applyWait.text, /Set up Temrax/u);
+
+  // Executing the printed recovery commands restores origin/HEAD so running the command again works.
+  for (const line of extractCommands(setWait)) runPrinted(clone.folder, line, 'cmd');
+  const afterRecovery = await runSet(clone, '--budget', '15');
+  assert.doesNotMatch(afterRecovery, /git remote set-head origin --auto/u);
+  assert.match(afterRecovery, /git switch -c temrax-agents/u);
 });
 
 test('qa.required agent requires an Anthropic model first on every path, while existing non-Anthropic QA files stay readable and editable elsewhere', async (t) => {

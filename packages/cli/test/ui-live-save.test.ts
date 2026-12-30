@@ -6,10 +6,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { fingerprintOf } from '../src/agents/read.ts';
 import { agentsModel } from '../src/ui/agents-model.ts';
 import { startLivePage } from '../src/ui/live-service.ts';
 import { liveActionsFor } from '../src/ui/live-session.ts';
 import { liveShell, renderPage, type PageData } from '../src/ui/page.ts';
+import { handleAgentSaveAction } from '../src/ui/save-action.ts';
 import { makeProject, verifyOnly } from './support/agents-world.ts';
 import { gitPath } from './support/world.ts';
 
@@ -433,6 +435,21 @@ test('static file renders zero Save buttons while live agActionBar wires Save, c
         '  git add temrax.config.json',
         '  git commit -m "Update settings" -m "Criterion none: only Temrax settings"',
         'The rules on origin/trunk ask for a review of this change before temrax deliver merges it (assignment_missing).',
+      ],
+      deliverySteps: [
+        {
+          kind: 'text',
+          text: 'Not in effect yet. To bring the file to origin/trunk, in the top folder of the project:',
+        },
+        { kind: 'command', text: 'git add temrax.config.json' },
+        {
+          kind: 'command',
+          text: 'git commit -m "Update settings" -m "Criterion none: only Temrax settings"',
+        },
+        {
+          kind: 'text',
+          text: 'The rules on origin/trunk ask for a review of this change before temrax deliver merges it (assignment_missing).',
+        },
       ],
       agents: { stub: true },
     },
@@ -1217,4 +1234,653 @@ test('model names containing a slash (team/model and openai/custom) are accepted
       (m: { model: string; effort: string }) => m.model === 'team/model' && m.effort === 'xhigh',
     ),
   );
+});
+
+test('config_changed keeps staged choices in both arrival orders on Agents and Router', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const initialCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  initialCfg.schemaVersion = 10;
+  initialCfg.models = [
+    {
+      id: 'team-model-high',
+      provider: 'openai',
+      family: 'gpt',
+      model: 'team/model',
+      effort: 'high',
+    },
+  ];
+  initialCfg.agents = [{ agent: 'helper', client: 'codex', profiles: ['team-model-high'] }];
+  writeFileSync(cfgPath, `${JSON.stringify(initialCfg, null, 2)}\n`, 'utf8');
+  const initialAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  const oldFp =
+    initialAgents.report.workingFolder.state === 'read'
+      ? initialAgents.report.workingFolder.fingerprint
+      : '';
+
+  const externalCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  externalCfg.router = { ...(externalCfg.router ?? {}), maxBudgetUsd: 55 };
+  writeFileSync(cfgPath, `${JSON.stringify(externalCfg, null, 2)}\n`, 'utf8');
+  const refreshedAgents = await agentsModel({ repository: project.folder, git }, project.host);
+  const newFp =
+    refreshedAgents.report.workingFolder.state === 'read'
+      ? refreshedAgents.report.workingFolder.fingerprint
+      : '';
+  assert.notEqual(oldFp, newFp);
+
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+  function makeNode(tag: string) {
+    return {
+      tag,
+      attrs: {} as Record<string, string>,
+      children: [] as unknown[],
+      listeners: {} as Record<string, ((ev?: unknown) => void)[]>,
+      disabled: false,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+        if (k === 'disabled') this.disabled = true;
+      },
+      addEventListener(type: string, fn: (ev?: unknown) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      replaceChildren(...items: unknown[]) {
+        this.children = [...items];
+      },
+    };
+  }
+  function findAll(root: unknown, pred: (n: Record<string, unknown>) => boolean) {
+    const out: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) {
+        for (const c of n) walk(c);
+        return;
+      }
+      const rec = n as Record<string, unknown>;
+      if (pred(rec)) out.push(rec);
+      if (Array.isArray(rec.children)) for (const c of rec.children) walk(c);
+    };
+    walk(root);
+    return out;
+  }
+
+  // Test BOTH arrival orders on Agents and Router:
+  // 'poll-first': background poll updates DATA.agents & redraws while 409 config_changed is in flight
+  // 'conflict-first': 409 config_changed returns before background poll arrives
+  for (const order of ['poll-first', 'conflict-first'] as const) {
+    // 1. Agents area
+    let resolveFirstAgents!: (value: unknown) => void;
+    const sentAgents: Record<string, unknown>[] = [];
+    let agentsCalls = 0;
+    const docA = {
+      getElementById: () => ({
+        textContent: JSON.stringify({
+          generatedAt: '2030-01-01T00:00:00.000Z',
+          project: { name: `agents-${order}` },
+          journal: { state: 'collected' },
+          cost: null,
+          agents: initialAgents,
+        }),
+      }),
+      createElement: makeNode,
+    };
+    const agHarness = runInNewContext(
+      `let LIVE = {
+        isConnected: () => true,
+        saveAgents: (payload) => {
+          sentAgents.push(payload);
+          agentsCalls += 1;
+          if (agentsCalls === 1) return new Promise((resolve) => { setResolveFirst(resolve); });
+          return Promise.resolve({
+            status: 200,
+            body: { ok: true, generation: 3, inEffect: false, changes: [], delivery: [], deliverySteps: [], agents: refreshedAgents },
+          });
+        },
+        publishAgents: (nextAgents) => { DATA.agents = nextAgents; drawAgents(); },
+      };
+      ${source};
+      ({
+        draw: () => drawAgents(),
+        pollRefresh: () => { DATA.agents = refreshedAgents; drawAgents(); },
+        stageEdit: () => {
+          drawAgents();
+          agStageEdit(DATA.agents.report.workingFolder.matrix, {
+            agent: 'helper',
+            starter: 'codex',
+            remove: false,
+            callerModel: false,
+            models: [{ provider: 'openai', model: 'team/model', effort: 'xhigh' }],
+          });
+        },
+        state: () => ({
+          fp: AG_STATE.fingerprint,
+          stale: AG_STATE.stale,
+          stagedSize: AG_STATE.staged.size,
+        }),
+      })`,
+      {
+        document: docA,
+        show: () => {},
+        addArea: () => {},
+        arrow: () => null,
+        sentAgents,
+        agentsCalls,
+        refreshedAgents,
+        setResolveFirst: (fn: (v: unknown) => void) => {
+          resolveFirstAgents = fn;
+        },
+      },
+    );
+    agHarness.stageEdit();
+    const treeA1 = agHarness.draw();
+    const saveA1 = findAll(
+      treeA1,
+      (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+    )[0] as { listeners: Record<string, (() => void)[]> };
+    for (const fn of saveA1.listeners.click ?? []) fn();
+
+    if (order === 'poll-first') {
+      // Background poll arrives while 409 is still in flight -> agBindDraft parks choices in stale.
+      agHarness.pollRefresh();
+      assert.ok(agHarness.state().stale !== null);
+    }
+    resolveFirstAgents({
+      status: 409,
+      body: {
+        ok: false,
+        code: 'config_changed',
+        generation: 2,
+        message: 'changed',
+        agents: refreshedAgents,
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    if (order === 'conflict-first') agHarness.pollRefresh();
+
+    assert.equal(agHarness.state().fp, newFp, `Agents ${order}: fingerprint`);
+    assert.equal(agHarness.state().stagedSize, 1, `Agents ${order}: staged choices preserved`);
+    assert.equal(agHarness.state().stale, null, `Agents ${order}: stale restored`);
+    const treeA2 = agHarness.draw();
+    const saveA2 = findAll(
+      treeA2,
+      (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+    )[0] as { listeners: Record<string, (() => void)[]> };
+    assert.ok(saveA2, `Agents ${order}: Save button available for retry`);
+    for (const fn of saveA2.listeners.click ?? []) fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sentAgents.length, 2, `Agents ${order}: second Save sent`);
+    assert.equal(sentAgents[1]!.expect, newFp, `Agents ${order}: second Save uses fresh expect`);
+
+    // 2. Router area
+    let resolveFirstRouter!: (value: unknown) => void;
+    const sentRouter: Record<string, unknown>[] = [];
+    let routerCalls = 0;
+    const docR = {
+      getElementById: () => ({
+        textContent: JSON.stringify({
+          generatedAt: '2030-01-01T00:00:00.000Z',
+          project: { name: `router-${order}` },
+          journal: { state: 'collected' },
+          cost: null,
+          agents: initialAgents,
+        }),
+      }),
+      createElement: makeNode,
+    };
+    const rtHarness = runInNewContext(
+      `let LIVE = {
+        isConnected: () => true,
+        saveAgents: (payload) => {
+          sentRouter.push(payload);
+          routerCalls += 1;
+          if (routerCalls === 1) return new Promise((resolve) => { setResolveFirst(resolve); });
+          return Promise.resolve({
+            status: 200,
+            body: { ok: true, generation: 3, inEffect: false, changes: [], delivery: [], deliverySteps: [], agents: refreshedAgents },
+          });
+        },
+        publishAgents: (nextAgents) => { DATA.agents = nextAgents; drawRouter(); },
+      };
+      ${source};
+      ({
+        draw: () => drawRouter(),
+        pollRefresh: () => { DATA.agents = refreshedAgents; drawRouter(); },
+        editTimeout: (minutes) => rtSetField(DATA.agents, 'timeoutMinutes', minutes),
+        state: () => ({
+          draft: RT_STATE.draft,
+          draftFp: RT_STATE.draftFingerprint,
+        }),
+      })`,
+      {
+        document: docR,
+        show: () => {},
+        addArea: () => {},
+        arrow: () => null,
+        sentRouter,
+        routerCalls,
+        refreshedAgents,
+        setResolveFirst: (fn: (v: unknown) => void) => {
+          resolveFirstRouter = fn;
+        },
+      },
+    );
+    rtHarness.editTimeout(25);
+    const treeR1 = rtHarness.draw();
+    const saveR1 = findAll(
+      treeR1,
+      (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+    )[0] as { listeners: Record<string, (() => void)[]> };
+    for (const fn of saveR1.listeners.click ?? []) fn();
+
+    if (order === 'poll-first') rtHarness.pollRefresh();
+    resolveFirstRouter({
+      status: 409,
+      body: {
+        ok: false,
+        code: 'config_changed',
+        generation: 2,
+        message: 'changed',
+        agents: refreshedAgents,
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    if (order === 'conflict-first') rtHarness.pollRefresh();
+
+    assert.equal(rtHarness.state().draftFp, newFp, `Router ${order}: draftFingerprint`);
+    assert.equal(rtHarness.state().draft?.timeoutMinutes, 25, `Router ${order}: draft preserved`);
+    const treeR2 = rtHarness.draw();
+    const saveR2 = findAll(
+      treeR2,
+      (n) => (n.attrs as Record<string, string>)?.['data-live-action'] === 'save',
+    )[0] as { listeners: Record<string, (() => void)[]> };
+    assert.ok(saveR2, `Router ${order}: Save button available for retry`);
+    for (const fn of saveR2.listeners.click ?? []) fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(sentRouter.length, 2, `Router ${order}: second Save sent`);
+    assert.equal(sentRouter[1]!.expect, newFp, `Router ${order}: second Save uses fresh expect`);
+    assert.equal(sentRouter[1]!.timeoutMinutes, 25, `Router ${order}: timeout preserved`);
+  }
+});
+
+test('non-GitHub pull-request delivery prose never enters the copied shell command block', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  // Point origin at a non-GitHub host and switch on review on a committed main so saving
+  // requires a pull request at the Git host (`github: false`).
+  execFileSync(git, [
+    '-C',
+    project.folder,
+    'remote',
+    'set-url',
+    'origin',
+    'https://gitlab.example.com/acme/demo.git',
+  ]);
+  const applyRes = await project.run(
+    'agents',
+    'apply',
+    '--setup',
+    'review',
+    '--writers',
+    'claude',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(applyRes.exit, 0, applyRes.text);
+  execFileSync(git, ['-C', project.folder, 'add', 'temrax.config.json']);
+  execFileSync(git, ['-C', project.folder, 'commit', '-m', 'Enable review']);
+  execFileSync(git, ['-C', project.folder, 'update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+  const fp = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const res = await handleAgentSaveAction(
+    { kind: 'set', expect: fp, timeoutMinutes: 25, confirmed: true },
+    { repository: project.folder, git, host: project.host },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  if (!res.body.ok) return;
+  assert.ok(
+    res.body.delivery.some((line) =>
+      line.includes('Open a pull request for this branch at your Git host.'),
+    ),
+  );
+
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+  const copiedCommands: string[] = [];
+  const doc = {
+    getElementById: () => ({
+      textContent: JSON.stringify({
+        project: { name: 'gitlab-pr' },
+        journal: { state: 'collected' },
+        cost: null,
+        agents: { report: { inEffect: { branch: 'origin/main' } } },
+      }),
+    }),
+    createElement: (tag: string) => ({
+      tag,
+      attrs: {} as Record<string, string>,
+      children: [] as unknown[],
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      addEventListener() {},
+      append(...items: unknown[]) {
+        this.children.push(...items);
+      },
+      replaceChildren(...items: unknown[]) {
+        this.children = [...items];
+      },
+    }),
+  };
+  const banner = runInNewContext(
+    `const LIVE = null;
+    ${source};
+    const origCommand = command;
+    command = (text) => { copiedCommands.push(String(text)); return origCommand(text); };
+    AG_LIVE_SAVED = {
+      delivery: saveBody.delivery,
+      deliverySteps: saveBody.deliverySteps,
+      changes: saveBody.changes,
+      inEffect: saveBody.inEffect,
+    };
+    agSavedBanner();`,
+    {
+      document: doc,
+      show: () => {},
+      standing: () => null,
+      addArea: () => {},
+      saveBody: res.body,
+      copiedCommands,
+    },
+  );
+  assert.ok(
+    copiedCommands.length >= 2,
+    `expected separate command blocks, got ${copiedCommands.length}`,
+  );
+  for (const cmd of copiedCommands) {
+    assert.doesNotMatch(
+      cmd,
+      /Open a pull request for this branch at your Git host\./u,
+      `prose leaked into copied command block: ${cmd}`,
+    );
+  }
+  assert.ok(copiedCommands.some((cmd) => cmd.includes('git push -u origin')));
+  assert.ok(copiedCommands.some((cmd) => cmd.includes('temrax deliver')));
+  assert.match(JSON.stringify(banner), /Open a pull request for this branch at your Git host\./u);
+});
+
+test('reloading live page directly at #/agents sets generation before first draw so Look up again starts enabled', async () => {
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const liveJs = readFileSync(new URL('live.js', pageDir), 'utf8');
+  const statusEl = { textContent: '' };
+  let connectedAtFirstDraw: boolean | null = null;
+  let timerCount = 0;
+  const ctx = {
+    document: {
+      documentElement: { dataset: {} as Record<string, string> },
+      hidden: false,
+      activeElement: null,
+      getElementById: (id: string) => (id === 'live-status' ? statusEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    location: { hash: '#/agents', reload: () => {} },
+    history: { replaceState: () => {} },
+    sessionStorage: {
+      getItem: (key: string) => (key === 'temrax-ui' ? 'r'.repeat(43) : null),
+      setItem: () => {},
+      removeItem: () => {},
+    },
+    performance: { now: () => 1000 },
+    AbortSignal: { timeout: () => undefined },
+    addEventListener: () => {},
+    setTimeout: () => ++timerCount,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    requestAnimationFrame: (cb: () => void) => cb(),
+    fetch: async (path: string) => {
+      if (path === '/state') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ generation: 1, stale: false, refreshing: false }),
+        };
+      }
+      if (path === '/snapshot') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            format: 'temrax-ui/1',
+            collectedAt: '2030-01-01T00:00:00.000Z',
+            project: { name: 'reload-agents' },
+            journal: { state: 'collected' },
+            cost: null,
+            agents: null,
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => null };
+    },
+  };
+  await runInNewContext(
+    `${liveJs};
+    connectPage((data, liveApi) => {
+      recordDraw(liveApi.isConnected());
+      return () => {};
+    }, 'temrax ui');`,
+    {
+      ...ctx,
+      recordDraw: (connected: boolean) => {
+        if (connectedAtFirstDraw === null) connectedAtFirstDraw = connected;
+      },
+    },
+  );
+  assert.equal(
+    connectedAtFirstDraw,
+    true,
+    'liveApi.isConnected() must be true during the initial draw after reload at #/agents',
+  );
+});
+
+test('saved banner follows live Git state across save -> commit -> push -> landed and clears on foreign change', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const bare = join(project.folder, '..', 'origin-p6.git');
+  execFileSync(git, ['init', '--bare', bare]);
+  execFileSync(git, ['-C', project.folder, 'branch', '-M', 'main']);
+  execFileSync(git, ['-C', project.folder, 'remote', 'set-url', 'origin', bare]);
+  execFileSync(git, ['-C', project.folder, 'push', '-u', 'origin', 'main']);
+  execFileSync(git, ['-C', project.folder, 'remote', 'set-head', 'origin', 'main']);
+
+  // Enable review on main so a subsequent edit goes through a feature branch PR workflow.
+  const applyRes = await project.run(
+    'agents',
+    'apply',
+    '--setup',
+    'review',
+    '--writers',
+    'claude',
+    '--repository',
+    project.folder,
+  );
+  assert.equal(applyRes.exit, 0, applyRes.text);
+  execFileSync(git, ['-C', project.folder, 'add', 'temrax.config.json']);
+  execFileSync(git, ['-C', project.folder, 'commit', '-m', 'Enable review']);
+  execFileSync(git, ['-C', project.folder, 'push', 'origin', 'main']);
+
+  // Step 1: Save on the live page -> Not in effect yet, includes git add & git commit & git push.
+  const fp0 = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const saveRes = await handleAgentSaveAction(
+    { kind: 'set', expect: fp0, timeoutMinutes: 25, confirmed: true },
+    { repository: project.folder, git, host: project.host },
+  );
+  assert.equal(saveRes.status, 200);
+  assert.equal(saveRes.body.ok, true);
+  if (!saveRes.body.ok) return;
+  const afterSave = await agentsModel({ repository: project.folder, git }, project.host);
+
+  const pageDir = new URL('../src/ui/page/', import.meta.url);
+  const source = ['parts.js', 'overview.js', 'router.js', 'agents.js']
+    .map((name) => readFileSync(new URL(name, pageDir), 'utf8'))
+    .join('\n');
+  const makeNode = (tag: string) => ({
+    tag,
+    attrs: {} as Record<string, string>,
+    children: [] as unknown[],
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+    },
+    addEventListener() {},
+    append(...items: unknown[]) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items: unknown[]) {
+      this.children = [...items];
+    },
+  });
+  const doc = {
+    getElementById: () => ({
+      textContent: JSON.stringify({
+        generatedAt: '2030-01-01T00:00:00.000Z',
+        project: { name: 'p6-lifecycle' },
+        journal: { state: 'collected' },
+        cost: null,
+        agents: afterSave,
+      }),
+    }),
+    createElement: makeNode,
+  };
+  const harness = runInNewContext(
+    `const LIVE = null;
+    ${source};
+    AG_LIVE_SAVED = {
+      fingerprint: saveBody.fingerprint,
+      delivery: saveBody.delivery,
+      deliverySteps: saveBody.deliverySteps,
+      changes: saveBody.changes,
+      inEffect: saveBody.inEffect,
+    };
+    ({
+      updateAgents: (next) => { DATA.agents = next; },
+      drawAgentsBanner: () => { drawAgents(); return agSavedBanner(); },
+      drawOverview: () => drawOverview(),
+      drawRouterBanner: () => { drawRouter(); return agSavedBanner(); },
+      banner: () => agSavedBanner(),
+      editTimeout: (m) => rtSetField(DATA.agents, 'timeoutMinutes', m),
+    })`,
+    {
+      document: doc,
+      show: () => {},
+      standing: () => null,
+      addArea: () => {},
+      arrow: () => null,
+      saveBody: saveRes.body,
+    },
+  );
+
+  const bSave = JSON.stringify(harness.drawAgentsBanner());
+  assert.match(bSave, /Saved\. Not in effect yet\./u);
+  assert.match(bSave, /git add temrax\.config\.json/u);
+  assert.match(bSave, /git commit/u);
+  assert.match(bSave, /git push -u origin/u);
+
+  // Step 2: Commit on feature branch -> redraw + switch Overview -> Agents: NO git add / git commit!
+  execFileSync(git, ['-C', project.folder, 'switch', '-c', 'temrax/agents-p6']);
+  execFileSync(git, ['-C', project.folder, 'add', 'temrax.config.json']);
+  execFileSync(git, ['-C', project.folder, 'commit', '-m', 'Update timeout']);
+  const afterCommit = await agentsModel({ repository: project.folder, git }, project.host);
+  harness.updateAgents(afterCommit);
+  harness.drawOverview();
+  const bCommit = JSON.stringify(harness.drawAgentsBanner());
+  assert.match(bCommit, /Saved\. Not in effect yet\./u);
+  assert.doesNotMatch(bCommit, /git add temrax\.config\.json/u);
+  assert.doesNotMatch(bCommit, /git commit/u);
+  assert.match(bCommit, /git push -u origin temrax\/agents-p6/u);
+  assert.match(bCommit, /temrax deliver/u);
+
+  // Step 3: Push feature branch -> redraw + switch Router -> Agents: NO git push either!
+  execFileSync(git, ['-C', project.folder, 'push', '-u', 'origin', 'temrax/agents-p6']);
+  const afterPush = await agentsModel({ repository: project.folder, git }, project.host);
+  harness.updateAgents(afterPush);
+  harness.drawRouterBanner();
+  const bPush = JSON.stringify(harness.drawAgentsBanner());
+  assert.match(bPush, /Saved\. Not in effect yet\./u);
+  assert.doesNotMatch(bPush, /git add|git commit|git push/u);
+  assert.match(bPush, /temrax deliver/u);
+
+  // Step 4: Land on origin/main -> redraw + switch Overview -> Agents: short "In effect on origin/main now." line only!
+  execFileSync(git, ['-C', project.folder, 'switch', 'main']);
+  execFileSync(git, ['-C', project.folder, 'merge', '--ff-only', 'temrax/agents-p6']);
+  execFileSync(git, ['-C', project.folder, 'push', 'origin', 'main']);
+  const afterLand = await agentsModel({ repository: project.folder, git }, project.host);
+  harness.updateAgents(afterLand);
+  harness.drawOverview();
+  const bLand = JSON.stringify(harness.drawAgentsBanner());
+  assert.match(bLand, /In effect on origin\/main now\./u);
+  assert.doesNotMatch(bLand, /Not in effect yet|git add|git commit|git push|temrax deliver/u);
+
+  // Step 5: Next change makes "In effect on origin/main now." disappear.
+  harness.editTimeout(40);
+  assert.equal(harness.banner(), null);
+
+  // Step 6: Foreign change to working temrax.config.json clears our "Saved" banner completely.
+  const fpLand = fingerprintOf(readFileSync(cfgPath, 'utf8'));
+  const save2 = await handleAgentSaveAction(
+    { kind: 'set', expect: fpLand, timeoutMinutes: 35, confirmed: true },
+    { repository: project.folder, git, host: project.host },
+  );
+  assert.equal(save2.status, 200);
+  assert.equal(save2.body.ok, true);
+  if (!save2.body.ok) return;
+  const afterSave2 = await agentsModel({ repository: project.folder, git }, project.host);
+  // Simulate somebody else changing temrax.config.json on disk.
+  const otherCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  otherCfg.router.timeoutMs = 45 * 60_000;
+  writeFileSync(cfgPath, `${JSON.stringify(otherCfg, null, 2)}\n`, 'utf8');
+  const afterForeign = await agentsModel({ repository: project.folder, git }, project.host);
+  const foreignHarness = runInNewContext(
+    `const LIVE = null;
+    ${source};
+    AG_LIVE_SAVED = {
+      fingerprint: saveBody.fingerprint,
+      delivery: saveBody.delivery,
+      deliverySteps: saveBody.deliverySteps,
+      changes: saveBody.changes,
+      inEffect: saveBody.inEffect,
+    };
+    ({
+      before: () => agSavedBanner(),
+      afterForeign: (next) => { DATA.agents = next; drawAgents(); return agSavedBanner(); },
+    })`,
+    {
+      document: {
+        getElementById: () => ({
+          textContent: JSON.stringify({
+            generatedAt: '2030-01-01T00:00:00.000Z',
+            project: { name: 'p6-foreign' },
+            journal: { state: 'collected' },
+            cost: null,
+            agents: afterSave2,
+          }),
+        }),
+        createElement: makeNode,
+      },
+      show: () => {},
+      standing: () => null,
+      addArea: () => {},
+      arrow: () => null,
+      saveBody: save2.body,
+    },
+  );
+  assert.ok(foreignHarness.before() !== null);
+  assert.equal(foreignHarness.afterForeign(afterForeign), null);
 });

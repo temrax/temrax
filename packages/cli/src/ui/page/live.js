@@ -396,8 +396,8 @@ async function connectPage(draw, command) {
       // A newer complete snapshot or action response won the race. Leave the displayed one in place.
       if (leaving) return;
       if (!next || state.generation <= generation) return waitingMs;
-      present(next);
       generation = state.generation;
+      present(next);
     }
     if (state.stale) {
       const last = generation ? ' Showing the last complete observation.' : '';

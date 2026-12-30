@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { acquireLock } from '@temrax/observer';
+import { acquireLock, LockLost } from '@temrax/observer';
 import type { Host } from '../host.ts';
 import { observationFolderName } from '../observe-root.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -77,8 +77,10 @@ async function renameWithWindowsRetry(
   temporary: string,
   file: string,
   platform: NodeJS.Platform,
+  verifyBeforeRename: () => void,
 ): Promise<void> {
   for (let left = platform === 'win32' ? 10 : 0; ; left -= 1) {
+    verifyBeforeRename();
     try {
       renameSync(temporary, file);
       return;
@@ -125,7 +127,7 @@ export async function replaceOwnConfig(
     if (requireLock) throw lockUnavailable();
   }
 
-  let lease: { release(): void } | null = null;
+  let lease: { guard(): void; release(): void } | null = null;
   if (folder !== null) {
     const deadline = performance.now() + waitMs;
     for (;;) {
@@ -151,12 +153,23 @@ export async function replaceOwnConfig(
   }
 
   const temporary = join(root, `.${OWN_FILE}.${randomBytes(6).toString('hex')}.tmp`);
+  const verifyBeforeRename = () => {
+    if (lease !== null) {
+      try {
+        lease.guard();
+      } catch (error) {
+        if (error instanceof LockLost) throw configChangedRefusal();
+        throw error;
+      }
+    }
+    if (readOwnConfigFile(file) !== previous) throw configChangedRefusal();
+  };
   try {
     if (readOwnConfigFile(file) !== previous) throw configChangedRefusal();
     const { mode } = lstatSync(file);
     writeFileSync(temporary, text, { flag: 'wx', mode, flush: true });
     if (options.beforeRename) await options.beforeRename();
-    await renameWithWindowsRetry(temporary, file, host.platform);
+    await renameWithWindowsRetry(temporary, file, host.platform, verifyBeforeRename);
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
     throw new CliRefusal(

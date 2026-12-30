@@ -7,7 +7,7 @@
 import { formatAgentWriteRefusal } from '../agents.ts';
 import { executeApplyAgents } from '../agents/apply.ts';
 import { executeSetAgents } from '../agents/set.ts';
-import type { AgentWriteOutcome, Notice } from '../agents/text.ts';
+import type { AgentWriteOutcome, DeliveryStep, Notice } from '../agents/text.ts';
 import { executeReviewAgents } from '../agents/written-by.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -63,6 +63,7 @@ export type SaveActionResponse =
         readonly notices: readonly Notice[];
         readonly inEffect: boolean;
         readonly delivery: readonly string[];
+        readonly deliverySteps: readonly DeliveryStep[];
         readonly output: string;
       };
     }
@@ -289,6 +290,7 @@ function toResponse(outcome: AgentWriteOutcome): SaveActionResponse {
       notices: outcome.notices,
       inEffect: outcome.inEffect,
       delivery: outcome.delivery,
+      deliverySteps: outcome.deliverySteps,
       output: outcome.output,
     },
   };
