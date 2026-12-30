@@ -638,9 +638,34 @@ function hasSuiteFilter(args: readonly string[]): boolean {
   return args.some((arg) => SUITE_FILTER.test(suiteFlag(splitFlag(arg)[0])));
 }
 
+// Only consume a separate value when this option takes one. A following flag can select tests.
+function executionOptionWidth(args: readonly string[], index: number): number {
+  const [flag, inline] = splitFlag(args[index]!);
+  const next = args[index + 1];
+  if (/^--(?:threads|no-threads|browser\.headless)$/u.test(flag)) {
+    if (inline !== undefined) return /^(?:true|false)$/u.test(inline) ? 1 : 0;
+    return next === 'true' || next === 'false' ? 2 : 1;
+  }
+  if (/^--coverage\.[\w.-]+$/u.test(flag)) {
+    if (inline !== undefined) return 1;
+    if (
+      !/^--coverage\.(?:reporter|reportsDirectory|provider|include|exclude|extension|customProviderModule|watermarks(?:\.\w+)?|thresholds\.(?:lines|functions|branches|statements))$/u.test(
+        flag,
+      )
+    ) {
+      return next === 'true' || next === 'false' ? 2 : 1;
+    }
+  } else if (!/^--(?:maxWorkers|workers|pool|reporters?|outputFile(?:\.[\w-]+)?)$/u.test(flag)) {
+    return 0;
+  }
+  const value = inline ?? next;
+  if (!value || value.startsWith('-')) return 0;
+  return inline === undefined ? 2 : 1;
+}
+
 // Keep unknown options and repeated filters in order. Only execution flags can be ignored.
 function testSelection(
-  { runner, args = [] }: PlannedTarget,
+  { runner, args = [], passthrough, addRun }: PlannedTarget,
   options: { ignoreProjects?: boolean; ignoreConfig?: boolean } = {},
 ): string {
   const selection: string[] = [];
@@ -652,18 +677,34 @@ function testSelection(
     }
     if (
       runner === 'jest' &&
-      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--colors?|--no-color|--verbose|--silent)$/u.test(
+      /^(?:--ci|--detectOpenHandles|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--colors?|--no-color|--verbose|--silent(?:=false)?)$/u.test(
         arg,
       )
     )
       continue;
     if (
       runner === 'vitest' &&
-      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--color|--no-color|--silent)$/u.test(
+      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?|--color|--no-color|--silent(?:=false)?)$/u.test(
         arg,
       )
     )
       continue;
+    if (runner === 'vitest' || runner === 'jest') {
+      // A package-manager hop can append the Vitest subcommand after the script was parsed.
+      if (
+        runner === 'vitest' &&
+        index === 0 &&
+        addRun &&
+        arg === 'run' &&
+        passthrough?.[0] === 'run'
+      )
+        continue;
+      const width = executionOptionWidth(args, index);
+      if (width) {
+        index += width - 1;
+        continue;
+      }
+    }
     const [name, value] = splitFlag(arg);
     const flag = suiteFlag(name);
     if (options.ignoreProjects && /^--(?:projects?|selectProjects)$/u.test(flag)) {
@@ -776,6 +817,73 @@ function sameTestSelection(existing: PlannedTarget, target: PlannedTarget): bool
   return testSelection(existing) === testSelection(target);
 }
 
+// Vitest adds --exclude patterns. Jest can replace its configured ignore list, so keep it distinct.
+function coversExclusions(existing: PlannedTarget, target: PlannedTarget): boolean {
+  if (target.runner !== 'vitest' || existing.scope !== target.scope || existing.projects)
+    return false;
+  const args = target.args ?? [];
+  if (!args.some((arg) => splitFlag(arg)[0] === '--exclude')) return false;
+  const before = existing.args ?? [];
+  if ((existing.config ?? configArgFrom(before)) !== (target.config ?? configArgFrom(args)))
+    return false;
+  for (const side of [args, before]) {
+    if (side.filter((arg) => /^-(?:c|-config)(?:=|$)/u.test(arg)).length > 1) return false;
+  }
+  if (testSelection(existing, { ignoreConfig: true }) !== '') return false;
+  const selection = testSelection(target, { ignoreConfig: true }).split('\0');
+  for (let i = 0; i < selection.length; i++) {
+    const [name, inline] = splitFlag(selection[i]!);
+    if (name !== '--exclude') return false;
+    const value = inline ?? selection[++i];
+    if (!value || /^[-!]/u.test(value)) return false;
+  }
+  return true;
+}
+
+function opensWindow({ args = [] }: PlannedTarget): boolean {
+  return args.some(
+    (arg, i) =>
+      arg === '--browser.headless=false' ||
+      (arg === '--browser.headless' && args[i + 1] === 'false'),
+  );
+}
+
+// Only compare plain node --test file lists. A missing match, a filter or an
+// unsupported pattern leaves the second script in the plan.
+function nodeFilesCovered(
+  existing: PlannedTarget,
+  target: PlannedTarget,
+  paths: readonly string[],
+): boolean {
+  if (existing.scope !== target.scope) return false;
+  const patterns = ({ args = [] }: PlannedTarget) => {
+    if (args[0] !== '--test' || args.length < 2) return null;
+    const files = args.slice(1).map((arg) => arg.replace(/^\.\//u, ''));
+    return files.every(
+      (arg) =>
+        /^[\w.*?@/][\w.*?@/-]*$/u.test(arg) &&
+        !arg.startsWith('/') &&
+        !arg.split('/').includes('..'),
+    )
+      ? files
+      : null;
+  };
+  const first = patterns(existing);
+  const second = patterns(target);
+  if (!first || !second) return false;
+  const prefix = target.scope === '.' ? '' : target.scope + '/';
+  const matched = new Set<string>();
+  for (const path of paths) {
+    if (!path.startsWith(prefix)) continue;
+    const file = path.slice(prefix.length);
+    const hits = second.filter((pattern) => posix.matchesGlob(file, pattern));
+    if (!hits.length) continue;
+    if (!first.some((pattern) => posix.matchesGlob(file, pattern))) return false;
+    for (const hit of hits) matched.add(hit);
+  }
+  return second.every((pattern) => matched.has(pattern));
+}
+
 function isTargetCovered(
   planned: readonly PlannedTarget[],
   allCoveredBy: ReadonlySet<TestRunner>,
@@ -783,11 +891,9 @@ function isTargetCovered(
   read: PresetProject['read'],
   root: Manifest | null,
   memberMap: ReadonlyMap<string, WorkspaceMember>,
-  runner: TestRunner,
-  scope: string,
-  args: readonly string[],
-  coverage: boolean,
+  target: PlannedTarget,
 ): boolean {
+  const { runner, scope, args = [], coverage } = target;
   if (coverage) {
     const manifest = scope === '.' ? root : (memberMap.get(scope)?.manifest ?? null);
     if (
@@ -824,7 +930,6 @@ function isTargetCovered(
       splitFlag(arg)[0],
     ),
   );
-  const target = { runner, scope, args };
   const filtered = hasSuiteFilter(args);
   return planned.some((existing) => {
     if (existing.runner !== runner) return false;
@@ -833,6 +938,8 @@ function isTargetCovered(
     if (runner === 'mocha') {
       return mochaCovers(existingArgs, existing.config, args);
     }
+    if (runner === 'node' && nodeFilesCovered(existing, target, paths)) return true;
+    if ((!coverage || existing.coverage) && coversExclusions(existing, target)) return true;
     if (filtered || hasSuiteFilter(existingArgs)) {
       return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
     }
@@ -875,6 +982,7 @@ function isTargetCovered(
         !coverage ||
         Boolean(existing.coverage) ||
         existingSelection === '' ||
+        (runner === 'jest' && testSelection(existing, { ignoreConfig: true }) === '') ||
         (runner === 'vitest' && vitestProjectArgs(args).length > 0)
       );
     }
@@ -956,24 +1064,8 @@ function scanExtraScripts(
 ): boolean | string {
   let added = false;
 
-  const isCovered = (
-    runner: TestRunner,
-    scope: string,
-    args: readonly string[],
-    coverage: boolean,
-  ) =>
-    isTargetCovered(
-      planned,
-      allCoveredBy,
-      paths,
-      read,
-      root,
-      memberMap,
-      runner,
-      scope,
-      args,
-      coverage,
-    );
+  const isCovered = (target: PlannedTarget) =>
+    isTargetCovered(planned, allCoveredBy, paths, read, root, memberMap, target);
 
   const scopes: readonly [string, Manifest | null][] = [
     ['.', root],
@@ -1339,6 +1431,28 @@ function scanExtraScripts(
           if (targetsSkippedMember) {
             continue;
           }
+          // Check a secondary script before it can replace a working main command.
+          if (planned.length && ctx.pm && ctx.rootDeps) {
+            const preview = emitTarget(
+              target,
+              ctx.pm,
+              [],
+              memberMap.get(target.scope),
+              ctx.rootDeps,
+              paths.includes('pnpm-workspace.yaml'),
+              new Set(),
+              false,
+              0,
+            );
+            if (typeof preview === 'string') {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `does not run the separate "${key}" script. ${preview.split(' Name its test command')[0]}`,
+              });
+              continue;
+            }
+          }
           if (!isRealTestScript(scripts['test'])) {
             const syntheticIndex = planned.findIndex(
               (entry) =>
@@ -1369,7 +1483,25 @@ function scanExtraScripts(
               }
             }
           }
-          if (isCovered(target.runner, target.scope, target.args ?? [], Boolean(target.coverage))) {
+          if (isCovered(target)) {
+            if (
+              target.runner === 'vitest' &&
+              !opensWindow(target) &&
+              !isInteractiveScript(value, key, scripts)
+            ) {
+              const visible = planned.findIndex(
+                (entry) =>
+                  opensWindow(entry) &&
+                  (!entry.coverage || target.coverage) &&
+                  sameTestSelection(entry, target),
+              );
+              if (visible >= 0) {
+                planned[visible] = target;
+                added = true;
+                keptAny = true;
+                continue;
+              }
+            }
             if (
               !isInteractiveScript(value, key, scripts) &&
               (target.wrapped || (target.passthrough && target.passthrough.length > 0))
@@ -1484,7 +1616,7 @@ function scanExtraScripts(
           if (
             parsedInner.kind === 'runner' &&
             !parsedInner.conflict &&
-            isCovered(parsedInner.runner, scope, parsedInner.args, true)
+            isCovered({ runner: parsedInner.runner, scope, args: parsedInner.args, coverage: true })
           ) {
             continue;
           }
@@ -1569,12 +1701,7 @@ function scanExtraScripts(
                 scripts,
               )
             : null;
-        if (
-          Array.isArray(subset) &&
-          subset.every((entry) =>
-            isCovered(entry.runner, entry.scope, entry.args ?? [], Boolean(entry.coverage)),
-          )
-        ) {
+        if (Array.isArray(subset) && subset.every(isCovered)) {
           continue;
         }
         if (hasMain) {
@@ -3910,18 +4037,7 @@ function accountForTests(
         Array.isArray(resolved) &&
         resolved.length > 0 &&
         resolved.every((target) =>
-          isTargetCovered(
-            planned,
-            allCoveredBy,
-            paths,
-            read,
-            root,
-            memberMap,
-            target.runner,
-            target.scope,
-            target.args ?? [],
-            Boolean(target.coverage),
-          ),
+          isTargetCovered(planned, allCoveredBy, paths, read, root, memberMap, target),
         )
       ) {
         continue;
@@ -3956,18 +4072,7 @@ function accountForTests(
             Array.isArray(partResolved) &&
             partResolved.length > 0 &&
             partResolved.every((target) =>
-              isTargetCovered(
-                planned,
-                allCoveredBy,
-                paths,
-                read,
-                root,
-                memberMap,
-                target.runner,
-                target.scope,
-                target.args ?? [],
-                Boolean(target.coverage),
-              ),
+              isTargetCovered(planned, allCoveredBy, paths, read, root, memberMap, target),
             )
           );
         })
