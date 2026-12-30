@@ -2,8 +2,7 @@
 // delivery, and observation settings in `temrax.config.json` in the working folder. Writes
 // atomically through the product's schema reader, preserves unrelated sections byte for byte
 // via `json-edit.ts`, and writes nothing on mismatch or refusal.
-import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ConfigRefusal,
@@ -36,12 +35,19 @@ import {
   isCommitted,
   readMain,
 } from './read.ts';
+import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
 import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
 import { VENDOR_MODEL_SOURCES } from './model-store.ts';
 import type { ModelSourceKey } from './model-store.ts';
-import { clientProviders, localLists, lookUpModels, nearestModel, sourceLabel } from './selection.ts';
+import {
+  clientProviders,
+  localLists,
+  lookUpModels,
+  nearestModel,
+  sourceLabel,
+} from './selection.ts';
 import type { Lists } from './selection.ts';
 import { appliedText, deliveryLines } from './text.ts';
 import type { AgentWriteOutcome, AgentWritePolicy, Applied, Notice } from './text.ts';
@@ -125,12 +131,6 @@ const SET_HELP = [
 
 const invalid = (name: string, takes: string) =>
   new CliRefusal('invalid_option', `option ${name} takes ${takes}`);
-
-const changedMeanwhile = () =>
-  new CliRefusal(
-    'config_changed',
-    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
-  );
 
 function parseShareSpec(spec: string): ShareEdit {
   const parts = spec.split(':');
@@ -1040,51 +1040,12 @@ export function applyAgentEdits(
   return tidy(file, withReleases);
 }
 
-function readOwnFile(file: string): string {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat)
-    throw new CliRefusal('config_refused', `There is no ${OWN_FILE}. Run temrax init first.`);
-  if (!stat.isFile() || stat.nlink !== 1)
-    throw new CliRefusal(
-      'config_refused',
-      `${OWN_FILE} is a link or no file. Replace it with a regular file and try again.`,
-    );
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    throw new CliRefusal(
-      'config_refused',
-      `${OWN_FILE} is not in UTF-8. Save the file as UTF-8 and try again. Nothing was written.`,
-    );
-  }
-}
-
 function accepted(text: string, otherwise: string): EffectiveConfig {
   try {
     return resolveConfig({ project: text });
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
     throw new CliRefusal('config_refused', `${otherwise} (${error.code}) Nothing was written.`);
-  }
-}
-
-function replaceFile(root: string, previous: string, text: string) {
-  const file = join(root, OWN_FILE);
-  const temporary = join(root, `.${OWN_FILE}.${randomBytes(6).toString('hex')}.tmp`);
-  try {
-    const { mode } = lstatSync(file);
-    writeFileSync(temporary, text, { flag: 'wx', mode, flush: true });
-    if (readOwnFile(file) !== previous) throw changedMeanwhile();
-    renameSync(temporary, file);
-  } catch (error) {
-    if (error instanceof CliRefusal) throw error;
-    throw new CliRefusal(
-      'config_unwritable',
-      `${OWN_FILE} could not be written. It is unchanged. Check file permissions or close programs locking it, then try again.`,
-    );
-  } finally {
-    rmSync(temporary, { force: true });
   }
 }
 
@@ -1196,9 +1157,9 @@ export async function executeSetAgents(
   };
   const root = checkout(host, fakeOptions);
   const git = gitExecutable(host, fakeOptions);
-  const text = readOwnFile(join(root, OWN_FILE));
+  const text = readOwnConfigFile(join(root, OWN_FILE));
   if (parsed.expect !== undefined && parsed.expect !== fingerprintOf(text))
-    throw changedMeanwhile();
+    throw configChangedRefusal();
 
   const config = accepted(
     text,
@@ -1236,7 +1197,9 @@ export async function executeSetAgents(
       needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
   }
   if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
-  const { lists, details } = await lookUpModels(host, root, config, needed, false);
+  const { lists, details } = policy.localModelsOnly
+    ? { lists: localLists(host), details: new Map<ModelSourceKey, string>() }
+    : await lookUpModels(host, root, config, needed, false);
   const selection: Selection = {
     lists,
     unchecked: parsed.unchecked,
@@ -1324,7 +1287,7 @@ export async function executeSetAgents(
           );
       }
     }
-    replaceFile(root, text, edited);
+    await replaceOwnConfig(host, root, text, edited);
   }
   const fingerprint = fingerprintOf(edited);
   const inEffect = main.file.state === 'read' && main.file.fingerprint === fingerprint;

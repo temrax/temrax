@@ -238,7 +238,7 @@ client that Temrax starts does not get the proxy and certificate variables today
 The top folders that Temrax creates under `~/.temrax` (`~/.temrax`, `state` and `helpers`) belong
 to the user alone: mode `0700` on Linux and macOS (preventing other users from traversing nested
 folders beneath them), and a single-user access list on Windows. A folder that exists already keeps
-its rights, and the keeper checks it before every start. `init` creates and updates project files. When you save settings with `temrax agents set` or on the live page, Temrax updates only `temrax.config.json` in this checkout. A changed file must be read again before you save. Before a check runs, a verification run removes there the report and
+its rights, and the keeper checks it before every start. `init` creates and updates project files. When you save settings with `temrax agents set` or on the live page, Temrax updates only `temrax.config.json` in this checkout (under a per-checkout lock in `~/.temrax/state/config-locks/`). A changed file must be read again before you save. Refreshing model lists (`temrax agents models --refresh` or "Look up again" on the live page) updates only `~/.temrax/state/models/`; saving settings stays offline. Before a check runs, a verification run removes there the report and
 output paths that the configuration names for this check, and never a path that holds a checked-in
 file. Temrax writes nothing into system folders and nothing into the registry. An exclusion in a
 virus scanner is not needed and not recommended. For Python `uv` or Poetry projects that use

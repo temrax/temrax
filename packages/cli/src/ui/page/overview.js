@@ -246,7 +246,20 @@ function agLiveConnection() {
 function agSavedBanner() {
   if (!AG_LIVE_SAVED) return null;
   const saved = AG_LIVE_SAVED;
-  const deliveryText = (saved.delivery ?? []).join('\n');
+  const rawLines = saved.delivery ?? [];
+  const beforeProse = [];
+  const commandLines = [];
+  const afterProse = [];
+  for (const line of rawLines) {
+    if (line.startsWith('  ')) {
+      const cmd = line.slice(2).trim();
+      if (cmd) commandLines.push(cmd);
+    } else if (line.trim()) {
+      if (commandLines.length === 0) beforeProse.push(line);
+      else afterProse.push(line);
+    }
+  }
+  const deliveryCommand = commandLines.join('\n');
   const targetBranch = DATA.agents?.report?.inEffect?.branch ?? 'the default branch';
   return h(
     'section',
@@ -291,7 +304,9 @@ function agSavedBanner() {
             ` from ${targetBranch}. In effect on ${targetBranch} is unchanged until you deliver this file:`,
           )
         : null,
-      deliveryText ? command(deliveryText) : null,
+      ...beforeProse.map((line) => h('p', null, line)),
+      deliveryCommand ? command(deliveryCommand) : null,
+      ...afterProse.map((line) => h('p', null, line)),
     ),
   );
 }
@@ -323,7 +338,13 @@ function agLiveNoticeBanner() {
  * in live mode with a structured `savePayload` it adds a direct Save button backed by the local
  * service (handling `200`, `409 confirmation_required`, `409 config_changed` and refusals).
  */
-function agActionBar({ commandText, lead, savePayload = null, onSaved = null }) {
+function agActionBar({
+  commandText,
+  lead,
+  savePayload = null,
+  onSaved = null,
+  onConfigChanged = null,
+}) {
   const live = agLiveConnection();
   const canSave = Boolean(live && savePayload);
   if (!canSave) {
@@ -409,6 +430,7 @@ function agActionBar({ commandText, lead, savePayload = null, onSaved = null }) 
           response.body.message ||
           'temrax.config.json changed since you opened this page. Review the new state and save again.',
       };
+      if (typeof onConfigChanged === 'function') onConfigChanged(response.body.agents ?? null);
       if (response.body.agents) live.publishAgents(response.body.agents, response.body.generation);
       else show();
       return;

@@ -186,19 +186,28 @@ function rtSetAction(changes, current, fingerprint) {
 
 function rtSetField(agentsData, key, value) {
   const base = rtBaseline(agentsData);
-  const current = rtCurrent(agentsData);
-  const next = {
-    ...current,
-    shares: { ...current.shares },
+  const prev = RT_STATE.draft ?? {};
+  const nextDraft = {
+    ...prev,
+    shares: { ...(prev.shares ?? {}) },
   };
   if (key.startsWith('share:')) {
     const provider = key.slice('share:'.length);
-    next.shares[provider] = value;
+    const baseShare = base.shares[provider] ?? { operations: [], sides: [], attachments: false };
+    if (rtShareEquals(baseShare, value)) delete nextDraft.shares[provider];
+    else nextDraft.shares[provider] = value;
+  } else if (base[key] === value) {
+    delete nextDraft[key];
   } else {
-    next[key] = value;
+    nextDraft[key] = value;
   }
-  const hasChanges = rtChanges(base, next).length > 0;
-  if (!hasChanges) {
+  if (Object.keys(nextDraft.shares).length === 0) delete nextDraft.shares;
+  const merged = {
+    ...base,
+    ...nextDraft,
+    shares: { ...base.shares, ...(nextDraft.shares ?? {}) },
+  };
+  if (rtChanges(base, merged).length === 0) {
     RT_STATE.draft = null;
     RT_STATE.draftFingerprint = null;
   } else {
@@ -206,7 +215,7 @@ function rtSetField(agentsData, key, value) {
       const working = agentsData?.report?.workingFolder;
       RT_STATE.draftFingerprint = working?.state === 'read' ? working.fingerprint : null;
     }
-    RT_STATE.draft = next;
+    RT_STATE.draft = nextDraft;
   }
   show();
 }
@@ -955,6 +964,10 @@ function rtPendingPanel(agentsData, base, current, changes) {
             RT_STATE.draft = null;
             RT_STATE.draftFingerprint = null;
           }
+        },
+        onConfigChanged: (freshAgents) => {
+          const nextFp = freshAgents?.report?.workingFolder?.fingerprint ?? null;
+          if (nextFp) RT_STATE.draftFingerprint = nextFp;
         },
         lead: [
           'Run this command in your project folder to write ',

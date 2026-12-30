@@ -1,0 +1,327 @@
+// Cross-process lock tests for V1.370 Part c Point 1:
+// verifies the shared locked compare-and-replace helper (`replaceOwnConfig`) used by
+// `temrax agents set`, `apply`, `review`, and the live Save action. Proves two real processes
+// racing on the same `temrax.config.json` in both orders never lose a write with exit 0, locks
+// live strictly under `<home>/.temrax/state/config-locks/` (never in the checkout), dead-PID
+// locks are retired immediately, and live lock contention refuses with `busy` ("Try again").
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { acquireLock } from '@temrax/observer';
+import { fingerprintOf } from '../src/agents/read.ts';
+import { replaceOwnConfig } from '../src/agents/replace-config.ts';
+import { observationFolderName } from '../src/observe-root.ts';
+import { CliRefusal, EXIT } from '../src/outcome.ts';
+import { placesOf, realHome } from '../src/places.ts';
+import { handleAgentSaveAction } from '../src/ui/save-action.ts';
+import { makeProject, verifyOnly } from './support/agents-world.ts';
+import { gitPath } from './support/world.ts';
+
+const git = gitPath();
+const cliEntry = new URL('../src/main.ts', import.meta.url).pathname.replace(
+  /^\/([A-Za-z]:)/u,
+  '$1',
+);
+
+function lockFolderForCheckout(home: string, checkout: string): string {
+  const canonical = (() => {
+    try {
+      return realpathSync.native(checkout);
+    } catch {
+      return resolve(checkout);
+    }
+  })();
+  return join(
+    placesOf(realHome(home)).state,
+    'config-locks',
+    observationFolderName(process.platform, canonical),
+  );
+}
+
+function spawnCli(
+  args: readonly string[],
+  home: string,
+  envExtra: Record<string, string | undefined> = {},
+): Promise<{ readonly exit: number; readonly stdout: string; readonly stderr: string }> {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, [cliEntry, ...args], {
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        LOCALAPPDATA: join(home, 'AppData', 'Local'),
+        ...envExtra,
+      },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => out.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => err.push(chunk));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      done({
+        exit: code ?? -1,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+      });
+    });
+  });
+}
+
+function spawnLockHolder(
+  folder: string,
+  readyFile: string,
+  stopFile: string,
+): Promise<{ readonly pid: number; readonly release: () => Promise<number> }> {
+  const lockModule = new URL('../../observer/src/lock.ts', import.meta.url).href;
+  const script = `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { acquireLock } from ${JSON.stringify(lockModule)};
+    const res = acquireLock(${JSON.stringify(folder)}, { retired: ${JSON.stringify(folder)}, staleAfterMs: 30000 });
+    if (res.status !== 'acquired') process.exit(2);
+    writeFileSync(${JSON.stringify(readyFile)}, String(process.pid), 'utf8');
+    const end = performance.now() + 20000;
+    while (!existsSync(${JSON.stringify(stopFile)}) && performance.now() < end) await sleep(20);
+    res.lease.release();
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const done = new Promise<number>((doneExit, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => doneExit(code ?? -1));
+  });
+  return new Promise((doneReady, reject) => {
+    const start = performance.now();
+    const poll = setInterval(() => {
+      if (existsSync(readyFile)) {
+        clearInterval(poll);
+        doneReady({
+          pid: child.pid!,
+          release: () => {
+            writeFileSync(stopFile, 'stop', 'utf8');
+            return done;
+          },
+        });
+      } else if (performance.now() - start > 10_000) {
+        clearInterval(poll);
+        child.kill();
+        reject(new Error('lock holder did not become ready'));
+      }
+    }, 15);
+  });
+}
+
+test('Point 1: two real CLI processes racing on the same fingerprint in both orders never lose a write with exit 0', async (t) => {
+  // Order 1: `agents set` vs `agents set` racing simultaneously on the same checkout & fingerprint.
+  const projectA = makeProject(t, verifyOnly);
+  const cfgPathA = join(projectA.folder, 'temrax.config.json');
+  const fpA = fingerprintOf(readFileSync(cfgPathA, 'utf8'));
+
+  const [set1, set2] = await Promise.all([
+    spawnCli(
+      [
+        'agents',
+        'set',
+        '--repository',
+        projectA.folder,
+        '--git',
+        git,
+        '--budget',
+        '17',
+        '--expect',
+        fpA,
+      ],
+      projectA.host.home,
+    ),
+    spawnCli(
+      [
+        'agents',
+        'set',
+        '--repository',
+        projectA.folder,
+        '--git',
+        git,
+        '--budget',
+        '29',
+        '--expect',
+        fpA,
+      ],
+      projectA.host.home,
+    ),
+  ]);
+
+  const outcomesA = [
+    { result: set1, budget: 17 },
+    { result: set2, budget: 29 },
+  ];
+  const winnersA = outcomesA.filter(({ result }) => result.exit === EXIT.passed);
+  const losersA = outcomesA.filter(({ result }) => result.exit !== EXIT.passed);
+  assert.equal(
+    winnersA.length,
+    1,
+    `expected exactly 1 winner, got set1=${set1.exit} set2=${set2.exit}`,
+  );
+  assert.equal(losersA.length, 1);
+  assert.equal(losersA[0]!.result.exit, EXIT.refused);
+  const refusalA = JSON.parse(losersA[0]!.result.stdout) as { refusal: string };
+  assert.ok(
+    refusalA.refusal === 'config_changed' || refusalA.refusal === 'busy',
+    `unexpected refusal code: ${refusalA.refusal}`,
+  );
+  // Winner's exact budget stands on disk (never silently overwritten by loser).
+  assert.equal(JSON.parse(readFileSync(cfgPathA, 'utf8')).router.maxBudgetUsd, winnersA[0]!.budget);
+  // Lock lived strictly under `~/.temrax/state/config-locks`, never inside the checkout.
+  assert.equal(existsSync(lockFolderForCheckout(projectA.host.home, projectA.folder)), true);
+  assert.equal(
+    execFileSync(git, ['-C', projectA.folder, 'status', '--short'], { encoding: 'utf8' }).trim(),
+    'M temrax.config.json',
+  );
+
+  // Order 2: `replaceOwnConfig` holds the lock during its critical compare+rename section while
+  // a second real child process (`agents set` AND in reverse `agents apply`) races against the
+  // exact same fingerprint. Proves deterministic exclusion in both orders without flakiness.
+  for (const secondKind of ['set', 'apply'] as const) {
+    const project = makeProject(t, verifyOnly);
+    const cfgPath = join(project.folder, 'temrax.config.json');
+    const before = readFileSync(cfgPath, 'utf8');
+    const fp = fingerprintOf(before);
+    const parsed = JSON.parse(before);
+    parsed.router = { ...(parsed.router ?? {}), maxBudgetUsd: 33 };
+    const firstEdited = `${JSON.stringify(parsed, null, 2)}\n`;
+
+    let childPromise!: Promise<{
+      readonly exit: number;
+      readonly stdout: string;
+      readonly stderr: string;
+    }>;
+    await replaceOwnConfig(project.host, project.folder, before, firstEdited, {
+      beforeRename: async () => {
+        const args =
+          secondKind === 'set'
+            ? [
+                'agents',
+                'set',
+                '--repository',
+                project.folder,
+                '--git',
+                git,
+                '--budget',
+                '55',
+                '--expect',
+                fp,
+              ]
+            : [
+                'agents',
+                'apply',
+                '--repository',
+                project.folder,
+                '--git',
+                git,
+                '--setup',
+                'verify',
+                '--image',
+                'on',
+                '--expect',
+                fp,
+              ];
+        childPromise = spawnCli(args, project.host.home);
+        // Give the racing child process time to read the pre-rename file and block on the shared lock.
+        await new Promise((r) => setTimeout(r, 350));
+      },
+    });
+
+    const second = await childPromise;
+    assert.equal(
+      second.exit,
+      EXIT.refused,
+      `racing ${secondKind} must refuse, got stdout=${second.stdout}`,
+    );
+    const parsedRefusal = JSON.parse(second.stdout) as { refusal: string };
+    assert.equal(parsedRefusal.refusal, 'config_changed');
+    // First writer's change is intact on disk.
+    assert.equal(readFileSync(cfgPath, 'utf8'), firstEdited);
+    // Zero leftover lock or temp files in the checkout.
+    const checkoutFiles = readdirSync(project.folder);
+    assert.equal(
+      checkoutFiles.some((name) => name.includes('.tmp') || name.includes('lock')),
+      false,
+    );
+  }
+});
+
+test('Point 1: live lock contention refuses with busy ("Try again") without writing, and dead-PID locks are retired immediately', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const cfgPath = join(project.folder, 'temrax.config.json');
+  const before = readFileSync(cfgPath, 'utf8');
+  const fp = fingerprintOf(before);
+  const lockFolder = lockFolderForCheckout(project.host.home, project.folder);
+  mkdirSync(lockFolder, { recursive: true });
+
+  // 1. Live child process holds the lock -> short wait refuses with `busy` ("Try again").
+  const readyFile = join(project.root, 'holder.ready');
+  const stopFile = join(project.root, 'holder.stop');
+  const holder = await spawnLockHolder(lockFolder, readyFile, stopFile);
+  try {
+    await assert.rejects(
+      () =>
+        replaceOwnConfig(project.host, project.folder, before, `${before}\n`, {
+          waitMs: 120,
+        }),
+      (error: unknown) =>
+        error instanceof CliRefusal &&
+        error.code === 'busy' &&
+        /Try again/u.test(error.message) &&
+        /Nothing was written/u.test(error.message),
+    );
+    assert.equal(readFileSync(cfgPath, 'utf8'), before);
+
+    // Live save action maps `busy` to HTTP 409 without touching `temrax.config.json`.
+    const busyRes = await handleAgentSaveAction(
+      { kind: 'set', expect: fp, budget: 21 },
+      { repository: project.folder, git, host: project.host },
+    );
+    assert.equal(busyRes.status, 409);
+    assert.equal(busyRes.body.ok, false);
+    if (!busyRes.body.ok) {
+      assert.equal(busyRes.body.code, 'busy');
+      assert.match(busyRes.body.message, /Try again/u);
+    }
+    assert.equal(readFileSync(cfgPath, 'utf8'), before);
+  } finally {
+    await holder.release();
+  }
+
+  // 2. Dead-PID lock (stale holder crashed) is retired immediately by `acquireLock`, allowing write.
+  const deadLock = join(lockFolder, 'collector.lock');
+  mkdirSync(deadLock, { recursive: true });
+  writeFileSync(
+    join(deadLock, 'owner.json'),
+    `${JSON.stringify({ pid: holder.pid, startedAt: new Date().toISOString(), token: 'a'.repeat(32) })}\n`,
+    'utf8',
+  );
+  const res = await handleAgentSaveAction(
+    { kind: 'set', expect: fp, budget: 22 },
+    { repository: project.folder, git, host: project.host },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).router.maxBudgetUsd, 22);
+
+  // Confirm no live lock remains held (same-process acquireLock succeeds immediately).
+  const check = acquireLock(lockFolder, { retired: lockFolder, staleAfterMs: 30_000 });
+  assert.equal(check.status, 'acquired');
+  if (check.status === 'acquired') check.lease.release();
+});

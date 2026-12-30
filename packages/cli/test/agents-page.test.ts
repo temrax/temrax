@@ -820,7 +820,7 @@ test('agent actions send choices only, with the fingerprint of the copied comman
   };
   const remove = { ...image, agent: 'helper', starter: 'claude-code' };
   const set = helpers.agSetAction([edit, image, remove], fp);
-  assert.ok(set.commandText.includes('--models caller,openai/example:high'));
+  assert.ok(set.commandText.includes('--models "caller,openai/example:high"'));
   assert.ok(set.commandText.includes('--image off'));
   assert.ok(set.commandText.endsWith('--expect ' + fp));
   assert.deepEqual(JSON.parse(JSON.stringify(set.savePayload)), {
@@ -844,7 +844,7 @@ test('agent actions send choices only, with the fingerprint of the copied comman
   assert.ok(rule);
   assert.equal(
     rule.commandText,
-    'temrax agents review --written-by google --by first:high,reserve:low --second anthropic --expect ' +
+    'temrax agents review --written-by google --by "first:high,reserve:low" --second anthropic --expect ' +
       fp,
   );
   assert.deepEqual(JSON.parse(JSON.stringify(rule.savePayload)), {

@@ -2,8 +2,7 @@
 // It changes nothing in Git, writes only what the reader of Temrax accepts, and only when every named writer
 // has a reviewer of another family.
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
@@ -35,6 +34,7 @@ import {
   isCommitted,
   readMain,
 } from './read.ts';
+import { configChangedRefusal, readOwnConfigFile, replaceOwnConfig } from './replace-config.ts';
 import {
   applyTemplate,
   exceedsSetups,
@@ -283,21 +283,6 @@ function choiceOf(
   };
 }
 
-function readOwnFile(file: string): string {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat)
-    throw new CliRefusal('config_refused', `There is no ${OWN_FILE}. Run temrax init first.`);
-  // A link would lead the new file somewhere else.
-  if (!stat.isFile() || stat.nlink !== 1)
-    throw new CliRefusal('config_refused', `${OWN_FILE} is a link or no file.`);
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    throw new CliRefusal('config_refused', `${OWN_FILE} is not in UTF-8. Nothing was written.`);
-  }
-}
-
 function accepted(text: string, otherwise: string): EffectiveConfig {
   try {
     return resolveConfig({ project: text });
@@ -530,28 +515,6 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
   ];
 }
 
-/** In one step: a reader sees the old file or the new one, never a part. */
-function replaceFile(root: string, previous: string, text: string) {
-  const file = join(root, OWN_FILE);
-  const temporary = join(root, `.${OWN_FILE}.${randomBytes(6).toString('hex')}.tmp`);
-  try {
-    const { mode } = lstatSync(file);
-    writeFileSync(temporary, text, { flag: 'wx', mode, flush: true });
-    if (readOwnFile(file) !== previous) throw changedMeanwhile();
-    renameSync(temporary, file);
-  } catch (error) {
-    if (error instanceof CliRefusal) throw error;
-    throw new CliRefusal('config_unwritable', `${OWN_FILE} could not be written. It is unchanged.`);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
-}
-const changedMeanwhile = () =>
-  new CliRefusal(
-    'config_changed',
-    `${OWN_FILE} is not the file this command was made for. Nothing was written. Run temrax agents and choose again.`,
-  );
-
 /**
  * Changes the file in the working folder as planned. It is written once and only when the reader of
  * Temrax accepts it, every author has a reviewer and nobody else changed it. When `policy.confirmed`
@@ -569,8 +532,8 @@ export async function executeChangeAgents(
   const root = checkout(host, options);
   // Asked for before the first write: a missing program must not stop the command halfway.
   const git = gitExecutable(host, options);
-  const text = readOwnFile(join(root, OWN_FILE));
-  if (expected !== undefined && expected !== fingerprintOf(text)) throw changedMeanwhile();
+  const text = readOwnConfigFile(join(root, OWN_FILE));
+  if (expected !== undefined && expected !== fingerprintOf(text)) throw configChangedRefusal();
 
   const config = accepted(
     text,
@@ -694,7 +657,7 @@ export async function executeChangeAgents(
   if (policy.confirmed === false && changes.length > 0 && warnings.length > 0)
     return { status: 'confirmation_required', warnings };
 
-  if (changes.length > 0) replaceFile(root, text, edited);
+  if (changes.length > 0) await replaceOwnConfig(host, root, text, edited);
   const fingerprint = fingerprintOf(edited);
   const inEffect = main.file.state === 'read' && main.file.fingerprint === fingerprint;
   const applied: Applied = {

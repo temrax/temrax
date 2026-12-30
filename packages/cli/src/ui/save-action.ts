@@ -4,6 +4,7 @@
 // fingerprint rules as `temrax agents set`, `temrax agents apply`, and `temrax agents review`,
 // enforces explicit confirmation before ending a review or granting new provider data releases,
 // and never runs Git writes, shell commands, or arbitrary paths.
+import { formatAgentWriteRefusal } from '../agents.ts';
 import { executeApplyAgents } from '../agents/apply.ts';
 import { executeSetAgents } from '../agents/set.ts';
 import type { AgentWriteOutcome, Notice } from '../agents/text.ts';
@@ -301,17 +302,22 @@ export async function handleAgentSaveAction(
   payload: unknown,
   target: SaveActionTarget,
 ): Promise<SaveActionResponse> {
+  let actionKind: 'set' | 'apply' | 'review' | null = null;
   try {
     const body = plainObject(payload, 'request');
     const kind = body.kind;
     if (kind !== 'set' && kind !== 'apply' && kind !== 'review')
       throw new CliRefusal('invalid_option', 'action kind must be set, apply or review.');
+    actionKind = kind;
     const confirmed = confirmedOf(body);
     const silentHost: Host = { ...target.host, write: () => {} };
 
     const outcome =
       kind === 'set'
-        ? await executeSetAgents(buildSetArgv(body, target), silentHost, { confirmed })
+        ? await executeSetAgents(buildSetArgv(body, target), silentHost, {
+            confirmed,
+            localModelsOnly: true,
+          })
         : kind === 'apply'
           ? await executeApplyAgents(buildApplyArgv(body, target), silentHost, { confirmed })
           : await executeReviewAgents(buildReviewArgv(body, target), silentHost, { confirmed });
@@ -319,13 +325,14 @@ export async function handleAgentSaveAction(
     return toResponse(outcome);
   } catch (error) {
     if (error instanceof CliRefusal) {
+      const formatted = actionKind ? formatAgentWriteRefusal(actionKind, error) : error;
       const message =
-        error.code === 'config_changed'
+        formatted.code === 'config_changed'
           ? 'temrax.config.json changed on disk since you opened this page. Nothing was written. Review the updated settings below and click Save again.'
-          : error.message;
+          : formatted.message;
       return {
-        status: error.code === 'config_changed' ? 409 : 400,
-        body: { ok: false, code: error.code, message },
+        status: formatted.code === 'config_changed' || formatted.code === 'busy' ? 409 : 400,
+        body: { ok: false, code: formatted.code, message },
       };
     }
     throw error;

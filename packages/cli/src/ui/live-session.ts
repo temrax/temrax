@@ -14,6 +14,7 @@ import type { PageSnapshot, PreviousPage } from './last-page.ts';
 import { liveShell, type PageData } from './page.ts';
 import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
 import { startLivePage, type LiveActions, type LivePage } from './live-service.ts';
+import { handleModelsRefreshAction } from './models-refresh-action.ts';
 import { handleAgentSaveAction } from './save-action.ts';
 
 type OpenBrowser = (address: string, consumed: AbortSignal) => Promise<boolean>;
@@ -268,6 +269,25 @@ export function liveActionsFor(host: Host, repository: string, gitOption?: strin
           };
         } catch {
           // Return the write/conflict answer even if reading back agents data fails.
+        }
+      }
+      return { status: result.status, body: result.body };
+    },
+    async refreshModels(payload) {
+      const result = await handleModelsRefreshAction(payload, { repository, host });
+      if (result.status === 200) {
+        const git = gitOption ?? observerProgram(repository, 'git');
+        if (git !== undefined) {
+          try {
+            const agents = await agentsModel({ repository, git }, host);
+            return {
+              status: 200,
+              body: { ...result.body, agents },
+              nextAgents: agents,
+            };
+          } catch {
+            // Return refresh results even if reading back agents data fails.
+          }
         }
       }
       return { status: result.status, body: result.body };

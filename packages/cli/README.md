@@ -2034,7 +2034,10 @@ experimental.
   lists, payment choices, limits and data release settings to `temrax.config.json` in this
   checkout. The same checks apply as for the corresponding command in the terminal. If the file
   has changed, read it again before saving. The page says "Not in effect yet" until the change
-  reaches the default branch. If the connection ends, saving is disabled. The browser opens a
+  reaches the default branch. You can also refresh local model lists under
+  `<home>/.temrax/state/models/` from the live page ("Look up again"); saving settings stays
+  offline and never queries vendors or clients. If the connection ends, saving and refreshing are
+  disabled. The browser opens a
   private start file. Its one-time code stays out of program arguments and command output. Temrax
   removes the file when the browser connects, after 30 seconds or when the command ends.
 - **To stop**, close the tab or press Ctrl+C in the terminal. Closing the tab leaves 15 seconds

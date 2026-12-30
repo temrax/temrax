@@ -26,6 +26,7 @@ export interface LiveActionOutcome {
 
 export interface LiveActions {
   readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
+  readonly refreshModels?: (payload: unknown) => Promise<LiveActionOutcome>;
 }
 
 export interface LivePage {
@@ -80,6 +81,8 @@ interface Publication {
   readonly data: PageData;
   readonly overview: Omit<PageData, 'cost'> & { readonly cost: null };
   readonly full: Buffer;
+  /** True when `full` holds the full observation JSON while `data` holds only the compact overview. */
+  readonly encodedFull: boolean;
 }
 
 /** Only a complete publication advances the generation. A failed read leaves the old one intact. */
@@ -89,6 +92,7 @@ function publication(data: PageData, generation: number, encoded?: Buffer): Publ
     data,
     overview: { ...data, cost: null },
     full: encoded ?? Buffer.from(JSON.stringify(data)),
+    encodedFull: encoded !== undefined,
   };
 }
 
@@ -200,6 +204,8 @@ export async function startLivePage(
     if (!opening && (!exchanged || !matches(header(request, 'authorization'), 'Bearer ' + right)))
       return refuse(response);
     const isAgentsAction = route === '/action/agents' && Boolean(actions?.saveAgents);
+    const isModelsRefreshAction =
+      route === '/action/models-refresh' && Boolean(actions?.refreshModels);
     const body = await bodyOf(request, isAgentsAction ? MAX_ACTION_REQUEST : MAX_REQUEST);
     const now = contactTime();
     if (!body || stopping || now >= deadline) return refuse(response);
@@ -241,7 +247,7 @@ export async function startLivePage(
       }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(current.full);
     } else if (
-      isAgentsAction &&
+      (isAgentsAction || isModelsRefreshAction) &&
       connected &&
       fields.length === 2 &&
       Number.isSafeInteger(body.generation) &&
@@ -249,6 +255,7 @@ export async function startLivePage(
     ) {
       const requestedGeneration = body.generation as number;
       const payload = body.payload;
+      const handler = isAgentsAction ? actions!.saveAgents! : actions!.refreshModels!;
       deadline = now + ABSENT_MS;
       await serializeAction(async () => {
         if (stopping || !current) return refuse(response);
@@ -263,11 +270,15 @@ export async function startLivePage(
           );
           return;
         }
-        const outcome = await actions!.saveAgents!(payload);
+        const outcome = await handler(payload);
+        deadline = Math.max(deadline, contactTime() + ABSENT_MS);
         if (stopping || !current) return refuse(response);
+        const baseData: PageData = current.encodedFull
+          ? (JSON.parse(current.full.toString('utf8')) as PageData)
+          : current.data;
         const nextGeneration =
           outcome.nextAgents !== undefined
-            ? publish({ ...current.data, agents: outcome.nextAgents })
+            ? publish({ ...baseData, agents: outcome.nextAgents })
             : current.generation;
         json({ ...outcome.body, generation: nextGeneration }, outcome.status);
       });

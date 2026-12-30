@@ -39,6 +39,9 @@ const AG_STATE = {
   openStats: new Set(),
   examplesOpen: false,
   standardOpen: false,
+  modelsOpen: false,
+  modelsRefreshing: false,
+  modelsStatus: null,
 };
 
 const AG_PLAIN_CLIENT_ROLES = new Set(['architect', 'implementer', 'advisor', 'helper']);
@@ -368,7 +371,11 @@ function agGroupOf(agent, duty) {
 }
 
 function agModelToken(item, catalogNames, existingNames) {
-  const known = catalogNames.has(item.model) || existingNames.has(item.model);
+  const firstSegment = item.model.includes('/') ? item.model.split('/')[0] : null;
+  const needsProviderPrefix =
+    firstSegment !== null && Object.hasOwn(AG_PROVIDER_FAMILY, firstSegment);
+  const known =
+    !needsProviderPrefix && (catalogNames.has(item.model) || existingNames.has(item.model));
   const head = known ? item.model : `${item.provider}/${item.model}`;
   return `${head}:${item.effort}`;
 }
@@ -489,6 +496,10 @@ function agSetNotices(edits, workingMatrix, catalogModels = []) {
     }
   }
   return notices;
+}
+
+function agBuildApplyCommand(choice, fingerprint) {
+  return agApplyAction(choice, fingerprint).commandText;
 }
 
 function agApplyAction(choice, fingerprint) {
@@ -2642,6 +2653,82 @@ function agOptionalAgents(offer, fingerprint, data) {
   ];
 }
 
+async function agRunModelsRefresh() {
+  const live = agLiveConnection();
+  if (!live || !live.refreshModels || !live.isConnected() || AG_STATE.modelsRefreshing) return;
+  AG_STATE.modelsRefreshing = true;
+  AG_STATE.modelsStatus = null;
+  show();
+  const res = await live.refreshModels({});
+  AG_STATE.modelsRefreshing = false;
+  if (res.status === 200 && res.body?.ok) {
+    const results = Array.isArray(res.body.results) ? res.body.results : [];
+    const updated = results.filter((entry) => entry.status === 'updated').length;
+    const notes = results
+      .filter((entry) => entry.needsKeySetup)
+      .map(
+        (entry) =>
+          `${entry.label} refused the stored key. Update it in Smart API Router or run temrax keys set ${entry.source}.`,
+      );
+    AG_STATE.modelsStatus = {
+      ok: true,
+      text: updated
+        ? `Refreshed ${plural(updated, 'model list')}.`
+        : 'Checked all model lists. Existing lists stayed as they were.',
+      notes,
+    };
+    if (res.body.agents) live.publishAgents(res.body.agents, res.body.generation);
+    else show();
+    return;
+  }
+  AG_STATE.modelsStatus = {
+    ok: false,
+    text: res.body?.message || 'Could not refresh model lists.',
+    notes: [],
+  };
+  show();
+}
+
+function agRefreshModelsControl(staticLead) {
+  const live = agLiveConnection();
+  if (!live || !live.refreshModels) {
+    return [command('temrax agents models --refresh'), staticLead ? muted(staticLead) : null];
+  }
+  const connected = live.isConnected();
+  const busy = AG_STATE.modelsRefreshing;
+  const status = AG_STATE.modelsStatus;
+  return [
+    h(
+      'div',
+      { class: 'tx-row ui-live-action-row' },
+      h(
+        'button',
+        {
+          class: 'tx-btn tx-primary',
+          type: 'button',
+          'data-live-action': 'models-refresh',
+          disabled: !connected || busy,
+          onclick: () => void agRunModelsRefresh(),
+        },
+        busy ? 'Looking up models…' : 'Look up again',
+      ),
+      !connected ? muted('Live updates stopped. Run temrax ui again.') : null,
+    ),
+    status
+      ? h(
+          'div',
+          {
+            class: status.ok ? 'tx-note ui-rm-info' : 'tx-note tx-warn',
+            role: 'status',
+          },
+          h('p', null, status.text),
+          ...status.notes.map((line) => h('p', null, line)),
+        )
+      : null,
+    muted('Or run in the project folder: ', code('temrax agents models --refresh')),
+  ];
+}
+
 function agModelLists(data) {
   const providers = AG_PROVIDERS.map(([provider, label]) => [provider, label + ' API']);
   const rows = [...AG_STARTERS.slice(0, 3), ...providers].map(([source, title]) => {
@@ -2655,7 +2742,13 @@ function agModelLists(data) {
   });
   return h(
     'details',
-    { class: 'tx-panel ui-ag-examples' },
+    {
+      class: 'tx-panel ui-ag-examples',
+      open: AG_STATE.modelsOpen,
+      ontoggle: ({ currentTarget }) => {
+        if (currentTarget.isConnected) AG_STATE.modelsOpen = currentTarget.open;
+      },
+    },
     h('summary', { class: 'tx-pad' }, 'Model lists'),
     h(
       'div',
@@ -2668,8 +2761,7 @@ function agModelLists(data) {
         'Where a list gives no effort levels, the adapter suggests levels not confirmed by the vendor.',
       ),
       h('h3', null, 'Look up again'),
-      command('temrax agents models --refresh'),
-      muted('Run in the project folder, then reopen the page with temrax ui.'),
+      ...agRefreshModelsControl('Run in the project folder, then reopen the page with temrax ui.'),
     ),
   );
 }
@@ -2688,7 +2780,7 @@ function agSkippedCells(offer) {
       ),
     ),
     muted('Update ' + clients.join(', ') + ' and look up the models again.'),
-    command('temrax agents models --refresh'),
+    ...agRefreshModelsControl(null),
   ];
 }
 

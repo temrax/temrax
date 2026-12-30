@@ -116,10 +116,11 @@ async function connectPage(draw, command) {
   const liveApi = {
     isConnected: () => !closed && !leaving && Boolean(right) && generation > 0,
     saveAgents: (payload) => sendAction('/action/agents', payload),
+    refreshModels: (payload) => sendAction('/action/models-refresh', payload ?? {}),
     flushPending,
     publishAgents(agents, nextGeneration) {
-      if (Number.isSafeInteger(nextGeneration) && nextGeneration > generation)
-        generation = nextGeneration;
+      if (!Number.isSafeInteger(nextGeneration) || nextGeneration < generation) return;
+      if (nextGeneration > generation) generation = nextGeneration;
       if (pendingSnapshot && agents) pendingSnapshot = { ...pendingSnapshot, agents };
       if (agents && update) update({ agents });
     },
