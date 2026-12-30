@@ -658,8 +658,12 @@ function parsePytestConfig(
       .filter(Boolean);
     const testpaths = parseListOption(map.get('testpaths'), isToml).map(normalizeRelativeFolder);
     const addopts = map.get('addopts');
-    // The TOML reader only sees the first line of a multiline string.
-    const incomplete = isToml && addopts !== undefined && /^(?:$|"""|''')/u.test(addopts);
+    // The TOML reader sees just the opening line of a multiline string.
+    const delimiter = addopts?.slice(0, 3);
+    const incomplete =
+      isToml &&
+      (addopts === '' ||
+        ((delimiter === '"""' || delimiter === "'''") && !addopts?.includes(delimiter, 3)));
     const addoptsArgs = parseAddoptsOption(incomplete ? undefined : addopts, isToml);
     const { addoptsPaths, ignorePaths, filters, doctestGlobs } = inspectAddopts(addoptsArgs);
     const hasDjangoSettings =

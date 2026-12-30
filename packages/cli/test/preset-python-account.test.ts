@@ -49,6 +49,29 @@ test('plain pip leaves incomplete TOML addopts to pytest and keeps simple option
   }
 });
 
+test('plain pip keeps importlib mode in a triple-quoted value closed on one line', () => {
+  const answer = select({
+    'pyproject.toml': '[tool.pytest.ini_options]\naddopts = """--import-mode=importlib"""\n',
+    'tests/a/test_x.py': 'def test_a(): pass\n',
+    'tests/b/test_x.py': 'def test_b(): pass\n',
+  });
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.equal(answer.testFiles, 2);
+  assert.equal(answer.commands.length, 1);
+});
+
+test('plain pip names a filter in a triple-quoted value closed on one line', () => {
+  const answer = select({
+    'pyproject.toml': '[tool.pytest.ini_options]\naddopts = """-k fast"""\n',
+    'tests/test_sum.py': 'def test_fast(): pass\n',
+  });
+  assert.ok(typeof answer !== 'string');
+  assert.equal(answer.keepAdapter, false);
+  assert.deepEqual(answer.notRun, [
+    { folder: '.', file: 'pyproject.toml', reason: 'filters tests through addopts (-k "fast")' },
+  ]);
+});
+
 test('plain pip keeps only pytest selections that the built-in listing can read', () => {
   for (const [options, keep] of [
     ['-ra --strict-markers', true],
