@@ -252,9 +252,15 @@ const define162 = define161.replace(
   'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
 );
 
-const define = define162.replace(
+const define163 = define162.replace(
   'pull request, titled `M2 packages`. Otherwise',
   'pull request, titled `M2 packages`, with the line `Criterion none: only the plan` in the commit\n   message. Otherwise',
+);
+
+// Tests stay green when an output that others read gets a new field, so the draft has to say it.
+const define = define163.replace(
+  'Write the user, the result and the check into the draft. For',
+  'Write the user, the result and the check into the draft, and what existing output, interface or\ndata changes for whom. For',
 );
 
 const define120 = define161.replace(
@@ -296,12 +302,46 @@ const ship161 = criteriaShip.replace(
   'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
 );
 
-const ship = ship161
+const ship163 = ship161
   .replace(
     'In the first, empty commit, put each requested result on its own line below the title',
     'In the first, empty commit, list one requested result per line below the title',
   )
   .replace('`, e.g. `Criterion empty-order:', '`, lowercase name, e.g. `Criterion empty-order:');
+
+// A proof at a helper function can hold while the running program breaks the same promise.
+const ship = [
+  [
+    'Copy a message or number the user gave exactly as written.\n',
+    'Copy a message or number the user gave exactly as written.\nFor a package from the plan, write one line per statement of its `Check`, refusals included, measured in\nthe running program (answer, page, log), not at a helper. To prove absence, first send it through.\n',
+  ],
+  [
+    'If it answers `not_marked`, follow its hint once.\nThen go on, whatever it answers.',
+    'On `not_marked`, follow its hint once.\nAlways go on.',
+  ],
+  [
+    'the acceptance or the QA plan that the DEFINE section asks for',
+    'the acceptance or QA plan that DEFINE asks for',
+  ],
+  ['even when it is quiet. Read the outcome:', 'even when quiet.'],
+  [
+    'never the expected text itself.\n',
+    'never the expected text itself.\nName in the pull request which existing output, interface or data changes for whom.\n',
+  ],
+  [
+    ' It notes whose work this is, so that its cost has\na name. Without a local copy use `npx temrax`.',
+    ' Without a local copy\nuse `npx temrax`.',
+  ],
+  [
+    'disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
+    'disagree, the\ndefault branch is right.',
+  ],
+  [
+    'finish the\nbackground collection with the repository and pull request number using',
+    'finish the\nbackground collection with',
+  ],
+  ['<number>`.\nThen go on, whatever it answers.', '<number>`.'],
+].reduce((text, [before, after]) => text.replace(before!, after!), ship163);
 
 const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
@@ -369,7 +409,7 @@ const commands = [
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
     // Upgrade fixtures read 1.6.1 from the last entry.
-    [define162, define120, previousDefine, define161],
+    [define162, define163, define120, previousDefine, define161],
   ],
   [
     'temrax-ship',
@@ -387,6 +427,8 @@ const commands = [
       previousShipOnMain,
       previousShipOnMainWithoutFlag,
       previousShip,
+      ship163,
+      // Upgrade fixtures read 1.6.1 from the last two entries.
       criteriaShip,
       ship161,
     ],
