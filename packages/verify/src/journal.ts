@@ -260,6 +260,11 @@ export function createJournal(
 
 /** Reads the journal of `run` below `root`. */
 export function loadJournal(root: string, run: string): Journal {
+  return readJournal(loadJournalText(root, run), run);
+}
+
+/** Exact text, for comparing a second look at a run with the first. */
+export function loadJournalText(root: string, run: string): string {
   if (!isAbsolute(root) || !runPattern.test(run)) throw invalid();
   let bytes: Buffer;
   try {
@@ -271,5 +276,5 @@ export function loadJournal(root: string, run: string): Journal {
   const text = bytes.toString('utf8');
   // A journal is UTF-8 text; bytes that do not decode exactly are no journal.
   if (!Buffer.from(text, 'utf8').equals(bytes)) throw invalid();
-  return readJournal(text, run);
+  return text;
 }

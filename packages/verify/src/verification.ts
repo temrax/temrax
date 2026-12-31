@@ -34,11 +34,11 @@ import {
   type ObligationResult,
   type Obligation,
 } from './execution.ts';
-import { readGreenRecord } from './green-record.ts';
-import { recheck } from './recheck.ts';
+import { deliveryReceiptsHold, readGreenRecord, readReceiptIndex } from './green-record.ts';
+import { deliveryBinding } from './recheck.ts';
 import { planBinding } from './binding.ts';
 import { planScaffold } from './plan.ts';
-import { indexJournals } from './reuse.ts';
+import { deliveryHistory, indexJournals, matchingPlans } from './reuse.ts';
 import { countCases, inventorySteps } from './growth.ts';
 import { commitsAt } from './git.ts';
 import { JournalRefusal } from './journal.ts';
@@ -207,35 +207,43 @@ export async function deliveryGreen(
         original.package !== binding.package
       )
         continue;
-      const plan = await readStoredRecord(store, original.basePlan, 'base-plan');
-      if (!plan || canonicalJson({ ...plan, base }) !== canonicalJson(basePlan)) continue;
       choices.push({ green, digest });
     }
     if (!choices.length) return null;
-    for (const { green, digest } of choices.sort(
-      (a, b) => Date.parse(b.green.finishedAt) - Date.parse(a.green.finishedAt),
-    )) {
-      const answer = await recheck({
+    const matching = await matchingPlans(
+      store,
+      choices.map(({ green }) => green.binding.basePlan),
+      basePlan,
+    );
+    const originals = choices.filter(({ green }) => matching.has(green.binding.basePlan));
+    originals.sort((a, b) => Date.parse(b.green.finishedAt) - Date.parse(a.green.finishedAt));
+    const sources = { journal, evidence, store };
+    const history =
+      originals.length > 1
+        ? deliveryHistory(journal, evidence, store)
+        : () => indexJournals(journal, '', evidence, store);
+    for (const { digest } of originals) {
+      const checked = await deliveryBinding({
         repository: candidate,
-        store,
-        evidence,
-        journal,
+        ...sources,
         green: digest,
         candidate: head,
         base,
         adapter: execution.adapter,
         checkers: admission.checkers,
       });
-      if (answer.outcome !== 'holds') continue;
-      const scaffold = await readStoredRecord(store, green.scaffold, 'plan-scaffold');
-      if (!scaffold) continue;
-      const { inventory } = scaffold;
+      if (!checked) continue;
+      const { inventory } = checked.scaffold;
       const approval = recordDigest(planScaffold({ binding, basePlan, inventory }));
       const current = await admitPlan({ ...admission, approval, inventory });
-      if (current.outcome !== 'admitted' || current.binding.head !== head) return null;
-      const index = await indexJournals(journal, '', evidence, store);
+      // A pointer only proposes an original. Even another tree or a run without
+      // a pointer can have a newer overlapping failure. Read all of them once,
+      // after admission, and use that history for both receipt checks.
+      const index = await readReceiptIndex(history);
       if (!index) return null;
-      if (await currentReceipts(execution, current, green.steps, index)) return digest;
+      if (!(await deliveryReceiptsHold(sources, checked.green, checked.plan, index))) continue;
+      if (current.outcome !== 'admitted' || current.binding.head !== head) return null;
+      if (await currentReceipts(execution, current, checked.green.steps, index)) return digest;
     }
   } catch {
     // Discovery has no authority to waive fresh verification when an input is unknown.
