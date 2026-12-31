@@ -150,7 +150,10 @@ function entryIn(tree: Buffer, idBytes: number, name: string, kind: number): str
     if (space < 0 || nul < space || end > tree.length) throw new UnreadableAnswer();
     if (tree.subarray(space + 1, nul).equals(wanted)) {
       // Git takes an unusual mode of a regular file for one of the two that it writes itself.
-      const mode = Number.parseInt(tree.toString('latin1', start, space), 8);
+      const digits = tree.toString('latin1', start, space);
+      // Git reads a mode in 32 bits. A longer one would mean something else here than there.
+      if (!/^[0-7]{1,10}$/u.test(digits)) throw new UnreadableAnswer();
+      const mode = Number.parseInt(digits, 8);
       entries.push((mode & 0o170000) === kind ? tree.toString('hex', nul + 1, end) : null);
     }
     start = end;

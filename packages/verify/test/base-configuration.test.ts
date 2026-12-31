@@ -75,6 +75,29 @@ test('a file entry that leads to an object of another kind is no configuration',
   await assert.rejects(baseConfiguration(toy, base), refusedAs('source_unavailable'));
 });
 
+test('a mode is read as Git reads it, and one that Git would cut off is no answer', async (t) => {
+  const files = toyFiles('block');
+  const toy = toyRepository(t, files);
+  const blob = Buffer.from(toy.run('rev-parse', `HEAD:${configurationFile}`), 'hex');
+  const commitWith = (mode: string) => {
+    const bytes = Buffer.concat([Buffer.from(`${mode} ${configurationFile}\0`), blob]);
+    const id = createHash('sha1').update(`tree ${bytes.length}\0`).update(bytes).digest('hex');
+    mkdirSync(dirname(looseFile(toy.repository, id)), { recursive: true });
+    writeFileSync(looseFile(toy.repository, id), objectFile('tree', bytes));
+    return toy.run('commit-tree', '--no-gpg-sign', id, '-m', 'Toy');
+  };
+  for (const mode of ['100644', '100664', '0100644'])
+    assert.equal(
+      (await baseConfiguration(toy, commitWith(mode))).digest,
+      sha256(files[configurationFile]!),
+      mode,
+    );
+  // The last 32 bits of this mode are those of a link.
+  const cut = ((1n << 67n) + 0o120000n).toString(8);
+  for (const mode of [cut, '10000100644', '100x44'])
+    await assert.rejects(baseConfiguration(toy, commitWith(mode)), refusedAs('git_failed'), mode);
+});
+
 test('a commit that names its tree in uppercase is read as Git reads it', async (t) => {
   const files = toyFiles('block');
   const toy = toyRepository(t, files);
