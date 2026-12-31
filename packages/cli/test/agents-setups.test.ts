@@ -11,12 +11,14 @@ import { describeAgents } from '../src/agents/matrix.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
+import { memoryProject, type MemoryProject } from './support/agents-decisions.ts';
 import { gitPath } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
 type File = ReturnType<typeof example>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
-const fileOf = (project: Project): File => JSON.parse(textOf(project));
+const fileOf = (project: Project | MemoryProject): File =>
+  'file' in project ? project.file : JSON.parse(textOf(project));
 const call = (project: Project, command: string, ...options: string[]) =>
   project.run('agents', command, '--repository', project.folder, ...options);
 async function written(project: Project, command: string, ...options: string[]) {
@@ -45,14 +47,14 @@ const astra = profile('worker', 'openai', 'gpt', 'gpt-6.3-astra', 'low');
 const release = (provider: string, operations: string[], sides = ['base', 'candidate']) => ({
   ...{ provider, operations, sides, attachments: false },
 });
-const releases = (project: Project) =>
+const releases = (project: Project | MemoryProject) =>
   (fileOf(project).security?.providerData ?? []).map(
     ({ provider, operations, sides }: ReturnType<typeof release>) =>
       `${provider}: ${operations.join('+')} of ${sides.join('+')}`,
   );
-const ids = (project: Project) =>
+const ids = (project: Project | MemoryProject) =>
   (fileOf(project).models ?? []).map(({ id }: { id: string }) => id).toSorted();
-const listOf = (project: Project, role: string) =>
+const listOf = (project: Project | MemoryProject, role: string) =>
   fileOf(project).router.assignments.find((entry: { role: string }) => entry.role === role)
     ?.profiles;
 /** A project with what \`change\` makes of the manual's file. */
@@ -60,6 +62,11 @@ function projectWith(t: TestContext, change: (file: File) => void) {
   const file = example();
   change(file);
   return makeProject(t, file);
+}
+function memoryWith(change: (file: File) => void) {
+  const file = example();
+  change(file);
+  return memoryProject(file);
 }
 const byHand = (file: File, role: string, profiles: readonly string[], policy: string) => {
   file.router.assignments.push({ role, profiles });
@@ -101,21 +108,23 @@ test('a named writer stays one, whoever else has a profile of the family', async
   assert.equal(await refused(own, 'apply', ...only), 'no_eligible_profile');
 });
 
-test('a dropped writer leaves the file, unless only its profile makes the author of a list known', async (t) => {
-  const project = makeProject(t, verifyOnly);
-  await apply(project, 'review', '--writers', 'claude,antigravity');
-  await reviewed(project, '--written-by', 'google', '--by', 'openai');
-  await apply(project, 'review', '--writers', 'claude');
+test('a dropped writer leaves the file, unless only its profile makes the author of a list known', () => {
+  const project = memoryProject(verifyOnly);
+  project.apply('review', { writers: 'claude,antigravity' });
+  project.review({ writtenBy: 'google', by: 'openai' });
+  project.apply('review', { writers: 'claude' });
   // The plain name would say that Google still writes.
   assert.deepEqual(ids(project), ['claude-author', 'gemini-author-2', 'openai-review']);
-  assert.match(await apply(project, 'review'), /Nothing was written/u);
+  assert.equal(project.apply('review').changed, false);
   // A reviewer of the family makes the author known as well.
-  const reviewers = ['--reviewers', 'gpt-6.1-sol:xhigh,gemini-4-neon:xhigh'];
-  await apply(project, 'review', '--writers', 'claude', ...reviewers);
+  project.apply('review', {
+    writers: 'claude',
+    reviewers: 'gpt-6.1-sol:xhigh,gemini-4-neon:xhigh',
+  });
   assert.deepEqual(ids(project), ['claude-author', 'google-review', 'openai-review']);
 });
 
-test('a dropped writer does not come back because somebody still uses its profile', async (t) => {
+test('a dropped writer does not come back because somebody still uses its profile', () => {
   const users = {
     helper: (file: File) => {
       file.agents = [{ agent: 'helper', client: 'claude-code', profiles: ['claude-author'] }];
@@ -130,17 +139,17 @@ test('a dropped writer does not come back because somebody still uses its profil
     },
   };
   for (const [user, change] of Object.entries(users)) {
-    const project = projectWith(t, (file) => {
+    const project = memoryWith((file) => {
       file.schemaVersion = 10;
       change(file);
     });
     // While the writer stays, so does the name.
-    await apply(project, 'review', '--writers', 'claude,codex');
+    project.apply('review', { writers: 'claude,codex' });
     assert.ok(ids(project).includes('claude-author'), user);
     assert.ok(!ids(project).includes('claude-author-2'), user);
 
-    const opusReviews = ['--reviewers', 'claude-opus-5-5:high'];
-    await apply(project, 'review', '--writers', 'codex', ...opusReviews);
+    const opusReviews = { reviewers: 'claude-opus-5-5:high' };
+    project.apply('review', { writers: 'codex', ...opusReviews });
     const after = fileOf(project);
     const [former] = after.models.filter(({ id }: { id: string }) => id === 'claude-author-2');
     assert.deepEqual(
@@ -151,22 +160,21 @@ test('a dropped writer does not come back because somebody still uses its profil
     assert.match(JSON.stringify([after.agents, after.router, after.review]), /claude-author-2/u);
     assert.deepEqual(listOf(project, 'review'), ['anthropic-review'], user);
     // The table takes it for no writer either.
-    const { pairings } = describeAgents(resolveConfig({ project: textOf(project) }), READY);
+    const { pairings } = describeAgents(
+      resolveConfig({ project: JSON.stringify(project.file) }),
+      READY,
+    );
     const named = pairings.flatMap(({ author }) => (author.named ? [author.family] : []));
     assert.deepEqual([...new Set(named)], ['gpt'], user);
     // Claude has no reviewer now. As a writer it would stop this call.
-    assert.match(await apply(project, 'review'), /Nothing was written/u, user);
-    assert.match(await apply(project, 'review', ...opusReviews), /Nothing was written/u, user);
+    assert.equal(project.apply('review').changed, false, user);
+    assert.equal(project.apply('review', opusReviews).changed, false, user);
 
     // Named again it gets a profile of its own, and the other one stays with its user.
-    await apply(
-      project,
-      'review',
-      '--writers',
-      'claude,codex',
-      '--reviewers',
-      'gpt-6.1-sol:xhigh,claude-opus-5-5:high',
-    );
+    project.apply('review', {
+      writers: 'claude,codex',
+      reviewers: 'gpt-6.1-sol:xhigh,claude-opus-5-5:high',
+    });
     assert.ok(
       ['claude-author', 'claude-author-2'].every((id) => ids(project).includes(id)),
       user,
@@ -174,26 +182,26 @@ test('a dropped writer does not come back because somebody still uses its profil
   }
 });
 
-test('a repeated setup keeps the profile of the reviewer, wherever one of the same model stands', async (t) => {
+test('a repeated setup keeps the profile of the reviewer, wherever one of the same model stands', () => {
   for (const isFirst of [true, false]) {
-    const project = projectWith(t, (file) => {
+    const project = memoryWith((file) => {
       const copy = { ...file.models[0], id: 'user-helper' };
       file.schemaVersion = 10;
       file.models = isFirst ? [copy, ...file.models] : [...file.models, copy];
       file.agents = [{ agent: 'helper', client: 'codex', profiles: ['user-helper'] }];
     });
-    const before = textOf(project);
-    await apply(project, 'review');
-    assert.equal(textOf(project), before);
-    await apply(project, 'verify');
+    const before = structuredClone(project.file);
+    project.apply('review');
+    assert.deepEqual(project.file, before);
+    project.apply('verify');
     assert.deepEqual(ids(project), ['user-helper']);
   }
   // Two profiles of one model in the list of the reviewer: one of them stays, and nobody else is left.
-  const twice = projectWith(t, (file) => {
+  const twice = memoryWith((file) => {
     file.models.push({ ...file.models[0], id: 'same-again' });
     file.router.assignments[0].profiles.push('same-again');
   });
-  await apply(twice, 'review');
+  twice.apply('review');
   assert.deepEqual(
     [listOf(twice, 'review'), ids(twice)],
     [['openai-review'], ['claude-author', 'openai-review']],
@@ -215,53 +223,53 @@ test('a list for one model makes no writer of its family', async (t) => {
   }
 });
 
-test('the profile of a writer never becomes that of a reviewer, and stays without a review', async (t) => {
-  const project = projectWith(t, (file) => {
+test('the profile of a writer never becomes that of a reviewer, and stays without a review', () => {
+  const project = memoryWith((file) => {
     file.models = [file.models[0], opus];
   });
-  await reviewed(project, '--written-by', 'openai', '--by', 'anthropic');
+  project.review({ writtenBy: 'openai', by: 'anthropic' });
   assert.deepEqual(fileOf(project).review.writtenBy[0].profiles, ['anthropic-review']);
-  assert.match(await apply(project, 'review'), /Nothing was written/u);
+  assert.equal(project.apply('review').changed, false);
   // It also stays when a list for its family leaves.
-  await reviewed(project, '--written-by', 'anthropic', '--by', 'openai');
-  await apply(project, 'verify');
+  project.review({ writtenBy: 'anthropic', by: 'openai' });
+  project.apply('verify');
   assert.deepEqual(fileOf(project).models, [opus]);
 
   // The second call finds the reviewer that the first one wrote, not its twin.
-  await apply(project, 'review', '--writers', 'claude,codex,antigravity');
+  project.apply('review', { writers: 'claude,codex,antigravity' });
   assert.deepEqual(listOf(project, 'review'), ['openai-review', 'anthropic-review']);
-  const before = textOf(project);
-  await apply(project, 'review');
-  assert.equal(textOf(project), before);
+  const before = structuredClone(project.file);
+  project.apply('review');
+  assert.deepEqual(project.file, before);
 });
 
-test('a writer with reviewers of its own brings nobody into the general list', async (t) => {
-  const project = makeProject(t, example());
-  await reviewed(project, '--written-by', 'openai', '--by', 'google');
-  await apply(project, 'review', '--writers', 'claude,codex');
+test('a writer with reviewers of its own brings nobody into the general list', () => {
+  const project = memoryProject(example());
+  project.review({ writtenBy: 'openai', by: 'google' });
+  project.apply('review', { writers: 'claude,codex' });
   assert.deepEqual(releases(project), [
     'openai: review of base+candidate',
     'google: review of base+candidate',
   ]);
   assert.deepEqual(listOf(project, 'review'), ['openai-review']);
   // A list for one model serves no other model of the family.
-  const model = makeProject(t, example());
-  await reviewed(model, '--written-by', 'gpt-6.1-sol', '--by', 'google');
-  await apply(model, 'review', '--writers', 'claude,codex');
+  const model = memoryProject(example());
+  model.review({ writtenBy: 'gpt-6.1-sol', by: 'google' });
+  model.apply('review', { writers: 'claude,codex' });
   assert.deepEqual(listOf(model, 'review'), ['openai-review', 'anthropic-review']);
   // The former reviewer still makes that model known, and stays where it stood.
   const [first] = fileOf(model).models;
-  await apply(model, 'review', '--reviewers', 'gemini-4-carbon:high');
+  model.apply('review', { reviewers: 'gemini-4-carbon:high' });
   assert.equal(first.id, 'openai-review');
   assert.deepEqual(fileOf(model).models[0], first);
 
-  await apply(project, 'verify');
-  await apply(project, 'review', '--writers', 'claude,antigravity');
-  await reviewed(project, '--written-by', 'google', '--by', 'anthropic');
-  await apply(project, 'review', '--reviewers', 'gemini-4-neon:high');
-  const taken = textOf(project);
-  assert.match(await apply(project, 'review'), /Nothing was written/u);
-  assert.equal(textOf(project), taken);
+  project.apply('verify');
+  project.apply('review', { writers: 'claude,antigravity' });
+  project.review({ writtenBy: 'google', by: 'anthropic' });
+  project.apply('review', { reviewers: 'gemini-4-neon:high' });
+  const taken = structuredClone(project.file);
+  assert.equal(project.apply('review').changed, false);
+  assert.deepEqual(project.file, taken);
 });
 
 test('an agent by hand gets no release because of its name', async (t) => {
@@ -297,9 +305,9 @@ test('an agent by hand gets no release because of its name', async (t) => {
   assert.deepEqual(listOf(planned, 'qa-engineer'), ['fable']);
 });
 
-test('a release ends with the last job that needs it, and with no other', async (t) => {
+test('a release ends with the last job that needs it, and with no other', () => {
   // The setup ends the mode in which a vendor could review its own work.
-  const within = projectWith(t, (file) => {
+  const within = memoryWith((file) => {
     file.schemaVersion = 10;
     file.models.push(fable);
     file.review.familyMode = 'single-family';
@@ -309,22 +317,22 @@ test('a release ends with the last job that needs it, and with no other', async 
     file.security.providerData.push(release('anthropic', ['review']));
   });
   // Until then the release is needed.
-  await reviewed(within, '--written-by', 'google', '--by', 'openai');
+  within.review({ writtenBy: 'google', by: 'openai' });
   assert.equal(releases(within).length, 2);
-  await apply(within, 'review', '--reviewers', 'gpt-6.1-sol:xhigh');
+  within.apply('review', { reviewers: 'gpt-6.1-sol:xhigh' });
   assert.deepEqual(releases(within), ['openai: review of base+candidate']);
 
   // A worker needs another release, so it keeps none for reviews.
-  const worker = projectWith(t, (file) => {
+  const worker = memoryWith((file) => {
     file.models.push(astra);
     file.router.assignments.push({ role: 'work-codex', profiles: ['worker'] });
     file.work = { roles: ['work-codex'] };
   });
-  await apply(worker, 'review', '--reviewers', 'gemini-4-neon:high');
+  worker.apply('review', { reviewers: 'gemini-4-neon:high' });
   assert.deepEqual(releases(worker), ['google: review of base+candidate']);
 
   // An agent by hand that follows no family rule can write plans, too.
-  const plans = projectWith(t, (file) => {
+  const plans = memoryWith((file) => {
     file.schemaVersion = 8;
     file.models.push(fable);
     byHand(file, 'by-hand', ['fable'], 'any');
@@ -332,21 +340,20 @@ test('a release ends with the last job that needs it, and with no other', async 
     file.qa = { required: [{ role: 'plan', paths: 'repository' }] };
     file.security.providerData.push(release('anthropic', ['qa'], ['base']));
   });
-  await apply(plans, 'review');
+  plans.apply('review');
   assert.deepEqual(releases(plans), ['openai: review of base+candidate', 'anthropic: qa of base']);
 
   // A second review may be by the vendor of the work, so its list needs the release by itself.
-  const second = makeProject(t, example());
-  const google = ['--written-by', 'google', '--by', 'openai', '--second', 'openai'];
-  await reviewed(second, ...google);
-  await reviewed(second, '--written-by', 'anthropic', '--by', 'openai', '--second', 'anthropic');
+  const second = memoryProject(example());
+  second.review({ writtenBy: 'google', by: 'openai', second: 'openai' });
+  second.review({ writtenBy: 'anthropic', by: 'openai', second: 'anthropic' });
   assert.deepEqual(listOf(second, 'second-review'), ['openai-review']);
   assert.deepEqual(releases(second), [
     'openai: review of base+candidate',
     'anthropic: review of base+candidate',
   ]);
   // It leaves with the first review.
-  await apply(second, 'verify');
+  second.apply('verify');
   assert.deepEqual([fileOf(second).review, releases(second)], [undefined, []]);
 });
 
@@ -371,7 +378,7 @@ test('a release that only gains a side is marked, and a plan that never starts i
   await apply(project, 'review-and-qa', '--qa', 'claude-fable-5-2:high');
 });
 
-test('what a project has said about its plans, levels and payment stays', async (t) => {
+test('what a project has said about its plans, levels and payment stays', () => {
   const planned = (file: File) => {
     file.schemaVersion = 10;
     file.models.push(fable, profile('more', 'anthropic', 'claude', 'claude-opus-5-6'));
@@ -379,7 +386,7 @@ test('what a project has said about its plans, levels and payment stays', async 
     file.qa = { required: [{ role: 'plan', paths: ['src/'] }] };
     file.security.providerData.push(release('anthropic', ['qa'], ['base']));
   };
-  const project = projectWith(t, (file) => {
+  const project = memoryWith((file) => {
     planned(file);
     file.mergeGovernance.verdict.effectLevel = 'observing';
     file.credentials = {
@@ -391,27 +398,27 @@ test('what a project has said about its plans, levels and payment stays', async 
     delete file.router.route;
     file.router.maxBudgetUsd = 5;
   });
-  assert.match(await apply(project, 'review-and-qa'), /Nothing was written/u);
-  await apply(project, 'review-and-qa', '--reviewers', 'gpt-6.1-sol:high');
+  assert.equal(project.apply('review-and-qa').changed, false);
+  project.apply('review-and-qa', { reviewers: 'gpt-6.1-sol:high' });
   const file = fileOf(project);
   assert.equal(file.schemaVersion, 10);
   assert.deepEqual(listOf(project, 'plan'), ['fable', 'more']);
   assert.equal(file.mergeGovernance.verdict.effectLevel, 'observing');
   assert.equal(file.router.route, undefined);
   // The plans leave with their rule.
-  await apply(project, 'review');
+  project.apply('review');
   assert.deepEqual(fileOf(project).review.familyPolicy, [
     { role: 'review', policy: 'other-family' },
   ]);
 
   // A review that joins the plans takes their paths, and the plans take those of a review.
-  const plans = projectWith(t, (value) => {
+  const plans = memoryWith((value) => {
     planned(value);
     value.router.assignments.shift();
     value.review = { familyPolicy: value.review.familyPolicy.slice(1) };
     value.mergeGovernance = {};
   });
-  await apply(plans, 'review-and-qa', '--writers', 'claude');
+  plans.apply('review-and-qa', { writers: 'claude' });
   const joined = fileOf(plans);
   assert.deepEqual(joined.review.required, [{ role: 'review', paths: ['src/'] }]);
   assert.deepEqual(joined.mergeGovernance, {
@@ -421,47 +428,46 @@ test('what a project has said about its plans, levels and payment stays', async 
   joined.review.required[0].paths = ['lib/'];
   delete joined.qa;
   plans.write(joined);
-  await apply(plans, 'review-and-qa');
+  plans.apply('review-and-qa');
   assert.deepEqual(fileOf(plans).qa.required[0].paths, ['lib/']);
 });
 
-test('another effort keeps the key of a model, and a client keeps the profile of a replaced list', async (t) => {
-  const project = projectWith(t, (file) => {
+test('another effort keeps the key of a model, and a client keeps the profile of a replaced list', () => {
+  const project = memoryWith((file) => {
     file.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_OWN_KEY' }] };
     file.models[0].credentialName = 'TEMRAX_OWN_KEY';
   });
-  await apply(project, 'review', '--reviewers', 'gpt-6.1-sol:high');
+  project.apply('review', { reviewers: 'gpt-6.1-sol:high' });
   const [reviewer] = listOf(project, 'review');
   assert.equal(
     fileOf(project).models.find(({ id }: { id: string }) => id === reviewer).credentialName,
     'TEMRAX_OWN_KEY',
   );
 
-  await reviewed(project, '--written-by', 'anthropic', '--by', 'google');
+  project.review({ writtenBy: 'anthropic', by: 'google' });
   const file = fileOf(project);
   file.agents = [{ agent: 'helper', client: 'antigravity', profiles: ['google-review'] }];
   project.write(file);
-  await reviewed(project, '--written-by', 'anthropic', '--by', 'openai');
+  project.review({ writtenBy: 'anthropic', by: 'openai' });
   assert.ok(ids(project).includes('google-review'));
 
   // Over a key the command names the key of a second reviewer as well.
   Object.assign(file.router, { route: 'api-first', maxBudgetUsd: 5 });
   project.write(file);
-  const both = ['--written-by', 'anthropic', '--by', 'openai', '--second', 'claude-fable-5-2:high'];
-  await reviewed(project, ...both);
+  project.review({ writtenBy: 'anthropic', by: 'openai', second: 'claude-fable-5-2:high' });
   const named = fileOf(project).credentials.names.map(
     ({ provider }: { provider: string }) => provider,
   );
   assert.ok(named.includes('anthropic'), named.join());
 });
 
-test('a vendor beside a named model of its own is the next one, again on the second call', async (t) => {
-  const project = makeProject(t, example());
+test('a vendor beside a named model of its own is the next one, again on the second call', () => {
+  const project = memoryProject(example());
   const works = [
-    ...['--written-by', 'anthropic', '--by', 'gemini-4-carbon:high,google'],
-    ...['--written-by', 'openai', '--by', 'google'],
-  ];
-  await reviewed(project, ...works);
+    { writtenBy: 'anthropic', by: 'gemini-4-carbon:high,google' },
+    { writtenBy: 'openai', by: 'google' },
+  ] as const;
+  project.review(...works);
   const models = () =>
     fileOf(project).review.writtenBy.map(({ profiles }: { profiles: string[] }) =>
       profiles.map(
@@ -469,12 +475,12 @@ test('a vendor beside a named model of its own is the next one, again on the sec
       ),
     );
   assert.deepEqual(models(), [['gemini-4-carbon', 'gemini-4-neon'], ['gemini-4-neon']]);
-  const before = textOf(project);
-  await reviewed(project, ...works);
-  assert.equal(textOf(project), before);
+  const before = structuredClone(project.file);
+  project.review(...works);
+  assert.deepEqual(project.file, before);
   // Its own list comes first.
-  await reviewed(project, '--written-by', 'openai', '--by', 'gemini-4-carbon:high');
-  await reviewed(project, '--written-by', 'openai', '--by', 'google');
+  project.review({ writtenBy: 'openai', by: 'gemini-4-carbon:high' });
+  project.review({ writtenBy: 'openai', by: 'google' });
   assert.deepEqual(models()[1], ['gemini-4-carbon']);
 });
 
@@ -538,14 +544,14 @@ test('a first setup commits the profile that nextest needs', async (t) => {
   );
 });
 
-test('a model that only the project knows can review and write', async (t) => {
+test('a model that only the project knows can review and write', () => {
   const house = profile('house', 'openai', 'gpt', 'house-model');
-  const project = projectWith(t, (file) => {
+  const project = memoryWith((file) => {
     file.models.push(house);
   });
-  await apply(project, 'review', '--reviewers', 'house-model:high');
+  project.apply('review', { reviewers: 'house-model:high' });
   assert.deepEqual(listOf(project, 'review'), ['house']);
-  await reviewed(project, '--written-by', 'house-model', '--by', 'anthropic');
+  project.review({ writtenBy: 'house-model', by: 'anthropic' });
   assert.deepEqual(fileOf(project).review.writtenBy, [
     { role: 'review', model: 'house-model', profiles: ['anthropic-review'] },
   ]);
@@ -652,8 +658,8 @@ test('the setups end in files that say the same as their table', async (t) => {
   }
 });
 
-test('of two profiles with one model each list keeps the one it has', async (t) => {
-  const project = projectWith(t, (file) => {
+test('of two profiles with one model each list keeps the one it has', () => {
+  const project = memoryWith((file) => {
     file.schemaVersion = 10;
     const [sol] = file.models;
     file.models = [{ ...sol, id: 'for-google' }, sol, ...file.models.slice(1)];
@@ -662,17 +668,17 @@ test('of two profiles with one model each list keeps the one it has', async (t) 
   });
   const lists = () => [listOf(project, 'review'), fileOf(project).review.writtenBy[0].profiles];
   const before = lists();
-  await apply(project, 'review');
+  project.apply('review');
   assert.deepEqual(lists(), before);
-  await reviewed(project, '--written-by', 'google', '--by', 'gpt-6.1-sol:xhigh');
+  project.review({ writtenBy: 'google', by: 'gpt-6.1-sol:xhigh' });
   assert.deepEqual(lists(), before);
   assert.ok(ids(project).includes('for-google') && ids(project).includes('openai-review'));
   // Of two of them in one list the first one stays, wherever it stands in `models`.
-  const double = projectWith(t, (file) => {
+  const double = memoryWith((file) => {
     file.models = [{ ...file.models[0], id: 'spare' }, ...file.models];
     file.router.assignments[0].profiles = ['openai-review', 'spare'];
   });
-  await apply(double, 'review');
+  double.apply('review');
   assert.deepEqual(listOf(double, 'review'), ['openai-review']);
 });
 
