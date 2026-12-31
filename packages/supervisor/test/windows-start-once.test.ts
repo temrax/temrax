@@ -4,12 +4,13 @@ import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { nativeExecution } from '../src/execution.ts';
 import { HelperFailure } from '../src/helper.ts';
 import { identityProbe, provisionCurrentHelper } from '../src/host.ts';
-import { inspect, recover, start } from '../src/windows/index.ts';
+import { cancel, inspect, recover, start, stillRunning } from '../src/windows/index.ts';
 import type { Ticket } from '../src/windows/index.ts';
 import { keeperArguments } from '../src/windows/provision.ts';
 import { injected, refusedSync } from './support/inject.ts';
@@ -115,5 +116,108 @@ test(
     // The same number with another creation time: that maker has ended, so the launch never comes.
     const earlier = String(BigInt(created) - 1n);
     assert.deepEqual(inspect(reserved(3, earlier)), { state: 'launch-failed' });
+  },
+);
+
+const keeperVerbs = ['birth', 'identity', 'seal', 'cleanup'];
+const asked = (started: string[]) => started.filter((name) => keeperVerbs.includes(name));
+const quick = (cwd: string, script: string) => ({
+  executable: process.execPath,
+  cwd,
+  args: ['-e', script],
+  env: {},
+  input: '',
+});
+
+test(
+  'a job waited for by the process that started it costs no helper call from start to confirmed end',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    await ended(await start(slot, command));
+    const { result, started } = await counted(() =>
+      nativeExecution(slot)(quick(slot, 'setTimeout(() => process.stdout.write("ran"), 700)')),
+    );
+    assert.equal(result.confirmedEnd, true);
+    assert.equal(result.stdout, 'ran');
+    assert.deepEqual(asked(started), []);
+    assert.equal(started.filter((name) => name === 'stream').length, 1);
+  },
+);
+
+test(
+  'a keeper that dies without a receipt is proven ended by the helper before its job is cleaned up',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const ticket = await start(slot, { ...command, args: ['-e', 'setInterval(() => {}, 1000)'] });
+    const keeper = Number(
+      readFileSync(join(slot, 'generation-1', 'keeper'), 'utf8').split('\n')[1],
+    );
+    // The living twin: the same job answers without a helper call while its keeper runs.
+    const alive = await counted(() => inspect(ticket));
+    assert.equal(alive.result.state, 'running');
+    assert.deepEqual(asked(alive.started), []);
+    assert.equal(stillRunning(ticket), true);
+    process.kill(keeper);
+    const until = Date.now() + 60_000;
+    let after = await counted(() => inspect(ticket));
+    while (after.result.state !== 'crash-cleanup' && Date.now() < until) {
+      await delay(50);
+      after = await counted(() => inspect(ticket));
+    }
+    assert.equal(after.result.state, 'crash-cleanup');
+    // Its end first, then the empty job, then the end of its root: each by the helper itself.
+    assert.deepEqual(asked(after.started), ['identity', 'cleanup', 'identity']);
+    assert.equal(stillRunning(ticket), false);
+  },
+);
+
+test(
+  'a keeper record that names another process than the one started here is asked of the helper',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const ticket = await start(slot, { ...command, args: ['-e', 'setInterval(() => {}, 1000)'] });
+    const record = join(slot, 'generation-1', 'keeper');
+    const own = readFileSync(record, 'utf8');
+    try {
+      const { pid, created } = identityProbe().current();
+      writeFileSync(record, [ticket.token, pid, created].join('\n'));
+      const other = await counted(() => inspect(ticket));
+      assert.equal(other.result.state, 'running');
+      assert.deepEqual(asked(other.started), ['identity']);
+    } finally {
+      writeFileSync(record, own);
+      cancel(ticket);
+      await ended(ticket);
+    }
+  },
+);
+
+test(
+  'a standing receipt needs no identity, and counts only beside the unchanged recorded helper',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const ticket = await start(slot, command);
+    await ended(ticket);
+    while (stillRunning(ticket)) await delay(20);
+    const intact = await counted(() => inspect(ticket));
+    assert.equal(intact.result.state, 'confirmed-end');
+    assert.deepEqual(asked(intact.started), []);
+    const script = join(dirname(provisionCurrentHelper().path), 'keeper.py');
+    const bytes = readFileSync(script);
+    writeFileSync(script, Buffer.concat([bytes, Buffer.from('#')]));
+    const unavailable = { state: 'unconfirmed', reason: 'artifact-unavailable' };
+    assert.deepEqual(inspect(ticket), unavailable);
+    writeFileSync(script, bytes);
+    assert.equal(inspect(ticket).state, 'confirmed-end');
+    // Without the receipt the keeper's identity decides again: it ended and left no witness.
+    rmSync(join(slot, 'generation-1', 'receipt'));
+    rmSync(join(slot, 'generation-1', 'request'));
+    const lost = await counted(() => inspect(ticket));
+    assert.deepEqual(lost.result, { state: 'unconfirmed', reason: 'witness-lost' });
+    assert.deepEqual(asked(lost.started), ['identity']);
   },
 );

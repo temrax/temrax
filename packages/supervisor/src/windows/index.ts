@@ -1,9 +1,9 @@
 import { commandDigest, connectIO, validateIO, firstErrorBytes } from '../io.ts';
 import type { CommandIO } from '../io.ts';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { generations, startRequest, type StartRequest } from '../generations.ts';
-import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -219,6 +219,15 @@ function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {
     ? answer.status
     : answer.failure();
 }
+// The keepers this process started, by ticket, until Node reports their exit. Node holds the handle
+// of each: a question through it reaches exactly that process, whatever becomes of its number.
+const startedKeepers = new Map<string, ChildProcess>();
+/** Whether the job's keeper is one this process started and Windows says that it runs now. */
+function runsHere(t: Ticket, keeper?: Identity): boolean {
+  const child = startedKeepers.get(t.token);
+  if (child === undefined || (keeper !== undefined && child.pid !== keeper.pid)) return false;
+  return child.kill(0);
+}
 function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
     return unknown('invalid-ticket');
@@ -247,8 +256,12 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
     return { state: 'launch-failed' };
   const keeper = identity(owner);
   if (!keeper || owner![0] !== t.token) return unknown('identity-mismatch');
-  // Check identity first. Evidence read after confirmed death can no longer race a writer.
-  const live = living(exe, keeper);
+  // Check identity first. Evidence read after confirmed death can no longer race a writer. A
+  // receipt decides whether its keeper lives or not, and a keeper of this process needs no helper
+  // to be seen running; that it ended is always the helper's answer.
+  const received = fields(folder, 'receipt') !== undefined;
+  const asked = !received && !runsHere(t, keeper);
+  const live = asked ? living(exe, keeper) : 0;
   // A failed identity call stays the cause of every unproven answer read after it.
   const seen = live instanceof HelperFailure ? live : undefined;
   let decided: State;
@@ -269,6 +282,8 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
         return unknown('record-unreadable');
       if (rootRecord && (!root || rootRecord[0] !== t.token)) return unknown('record-unreadable');
       if (receipt) {
+        // The recorded version is checked for every end, also when it had nothing to answer.
+        if (!asked) exe.checked();
         if (!intent || receipt[0] !== t.token) return unknown('record-unreadable');
         // A fast root may publish its identity and exit between the two reads.
         const terminalRoot = fields(folder, 'root');
@@ -276,7 +291,7 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
           return unknown('record-unreadable');
         return confirmed(receipt, identity(terminalRoot));
       }
-      if (!intent && root) return unknown('record-unreadable');
+      if (received || (!intent && root)) return unknown('record-unreadable');
       if (live === 3) {
         if (!intent) return { state: 'launch-failed' };
         if (!request) return unknown('witness-lost');
@@ -420,6 +435,17 @@ const validTicket = (t: Ticket) =>
   t.generation >= 1 &&
   nonce.test(t.token);
 export const inspect = reap;
+/**
+ * Whether a job this process started plainly still runs: its keeper lives and has published nothing
+ * about an end, so an inspection could not answer more. A wait asks this between inspections. It
+ * is no answer about the job: after `false`, also for a job of another process, `inspect` decides.
+ */
+export function stillRunning(ticket: Ticket): boolean {
+  return (
+    runsHere(ticket) &&
+    !['receipt', 'empty', 'read-error'].some((name) => existsSync(join(directory(ticket), name)))
+  );
+}
 
 // Reads the numbers of the processes in a job object. It opens the job for queries alone, so nothing
 // here can change it, and the pinned keeper needs no verb for it.
@@ -728,9 +754,13 @@ async function launchReserved(
     outputClosed = true;
   });
   let spawnError: Error | undefined;
-  child.once('error', (error) => {
-    spawnError = error;
+  child.on('error', (error) => {
+    spawnError ??= error;
   });
+  if (child.pid !== undefined) {
+    startedKeepers.set(ticket.token, child);
+    child.once('exit', () => startedKeepers.delete(ticket.token));
+  }
   child.unref();
   const deadline = Date.now() + 15000;
   do {
