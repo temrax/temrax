@@ -2,10 +2,67 @@
 // `--test-command` / `--test-reports` line grounded in the project's tracked files (and refuse
 // without a fabricated line when no JUnit/Jest-JSON runner can be proven).
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { NPM_LOCK_V3, PNPM_LOCK_V9, project } from './support/preset-javascript.ts';
+import { commitAll } from './support/test-command.ts';
+
+test('V1.419: the suggested npm command builds TypeScript and reports the compiled test', async (t) => {
+  const manifest = (scripts: Record<string, string>) => JSON.stringify({ name: 'sample', scripts });
+  const p = project(t, {
+    'package.json': manifest({ test: 'node --test test/*.test.ts' }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/a.test.ts':
+      'import { test } from "node:test"; const name: string = "compiled suite"; test(name, () => {});',
+    '.gitignore': 'dist/\n',
+  });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  assert.equal(p.stack().adapter, 'node');
+  const scripts = { build: 'tsc', test: 'npm run build && node --test dist/test/*.test.js' };
+  commitAll(p.folder, {
+    'package.json': manifest(scripts),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { rootDir: '.', outDir: 'dist', module: 'commonjs', noCheck: true },
+    }),
+  });
+  const refused = await p.init();
+  assert.equal(refused.exit, EXIT.refused);
+  const message = String(refused.answer.message);
+  const lines = message.split('\n');
+  const entry = lines.find((line) => line.startsWith('"test:temrax"'));
+  const command = lines.find((line) => line.startsWith('temrax init '));
+  assert.ok(entry && command, message);
+  commitAll(p.folder, {
+    'package.json': manifest({ ...scripts, ...JSON.parse(`{${entry}}`) }),
+    '.gitignore': readFileSync(join(p.folder, '.gitignore'), 'utf8') + '\ntemrax-report.xml\n',
+  });
+  const applied = await p.init(...extractCopyableFlags(command));
+  assert.equal(applied.exit, EXIT.passed, JSON.stringify(applied.answer));
+  const stack = p.stack();
+  assert.equal(stack.adapter, 'command');
+  assert.deepEqual(stack.commands?.[0]?.args, ['run', 'test:temrax']);
+  assert.deepEqual(stack.commands?.[0]?.reports, [{ files: 'temrax-report.xml' }]);
+  execSync('npm run test:temrax', {
+    cwd: p.folder,
+    env: {
+      SystemRoot: process.env.SystemRoot,
+      HOME: p.folder,
+      USERPROFILE: p.folder,
+      PATH:
+        resolve(import.meta.dirname, '../../../node_modules/.bin') + delimiter + process.env.PATH,
+      npm_config_offline: 'true',
+      npm_config_cache: join(p.folder, 'cache'),
+    },
+  });
+  assert.match(
+    readFileSync(join(p.folder, 'temrax-report.xml'), 'utf8'),
+    /<testcase [^>]*name="compiled suite"/u,
+  );
+});
 
 function extractCopyableFlags(message: string): string[] {
   const start = message.indexOf('--test-command "');
