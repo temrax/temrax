@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { setup, withProtectedImport, withDirectCaller } from './support/qa-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 for (const movedFile of [
   'src/a.ts',

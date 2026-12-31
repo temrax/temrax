@@ -12,6 +12,9 @@ import { baseCure } from '../src/cures.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath, makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const OWNERS = join('jobs', 'owners', 'state.json');
 const passing = "import test from 'node:test';\ntest('adds', () => {});\n";

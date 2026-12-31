@@ -21,6 +21,9 @@ import {
 } from '../../router/test/support/openai.ts';
 import { PROMPT, reviewOnly } from './support/review.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const review = {
   provider: 'openai',

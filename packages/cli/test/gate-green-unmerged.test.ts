@@ -6,6 +6,9 @@ import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
 import { greenWorld, verifyGreen, acceptScreens, withGreen } from './support/gate-green.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('stale base: main moved after the decision basis, the adapter refuses and nothing merges', async (t) => {
   const world = await greenWorld(t, 'required');

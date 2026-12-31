@@ -15,6 +15,9 @@ import { example } from './support/deliver-main.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { command, configuration } from './support/test-command.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('an unreadable name gets the spelling rule and a measured lowercase name delivers', async (t) => {
   for (const name of ['nanDiscount', 'nan-discount']) {

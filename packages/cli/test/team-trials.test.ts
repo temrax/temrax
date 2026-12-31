@@ -9,6 +9,9 @@ import { gitPath } from './support/world.ts';
 import { git } from './support/gate-world.ts';
 import { command, configuration, PASSED } from './support/test-command.ts';
 import { project, fixture } from './support/team-runner.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('initial setup and manual trials run without the protected workflow source', async (t) => {
   const f = fixture(t, undefined, project('workflow-queue', 'setup'));

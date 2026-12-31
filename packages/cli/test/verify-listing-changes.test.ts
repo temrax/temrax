@@ -1,5 +1,8 @@
 import test from 'node:test';
 import { HIDING, write, helper, own, listing, comparison } from './support/verify-listing.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const unlinked = `rmSync('src/.gitignore');${write('src/.gitignore', HIDING)}`;
 const name = (what: string) => `listing and ignore files: a test file ${what}`;

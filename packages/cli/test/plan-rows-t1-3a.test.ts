@@ -28,6 +28,9 @@ import {
   workflowsRule,
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 type Rule = Record<string, unknown>;
 

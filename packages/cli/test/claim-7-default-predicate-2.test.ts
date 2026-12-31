@@ -5,6 +5,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REQUIRED, delivery, verified } from './support/claim-7-default-predicate.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('claim 7 under the default predicate: a refused run, a missing result and a result cut short never check the delivery', async (t) => {
   // Bound, refused: a run under an approval the store does not hold is blocked and recorded.

@@ -4,6 +4,9 @@ import test from 'node:test';
 import { fixture } from './support/image-delivery.ts';
 import { hero, requests } from './support/image-reports.ts';
 import { jpeg } from '../../router/test/support/pictures.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('D1, Major 5, Minor 8: one retry after no merges and deliver shows both attempts with first reason and who answered', async (t) => {
   const f = await fixture(t, requests());

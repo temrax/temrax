@@ -5,6 +5,9 @@ import test from 'node:test';
 import { git } from './support/gate-world.ts';
 import { command, configuration } from './support/test-command.ts';
 import { project, fixture } from './support/team-runner.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('changed commands run under both sets of rules and the failing set blocks', async (t) => {
   const f = fixture(t, project('workflow-pr'), project('workflow-pr', 'fails'));

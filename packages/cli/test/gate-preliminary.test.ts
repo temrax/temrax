@@ -35,6 +35,9 @@ import {
   type GateWorldOptions,
 } from './support/gate-world.ts';
 import { gitPath, RELEASE } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 /** A contract head without surfaces, so no acceptance is required; `scope` as named. */
 function head(scope: ContractHeadV2['scope'] = 'repository', name = 'demo'): ContractHeadV2 {

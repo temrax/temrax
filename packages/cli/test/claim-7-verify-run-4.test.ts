@@ -9,6 +9,9 @@ import { createPrivateFolder, placesOf } from '../src/places.ts';
 import { markCaller } from '../src/session-mark.ts';
 import { liveRun, resultFacts, VERIFIED_PROJECT } from './support/claim-7.ts';
 import { makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('claim 7: the name of the calling session never changes a verify run', async (t) => {
   const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: VERIFIED_PROJECT });

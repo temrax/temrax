@@ -23,6 +23,9 @@ import type { ContractHead } from '@temrax/schema/verify';
 import { verifyMerge } from '../src/verify.ts';
 import { gitPath } from './support/world.ts';
 import { save, prepare, pair } from './support/verify-module.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('receipt inputs include an ignored file below the checkout root', async (t) => {
   for (const { target, head, folder } of pair(t)) {

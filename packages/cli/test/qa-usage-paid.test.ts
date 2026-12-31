@@ -9,6 +9,9 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 import { NAME } from './support/gate-world.ts';
 import { overLimit, routed, sha256 } from './support/qa-usage.ts';
 import { answer, setup } from './support/qa-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 for (const blocked of [false, true])
   test(

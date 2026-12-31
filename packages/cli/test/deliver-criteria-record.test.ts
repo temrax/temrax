@@ -8,6 +8,9 @@ import { commit, countedStock, deliveries, measured, stock } from './support/cri
 import { pullRule } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const line = 'Criterion install-doc in docs/setup.md: installation => Run setup';
 const report = measured(countedStock);

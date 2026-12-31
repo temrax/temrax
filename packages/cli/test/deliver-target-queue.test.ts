@@ -4,6 +4,9 @@ import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup } from './support/delivery.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a delivery lands on the default branch GitHub reports, whatever its name', async (t) => {
   const { world, service, target, row, remote, hostFor, onRead, onLanding } = await setup(

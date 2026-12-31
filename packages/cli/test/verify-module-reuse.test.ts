@@ -6,6 +6,9 @@ import { CONTRACT, verifyWorld } from './support/verify.ts';
 import type { ContractHead } from '@temrax/schema/verify';
 import { verifyMerge } from '../src/verify.ts';
 import { prepare } from './support/verify-module.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('delivery reuses the same inputs and runs again after an ignored input changes', async (t) => {
   for (const child of [false, 'nested'] as const) {

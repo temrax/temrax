@@ -13,6 +13,9 @@ import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('two first runs keep a new Node project clean and foreign files still block admission', async (t) => {
   const w = verifyWorld(t, { schemaVersion: 7, evidence: { verify: { effectLevel: 'required' } } });

@@ -5,6 +5,9 @@ import { test } from 'node:test';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { delivered, sha256 } from './support/qa-usage.ts';
 import { setup } from './support/qa-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 for (const policy of ['warn', 'default', 'stop'] as const)
   test(

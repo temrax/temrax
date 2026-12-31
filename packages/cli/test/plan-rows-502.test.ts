@@ -37,6 +37,9 @@ import { setup } from './support/delivery.ts';
 import { gateWorld, git, type GateWorld } from './support/gate-world.ts';
 import { onPlatform } from './support/review-platform.ts';
 import { gitPath, makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 /** The arguments of `temrax gate` on GitHub; the host answers in place of the named `gh`. */
 function githubGateArgs(world: GateWorld): string[] {

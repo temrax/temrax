@@ -12,6 +12,9 @@ import { deliveries, withInstructions } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath, KEY_VALUE } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 function printedCommands(output: string): string[] {
   const lines = output.split('\n');

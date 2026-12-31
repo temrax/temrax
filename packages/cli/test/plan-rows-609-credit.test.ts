@@ -10,6 +10,9 @@ import {
   readStatus,
   setupCaller,
 } from './support/plan-rows-609.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test(`narrow QA and review survive ${dependency}`, compiledToyOptions(), (t) =>
   checkSurvivingCredit(t, 'narrow', dependency),

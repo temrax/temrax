@@ -6,6 +6,9 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 import { delivered, overLimit, sha256 } from './support/qa-usage.ts';
 import { answer } from './support/qa-world.ts';
 import { MODEL } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test(
   'observe counts a review and each QA run once at their own change, with role, model, effort and time',

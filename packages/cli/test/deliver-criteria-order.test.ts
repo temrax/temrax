@@ -8,6 +8,9 @@ import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { baseConfig, requests, tool } from './support/image-reports.ts';
 import { launcher } from './support/verify-listing.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a different value wins before an outstanding image request, a match reaches that request', async (t) => {
   const files = tool(requests());

@@ -7,6 +7,9 @@ import { indexPath } from '../src/commands/judge.ts';
 import { commit, deliveries, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { PASSED, command, configuration } from './support/test-command.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 // Model the index the older runner wrote, before the verifier reads and hashes it.
 // All receipts and green records are then created and checked by the real verifier.

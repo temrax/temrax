@@ -34,6 +34,9 @@ import {
   records,
 } from '../../vcs-github/test/support/world.ts';
 import { makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('row 12, row 13, row 14: exact 0/1/5/6/8 checks, overlapping checks, 1-commit disabled settings, null methods, and release/2.x branch', async (t) => {
   const at = await setup(t, 'pass', 'release/2.x');

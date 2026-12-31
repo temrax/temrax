@@ -14,6 +14,9 @@ import { commandWorld, commitAll, FAILED } from './support/test-command.ts';
 import { baseConfig, both, checker, plain, requests, tool } from './support/image-reports.ts';
 import { git } from './support/gate-world.ts';
 import { writing, jpeg, webp, yes } from '../../router/test/support/pictures.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('C1, V1, V2: only fresh requests are counted and verification needs no provider', async (t) => {
   const world = commandWorld(t, tool(both), plain);
