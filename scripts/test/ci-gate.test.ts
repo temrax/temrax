@@ -613,7 +613,7 @@ test('gate: Linux parts must be disjoint sorted lists of test files, and only wi
     [['docs/glossary.md']],
     [['test/a b.test.mjs']],
     [[7]],
-    Array.from({ length: 9 }, (_, at) => [`test/${at}.test.mjs`]),
+    Array.from({ length: 13 }, (_, at) => [`test/${at}.test.mjs`]),
     'test/a.test.mjs',
   ])
     assert.match(
@@ -765,14 +765,19 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
   }
   const whole = {
     ...contract,
-    linuxParts: Array.from({ length: 8 }, (_, i) => [`test/${i}.test.mjs`]),
+    linuxParts: Array.from({ length: 12 }, (_, i) => [`test/${i}.test.mjs`]),
   };
   assert.deepEqual(gate(needsOf(whole), event).problems, []);
   assert.deepEqual(JSON.parse(testMatrixOutput(whole)), {
     line: ['24.12', '26'],
-    part: [1, 2, 3, 4, 5, 6, 7, 8],
-    parts: [8],
+    part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    parts: [12],
   });
+  const overLinux = {
+    ...contract,
+    linuxParts: Array.from({ length: 13 }, (_, i) => [`test/${i}.test.mjs`]),
+  };
+  assert.equal(gate(needsOf(overLinux), event).passed, false);
 });
 
 test('gate: Windows parts must match the plan outputs, exist exactly with the job, and be disjoint', async () => {

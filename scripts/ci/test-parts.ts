@@ -4,7 +4,7 @@
 // minimize the worse normalized finish. With one sample keep the five percent allowance.
 
 export type Platform = 'linux' | 'windows';
-export const MAX_PARTS = { linux: 8, windows: 36 } as const;
+export const MAX_PARTS = { linux: 12, windows: 36 } as const;
 /** Upper bound for an explicit full-suite Windows part count in a merge group. */
 export const MAX_MERGE_GROUP_WINDOWS_PARTS = 60;
 export const TIMES_FILE = {
