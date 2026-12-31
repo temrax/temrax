@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
-import { correctionWarning, notAssigned } from '../src/review.ts';
+import { notAssigned } from '../src/review.ts';
 
 const claude = {
   id: 'opus',
@@ -37,8 +37,6 @@ const skipped = [
 ];
 const original =
   'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
-const codex = { CODEX_THREAD_ID: '00000000-0000-4000-8000-000000000001' };
-const writer = authors.slice(0, 1);
 
 test('a refusal for shared families explains how to add a reviewer and leaves self-review to the user', () => {
   const reason = { code: 'no_eligible_profile' as const, detail: { role, skipped } };
@@ -51,40 +49,9 @@ test('a refusal for shared families explains how to add a reviewer and leaves se
   assert.ok(!('hint' in notAssigned(reason, known, false)));
 });
 
-test('only the known caller who would leave no reviewer gets the correction warning', () => {
-  const warning =
-    'Corrections by gpt leave no reviewer, so let claude make them or add a reviewer.';
-  assert.equal(correctionWarning(config, role, writer, codex, null), warning);
-  assert.equal(correctionWarning(config, role, writer, {}, 'openai'), warning);
-  assert.equal(correctionWarning(config, role, writer, {}, null), '');
-  assert.equal(correctionWarning(config, role, writer, codex, 'anthropic'), '');
-  const claudeSession = { CLAUDE_CODE_SESSION_ID: codex.CODEX_THREAD_ID };
-  assert.equal(correctionWarning(config, role, writer, claudeSession, null), '');
-  assert.equal(correctionWarning(config, role, writer, { ...claudeSession, ...codex }, null), '');
-});
-
 test('a mixed or empty skip list keeps the existing hint', () => {
   for (const list of [[skipped[0], { profile: 'sol', cause: 'model_shared' }], [], undefined]) {
     const reason = { code: 'no_eligible_profile' as const, detail: { role, skipped: list } };
     assert.equal(notAssigned(reason, known).hint, original);
   }
-});
-
-test('a correction can switch from an author list to the general list with a third provider', () => {
-  const neon = {
-    id: 'neon',
-    provider: 'google',
-    family: 'gemini',
-    model: 'gemini-4-neon',
-    effort: 'high',
-  };
-  const own = resolveConfig({
-    project: JSON.stringify({
-      ...project,
-      models: [...project.models, neon],
-      router: { assignments: [{ role, profiles: ['neon'] }] },
-      review: { ...project.review, writtenBy: [{ role, family: 'claude', profiles: ['sol'] }] },
-    }),
-  });
-  assert.equal(correctionWarning(own, role, writer, codex, null), '');
 });

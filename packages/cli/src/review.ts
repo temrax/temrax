@@ -42,7 +42,6 @@ import {
   correctedUnits,
   declaredFor,
   domainAnswer,
-  judgeEntries,
   listedProfiles,
   planRound,
   readProfileStanding,
@@ -55,7 +54,6 @@ import {
   roundBudget,
   roundUsage,
   renderReport,
-  resolveRole,
   scopeBlock,
   scopedPrompt,
   verdictOutcome,
@@ -105,7 +103,6 @@ import {
 } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { ghCommand } from '@temrax/core';
-import { callingSession, startedByClient } from '@temrax/telemetry';
 import { githubOrder, githubTarget } from '@temrax/vcs-github';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
@@ -155,7 +152,6 @@ import { failedCheck } from './probe-message.ts';
 import type { ClientSettings } from './providers.ts';
 import { checkDays, passedChecks } from './qualification.ts';
 import { providerOf, writerHere } from './agents/computer.ts';
-import { clientProviders } from './agents/selection.ts';
 import { SUGGESTED } from './agents/template.ts';
 import { reviewPrompt } from './reviewer.ts';
 import {
@@ -1061,46 +1057,6 @@ function reviewerHint({ skipped }: Blocked['reason']['detail']): string {
     : 'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
 }
 
-export function correctionWarning(
-  config: EffectiveConfig,
-  role: string,
-  authors: readonly DeclaredAuthor[],
-  environment: Host['environment'],
-  callerProvider: string | null,
-): string {
-  const session = callingSession(environment);
-  if (!session && startedByClient(environment)) return '';
-  const provider = session ? clientProviders[session.client] : callerProvider;
-  if (!provider || (callerProvider && callerProvider !== provider) || !fromVersion5(config))
-    return '';
-  const models = config.models.filter((model) => model.provider === provider);
-  const family = models[0]?.family;
-  if (
-    !family ||
-    models.some((model) => model.family !== family) ||
-    authors.some((author) => author.family === family)
-  )
-    return '';
-  const resolved = resolveRole(config, role);
-  if ('status' in resolved || resolved.policy !== 'other-family') return '';
-  // The client identifies a family, not a particular model. Its models can choose different lists.
-  for (const model of ['unknown', ...models.map((profile) => profile.model)]) {
-    const writers: DeclaredAuthor[] = [...authors, { kind: 'author', family, model }];
-    const { eligible } = judgeEntries({
-      entries: resolved.listFor(writers).entries,
-      policy: resolved.policy,
-      familyMode: config.review.familyMode,
-      authors: writers,
-      firstReview: null,
-    });
-    if (eligible.length) return '';
-  }
-  const author = authors.find(({ kind }) => kind === 'author');
-  return author
-    ? `Corrections by ${family} leave no reviewer, so let ${author.family} make them or add a reviewer.`
-    : '';
-}
-
 /** What to do when a job ended before its first call, `null` when only the message can say it. */
 function jobCure(
   cause: string,
@@ -1558,7 +1514,7 @@ async function checkSelection(
   target: PullTarget,
   authors: AuthorDeclaration | null,
   firstRole: string | null,
-): Promise<AuthorDeclaration | null> {
+): Promise<void> {
   const { config, plan, newest, pair } = planned;
   const record = plan?.status === 'current' ? newest!.record : null;
   if (
@@ -1581,8 +1537,7 @@ async function checkSelection(
   }
   if (authors && authors.candidate !== pair.head)
     throw new CliRefusal('authors_unbound', 'the author declaration must name the current head');
-  if ((target.profile === null && record?.kind !== 'verdict') || 'cause' in planned.read)
-    return authors;
+  if ((target.profile === null && record?.kind !== 'verdict') || 'cause' in planned.read) return;
   requireReadRole(config, target.role);
   const declaration =
     authors ?? (record && { candidate: pair.head, entries: record.binding.authors });
@@ -1595,7 +1550,7 @@ async function checkSelection(
     // Without a declaration a new round can check only the lists of the role.
     if (!target.profile || !listedProfiles(config, target.role).includes(target.profile))
       ineligible();
-    return null;
+    return;
   }
   const assign = await assignmentFor(planned, target, declaration, firstRole);
   const assignment = assign(planned.read);
@@ -1614,7 +1569,6 @@ async function checkSelection(
       used.effort !== chosen.effort)
   )
     throw new CliRefusal('record_mismatch', 'the selected profile has changed since this review');
-  return declaration;
 }
 
 // `status`: the role's records, the newest one's standing and the next round; no job, no write.
@@ -2135,9 +2089,9 @@ async function checkStored(
   { target, planned }: Pick<Chosen, 'target' | 'planned'>,
   authors: AuthorDeclaration,
   firstRole: string | null,
-) {
+): Promise<void> {
   try {
-    return await checkSelection(planned, target, authors, firstRole);
+    await checkSelection(planned, target, authors, firstRole);
   } catch (error) {
     const codes = ['no_eligible_profile', 'profile_not_eligible'];
     if (!(error instanceof CliRefusal) || !codes.includes(error.code)) throw error;
@@ -2180,13 +2134,15 @@ async function checkWriters(
   chosen: Chosen,
   { authors, open = null }: Declared,
   firstRole: string | null,
-) {
+): Promise<void> {
   const { plan, newest } = chosen.planned;
   // The authors of a role result have to be the same ones, which an open question cannot show.
   const counts = open === null || newest?.record.kind === 'verdict';
-  for (const review of chosen.passed) await checkStored(review, authors, firstRole);
-  if (plan?.status === 'current' && counts) return checkStored(chosen, authors, firstRole);
-  return authors;
+  for (const review of [
+    ...chosen.passed,
+    ...(plan?.status === 'current' && counts ? [chosen] : []),
+  ])
+    await checkStored(review, authors, firstRole);
 }
 
 async function readOrder(host: Host, { gh, githubHost, target }: Here): Promise<string> {
@@ -2275,22 +2231,11 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const progress = (answer: DomainAnswer, hint: string) => {
     if (target.operation !== 'review') return hint ? { hint } : {};
     const used = plan?.status === 'current' ? planned.roundsUsed! : planned.units!;
-    const changes = answer.reasons.includes('changes_required');
-    const warning =
-      changes && checked && open === null
-        ? correctionWarning(
-            config,
-            target.role,
-            checked.entries,
-            host.environment,
-            request.callerProvider,
-          )
-        : '';
     return roundSummary(
       used,
       review.rounds,
-      changes,
-      [warning, hint].filter(Boolean).join(' '),
+      answer.reasons.includes('changes_required'),
+      hint,
       planned.linkedRounds,
     );
   };
@@ -2330,14 +2275,10 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   }
   const given = declaredAuthors(request.authors, target, planned);
   const known = here === null ? given! : await authorsHere(host, here, given, planned);
+  if (here !== null) await checkWriters(chosen, known, request.firstRole);
   const { authors, open = null } = known;
-  const checked =
-    here !== null
-      ? await checkWriters(chosen, known, request.firstRole)
-      : plan.status === 'current'
-        ? await checkSelection(planned, target, authors, request.firstRole)
-        : authors;
   if (plan.status === 'current') {
+    if (here === null) await checkSelection(planned, target, given!.authors, request.firstRole);
     // No job: the effective record answers, and is reported from the record alone.
     const stored = planned.newest!;
     const answer = recordAnswer(stored.record, config);

@@ -31,15 +31,7 @@ test('the correction round remembers the authors of the first round', async (t) 
   c.api.answer = 'FINDING: major | example.ts:1 | wrong\nVERDICT: REQUEST_CHANGES';
   const first = await c.review(null, 'run', '--author', 'claude');
   assert.equal(first.exit, EXIT.domainBlocked, JSON.stringify(first.line));
-  assert.doesNotMatch(first.line.hint, /Corrections by/u);
   const codex = c.session('codex', API_MODEL);
-  const current = await c.review(codex, 'run', '--author', 'claude');
-  assert.equal(current.line.status, 'current');
-  assert.equal(
-    current.line.hint,
-    'Corrections by gpt leave no reviewer, so let claude make them or add a reviewer. ' +
-      first.line.hint,
-  );
   c.push({ 'example.ts': 'export const example = 8;\n' });
   const { exit, line } = await c.review(null, 'run', '--author', 'gpt');
   assert.deepEqual([exit, line.reason.code], [EXIT.refused, 'no_eligible_profile']);

@@ -120,51 +120,6 @@ test('delivery names the linked rounds for a current verdict and a blocked repla
   assert.equal(p.api.requests, 2);
 });
 
-test('the last round warns a known caller on both the written and current verdict', async (t) => {
-  const c = reviewCheckout(t, { ...REVIEWED, review: { ...REVIEWED.review, rounds: 1 } });
-  const caller = c.session('codex', API_MODEL);
-  c.api.answer = FINDING;
-  const written = await c.review(caller, 'run', '--author', 'claude');
-  const current = await c.review(caller, 'run', '--author', 'claude');
-  const unknown = await c.review(null, 'run', '--author', 'claude');
-  assert.deepEqual([written.line.status, current.line.status], ['written', 'current']);
-  assert.doesNotMatch(unknown.line.hint, /Corrections by/u);
-  assert.ok(unknown.line.hint.includes(USER));
-  const warning =
-    'Corrections by gpt leave no reviewer, so let claude make them or add a reviewer. ';
-  for (const { line, exit } of [written, current]) {
-    assert.equal(exit, EXIT.domainBlocked);
-    assert.equal(line.hint, warning + unknown.line.hint, line.status);
-  }
-  assert.equal(c.api.requests, 1);
-});
-
-test('a named pull request counts stored writers when warning about a correction', async (t) => {
-  const neon = {
-    id: 'neon',
-    provider: 'google',
-    family: 'gemini',
-    model: 'gemini-4-neon',
-    effort: 'high',
-  };
-  const p = onPlatform(t, {
-    ...CONFIG,
-    models: [...CONFIG.models, neon],
-    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: ['sol', 'neon'] }] },
-  });
-  p.api.answer = FINDING;
-  const first = p.args('run');
-  first.splice(first.indexOf('--authors'), 2, '--author', 'claude', '--author', 'gemini');
-  assert.equal(await run(first, p.host), EXIT.domainBlocked, JSON.stringify(p.last()));
-  assert.equal(p.last().status, 'written');
-  const again = p.args('run', ['--caller-provider', 'openai']);
-  again.splice(again.indexOf('--authors'), 2, '--author', 'claude');
-  assert.equal(await run(again, p.host), EXIT.domainBlocked);
-  assert.equal(p.last().status, 'current');
-  assert.match(p.last().hint, /Corrections by gpt leave no reviewer/u);
-  assert.equal(p.api.requests, 1);
-});
-
 test('the last permitted review that asks for changes already leaves the next one to the user', async (t) => {
   for (const rounds of [1, 2]) {
     const c = reviewCheckout(t, {
