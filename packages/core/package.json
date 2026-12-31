@@ -1,6 +1,6 @@
 {
   "name": "@temrax/core",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Shared core library for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -39,7 +39,7 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/schema": "workspace:1.6.2"
+    "@temrax/schema": "workspace:1.6.3"
   },
   "publishConfig": {
     "access": "public",

@@ -1,6 +1,6 @@
 {
   "name": "@temrax/observer",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Local delivery telemetry, privacy filter and cost/timing reporting for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -31,9 +31,9 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.2",
-    "@temrax/pricing": "workspace:1.6.2",
-    "@temrax/schema": "workspace:1.6.2"
+    "@temrax/core": "workspace:1.6.3",
+    "@temrax/pricing": "workspace:1.6.3",
+    "@temrax/schema": "workspace:1.6.3"
   },
   "publishConfig": {
     "access": "public",
