@@ -107,6 +107,10 @@ is the delivery with that number. An earlier landing with the same number stays 
 line without a delivery. A later one belongs to the delivery and needs its own decision. When no decision
 names a landing of the number, all of them stay one delivery.
 
+Its `titles()` gives each landing the title its commits say: a squash its subject without the number,
+any other landing the oldest subject it brought after its base, merge commits aside. It reads all of
+main once where a merge commit holds its branch. No title is journaled.
+
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
 `attributeUsage` of `@temrax/telemetry` gives a session's usage to the work unit of the one window

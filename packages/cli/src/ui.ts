@@ -248,7 +248,8 @@ export async function ui(
     const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
     const history = await configHistory(project.repository, bases);
     const plans = view === null ? undefined : await planChanges(project.repository, view);
-    const cost = view === null ? null : costModel(view, history, plans);
+    const titles = await view?.titles?.();
+    const cost = view === null ? null : costModel(view, history, plans, titles);
     const overview = overviewSummary(cost);
     const agents = await readAgentsOf(project.repository, options.value('--git'), host);
     const selected =
