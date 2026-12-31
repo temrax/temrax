@@ -178,6 +178,18 @@ test('DEFINE and SHIP ask what changes for those who use it today, and DEFINE re
     assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
 });
 
+test('SPEC and DEFINE name the way on a Git server without pull requests', () => {
+  for (const command of ['temrax-spec', 'temrax-define']) {
+    const texts = skillFiles.filter(({ name }) => name.endsWith(`/${command}/SKILL.md`));
+    assert.equal(texts.length, 2);
+    for (const { text } of texts)
+      assert.match(
+        text.replace(/\s+/gu, ' '),
+        /other than GitHub .{0,90}land (?:it|the list) with `temrax deliver`/u,
+      );
+  }
+});
+
 test('init refuses an untouched SHIP file in place of SPEC', async (t) => {
   const name = '.agents/skills/temrax-spec/SKILL.md';
   const p = project(t, { ...files, [name]: ship });

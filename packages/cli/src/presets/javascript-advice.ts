@@ -37,6 +37,7 @@ import {
   hasUnitRunnerInScript,
   inspectScriptLink,
   isArglessHelperScript,
+  nodeBuildScript,
   resolveScript,
   splitAndChain,
   stripCoverageWrapper,
@@ -983,8 +984,32 @@ function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
   return null;
 }
 
+/** The script, the ignored report and the setup for a build before `node --test`, or `null`. */
+export function nodeBuildLines(
+  scripts: Readonly<Record<string, string>>,
+  manager: string,
+): string | null {
+  const script = nodeBuildScript(scripts);
+  return script === null
+    ? null
+    : `Add this entry to "scripts" in package.json.\n"test:temrax": ${JSON.stringify(script)}\n` +
+        'Add temrax-report.xml to .gitignore and run\n' +
+        `temrax init --test-command "${manager} run test:temrax" --test-reports "temrax-report.xml"`;
+}
+
 export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
   if (/Plug'n'Play/u.test(input.refusal)) return null;
+
+  if (
+    input.pm &&
+    input.pm !== 'bun' &&
+    input.refusal.startsWith('Script "test" in package.json ')
+  ) {
+    const manager = input.pm.startsWith('yarn') ? 'yarn' : input.pm;
+    const lines = nodeBuildLines(scriptsOf(input.root), manager);
+    if (lines)
+      return `${lines}\nLand this setup on the default branch first, keeping its current test script.`;
+  }
 
   // 0. Refused nested subproject `&&` chain with a clean runner step (e.g. frontend `vitest && tsx`).
   const nestedAdvice = buildNestedSubprojectAdvice(input);
