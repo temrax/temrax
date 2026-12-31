@@ -21,8 +21,12 @@ enforced), the non-promises, the qualified environments and the gaps.
   longer counts as begun work. Criteria named after the plan and before the
   first code are now recorded as named before.
 - SPEC and DEFINE now tell the agent to write `Criterion none: only the plan`
-  for a pull request that holds only a plan. Run `temrax init` to refresh the
-  instructions.
+  for a pull request that holds only a plan. SPEC also names the steps before
+  the first delivery of a project without code. Run `temrax init` to refresh
+  the instructions.
+- `temrax observe` and `temrax ui` no longer mix up two pull requests with the
+  same number when a project was forked or moved to a new repository. Before,
+  a delivered change could stand there as not verified, without its review.
 
 The guarantees, non-promises, qualified environments and gaps are the same
 as in [1.6.1](#161).
