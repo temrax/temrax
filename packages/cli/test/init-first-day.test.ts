@@ -154,11 +154,15 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
   assert.equal(await p.init(), EXIT.passed);
   // Digests of the unmodified 1.6.1 procedure and complete skill files, with LF endings.
   const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  const published = previousProcedures.at(-1)!;
   assert.equal(
-    digest(procedure),
+    digest(published),
     'd6d5334706bb575a690406f84f2b3c16a05f69fbde128001d54ecb6be6100a01',
   );
   const today = p.read('AGENTS.md');
+  const before = today.replace(procedure.trimEnd(), published.trimEnd());
+  assert.notEqual(before, today);
+  writeFileSync(p.path('AGENTS.md'), before);
   const skills = skillFiles.filter(({ name }) => /temrax-(define|ship)\/SKILL\.md$/u.test(name));
   assert.equal(skills.length, 4);
   for (const { name, previous } of skills) {
@@ -177,6 +181,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
   p.commit('Edited 1.6.1 instructions');
   assert.equal(await p.init(), EXIT.refused);
   assert.equal(p.answer().refusal, 'init_conflict');
+  assert.equal(p.read('AGENTS.md'), before);
   for (const { name, previous } of skills)
     assert.equal(p.read(name), name === changed.name ? edited : previous.at(-1));
   writeFileSync(p.path(changed.name), changed.previous.at(-1)!);
@@ -187,7 +192,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 10);
+  assert.equal(previousProcedures.length, 11);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);
