@@ -1305,14 +1305,19 @@ both subcommands exit 3 with `base_moved_in_view` before any job: merge the base
 
 The newest verdict for `review` or result for `role` on this pull request determines the round.
 
-- Round 1 requires every changed item in the view. An effective record answers without a new job.
+- Round 1 requires every changed item in the view unless an extra permission limits it to the
+  authorized delta. An effective record answers without a new job.
 - After a request for changes, even corrections outside `review.required` can reopen review.
   A changed content key or stale role result starts another round with the same role.
-- A follow-up checks prior findings when available, then the corrections and what they affect.
-  Findings on untouched lines are minor unless verification, review or approval could be bypassed
-  or users' data, secrets or repository could be harmed. The view still requires all changed items
-  and the delta. Changed lists of required paths call for a full review. A final `review.shortCheck`
-  can cover just the delta.
+- After a request for changes, a follow-up checks the last round's findings first when available.
+  Changed lists of required paths call for a full review instead.
+- With the defaults, round 2 is a short check if every path changed since round 1 is in the view.
+  If the delta does not show a fix, the reviewer checks that finding against the current view.
+  The reviewer then judges only the delta. Up to 1.6.4 a short check got no findings of the last round.
+- A regular follow-up requires all changed items and the delta. It judges the corrections and what
+  they affect. Findings on untouched lines are minor unless verification, review or approval could
+  be bypassed or users' data, secrets or repository could be harmed. Set `review.shortCheck` to
+  `false` to keep this scope in the last permitted round.
 - Exceeding the limit gives `rounds_exhausted` before dispatch.
 
 Rounds are numbered per role and operation in each pull request. The first assessment and each

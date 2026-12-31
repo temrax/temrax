@@ -18,9 +18,9 @@ enforced), the non-promises, the qualified environments and the gaps.
   `temrax deliver` took 18 instead of 26 seconds. Linux gains less. Head, base,
   clean checkout and tested content are still read fresh before the decision
   and before the merge.
-- **A follow-up review judges the corrections.** From the second round on the
-  reviewer gets the last findings, checks first whether they are cured and then
-  judges what changed. When `review.rounds` is used up, only you decide on
+- **A follow-up review judges the corrections.** With three or more rounds or
+  `review.shortCheck: false`, the reviewer in round two checks the last findings
+  before judging what changed. When `review.rounds` is used up, only you decide on
   more: the agent stops, shows the findings and asks.
 - SPEC counts the numbered points of your source and tells you how many have a
   place. DEFINE counts a promise as covered only when the check of a package
@@ -47,8 +47,9 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 Run `temrax init` once to refresh the instructions.
 
-The guarantees, non-promises, qualified environments and gaps are the same
-as in [1.6.1](#161).
+The guarantees, non-promises and qualified environments are the same as in
+[1.6.1](#161). The [known limits](docs/delivery/gaps.md) name what Temrax gives up
+by remembering answers within one command.
 
 ## 1.6.3
 

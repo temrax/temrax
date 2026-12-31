@@ -101,7 +101,11 @@ test('an unborn branch needs a first commit before publication', (t) => {
 test('main advice separates ahead, behind and diverged histories', () => {
   const hint = baseBranchMessage('main');
   assert.match(hint, /git fetch origin.*behind.*git pull --ff-only/u);
-  assert.match(hint, /ahead.*publish/iu);
+  assert.match(
+    hint,
+    /If only ahead, run "git push origin main", then repeat the same "temrax init" command\./u,
+  );
+  assert.match(baseBranchMessage('trunk', 'trunk'), /git push origin trunk/u);
   assert.match(hint, /diverged.*reconcile/iu);
   assert.match(baseBranchMessage('feature'), /git switch main/u);
 });
