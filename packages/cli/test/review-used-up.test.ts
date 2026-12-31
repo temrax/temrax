@@ -41,7 +41,10 @@ test('a call that names the pull request by options gets the words and the findi
   assert.equal((await invoke('run', EXIT.domainBlocked)).status, 'written');
   const check = (answer: any) => {
     assert.ok(answer.hint.includes(USER), answer.hint);
-    assert.match(answer.hint, /temrax review authorize --git .* --pull-request 7 .* --role code-review/u);
+    assert.match(
+      answer.hint,
+      /temrax review authorize --git .* --pull-request 7 .* --role code-review/u,
+    );
     assert.deepEqual(answer.findings, ONE);
     assert.equal(answer.findingLines.length, 1);
   };
