@@ -114,7 +114,7 @@ it pushes a verified fast-forward branch directly. Only `"outcome":"merged"` in 
 confirms a merge. `enqueued` means the queue will merge if its checks pass. `"outcome":"verified"`
 means the checks passed and nothing has merged yet. On success you get the commits, merge tree and verification record ID (`green`).
 
-A merged change is called **Verified** when at least one result was named for it and every named result was proven for exactly that change. If your project requires a review, the reviewer must have read your own words too. A dropped result stands next to the word. Otherwise the change is called **Checks passed, proof open** and Temrax says why. A project set up before 1.6.2 gets this once you run `temrax init` again. See [the guide](docs/delivery/criteria.md).
+A merged change is called **Verified** when at least one result was named for it and every named result was proven for exactly that change. If your project requires a review, the reviewer must have read your own words too. A dropped result stands next to the word. Otherwise the change is called **Checks passed, proof open** and Temrax says why. A project set up before 1.6.3 gets this once you run `temrax init` again. See [the guide](docs/delivery/criteria.md).
 
 If you see `update_unconfirmed`, check the remote default branch before retrying. The update may
 already have landed. See the [delivery guide](packages/cli/README.md#temrax-deliver) and [diagnostics](packages/cli/README.md#temrax-doctor).
