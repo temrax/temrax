@@ -119,7 +119,7 @@ test('V1.409(b): GitHub deliver from a linked worktree offers exact update/remov
   const printedMain = printedPath(mainCheckout, process.platform);
   const printedWt = printedPath(realWorktree, process.platform);
   assert.ok(printedMain && printedWt);
-  const expectedUpdate = `git -C ${printedMain} pull --ff-only origin main`;
+  const expectedUpdate = `git -C ${printedMain} pull --ff-only origin refs/heads/main`;
   const expectedRemove = `git -C ${printedMain} worktree remove ${printedWt}`;
   assert.equal(answer.next?.updateMain, expectedUpdate, JSON.stringify(answer));
   assert.equal(answer.next?.removeWorktree, expectedRemove, JSON.stringify(answer));
@@ -178,7 +178,7 @@ test('V1.409(b): non-GitHub deliver from a linked worktree offers exact commands
   const printedMain = printedPath(mainCheckout, process.platform);
   const printedWt = printedPath(realWorktree, process.platform);
   assert.ok(printedMain && printedWt);
-  const expectedUpdate = `git -C ${printedMain} pull --ff-only origin main`;
+  const expectedUpdate = `git -C ${printedMain} pull --ff-only origin refs/heads/main`;
   const expectedRemove = `git -C ${printedMain} worktree remove ${printedWt}`;
   assert.equal(answer.next?.updateMain, expectedUpdate, JSON.stringify(answer));
   assert.equal(answer.next?.removeWorktree, expectedRemove, JSON.stringify(answer));
@@ -201,7 +201,10 @@ test('V1.409(b): main-checkout delivery omits worktree removal, and unmerged/ver
   assert.equal(answer.outcome, 'merged');
   const printedMain = printedPath(mainCheckout, process.platform);
   assert.ok(printedMain);
-  assert.equal(answer.next?.updateMain, `git -C ${printedMain} fetch origin main:main`);
+  assert.equal(
+    answer.next?.updateMain,
+    `git -C ${printedMain} fetch origin refs/heads/main:refs/heads/main`,
+  );
   assert.equal(answer.next?.removeWorktree, null);
   assert.doesNotMatch(answer.next.note, /[\r\n]/u);
   assert.doesNotMatch(answer.next.note, /worktree remove/u);
@@ -245,9 +248,9 @@ test('V1.409(b): buildPostMergeNext handles unsafe paths, spaces, bare repos, an
     'win32',
   );
   assert.deepEqual(bare, {
-    updateMain: 'git -C "C:/work/my repo.git" fetch origin main:main',
+    updateMain: 'git -C "C:/work/my repo.git" fetch origin refs/heads/main:refs/heads/main',
     removeWorktree: 'git -C "C:/work/my repo.git" worktree remove "C:/work/wt one"',
-    note: 'Your local main branch still sits behind origin/main and this worktree stays on disk (Temrax changed neither): run `git -C "C:/work/my repo.git" fetch origin main:main` to update the branch, and `git -C "C:/work/my repo.git" worktree remove "C:/work/wt one"` to remove the worktree.',
+    note: 'Your local main branch still sits behind origin/main and this worktree stays on disk (Temrax changed neither): run `git -C "C:/work/my repo.git" fetch origin refs/heads/main:refs/heads/main` to update the branch, and `git -C "C:/work/my repo.git" worktree remove "C:/work/wt one"` to remove the worktree.',
   });
 
   // The same with a bare repository whose path no command can hold: words to do both by hand.
@@ -292,6 +295,44 @@ test('a failure to list the worktrees after the merge leaves the merged answer w
   assert.equal(exit, EXIT.passed, JSON.stringify(answer));
   assert.equal(answer.outcome, 'merged');
   assert.equal(answer.next, undefined, JSON.stringify(answer));
+});
+
+test('a backslash is part of a name outside Windows, so another worktree is never offered for removal', () => {
+  const list = parseWorktreeList(
+    'worktree /tmp/app\0HEAD 1111111\0branch refs/heads/main\0\0' +
+      'worktree /tmp/wt/a/b\0HEAD 2222222\0branch refs/heads/one\0\0' +
+      'worktree /tmp/wt/a\\b\0HEAD 3333333\0branch refs/heads/two\0\0',
+  );
+  for (const platform of ['linux', 'darwin'] as const) {
+    assert.equal(buildPostMergeNext(list, '/tmp/wt/a\\b', 'main', platform)?.removeWorktree, null);
+    assert.equal(
+      buildPostMergeNext(list, '/tmp/wt/a/b', 'main', platform)?.removeWorktree,
+      'git -C /tmp/app worktree remove /tmp/wt/a/b',
+    );
+  }
+});
+
+test('the update names the branch in full, also one whose own name starts with refs/heads', () => {
+  for (const [holder, command] of [
+    ['refs/heads/refs/heads/release', 'pull --ff-only origin refs/heads/refs/heads/release'],
+    [
+      'refs/heads/release',
+      'fetch origin refs/heads/refs/heads/release:refs/heads/refs/heads/release',
+    ],
+  ]) {
+    const list = parseWorktreeList(`worktree /tmp/app\0HEAD 1111111\0branch ${holder}\0\0`);
+    const next = buildPostMergeNext(list, '/tmp/app', 'refs/heads/release', 'linux');
+    assert.equal(next?.updateMain, `git -C /tmp/app ${command}`);
+  }
+});
+
+test('a checkout that Git does not list is the main one and is not offered for removal', () => {
+  const list = parseWorktreeList(
+    'worktree /tmp/store/app.git\0HEAD 1111111\0branch refs/heads/feat\0\0',
+  );
+  const next = buildPostMergeNext(list, '/tmp/app', 'main', 'linux');
+  assert.equal(next?.removeWorktree, null);
+  assert.equal(next?.updateMain, 'git -C /tmp/app fetch origin refs/heads/main:refs/heads/main');
 });
 
 test('V1.409(c): bug report template already lists all seven diagnostic fields from CHANGELOG 1.6.0', () => {

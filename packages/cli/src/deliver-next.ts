@@ -28,8 +28,11 @@ function realOrResolved(target: string): string {
 }
 
 function normalizedPath(target: string, platform: NodeJS.Platform): string {
-  const value = realOrResolved(target).replaceAll('\\', '/').replace(/\/+$/u, '');
-  return platform === 'win32' || platform === 'darwin' ? value.toLowerCase() : value;
+  const real = realOrResolved(target);
+  // Only Windows takes a backslash for a separator and ignores case. Elsewhere both are part of a name,
+  // and macOS answers with the case on disk itself.
+  const value = platform === 'win32' ? real.replaceAll('\\', '/').toLowerCase() : real;
+  return value.replace(/\/+$/u, '');
 }
 
 function samePath(left: string, right: string, platform: NodeJS.Platform): boolean {
@@ -71,8 +74,12 @@ export function buildPostMergeNext(
   const mainEntry = entries[0];
   if (mainEntry === undefined) return null;
   const currentEntry = entries.find((entry) => samePath(entry.path, currentPath, platform));
-  const isLinkedWorktree = !samePath(mainEntry.path, currentPath, platform);
-  const worktreePath = isLinkedWorktree ? (currentEntry?.path ?? currentPath) : null;
+  // Git lists every linked worktree by its folder. A checkout it does not list is the main one, whose Git
+  // directory lies elsewhere, as in a submodule: it is never offered for removal.
+  const worktreePath =
+    currentEntry === undefined || samePath(mainEntry.path, currentPath, platform)
+      ? null
+      : currentEntry.path;
   const targetRef = `refs/heads/${target}`;
   const targetHolder = entries.find(
     (entry) =>
@@ -81,17 +88,19 @@ export function buildPostMergeNext(
       (worktreePath === null || !samePath(entry.path, worktreePath, platform)),
   );
   // Where no worktree holds the branch, the fetch updates it from the main checkout or the bare repository.
-  const updateTargetPath = targetHolder?.path ?? mainEntry.path;
+  const unlisted = currentEntry === undefined ? currentPath : mainEntry.path;
+  const updateTargetPath = targetHolder?.path ?? unlisted;
   const isBranchOnly = mainEntry.bare && targetHolder === undefined;
 
-  const targetWord = shellWord(target);
+  // In full: a branch may itself be named like a ref, and a short name would then mean another one.
+  const refWord = shellWord(targetRef);
   const printedUpdate = printedPath(updateTargetPath, platform);
   const updateMain =
-    printedUpdate === null || targetWord === null
+    printedUpdate === null || refWord === null
       ? null
       : targetHolder !== undefined
-        ? `git -C ${printedUpdate} pull --ff-only origin ${targetWord}`
-        : `git -C ${printedUpdate} fetch origin ${targetWord}:${targetWord}`;
+        ? `git -C ${printedUpdate} pull --ff-only origin ${refWord}`
+        : `git -C ${printedUpdate} fetch origin ${refWord}:${refWord}`;
 
   const printedHost = printedPath(mainEntry.path, platform);
   const printedWorktree = worktreePath === null ? null : printedPath(worktreePath, platform);
