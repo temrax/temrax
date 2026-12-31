@@ -6,6 +6,9 @@ import { EXIT } from '../src/outcome.ts';
 import { example, lock, manifest, packages } from './support/deliver-main.ts';
 import { git } from './support/gate-world.ts';
 import { launcher } from './support/verify-listing.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('the installed Vitest project verifies the combined files and lands the pushed merge', async (t) => {
   const { world, tip, current, pushes, run, ref, service } = await example(t);

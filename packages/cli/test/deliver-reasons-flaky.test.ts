@@ -11,6 +11,9 @@ import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { HARMLESS } from '../../verify/test/support/git-settings.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const WINDOWS = process.platform === 'win32';
 

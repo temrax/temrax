@@ -9,6 +9,9 @@ import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup, greenDigests } from './support/delivery.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('repeating delivery checks the final state of both command caches', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'cached-command');

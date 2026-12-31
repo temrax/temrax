@@ -9,6 +9,9 @@ import { settings } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';
 import { landWithGit, realDelivery } from './support/protected-rows.ts';
 import { git, NAME } from './support/gate-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('Temrax lands only commits that the repository takes as they are', async (t) => {
   /** Delivers the change of the test with these commits more on its branch. */

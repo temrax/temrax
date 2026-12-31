@@ -30,6 +30,9 @@ import {
   pullAnswer,
   type Answer,
 } from '../../vcs-github/test/support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('with CI set to none an observing GitHub gate judges the merge commit and reports locally', async (t) => {
   const { world, moved, github, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });

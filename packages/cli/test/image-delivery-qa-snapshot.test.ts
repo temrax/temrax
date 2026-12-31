@@ -11,6 +11,9 @@ import { fixture } from './support/image-delivery.ts';
 import { baseConfig, hero, requests, tool } from './support/image-reports.ts';
 import { orderHash, templateBody } from './support/qa-order.ts';
 import { MODEL } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('Pre-round Major 1: deliver binds imageDelivery and gateVerified to one order snapshot and rechecks moved role-result refs', async (t) => {
   const { id, picture, expectation } = hero;

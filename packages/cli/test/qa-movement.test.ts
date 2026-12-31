@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import { orderHash, templateBody, updatedEvidence } from './support/qa-order.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { title, answer, setup } from './support/qa-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test(
   'one QA plan survives an evidence edit at review and the preliminary gate',

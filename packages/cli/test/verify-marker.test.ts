@@ -13,6 +13,9 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, greenRun, markerWorld } from './support/verify-marker.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('each marker operation takes its own options; each invalid line has a valid twin', async (t) => {
   const world = markerWorld(t);

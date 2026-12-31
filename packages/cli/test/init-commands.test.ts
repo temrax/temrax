@@ -28,6 +28,9 @@ import { git } from './support/gate-world.ts';
 import { decideProject } from './support/setup-decision.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 function project(t: TestContext, files: Files) {
   const shown: string[] = [];

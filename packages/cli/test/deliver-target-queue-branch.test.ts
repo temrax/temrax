@@ -4,6 +4,9 @@ import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath } from './support/world.ts';
 import { setup } from './support/delivery.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('T7: merge queue on non-main default branch develop enqueues, and rename or switch before entry refuses wrong_target', async (t) => {
   const { world, service, target, row, remote, hostFor, onRead } = await setup(

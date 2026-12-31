@@ -14,6 +14,9 @@ import { orderHash, templateBody } from './support/qa-order.ts';
 import { apiHost } from './support/review.ts';
 import { gitPath, MODEL } from './support/world.ts';
 import { yes } from '../../router/test/support/pictures.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 function withOrderHost(baseHost: Host, gh: string, onOrder?: () => void): Host {
   const inner = baseHost.github!(gh);

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import { HIDING, write, helper, own, listing } from './support/verify-listing.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 for (const [what, when, code, before, expected] of [
   ['writes it again as it was', 'list', write('src/.gitignore', own), own, null],

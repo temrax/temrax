@@ -17,6 +17,9 @@ import {
   type MarkerWorld,
 } from './support/verify-marker.ts';
 import { gitPath, makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('aggregate: a failure anywhere after the start ends the command with its own marker freed', async (t) => {
   // The listing's execution fails as a host failure would (no result at all): the command ends

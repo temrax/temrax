@@ -8,6 +8,9 @@ import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { PASSED, command, commandWorld, commitAll, configuration } from './support/test-command.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const owners = ['backend', 'docs', 'web'];
 const one = (name: string) => command({ name, args: ['tool.mjs', name + '.json', '{reports}'] });

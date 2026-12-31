@@ -4,6 +4,9 @@ import team from '../../core/test/fixtures/team-project.json' with { type: 'json
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { setup } from './support/qa-world.ts';
 import { runQaMergeStatusCase } from './support/qa-review-merge.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test(
   'team status withholds a plan that was effective without attestation in single-user mode',

@@ -14,6 +14,9 @@ import { LUNA } from './support/review-answers.ts';
 import { REVIEWED } from './support/review-checkout.ts';
 import { API_MODEL, OPENAI_KEY, plainExecution, PROMPT } from './support/review-platform.ts';
 import { gitPath, MODEL } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const words = 'Two items must remain in stock.';
 const noReview =

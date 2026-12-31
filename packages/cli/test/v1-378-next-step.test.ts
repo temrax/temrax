@@ -10,6 +10,9 @@ import { NETWORK_WAIT_NOTICE_MS } from '../src/network-wait.ts';
 import { diagnoseMissingOrigin, missingOriginNextStep } from '../src/origin-default.ts';
 import { EXIT } from '../src/outcome.ts';
 import { makeHost, makeWorld, gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const CONFIG_JSON = `${JSON.stringify(
   {

@@ -22,6 +22,9 @@ import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to three changed files on dirty_tree', async (t) => {
   const w = verifyWorld(t, { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } });

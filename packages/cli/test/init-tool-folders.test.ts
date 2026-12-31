@@ -26,6 +26,9 @@ import { project } from './support/init-project.ts';
 import { commitAll, type Files } from './support/test-command.ts';
 import { PROJECT } from './support/verify.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 type Project = ReturnType<typeof project>;
 

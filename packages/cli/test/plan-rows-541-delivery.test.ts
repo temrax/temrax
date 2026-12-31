@@ -28,6 +28,9 @@ import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { command, commitAll, configuration } from './support/test-command.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('omission details stay local on fresh and reused delivery and both owners run after broadening', async (t) => {
   const { world, target, row, hostFor } = await setup(t, 'scoped');

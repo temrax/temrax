@@ -18,11 +18,12 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import type { TestContext } from 'node:test';
-import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
+import { wslExecution } from '@temrax/supervisor/execution';
 import { markText, writeMark } from '../../../router/test/support/personal-host.ts';
 import { personalHostPlace } from '../../src/host.ts';
 import type { Host } from '../../src/host.ts';
 import { createPrivateFolder } from '../../src/places.ts';
+import { testExecution } from './plain-supervisor.ts';
 import { plainHead } from '../../../supervisor/test/support/fixture-git.ts';
 
 // A model of the bundled price catalog: under a job budget the router starts no API attempt for a
@@ -198,7 +199,7 @@ export function makeHost(
     },
     write: (line) => lines.push(line),
     output: (channel, bytes) => (output[channel] += Buffer.from(bytes).toString('utf8')),
-    execution: (slot) => nativeExecution(slot),
+    execution: testExecution,
     wslExecution: (wsl) => wslExecution(wsl),
     wslShell: async () => ({ code: null, stdout: '' }),
   };

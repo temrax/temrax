@@ -9,6 +9,9 @@ import { test } from 'node:test';
 import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { setup } from './support/qa-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const address = ['https', '//someone:' + 'pw9x7q' + '@host.invalid/x'].join(':');
 const caught = `finished\n| ID | Start |\n|---|---|\n| B14c | open ${address} |`;

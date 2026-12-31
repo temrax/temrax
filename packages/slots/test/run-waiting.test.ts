@@ -109,3 +109,11 @@ test('a requested cancellation stops a job that is still seen running', async (t
   assert.ok(!calls.includes('inspect'));
   assert.ok(calls.includes('cancel'));
 });
+
+test('output that the supervisor lost is never called complete', async (t) => {
+  for (const output of ['complete', 'incomplete'] as const) {
+    const { supervisor } = scripted(undefined, [{ ...ended, output }]);
+    const { outcome } = await runOnce(t, supervisor);
+    assert.equal(outcome.outcome === 'ended' && outcome.output, output);
+  }
+});

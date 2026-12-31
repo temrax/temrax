@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { APPROVE, verifyWorld, type VerifyWorld } from './support/verify.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('green runs of two repositories on one host do not disturb each other', async (t) => {
   const first = verifyWorld(t);

@@ -11,6 +11,9 @@ import {
   platform,
   pullAnswer,
 } from '../../vcs-github/test/support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 for (const state of ['red', 'merged', 'unconfirmed', 'protected'] as const) {
   test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {

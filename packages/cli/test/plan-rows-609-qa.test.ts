@@ -31,6 +31,9 @@ import {
   checkCredit,
   readStatus,
 } from './support/plan-rows-609.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 type PlanStatus = 'effective' | 'stale' | 'unknown';
 

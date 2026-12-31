@@ -5,6 +5,9 @@ import test from 'node:test';
 import { commit, deliveries, measured, stock } from './support/criteria.ts';
 import { greenDigests, setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('passing tests with a different answer cannot move main', async (t) => {
   const at = await setup(t);

@@ -9,6 +9,9 @@ import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
 import { setup } from './support/delivery.ts';
 import { holding } from './support/test-command.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a project with its own test command goes into the merge queue of main, and a red one does not', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'command', true);

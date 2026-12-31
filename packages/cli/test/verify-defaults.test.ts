@@ -7,6 +7,9 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
 import { PROJECT, verifyWorld } from './support/verify.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 async function from(folder: string, action: () => Promise<void>) {
   const before = process.cwd();

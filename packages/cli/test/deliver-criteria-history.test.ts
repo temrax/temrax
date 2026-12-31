@@ -12,6 +12,9 @@ import {
 } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a merged base is reachable even when a shallow boundary conceals an earlier request', async (t) => {
   const at = await setup(t);

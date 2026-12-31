@@ -10,6 +10,9 @@ import { setup } from './support/delivery.ts';
 import { ruleInMemory } from './support/protected-rows.ts';
 import { git } from './support/gate-world.ts';
 import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a change that does not pass is stopped as before, whatever the rules are', async (t) => {
   const red = await setup(t, 'red');

@@ -39,6 +39,9 @@ import { setup } from './support/delivery.ts';
 import { gateWorld, git, NAME } from './support/gate-world.ts';
 import { commitAll, makeRepository, PASSED, TOOL } from './support/test-command.ts';
 import { gitPath, makeDoctorWorld, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const COMMIT_A = 'a'.repeat(40);
 const COMMIT_B = 'b'.repeat(40);

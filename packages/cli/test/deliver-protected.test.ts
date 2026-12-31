@@ -23,6 +23,9 @@ import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { typedIn } from './support/typed-in.ts';
 import { branchRules } from '../../vcs-github/test/support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a protected default branch is tested and judged, and the answer hands the landing over', async (t) => {
   const at = await setup(t, 'counted', 'develop');

@@ -17,6 +17,9 @@ import { setup } from './support/review.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import { CONFIG, gitPath, makeWorld, MODEL, RELEASE } from './support/world.ts';
 import type { World } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 const CODEX_MODEL = 'example-gpt-large';
