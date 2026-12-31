@@ -6,11 +6,13 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { removeAll } from './support/world.ts';
 import {
   DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS,
@@ -241,22 +243,64 @@ function isolatedEnv(): Readonly<Record<string, string | undefined>> {
   };
 }
 
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+const TICK_MS = 50;
+const QUIET_MS = 10 * TICK_MS;
+
+// Only this helper writes to its file, even if Windows immediately reuses its PID.
+function writeTickingHelper(dir: string, name: string) {
+  const script = join(dir, `${name}.mjs`);
+  const ticks = join(dir, `${name}.ticks`);
+  writeFileSync(
+    script,
+    [
+      "import { appendFileSync } from 'node:fs';",
+      `const tick = () => appendFileSync(${JSON.stringify(ticks)}, '.');`,
+      'tick();',
+      `setInterval(tick, ${TICK_MS});`,
+    ].join('\n'),
+  );
+  return { script, ticks };
+}
+
+// The parent must not trigger cleanup before its grandchild has actually run.
+function spawnAndWaitForTick(
+  helper: ReturnType<typeof writeTickingHelper>,
+  stdio: 'inherit' | 'ignore',
+) {
+  const streams = stdio === 'inherit' ? ['ignore', 'inherit', 'inherit'] : 'ignore';
+  return [
+    "import { spawn } from 'node:child_process';",
+    "import { statSync } from 'node:fs';",
+    "import { setTimeout as delay } from 'node:timers/promises';",
+    `spawn(process.execPath, [${JSON.stringify(helper.script)}], { stdio: ${JSON.stringify(streams)}, windowsHide: true }).unref();`,
+    `while (!statSync(${JSON.stringify(helper.ticks)}, { throwIfNoEntry: false })?.size) await delay(${TICK_MS});`,
+  ].join('\n');
+}
+
+async function waitForFirstTick(ticks: string): Promise<void> {
+  const deadline = performance.now() + 5_000;
+  while (!statSync(ticks, { throwIfNoEntry: false })?.size) {
+    assert.ok(performance.now() < deadline, 'helper did not start ticking');
+    await delay(TICK_MS);
   }
 }
 
-async function waitForPidDeath(pid: number, maxMs = 5000): Promise<boolean> {
-  const until = Date.now() + maxMs;
-  while (Date.now() < until) {
-    if (!isPidAlive(pid)) return true;
-    await new Promise((r) => setTimeout(r, 40));
+async function assertStoppedTicking(ticks: string, message: string): Promise<void> {
+  let count = statSync(ticks, { throwIfNoEntry: false })?.size;
+  assert.ok(count, 'helper did not start ticking');
+  let lastChange = performance.now();
+  const deadline = lastChange + 15_000;
+  while (performance.now() < deadline) {
+    await delay(TICK_MS);
+    const current = statSync(ticks).size;
+    if (current !== count) {
+      count = current;
+      lastChange = performance.now();
+    } else if (performance.now() - lastChange >= QUIET_MS) {
+      return;
+    }
   }
-  return !isPidAlive(pid);
+  assert.fail(message);
 }
 
 test('DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS is 10 seconds and sanitizedLookupEnvironment strips secrets', () => {
@@ -624,14 +668,11 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
   // Disposable Node helper that spawns a lingering grandchild keeping inherited stdout/stderr open.
   const makeChildScript = (mode: 'success' | 'early_fail' | 'hang' | 'exit_with_orphan') => {
     const file = join(dir, `stub-${mode}.mjs`);
-    const pidFile = join(dir, `gpid-${mode}.txt`);
+    const grandchild = writeTickingHelper(dir, `grandchild-${mode}`);
     writeFileSync(
       file,
       [
-        "import { spawn } from 'node:child_process';",
-        "import { writeFileSync } from 'node:fs';",
-        "const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });",
-        `writeFileSync(${JSON.stringify(pidFile)}, String(g.pid), 'utf8');`,
+        spawnAndWaitForTick(grandchild, 'inherit'),
         mode === 'success'
           ? "process.stdout.write(JSON.stringify({ ok: true }) + '\\n'); setInterval(() => {}, 1000);"
           : mode === 'early_fail'
@@ -642,7 +683,7 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
       ].join('\n'),
       'utf8',
     );
-    return { file, pidFile };
+    return { file, ticks: grandchild.ticks };
   };
 
   // 1. Success (protocol done while parent + grandchild hold pipes open)
@@ -667,8 +708,7 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
   );
   assert.equal(sawOk, true);
   assert.equal(r1.timedOut, false);
-  const g1 = Number(readFileSync(s1.pidFile, 'utf8'));
-  assert.equal(await waitForPidDeath(g1), true, `grandchild ${g1} survived protocol success`);
+  await assertStoppedTicking(s1.ticks, 'grandchild survived protocol success');
 
   // 2. Early failure (protocol terminates on error line while parent + grandchild linger)
   const s2 = makeChildScript('early_fail');
@@ -692,21 +732,19 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
   );
   assert.equal(sawErr, true);
   assert.equal(r2.timedOut, false);
-  const g2 = Number(readFileSync(s2.pidFile, 'utf8'));
-  assert.equal(await waitForPidDeath(g2), true, `grandchild ${g2} survived early failure`);
+  await assertStoppedTicking(s2.ticks, 'grandchild survived early failure');
 
-  // 3. Timeout (parent + lingering grandchild hang forever; 1500 ms lets nested node write pidFile even on loaded CI)
+  // 3. Timeout (allow both Node processes to start before the runner stops the tree)
   const s3 = makeChildScript('hang');
   const r3 = await defaultClientLookupRunner.run({
     executable: process.execPath,
     args: [s3.file],
     cwd: isolated,
-    timeoutMs: 1500,
+    timeoutMs: 3_000,
     environment: env,
   });
   assert.equal(r3.timedOut, true);
-  const g3 = Number(readFileSync(s3.pidFile, 'utf8'));
-  assert.equal(await waitForPidDeath(g3), true, `grandchild ${g3} survived timeout`);
+  await assertStoppedTicking(s3.ticks, 'grandchild survived timeout');
 
   // 4. Parent exits cleanly while lingering grandchild keeps stdout/stderr pipes open
   const s4 = makeChildScript('exit_with_orphan');
@@ -719,8 +757,7 @@ test('defaultClientLookupRunner kills whole process tree with lingering grandchi
   });
   assert.equal(r4.timedOut, false);
   assert.equal(r4.stdout.trim(), 'parent-done');
-  const g4 = Number(readFileSync(s4.pidFile, 'utf8'));
-  assert.equal(await waitForPidDeath(g4), true, `orphaned grandchild ${g4} survived parent exit`);
+  await assertStoppedTicking(s4.ticks, 'orphaned grandchild survived parent exit');
 });
 
 test('ensureClientModels and refreshClientModels persist to shared model-store, distinguish signed-out from failure, and expose availableModels', async (t) => {
@@ -1243,45 +1280,22 @@ test('architect cures 4-6: async EPIPE does not crash, AbortSignal/interrupt sto
   assert.equal(epipeRes.started, true);
 
   // Cure (5): AbortSignal stops a wedged child cleanly and does not leak it.
-  const wedgedPidFile = join(dir, 'wedged.pid');
-  const wedgedScript = join(dir, 'wedged.mjs');
-  writeFileSync(
-    wedgedScript,
-    [
-      "import { writeFileSync } from 'node:fs';",
-      `writeFileSync(${JSON.stringify(wedgedPidFile)}, String(process.pid));`,
-      'setInterval(() => {}, 60000);',
-    ].join('\n') + '\n',
-  );
+  const wedged = writeTickingHelper(dir, 'wedged');
   const controller = new AbortController();
   const runPromise = defaultClientLookupRunner.run({
     executable: process.execPath,
-    args: [wedgedScript],
+    args: [wedged.script],
     cwd: dir,
     timeoutMs: 10_000,
     environment: isolatedEnv(),
     signal: controller.signal,
   });
-  for (let i = 0; i < 60 && !existsSync(wedgedPidFile); i += 1) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  assert.equal(existsSync(wedgedPidFile), true);
-  const wedgedPid = Number(readFileSync(wedgedPidFile, 'utf8').trim());
+  await waitForFirstTick(wedged.ticks);
   controller.abort();
   const abortRes = await runPromise;
   assert.equal(abortRes.started, true);
   assert.equal(abortRes.exitCode, null);
-  let wedgedAlive = true;
-  for (let i = 0; i < 40; i += 1) {
-    try {
-      process.kill(wedgedPid, 0);
-      await new Promise((r) => setTimeout(r, 50));
-    } catch {
-      wedgedAlive = false;
-      break;
-    }
-  }
-  assert.equal(wedgedAlive, false, `aborted child pid ${wedgedPid} must be terminated`);
+  await assertStoppedTicking(wedged.ticks, 'aborted child must be terminated');
 
   // Cure (6): failure reason names both the program (with abbreviated location/known version) and
   // the failed step, without leaking the raw host home path.
@@ -1472,28 +1486,9 @@ test('binding round-1 major cures 4-6: positive sign-in confirmation, early-fail
   // Cure (5): child spawns a helper with `stdio: 'ignore'` (pipes close immediately) and exits 2;
   // early-failure cleanup must terminate the surviving helper too.
   const dir = makeTempDir(t);
-  const helperPidFile = join(dir, 'helper.pid');
-  const helperScript = join(dir, 'helper.mjs');
+  const helper = writeTickingHelper(dir, 'helper');
   const failingParent = join(dir, 'fail-parent.mjs');
-  writeFileSync(
-    helperScript,
-    [
-      "import { writeFileSync } from 'node:fs';",
-      `writeFileSync(${JSON.stringify(helperPidFile)}, String(process.pid));`,
-      'setInterval(() => {}, 60000);',
-    ].join('\n') + '\n',
-  );
-  writeFileSync(
-    failingParent,
-    [
-      "import { spawn } from 'node:child_process';",
-      "import { existsSync } from 'node:fs';",
-      `const h = spawn(process.execPath, [${JSON.stringify(helperScript)}], { stdio: 'ignore', windowsHide: true });`,
-      'h.unref();',
-      `const deadline = Date.now() + 3000; while (!existsSync(${JSON.stringify(helperPidFile)}) && Date.now() < deadline) {}`,
-      'process.exit(2);',
-    ].join('\n') + '\n',
-  );
+  writeFileSync(failingParent, `${spawnAndWaitForTick(helper, 'ignore')}\nprocess.exit(2);\n`);
   const failRes = await defaultClientLookupRunner.run({
     executable: process.execPath,
     args: [failingParent],
@@ -1503,46 +1498,23 @@ test('binding round-1 major cures 4-6: positive sign-in confirmation, early-fail
   });
   assert.equal(failRes.started, true);
   assert.equal(failRes.exitCode, 2);
-  assert.equal(existsSync(helperPidFile), true);
-  const helperPid = Number(readFileSync(helperPidFile, 'utf8').trim());
-  let helperAlive = true;
-  for (let i = 0; i < 40; i += 1) {
-    try {
-      process.kill(helperPid, 0);
-      await new Promise((r) => setTimeout(r, 50));
-    } catch {
-      helperAlive = false;
-      break;
-    }
-  }
-  assert.equal(helperAlive, false, `helper pid ${helperPid} survived early failure exit 2`);
+  await assertStoppedTicking(helper.ticks, 'helper survived early failure exit 2');
 
   // Cure (6): SIGHUP handler is attached while a lookup runs and cleans up the detached child
   // process group on POSIX (plus detached cleanly afterwards).
   const beforeSighup = process.listenerCount('SIGHUP');
   const sighupController = new AbortController();
   let duringSighup = -1;
-  const sighupProbeScript = join(dir, 'sighup-probe.mjs');
-  const sighupPidFile = join(dir, 'sighup-child.pid');
-  writeFileSync(
-    sighupProbeScript,
-    [
-      "import { writeFileSync } from 'node:fs';",
-      `writeFileSync(${JSON.stringify(sighupPidFile)}, String(process.pid));`,
-      'setInterval(() => {}, 60000);',
-    ].join('\n') + '\n',
-  );
+  const sighupProbe = writeTickingHelper(dir, 'sighup-probe');
   const running = defaultClientLookupRunner.run({
     executable: process.execPath,
-    args: [sighupProbeScript],
+    args: [sighupProbe.script],
     cwd: dir,
     timeoutMs: 8_000,
     environment: isolatedEnv(),
     signal: sighupController.signal,
   });
-  for (let i = 0; i < 60 && !existsSync(sighupPidFile); i += 1) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  await waitForFirstTick(sighupProbe.ticks);
   duringSighup = process.listenerCount('SIGHUP');
   sighupController.abort();
   await running;
@@ -1551,43 +1523,20 @@ test('binding round-1 major cures 4-6: positive sign-in confirmation, early-fail
 
   if (process.platform !== 'win32') {
     const hupParent = join(dir, 'hup-parent.mjs');
-    const hupChildPidFile = join(dir, 'hup-grandchild.pid');
-    const hupChildScript = join(dir, 'hup-grandchild.mjs');
+    const hupChild = writeTickingHelper(dir, 'hup-grandchild');
     const moduleUrl = new URL('../src/agents/client-models.ts', import.meta.url).href;
-    writeFileSync(
-      hupChildScript,
-      [
-        "import { writeFileSync } from 'node:fs';",
-        `writeFileSync(${JSON.stringify(hupChildPidFile)}, String(process.pid));`,
-        'setInterval(() => {}, 60000);',
-      ].join('\n') + '\n',
-    );
     writeFileSync(
       hupParent,
       [
         `import { defaultClientLookupRunner } from ${JSON.stringify(moduleUrl)};`,
-        `await defaultClientLookupRunner.run({ executable: process.execPath, args: [${JSON.stringify(hupChildScript)}], cwd: ${JSON.stringify(dir)}, timeoutMs: 20000, environment: process.env });`,
+        `await defaultClientLookupRunner.run({ executable: process.execPath, args: [${JSON.stringify(hupChild.script)}], cwd: ${JSON.stringify(dir)}, timeoutMs: 20000, environment: process.env });`,
       ].join('\n') + '\n',
     );
     const parentProc = spawn(process.execPath, [hupParent], { stdio: 'ignore' });
-    for (let i = 0; i < 80 && !existsSync(hupChildPidFile); i += 1) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    assert.equal(existsSync(hupChildPidFile), true);
-    const hupGrandchildPid = Number(readFileSync(hupChildPidFile, 'utf8').trim());
+    await waitForFirstTick(hupChild.ticks);
     parentProc.kill('SIGHUP');
     await new Promise<void>((r) => parentProc.once('exit', () => r()));
-    let hupAlive = true;
-    for (let i = 0; i < 40; i += 1) {
-      try {
-        process.kill(hupGrandchildPid, 0);
-        await new Promise((r) => setTimeout(r, 50));
-      } catch {
-        hupAlive = false;
-        break;
-      }
-    }
-    assert.equal(hupAlive, false, `grandchild pid ${hupGrandchildPid} survived parent SIGHUP`);
+    await assertStoppedTicking(hupChild.ticks, 'grandchild survived parent SIGHUP');
   }
 
   // Cure (7): store write failure for one client (`codex.json` replaced by a folder) isolates the
