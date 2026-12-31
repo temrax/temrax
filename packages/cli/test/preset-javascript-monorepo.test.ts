@@ -13,11 +13,12 @@ import {
   project,
   YARN_CLASSIC_LOCK,
 } from './support/preset-javascript.ts';
+import { decideProject } from './support/setup-decision.ts';
 import { command } from './support/test-command.ts';
 
 test('V1.114 C1: nested package.json outside workspaces follows side-part rules, names notRun, skips markers and .github, and adopts wrapper subprojects', async (t) => {
   // 1. .github CI helpers without tests, bare {"type":"module"} markers, and zero-test nested folders are skipped.
-  const skippedHelpers = project(t, {
+  const skippedHelpers = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -46,7 +47,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.equal(skippedRes.answer.notRun, undefined);
 
   // 1b. A .github helper package WITH test files is named under notRun (never silently dropped).
-  const githubWithTests = project(t, {
+  const githubWithTests = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -74,7 +75,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
 
   // 2. Side nested project with <= test files than main part does NOT stop init and is named in notRun
   //    with folder, file, true reason, and fitting --test-command ... --test-folder line (not Jest).
-  const sideSmaller = project(t, {
+  const sideSmaller = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -111,7 +112,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
 
   // 3. Refusal twin (Rule 1 boundary): nested project with strictly MORE test files than main refuses,
   //    naming the nested folder and its own runner (not root's runner).
-  const nestedLarger = project(t, {
+  const nestedLarger = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -133,7 +134,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   );
 
   // 4. Rule 3 (main part first): when main test script fails, refuse speaking about main, never side folder.
-  const mainFirst = project(t, {
+  const mainFirst = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'node scripts/custom-runner.mjs' },
       devDependencies: { vitest: '4.0.0' },
@@ -155,7 +156,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
 
   // 5. Root wrapper package.json with no tests + runnable nested project (langflow/firecrawl shape)
   //    adopts the nested project in its own cwd, and refuses cleanly if nested cannot be configured.
-  const wrapperRepo = project(t, {
+  const wrapperRepo = decideProject(t, {
     'package.json': JSON.stringify({ name: 'monolith-root', private: true }),
     'src/frontend/package.json': JSON.stringify({
       name: 'frontend',
@@ -178,7 +179,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   );
 
   // Refusal twin for root wrapper: nested subproject with unhandled script refuses naming that folder.
-  const wrapperBad = project(t, {
+  const wrapperBad = decideProject(t, {
     'package.json': JSON.stringify({ name: 'monolith-root', private: true }),
     'src/frontend/package.json': JSON.stringify({
       name: 'frontend',
@@ -196,7 +197,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
 
   // Refusal twin for root wrapper (career-ops shape): when root has MORE uncovered test files than
   // an adoptable nested subproject, refuse speaking about root tests instead of silently dropping both.
-  const wrapperRootLarger = project(t, {
+  const wrapperRootLarger = decideProject(t, {
     'package.json': JSON.stringify({ name: 'career-ops-shape', private: true }),
     'tests/one.test.mjs': '',
     'tests/two.test.mjs': '',
@@ -211,7 +212,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.match(String(rootLargerRes.answer.message), /tests\/one\.test\.mjs/u);
 
   // 6. Nested deno.json with fewer/equal test files goes to notRun; root deno.json still refuses.
-  const nestedDeno = project(t, {
+  const nestedDeno = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -898,7 +899,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     ],
   ];
   for (const [label, scripts, lock, pattern] of m1Refusals) {
-    const repo = project(t, {
+    const repo = decideProject(t, {
       'package.json': JSON.stringify({
         scripts,
         devDependencies: { vitest: '4.0.0', jest: '30.5.2' },
@@ -919,7 +920,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     ['npx tsc && jest', { test: 'npx tsc && jest' }],
     ['tsc && node --test (flag-only)', { test: 'tsc && node --test' }],
   ] as const) {
-    const repo = project(t, {
+    const repo = decideProject(t, {
       'package.json': JSON.stringify({
         scripts,
         devDependencies: { vitest: '4.0.0', jest: '30.5.2' },
@@ -933,7 +934,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     assert.ok(repo.stack().commands![0]!.args!.includes('test'), label);
   }
 
-  const purePositional = project(t, {
+  const purePositional = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'eslint . && tsc --noEmit && node --test dist/**/*.test.js' },
     }),
@@ -949,7 +950,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.match(ppCheckNotes[0]!.reason, /"eslint \.", "tsc --noEmit"/u);
 
   // M2: never trust script name alone (run-s test:other, lint holding jest, extra test:check, test:code).
-  const m2Other = project(t, {
+  const m2Other = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         'test:unit': 'jest -c unit.config.js',
@@ -964,7 +965,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.equal(m2OtherRes.exit, EXIT.passed, JSON.stringify(m2OtherRes.answer));
   assert.equal(m2Other.stack().commands!.length, 2);
 
-  const m2LintJest = project(t, {
+  const m2LintJest = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         lint: 'eslint . && jest -c jest.rules.config.js',
@@ -980,7 +981,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.equal(m2LintJest.stack().commands!.length, 2);
   assert.ok(m2LintJest.stack().commands!.some((cmd) => cmd.args!.includes('lint')));
 
-  const m2ExtraCheck = project(t, {
+  const m2ExtraCheck = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -995,7 +996,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.equal(m2ExtraCheck.stack().commands!.length, 2);
   assert.ok(m2ExtraCheck.stack().commands!.some((cmd) => cmd.args!.includes('test:check')));
 
-  const m2CodeLint = project(t, {
+  const m2CodeLint = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         'test:code': 'jest',
@@ -1018,7 +1019,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.match(m2CheckNotes[0]!.reason, /"test:lint", "test:fmt"/u);
 
   // Should 3: pretest / posttest lifecycle hooks.
-  const s3PretestPositional = project(t, {
+  const s3PretestPositional = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { pretest: 'tsc', test: 'node --test dist/test/' },
     }),
@@ -1028,7 +1029,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.equal(s3PosRes.exit, EXIT.refused, JSON.stringify(s3PosRes.answer));
   assert.match(String(s3PosRes.answer.message), /"pretest"/u);
 
-  const s3PretestSplit = project(t, {
+  const s3PretestSplit = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         pretest: 'npm run build',
@@ -1045,7 +1046,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.equal(s3SplitRes.exit, EXIT.refused, JSON.stringify(s3SplitRes.answer));
   assert.match(String(s3SplitRes.answer.message), /"pretest"/u);
 
-  const s3PretestPure = project(t, {
+  const s3PretestPure = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { pretest: 'eslint .', test: 'node --test dist/test/' },
     }),
@@ -1062,7 +1063,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     JSON.stringify(s3PureRes.answer.notRun),
   );
 
-  const s3PretestFlagOnly = project(t, {
+  const s3PretestFlagOnly = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { pretest: 'tsc', test: 'node --test' },
     }),
@@ -1077,7 +1078,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   );
   assert.equal(s3PretestFlagOnly.stack().commands![0]!.tool, 'npm');
 
-  const s3PretestRunner = project(t, {
+  const s3PretestRunner = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { pretest: 'jest', test: 'vitest run' },
       devDependencies: { jest: '30.5.2', vitest: '4.0.0' },
@@ -1089,7 +1090,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.match(String(s3RunRes.answer.message), /"pretest"/u);
 
   // Should 4: turbo.json dependsOn adds ONE notRun note naming the dependency and build command.
-  const s4Turbo = project(t, {
+  const s4Turbo = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       scripts: { build: 'turbo run build', test: 'turbo run test' },
@@ -1125,7 +1126,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
       },
     ],
   ] as const) {
-    const s5Cycle = project(t, {
+    const s5Cycle = decideProject(t, {
       'package.json': JSON.stringify({ scripts }),
       'package-lock.json': NPM_LOCK_V3,
     });
@@ -1135,7 +1136,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   }
 
   // Should 6: env assignment in front of a named script hop in a && chain refuses cleanly (no double-run).
-  const s6EnvHop = project(t, {
+  const s6EnvHop = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         'test:unit': 'jest unit',
@@ -1151,7 +1152,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   assert.match(String(s6Res.answer.message), /NODE_ENV=test npm run test:unit.*test:unit/u);
 
   // Valid counterpart for Should 6: env assignment in front of a build prep hop before one trailing runner keeps whole script.
-  const s6PrepHop = project(t, {
+  const s6PrepHop = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         build: 'esbuild src/index.ts --outdir=dist',
@@ -1168,7 +1169,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
 
   // V1.115 F5: jest --ci=false / --no-ci omits --ci so snapshot libraries do not break.
   for (const script of ['jest --ci=false', 'jest --no-ci'] as const) {
-    const noCi = project(t, {
+    const noCi = decideProject(t, {
       'package.json': JSON.stringify({
         scripts: { test: script },
         devDependencies: { jest: '30.5.2' },
@@ -1184,7 +1185,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
 
   // V1.115 F6: jest --bail / -b refuses cleanly so red runs never lose their JSON report; --bail=false / --bail=0 pass.
   for (const script of ['jest --bail', 'jest -b', 'jest --bail=1'] as const) {
-    const bail = project(t, {
+    const bail = decideProject(t, {
       'package.json': JSON.stringify({
         scripts: { test: script },
         devDependencies: { jest: '30.5.2' },
@@ -1196,7 +1197,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     assert.match(String(bailRes.answer.message), /(?:-b|--bail).*contradicts/u, script);
   }
   for (const script of ['jest --bail=false', 'jest --bail=0'] as const) {
-    const noBail = project(t, {
+    const noBail = decideProject(t, {
       'package.json': JSON.stringify({
         scripts: { test: script },
         devDependencies: { jest: '30.5.2' },
@@ -1219,7 +1220,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     ],
     ['testMatch in playwright.config.ts', "export default { testMatch: '**/*.spec.ts' };\n"],
   ] as const) {
-    const dynPw = project(t, {
+    const dynPw = decideProject(t, {
       'package.json': JSON.stringify({
         scripts: { test: 'playwright test' },
         devDependencies: { '@playwright/test': '1.66.1' },
@@ -1236,7 +1237,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
 
   // READING-602 second look: extra test:* scripts with unknown programs or :ui/:watch/:debug/:headed names
   // without an explicit dev flag in their own command text are named under notRun, never skipped silently.
-  const extraUnknown = project(t, {
+  const extraUnknown = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -1280,7 +1281,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   );
   assert.equal(extraUnknown.stack().commands!.length, 1);
 
-  const extraUiShell = project(t, {
+  const extraUiShell = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -1301,7 +1302,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
 
 test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in vs custom reporters)', async (t) => {
   // 1. cucumber/gherkin shape: .mocharc.json with TypeScript loader (tsx) and bare mocha script.
-  const gherkin = project(t, {
+  const gherkin = decideProject(t, {
     'javascript/package.json': JSON.stringify({
       name: '@cucumber/gherkin',
       scripts: { test: 'mocha' },
@@ -1338,7 +1339,7 @@ test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in
 
   // 2. expressjs/express shape: --require loader, built-in --reporter spec, multiple spec folders,
   //    plus test-tap (covered duplicate with another built-in display reporter) and nyc test-cov.
-  const express = project(t, {
+  const express = decideProject(t, {
     'package.json': JSON.stringify({
       name: 'express',
       scripts: {
@@ -1368,7 +1369,7 @@ test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in
   ]);
 
   // 3. TypeScript via cross-env + -r ts-node/register and config-only Mocha (root & workspace member).
-  const tsLoader = project(t, {
+  const tsLoader = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'cross-env TS_NODE_PROJECT=spec/tsconfig.json mocha -r ts-node/register "spec/**/*.spec.ts" -R dot',
@@ -1380,7 +1381,7 @@ test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in
   assert.equal((await tsLoader.init()).exit, EXIT.passed);
   assert.equal(tsLoader.stack().commands![0]!.tool, 'npm');
 
-  const configOnly = project(t, {
+  const configOnly = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1503,7 +1504,7 @@ test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in
     ],
   ];
   for (const [label, files, pattern] of refusals) {
-    const bad = project(t, { 'package-lock.json': NPM_LOCK_V3, ...files });
+    const bad = decideProject(t, { 'package-lock.json': NPM_LOCK_V3, ...files });
     const res = await bad.init();
     assert.equal(res.exit, EXIT.refused, label);
     assert.match(String(res.answer.message), pattern, label);
@@ -1512,7 +1513,7 @@ test('V1.109: Mocha preset (.mocharc.*, loaders, multiple spec folders, built-in
 
 test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser projects, pnpm 10+ offline flag, zero-test notCovered, and Point 6', async (t) => {
   // 2. pmndrs/zustand shape: pnpm run "/^test:.*/" with check scripts + vitest + pnpm@11.
-  const zustand = project(t, {
+  const zustand = decideProject(t, {
     'package.json': JSON.stringify({
       name: 'zustand',
       packageManager: 'pnpm@11.3.0',
@@ -1553,7 +1554,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     ['regex matching unknown runner', { test: 'pnpm run "/^test:.*/"', 'test:foo': 'custom-tool' }],
     ['regex matching nothing', { test: 'pnpm run "/^spec:.*/"', 'test:unit': 'vitest run' }],
   ] as const) {
-    const bad = project(t, {
+    const bad = decideProject(t, {
       'package.json': JSON.stringify({ scripts, devDependencies: { vitest: '4.0.0' } }),
       'pnpm-lock.yaml': PNPM_LOCK_V9,
     });
@@ -1562,7 +1563,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
 
   // 3. vuejs/core shape: test-dts build+typecheck -> notRun, test-e2e browser -> notRun,
   //    test-unit --project unit* selected over bare test: vitest, test-coverage covered, pnpm@12 flag.
-  const vue = project(t, {
+  const vue = decideProject(t, {
     'package.json': JSON.stringify({
       name: 'vue-core',
       packageManager: 'pnpm@12.29.0',
@@ -1616,7 +1617,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   );
 
   // Browser project in vitest.config.ts WITHOUT a test-unit script appends --project <unit>.
-  const vueNoUnitScript = project(t, {
+  const vueNoUnitScript = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -1642,7 +1643,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   );
 
   // Refusal twin: test-dts build step as the MAIN test script still refuses.
-  const mainDts = project(t, {
+  const mainDts = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         'build-dts': 'tsc --noCheck && rollup -c',
@@ -1655,7 +1656,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal((await mainDts.init()).exit, EXIT.refused);
 
   // 4. packageManager pnpm 10+ offline flag vs pnpm 9 unchanged.
-  const memos = project(t, {
+  const memos = decideProject(t, {
     'go.mod': 'module example.com/memos\ngo 1.24\n',
     'store/store_test.go': 'package store\nimport "testing"\nfunc TestStore(t *testing.T) {}\n',
     'web/package.json': JSON.stringify({
@@ -1681,7 +1682,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     'no bogus rootless playwright command emitted when only test:offline exists',
   );
 
-  const pnpm9 = project(t, {
+  const pnpm9 = decideProject(t, {
     'package.json': JSON.stringify({
       packageManager: 'pnpm@9.15.0',
       scripts: { test: 'node --test' },
@@ -1693,7 +1694,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(pnpm9Res.answer.stack, 'node', 'pnpm 9 keeps legacy Node adapter');
 
   // 5. JavaScript folder without tests is listed under notCovered instead of silently omitted.
-  const kavita = project(t, {
+  const kavita = decideProject(t, {
     'go.mod': 'module example.com/api\ngo 1.24\n',
     'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
     'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
@@ -1703,7 +1704,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.deepEqual(kavRes.answer.notCovered, [{ technology: 'JavaScript', folder: 'UI/Web' }]);
 
   // More JS tests than Go tests: a missing JS runner must still refuse.
-  const kavBad = project(t, {
+  const kavBad = decideProject(t, {
     'go.mod': 'module example.com/api\ngo 1.24\n',
     'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
     'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),
@@ -1713,7 +1714,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal((await kavBad.init()).exit, EXIT.refused);
 
   // 6. vp test run, bun run --filter, and test:*-only packages.
-  const vpProj = project(t, {
+  const vpProj = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vp test run' },
       devDependencies: { 'vite-plus': '0.1.0' },
@@ -1729,7 +1730,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     '--outputFile={reports}/vitest.xml',
   ]);
 
-  const bunFilter = project(t, {
+  const bunFilter = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1760,7 +1761,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     },
   ]);
 
-  const testStarOnly = project(t, {
+  const testStarOnly = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         'test:e2e': 'cypress run',
@@ -1783,7 +1784,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     },
   ]);
 
-  const nodeStarOnly = project(t, {
+  const nodeStarOnly = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { 'test:unit': 'node --test "test/*.test.mjs"' },
     }),
@@ -1796,7 +1797,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
 
   // Separate Playwright test:* script with --config (even with webServer) runs as on main,
   // while build && playwright test stays in notRun.
-  const pwWebServer = project(t, {
+  const pwWebServer = decideProject(t, {
     'package.json': JSON.stringify({
       packageManager: 'pnpm@10.33.0',
       scripts: {
@@ -1822,7 +1823,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     JSON.stringify(pwWebServerRes.answer.notRun),
   );
 
-  const pwNoServer = project(t, {
+  const pwNoServer = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -1847,7 +1848,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   );
 
   // V1.109 + READING-602: pnpm regex skips pure checks visibly in one notRun line and refuses matched build scripts.
-  const regexPure = project(t, {
+  const regexPure = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'pnpm run "/^test:.*/"',
@@ -1868,7 +1869,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(regexNotes.length, 1, JSON.stringify(regexPureRes.answer.notRun));
   assert.match(regexNotes[0]!.reason, /"test:lint", "test:types"/u);
 
-  const regexBuild = project(t, {
+  const regexBuild = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'pnpm run "/^test:.*/"',
@@ -1884,7 +1885,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.match(String(regexBuildRes.answer.message), /\btsc\b|test:build/u);
 
   // V1.109 + READING-602 item 4: Jest appends --bail=0 (closing jest.config.* and package.json#jest bail).
-  const jestBailCfg = project(t, {
+  const jestBailCfg = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'jest' },
       jest: { bail: true },
@@ -1901,7 +1902,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     ['turbo build && test', 'turbo run build && turbo run test', 'turbo run build'],
     ['pnpm -r build && test', 'pnpm -r build && pnpm -r test', 'pnpm -r build'],
   ] as const) {
-    const wsBuildTest = project(t, {
+    const wsBuildTest = decideProject(t, {
       'package.json': JSON.stringify({
         private: true,
         scripts: { test: rootTest },
@@ -1953,7 +1954,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
       },
     ],
   ] as const) {
-    const launcherPrep = project(t, {
+    const launcherPrep = decideProject(t, {
       'package.json': JSON.stringify({
         scripts,
         devDependencies: { vitest: '4.0.0' },
@@ -3451,7 +3452,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     ),
     JSON.stringify(soloLocalPlan.notRun),
   );
-  const soloLocalNoServer = project(t, soloLocalFiles);
+  const soloLocalNoServer = decideProject(t, soloLocalFiles);
   const soloLocalRes = await soloLocalNoServer.init();
   assert.equal(soloLocalRes.exit, EXIT.refused, JSON.stringify(soloLocalRes.answer));
   assert.match(String(soloLocalRes.answer.message), /playwright\.config\.ts.*webServer/u);
@@ -4700,7 +4701,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
 
 test('devEngines.packageManager classifies the package manager and disables pnpm >= 10 self-management', async (t) => {
   // sql-formatter shape: devEngines.packageManager declares pnpm 11.9.0+sha512 without top-level packageManager.
-  const sqlFormatter = project(t, {
+  const sqlFormatter = decideProject(t, {
     'package.json': JSON.stringify({
       name: 'sql-formatter',
       devEngines: {
