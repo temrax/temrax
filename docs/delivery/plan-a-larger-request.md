@@ -26,6 +26,27 @@ Claude Code and Antigravity; `$temrax-spec` in Codex CLI and IDE, `@` in the Cod
 npx temrax init
 ```
 
+## When there is no code yet
+
+`npx temrax init` also runs in a repository that holds only documents, such as your requirements, a
+README and a licence. It installs the three commands and the instructions, but no
+`temrax.config.json`. You can plan at once. Nothing can be delivered yet, because no test can prove
+a change: `temrax verify run` and `temrax deliver` stop and name `temrax init`.
+
+1. Make the first commit on the default branch and push it. Run `npx temrax init` there and commit
+   its files.
+2. Call `temrax-spec` with your text. Confirm the milestones and the technology. The plan's pull
+   request stays open.
+3. Have the agent commit the smallest project in that technology with one running test to the
+   default branch. Run `npx temrax init` there again. It adds `temrax.config.json`; commit that too.
+4. Bring the plan's branch up to date and run `npx temrax deliver` for it. The plan is the first
+   delivery. From here on the chain above applies.
+
+If the technology is settled already, begin with that small project and run `npx temrax init` once.
+A project file such as `package.json` without a test is not enough: a pull request with only the plan
+then stops with `adapter_refused` until one test runs. Do not name your text `requirements.txt`.
+Temrax reads that name as a Python project.
+
 ## Where each file lives
 
 | File                                      | Written by                     | Purpose and history rule                                                                                                                    |

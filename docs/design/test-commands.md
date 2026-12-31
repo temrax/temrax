@@ -431,7 +431,9 @@ those under `wrapper` by hand.
 
 A technology that Temrax recognizes but has no preset for is refused at setup with
 `stack_unsupported` and the options to fill in. A repository without any project it recognizes is
-refused with `stack_unknown`. Setup writes no file then.
+refused with `stack_unknown`. Setup writes no file then. A repository that holds only documents gets
+the commands for planning without a configuration, so nothing can be delivered there
+([When there is no code yet](../delivery/plan-a-larger-request.md#when-there-is-no-code-yet)).
 
 A preset is one file in `packages/cli/src/presets/`. It names the files that identify a technology.
 For a project folder it answers the commands and the environment names, or a text that says why it

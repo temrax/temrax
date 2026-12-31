@@ -414,7 +414,12 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
   try {
     syncBuiltinESMExports();
     process.chdir(dir);
+    // Without any code setup goes on to the checkout, which has no commit yet.
+    await refuse('checkout_refused');
+    assert.match(JSON.parse(lines.at(-1)!).message, /Make the first commit on "main"/u);
+    writeFileSync('main.zig', '');
     await refuse('stack_unknown');
+    fs.unlinkSync('main.zig');
     writeFileSync('package.json', '{}');
     writeFileSync('pytest.ini', '[pytest]');
     await refuse('stack_unknown');
