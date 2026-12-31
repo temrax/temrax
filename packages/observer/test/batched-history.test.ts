@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -568,11 +568,21 @@ test('a squash is worked out beside the repository, which stays as it is', async
   const onto = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
   const objects = () => git(repo.repository, null, 'count-objects', '-v');
   const before = objects();
-  const temporary = () => readdirSync(tmpdir()).filter((name) => name.startsWith('temrax-merged-'));
-  const held = temporary();
+  // A temporary folder of its own: other tests use the shared one at the same time.
+  const own = mkdtempSync(join(tmpdir(), 'temrax-squash-'));
+  const names = ['TMPDIR', 'TEMP', 'TMP'] as const;
+  const shared = names.map((name) => process.env[name]);
+  t.after(() => {
+    for (const [index, name] of names.entries())
+      if (shared[index] === undefined) delete process.env[name];
+      else process.env[name] = shared[index];
+    rmSync(own, { recursive: true, force: true });
+  });
+  for (const name of names) process.env[name] = own;
+  const temporary = () => readdirSync(tmpdir());
   const pairs = [head!, other!].map((one) => ({ onto, head: one }));
   const [clean] = await mergedTrees(repo.repository, pairs);
-  assert.deepEqual([objects(), temporary()], [before, held]);
+  assert.deepEqual([objects(), temporary()], [before, []]);
   repo.squash('toy/first', '2026-01-02T10:03:00Z', 'TOY.1 Work (#1)');
   assert.equal(clean, git(repo.repository, null, 'rev-parse', 'HEAD^{tree}').trim());
   const landed = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
