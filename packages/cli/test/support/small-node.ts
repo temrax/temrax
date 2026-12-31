@@ -22,7 +22,9 @@ export function withSmallNode<W extends { readonly root: string; readonly host: 
   const folder = join(root, 'small-node');
   const node = join(folder, 'node');
   mkdirSync(folder);
-  writeFileSync(node, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  // In single quotes the shell takes every character of the path as it is.
+  const real = `'${process.execPath.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(node, `#!/bin/sh\nexec ${real} "$@"\n`, { mode: 0o755 });
   made.add(node);
   const PATH = [folder, host.environment['PATH']].filter(Boolean).join(delimiter);
   return { ...world, host: { ...host, node, environment: { ...host.environment, PATH } } };
