@@ -18,6 +18,7 @@ import {
   YARN_BERRY_LOCK,
   YARN_CLASSIC_LOCK,
 } from './support/preset-javascript.ts';
+import { decideProject } from './support/setup-decision.ts';
 import { command, runOnce, type Files, type ToolPlan } from './support/test-command.ts';
 
 test('supported npm, pnpm and Python projects keep their exact version 7 configuration byte for byte', async (t) => {
@@ -67,6 +68,7 @@ test('supported npm, pnpm and Python projects keep their exact version 7 configu
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
     assert.equal(answer.stack, expectedStack, label);
+    assert.equal(answer.commands, undefined, label);
     assert.equal(world.read(), expectedConfig, label);
   }
 
@@ -196,7 +198,7 @@ test('init runs Jest scripts via the package manager and keeps config-only Jest 
       ['--no-install', 'jest', ...jestReportFlags],
     ],
   ] as const) {
-    const world = project(t, files);
+    const world = decideProject(t, files);
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
     assert.equal(answer.stack, 'command', label);
@@ -219,7 +221,7 @@ test('init runs Jest scripts via the package manager and keeps config-only Jest 
   }
 
   // Config-only workspace without root jest.config keeps direct --projects byte for byte.
-  const memberOnly = project(t, {
+  const memberOnly = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: { packages: ['packages/*'] },
@@ -245,7 +247,7 @@ test('init runs Jest scripts via the package manager and keeps config-only Jest 
 });
 
 test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Classic member Playwright fallback', async (t) => {
-  const yarnVitest = project(t, {
+  const yarnVitest = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -266,7 +268,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
     ],
   });
 
-  const jestAndPlaywright = project(t, {
+  const jestAndPlaywright = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'jest', 'test:e2e': 'playwright test' },
       devDependencies: { jest: '30.5.2', '@playwright/test': '1.66.1' },
@@ -311,7 +313,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
 
   // Config-only member Playwright alongside root Jest is not reached by a test script:
   // named under notRun rather than run unsolicited.
-  const memberPw = project(t, {
+  const memberPw = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['apps/*', 'packages/*'],
@@ -338,7 +340,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
 
   // Config-only member Playwright as the ONLY test of the workspace stays a command,
   // started in the folder of its config.
-  const soloMemberPw = project(t, {
+  const soloMemberPw = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['apps/*', 'packages/*'],
@@ -358,7 +360,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
 
   // Yarn Classic workspace member Playwright with a wrapper is refused because Yarn 1 workspace
   // output prints a banner to stdout and cannot be run directly without losing the wrapper.
-  const wrappedYarn1Pw = project(t, {
+  const wrappedYarn1Pw = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['apps/*'],
@@ -377,7 +379,7 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
 });
 
 test('init configures Bun test scripts via bun run and config-only Bun via bun test', async (t) => {
-  const bunScript = project(t, {
+  const bunScript = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -402,7 +404,7 @@ test('init configures Bun test scripts via bun run and config-only Bun via bun t
   });
 
   // Config-only Bun (no scripts.test) keeps direct bun test byte for byte.
-  const bunImplicit = project(t, {
+  const bunImplicit = decideProject(t, {
     'package.json': JSON.stringify({ name: 'bun-app' }),
     'bun.lockb': 'binary-placeholder',
     'src/app.test.ts': '',
@@ -422,7 +424,7 @@ test('init configures Bun test scripts via bun run and config-only Bun via bun t
   });
 
   // Bun as package manager running Jest runs via bun run test.
-  const bunJest = project(t, {
+  const bunJest = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'jest' },
       devDependencies: { jest: '30.5.2' },
@@ -574,7 +576,7 @@ test('init refuses unsupported Yarn linkers, conflicting files, bunfig junit, un
 });
 
 test('init handles mixed repositories without confusing helper package.json files', async (t) => {
-  const mixed = project(t, {
+  const mixed = decideProject(t, {
     'backend/pyproject.toml': '[project]\nname = "api"\n',
     'backend/tests/test_api.py': '',
     'frontend/package.json': JSON.stringify({
@@ -708,7 +710,7 @@ test('init handles mixed repositories without confusing helper package.json file
     assert.match(String(res.answer.notRun[0].reason), pattern, label);
 
     // Without a larger covered backend, the same frontend refuses directly.
-    const solo = project(t, frontendFiles);
+    const solo = decideProject(t, frontendFiles);
     const soloRes = await solo.init();
     assert.equal(soloRes.exit, EXIT.refused, `${label} solo: ${JSON.stringify(soloRes.answer)}`);
     assert.equal(soloRes.answer.refusal, 'stack_unsupported', label);
@@ -933,7 +935,7 @@ test('init runs scripts with env prefixes, loaders, and options via PM and refus
 
 test('init covers member Playwright and Vitest configs, unique long names, extra suites, and refuses silent gaps', async (t) => {
   // Root AND member Playwright both get commands with separate --output folders.
-  const rootAndMemberPw = project(t, {
+  const rootAndMemberPw = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['apps/*'],
@@ -966,7 +968,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
     ['Yarn', { 'yarn.lock': YARN_CLASSIC_LOCK }, 'yarn', ['workspace', '@sample/a', 'run', 'test']],
     ['Bun', { 'bun.lock': '{ "lockfileVersion": 2 }\n' }, 'bun', ['run', 'test']],
   ] as const) {
-    const memberVitest = project(t, {
+    const memberVitest = decideProject(t, {
       'package.json': JSON.stringify({
         private: true,
         workspaces: ['packages/*'],
@@ -993,7 +995,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   }
 
   // Config-only member Vitest (no scripts) stays direct npx --no-install vitest run --root ... --config ...
-  const configOnlyVitest = project(t, {
+  const configOnlyVitest = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1010,7 +1012,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.ok(cfgVitest!.args!.includes('--config') && cfgVitest!.args!.includes('vitest.config.ts'));
 
   // Jest at root and in member passes when root declares projects, refuses when not.
-  const jestRootNoProjects = project(t, {
+  const jestRootNoProjects = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1025,7 +1027,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.equal(jestNoProjRes.exit, EXIT.refused);
   assert.match(String(jestNoProjRes.answer.message), /packages\/a\/jest\.config\.cjs/u);
 
-  const jestRootWithProjects = project(t, {
+  const jestRootWithProjects = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1039,7 +1041,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.equal((await jestRootWithProjects.init()).exit, EXIT.passed);
 
   // Tests in workspace member with neither script nor runner while another member has Jest -> refused.
-  const uncoveredMember = project(t, {
+  const uncoveredMember = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1057,7 +1059,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
 
   // Uncovered runnable extra scripts (test:integration, test:e2e with separate configs) are emitted,
   // while watch scripts stay covered by the main run.
-  const extraSuites = project(t, {
+  const extraSuites = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -1087,7 +1089,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   );
 
   // Duplicate basenames, >32-char package names, and examples/ workspace skip.
-  const sameTailAndLong = project(t, {
+  const sameTailAndLong = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['apps/*/*', 'packages/*', 'examples/*'],
@@ -1114,7 +1116,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
 
   // Excalidraw shape: single-hop pnpm test:app -> vitest with thresholded test:coverage,
   // test:coverage:watch, test:all, and workspace member test files covered by root vitest.
-  const excalidrawShape = project(t, {
+  const excalidrawShape = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['excalidraw-app'],
@@ -1144,7 +1146,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   ]);
 
   // Three-step script indirection refuses cleanly.
-  const threeHop = project(t, {
+  const threeHop = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'pnpm test:a',
@@ -1159,7 +1161,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.equal((await threeHop.init()).exit, EXIT.refused);
 
   // Root test files outside workspace members are refused when Jest emits --projects <members>.
-  const jestRootTestBesideMembers = project(t, {
+  const jestRootTestBesideMembers = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*'],
@@ -1175,7 +1177,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.match(String(rootTestRes.answer.message), /test\/x\.test\.ts/u);
 
   // Nested project below tests/ with more test files than main refuses; fixture package without one passes.
-  const nestedUnderTests = project(t, {
+  const nestedUnderTests = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -1189,7 +1191,7 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   });
   assert.equal((await nestedUnderTests.init()).exit, EXIT.refused);
 
-  const fixtureUnderTests = project(t, {
+  const fixtureUnderTests = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -1391,7 +1393,7 @@ test('init expands turbo, lage, pnpm -r and npm-run-all into per-member PM comma
 
 test('init splits && chains of known runners and names non-test build/check links', async (t) => {
   // 1. && chain with node --run one-step indirection + playwright test -> two commands.
-  const chainRepo = project(t, {
+  const chainRepo = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'node --run test-backend && playwright test',
@@ -1430,7 +1432,7 @@ test('init splits && chains of known runners and names non-test build/check link
     ],
     ['checks only without any runner', { test: 'tsc --noEmit && eslint .' }, /tsc --noEmit/u],
   ] as const) {
-    const repo = project(t, {
+    const repo = decideProject(t, {
       'package.json': JSON.stringify({
         scripts,
         devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
@@ -1504,7 +1506,7 @@ test('init splits && chains of known runners and names non-test build/check link
       /packages\/a/u,
     ],
   ] as const) {
-    const repo = project(t, files);
+    const repo = decideProject(t, files);
     const res = await repo.init();
     assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
     assert.equal(res.answer.refusal, 'stack_unsupported', label);
@@ -1513,7 +1515,7 @@ test('init splits && chains of known runners and names non-test build/check link
   }
 
   // Valid counterpart: calling named scripts keeps each link's env values and folder via PM run.
-  const namedChain = project(t, {
+  const namedChain = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run test:unit && npm run test:web',
@@ -1759,7 +1761,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
 
 test('V1.98: root node --test covers matched workspace members and refuses unreached ones', async (t) => {
   // 1. Glob root node --test reaching every member keeps the version 7 node adapter.
-  const globRepo = project(t, {
+  const globRepo = decideProject(t, {
     'package.json': JSON.stringify({
       name: 'proof-upgrade-monorepo',
       private: true,
@@ -1778,7 +1780,7 @@ test('V1.98: root node --test covers matched workspace members and refuses unrea
   assert.equal(globRes.answer.stack, 'node');
 
   // 2. Bare root node --test (no path arguments) covers all workspace members.
-  const bareRepo = project(t, {
+  const bareRepo = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       type: 'module',
@@ -1796,7 +1798,7 @@ test('V1.98: root node --test covers matched workspace members and refuses unrea
   assert.equal(bareRes.answer.stack, 'node');
 
   // 3. Root node --test targeting only one member still refuses the unreached member.
-  const partialMember = project(t, {
+  const partialMember = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       type: 'module',
@@ -1818,7 +1820,7 @@ test('V1.98: root node --test covers matched workspace members and refuses unrea
   );
 
   // 4. Root node --test naming one file in a member still refuses another uncovered file in that member.
-  const partialFile = project(t, {
+  const partialFile = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       type: 'module',
@@ -1837,7 +1839,7 @@ test('V1.98: root node --test covers matched workspace members and refuses unrea
 
 test('V1.98: member Playwright runs only when reached by test or alone, else named under notRun', async (t) => {
   // 1. floating-ui shape: turbo test runs Vitest, separate playwright script leaves Playwright in notRun.
-  const floatingShape = project(t, {
+  const floatingShape = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       scripts: { test: 'turbo test', playwright: 'turbo playwright' },
@@ -1869,7 +1871,7 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
   assert.match(floatRes.answer.notRun[0].reason, /"playwright".*evidence\.stack\.commands/u);
 
   // 2. Dedicated E2E member with test:e2e (including shell syntax) and spec files stays in notRun.
-  const e2eMember = project(t, {
+  const e2eMember = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*', 'apps/*'],
@@ -1904,7 +1906,7 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
 
   // 3. Even when the project test script reaches member Playwright beside unit tests,
   //    Playwright goes to notRun with the finished include command.
-  const reachedPw = project(t, {
+  const reachedPw = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       scripts: { test: 'turbo test' },
@@ -1939,7 +1941,7 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
   );
 
   // 4. Root separate test:e2e script with shell syntax does not block when member Playwright is skipped.
-  const rootSeparateE2e = project(t, {
+  const rootSeparateE2e = decideProject(t, {
     'package.json': JSON.stringify({
       private: true,
       workspaces: ['packages/*', 'apps/*'],
@@ -1977,7 +1979,7 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
 test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwright install, build&&playwright, cypress)', async (t) => {
   // 1. Mealie / Authelia / HertzBeat shape: pnpm run vitest --ui --coverage, vitest-preview,
   //    and playwright install chromium are skipped when unit test runs Vitest.
-  const devAndSetupExtras = project(t, {
+  const devAndSetupExtras = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -1995,7 +1997,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
 
   // Refusal twin: vitest-preview or playwright install as the main "test" script still refuses.
   for (const bad of ['vitest-preview', 'playwright install chromium']) {
-    const mainSetup = project(t, {
+    const mainSetup = decideProject(t, {
       'package.json': JSON.stringify({
         scripts: { test: bad },
         devDependencies: { vitest: '4.0.0' },
@@ -2008,7 +2010,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
   }
 
   // 2. Memos shape: separate build && playwright test script is named under notRun alongside Vitest.
-  const memosShape = project(t, {
+  const memosShape = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -2031,7 +2033,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
 
   // 3. JHipster shape: cypress in devDependencies (and separate test:cypress script) does not block
   //    a supported Vitest test script, and is named under notRun.
-  const jhipsterShape = project(t, {
+  const jhipsterShape = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run vitest-run --',
@@ -2073,7 +2075,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
   ]);
 
   // Separate test:cypress script alongside Vitest also moves to notRun without duplicate entries.
-  const separateCypressScript = project(t, {
+  const separateCypressScript = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'vitest run',
@@ -2117,7 +2119,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
       },
     ],
   ] as const) {
-    const cyOnly = project(t, files);
+    const cyOnly = decideProject(t, files);
     const cyRes = await cyOnly.init();
     assert.equal(cyRes.exit, EXIT.refused, label);
     assert.match(String(cyRes.answer.message), /no preset for cypress/u, label);
@@ -2126,7 +2128,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
 
 test('V1.293: refused hopped scripts name the caller chain (marked shape) while direct and clean hops stay unchanged', async (t) => {
   // 1. markedjs/marked shape: "test" chains "npm run build:reset && ..." where "build:reset" runs rimraf.
-  const markedShape = project(t, {
+  const markedShape = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run build:reset && npm run build:docs && npm run test:unit',
@@ -2149,7 +2151,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
   );
 
   // 2. Multi-hop chain: "test" -> "test:ci" -> "build:reset".
-  const multiHop = project(t, {
+  const multiHop = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run test:ci',
@@ -2170,7 +2172,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
   );
 
   // 3. Direct unhopped refusal keeps exact wording without "calls".
-  const direct = project(t, {
+  const direct = decideProject(t, {
     'package.json': JSON.stringify({ scripts: { test: 'rimraf ./lib' } }),
     'package-lock.json': NPM_LOCK_V3,
   });
@@ -2186,7 +2188,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
 
   // 4. Hopped unsupported runner ("test" -> "test:unit" -> "ava") names caller and called script,
   //    while direct unhopped "ava" keeps its exact wording.
-  const hoppedAva = project(t, {
+  const hoppedAva = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'npm run test:unit', 'test:unit': 'ava' },
     }),
@@ -2201,7 +2203,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
     String(hoppedAvaRes.answer.message),
   );
 
-  const directAva = project(t, {
+  const directAva = decideProject(t, {
     'package.json': JSON.stringify({ scripts: { test: 'ava' } }),
     'package-lock.json': NPM_LOCK_V3,
   });
@@ -2217,7 +2219,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
 
   // 5. Hopped lifecycle hook refusal ("test" -> "test:unit" with disallowed "pretest:unit") names
   //    the caller chain, while an unhopped lifecycle hook refusal keeps its exact wording.
-  const hoppedHook = project(t, {
+  const hoppedHook = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run test:unit',
@@ -2237,7 +2239,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
     String(hoppedHookRes.answer.message),
   );
 
-  const directHook = project(t, {
+  const directHook = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         pretest: 'node scripts/seed-db.js',
@@ -2259,7 +2261,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
 
   // 6. run-all ("run-s") and pnpm script regex expansion preserve caller chains on refusal
   //    (including unsupported runner), while cross-manifest prefix hops reset callers cleanly.
-  const runAllRefusal = project(t, {
+  const runAllRefusal = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'run-s test:ava', 'test:ava': 'ava' },
     }),
@@ -2274,7 +2276,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
     String(runAllRes.answer.message),
   );
 
-  const pnpmRegexRefusal = project(t, {
+  const pnpmRegexRefusal = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'pnpm run "/^test:.*/"', 'test:reset': 'rimraf ./dist' },
     }),
@@ -2289,7 +2291,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
     String(pnpmRegexRes.answer.message),
   );
 
-  const crossManifest = project(t, {
+  const crossManifest = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'npm --prefix packages/app run test:reset' },
     }),
@@ -2311,7 +2313,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
 
   // Same-member task-runner hop ("packages/app": test -> test:ci -> pnpm --filter app run test:reset)
   // preserves the same-manifest caller chain instead of resetting callers.
-  const sameMemberTask = project(t, {
+  const sameMemberTask = decideProject(t, {
     'package.json': JSON.stringify({
       name: 'ws-root',
       scripts: { test: 'pnpm -r test' },
@@ -2337,7 +2339,7 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
   );
 
   // 7. Valid counterpart: clean hop "test" -> "test:unit" succeeds.
-  const validHop = project(t, {
+  const validHop = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: {
         test: 'npm run test:unit',

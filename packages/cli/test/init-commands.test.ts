@@ -25,6 +25,7 @@ import { presets as registeredPresets } from '../src/presets/index.ts';
 import { MAX_COMMANDS as JS_MAX_COMMANDS } from '../src/presets/javascript-project.ts';
 import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.ts';
 import { git } from './support/gate-world.ts';
+import { decideProject } from './support/setup-decision.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
@@ -1075,7 +1076,7 @@ test('the CMake project of a library of headers is found in its test folder', as
   const TESTS = 'project(shop_tests CXX)\nenable_testing()\nadd_test(NAME sum COMMAND sum)\n';
   const library = { 'include/shop.hpp': '', 'test/CMakeLists.txt': TESTS };
   const commandsOf = async (files: Files) => {
-    const { exit, answer } = await project(t, files).init();
+    const { exit, answer } = await decideProject(t, files).init();
     assert.equal(exit, EXIT.passed);
     return answer.commands?.map(({ name, cwd }: { name: string; cwd?: string }) => [name, cwd]);
   };
@@ -1140,7 +1141,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.equal(keptRes.answer.notRun[0].file, 'apps/ruby-sdk/Gemfile');
 
   // Equal test file count (1 covered == 1 refused): Rule 1 ("at least as many") continues with exit 0 + notRun.
-  const equalWorld = project(t, {
+  const equalWorld = decideProject(t, {
     'go.mod': 'module example.com/eq\n',
     'a_test.go': 'package eq\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
     'side/Gemfile': 'source "https://rubygems.org"\n',
@@ -1238,7 +1239,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
     ],
   );
   // Adding one more real markerless Python test tips the balance (2 covered < 3 refused) -> refuses.
-  const combinedTip = project(t, {
+  const combinedTip = decideProject(t, {
     'go.mod': 'module example.com/tie\n',
     'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
     'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
@@ -1285,7 +1286,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.equal(sidePyRes.answer.notRun[0].file, 'scripts/test_release.py');
 
   // V1.114a: deps/ is passed over like vendor/, and Bazel has its own entry rather than "C or C++".
-  const depsPassedOver = project(t, {
+  const depsPassedOver = decideProject(t, {
     'go.mod': 'module example.com/node-like\n',
     'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
     'deps/v8/CMakeLists.txt': 'project(v8)\n',
@@ -1295,7 +1296,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.equal(depsRes.exit, EXIT.passed, JSON.stringify(depsRes.answer));
   assert.equal(depsRes.answer.notRun, undefined);
 
-  const bazelOnly = project(t, {
+  const bazelOnly = decideProject(t, {
     'MODULE.bazel': 'module(name = "demo")\n',
     'java/BUILD': 'java_test(name = "smoke")\n',
   });
@@ -1307,7 +1308,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.match(bazelRes.answer.message, /bazel-testlogs/u);
   assert.match(bazelRes.answer.message, /\.\/test\.sh \{reports\}/u);
 
-  const bazelBuildBazel = project(t, {
+  const bazelBuildBazel = decideProject(t, {
     'WORKSPACE.bazel': '',
     'shop/BUILD.bazel': 'shop_cc_test(name = "calc")\n',
   });
@@ -1412,7 +1413,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   }
 
   // Mixed Bazel + nested CMake resolves through separate presets and Rule 1.
-  const cmakeLarger = project(t, {
+  const cmakeLarger = decideProject(t, {
     'MODULE.bazel': 'module(name = "demo")\n',
     'java/BUILD': 'java_test(name = "smoke")\n',
     'cpp/CMakeLists.txt':
@@ -1428,7 +1429,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   );
   assert.equal(cmakeLargerRes.answer.notRun?.[0]?.technology, 'Bazel');
 
-  const bazelLarger = project(t, {
+  const bazelLarger = decideProject(t, {
     'MODULE.bazel': 'module(name = "demo")\n',
     'a/BUILD': 'cc_test(name = "t1")\n',
     'b/BUILD': 'cc_test(name = "t2")\n',
@@ -1444,7 +1445,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   // Codex 2 Major 1: helper modules inside tests/ never tip Rule 1 (1 real test + helper vs 2 Ruby
   // tests still refuses), while a second real test file (2 vs 2) passes; preset-reported testFiles
   // wins over generic filename heuristics.
-  const helperNotATest = project(t, {
+  const helperNotATest = decideProject(t, {
     'pytest.ini': '[pytest]\n',
     'tests/test_x.py': 'def test_x():\n    assert True\n',
     'tests/helpers.py': 'import unittest.mock\n',
@@ -1457,7 +1458,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.equal(helperRes.answer.refusal, 'stack_unsupported');
   assert.match(helperRes.answer.message, /Found Ruby in "side"\./u);
 
-  const twoRealTests = project(t, {
+  const twoRealTests = decideProject(t, {
     'pytest.ini': '[pytest]\n',
     'tests/test_x.py': 'def test_x():\n    assert True\n',
     'tests/test_y.py': 'def test_y():\n    assert True\n',
@@ -1968,7 +1969,7 @@ test('#542 reading faults 1 & 3: covered Node suites keep setting up beside stra
 
   // Fault 3: when markerless Python outnumbers another stack, the refusal never prints a bare
   // Python command that drops the covered stack, and any printed Python example uses `-B -p no:cacheprovider`.
-  const goAndManyPy = project(t, {
+  const goAndManyPy = decideProject(t, {
     'go.mod': 'module example.com/app\n\ngo 1.22\n',
     'sum_test.go': 'package app\nimport "testing"\nfunc TestSum(t *testing.T) {}\n',
     'scripts/test_a.py': 'def test_a(): pass\n',
