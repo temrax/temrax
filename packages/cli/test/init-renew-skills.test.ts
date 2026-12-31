@@ -181,6 +181,46 @@ test('init renews the published SHIP files and procedure of 1.6.4', async (t) =>
     assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
 });
 
+const defineFiles = skillFiles.filter(({ name }) => name.endsWith('/temrax-define/SKILL.md'));
+
+test('both DEFINE files ask for agreement across places for one choice, including a past date', () => {
+  assert.equal(defineFiles.length, 2);
+  for (const { name, text } of defineFiles) {
+    const step = text.slice(
+      text.indexOf('2. Give each package'),
+      text.indexOf('3. A prerequisite'),
+    );
+    assert.ok(
+      step
+        .replace(/\s+/gu, ' ')
+        .includes(
+          'If the same number, list or state appears in several places (page, table, export, message, API), say in one statement of `Check` that they agree for the same choice. Name the choice and its value (such as team Blue) in that statement, including the date if it is in the past.',
+        ),
+      name,
+    );
+  }
+});
+
+test('init refuses an edit to DEFINE from 1.6.4 and renews both untouched copies', async (t) => {
+  // SHA-256 of the complete DEFINE file on tag v1.6.4, with LF endings.
+  const digest = '690c8571ced1ec58fa837ab6b86c03d754fcd010d506b4349231835ac7ffa56d';
+  const old = defineFiles[0]!.previous.find(
+    (text) => createHash('sha256').update(text).digest('hex') === digest,
+  );
+  assert.ok(old);
+  const first = defineFiles[0]!.name;
+  const second = defineFiles[1]!.name;
+  const edited = old + 'Our own rule.\n';
+  const p = project(t, { ...files, [first]: old, [second]: edited });
+  assert.equal((await p.init()).answer.refusal, 'init_conflict');
+  assert.equal(readFileSync(join(p.folder, first), 'utf8'), old);
+  assert.equal(readFileSync(join(p.folder, second), 'utf8'), edited);
+  commitAll(p.folder, { [second]: old });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const { name, text } of defineFiles)
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+});
+
 test('DEFINE and SHIP ask what changes for those who use it today, and DEFINE renews its 1.6.3 file', async (t) => {
   const named = (command: string) =>
     skillFiles.filter(({ name }) => name.endsWith(`/${command}/SKILL.md`));
