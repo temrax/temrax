@@ -82,8 +82,8 @@ test('a command opens an unchanged tool file once, and the next command opens it
   }
 });
 
-test('a tool that changed is hashed anew, whatever its size and times say', async (t) => {
-  for (const change of [swapBytes, replaceFile]) {
+for (const change of [swapBytes, replaceFile])
+  test(`a tool is hashed anew after ${change.name}, whatever its size and times say`, async (t) => {
     const { tools, runtime } = sharedTools(t, { age: 60_000 });
     await inCommand(async () => {
       const before = profileOf(tools);
@@ -97,8 +97,7 @@ test('a tool that changed is hashed anew, whatever its size and times say', asyn
       writeFileSync(runtime, 'toy runtime');
       assert.equal(profileOf(tools), before, change.name);
     });
-  }
-});
+  });
 
 test('a tool that changed only just now is opened every time', async (t) => {
   const { tools, runtime, opened } = sharedTools(t, { age: 0 });
