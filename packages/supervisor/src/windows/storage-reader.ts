@@ -59,6 +59,12 @@ export function startStorageReader(executable: string, windows: string, user: st
   }
 }
 
+/** Whether this command shares a reader that a provisioned interpreter has not started yet. */
+export function awaitsStorageReader(): boolean {
+  const scope = commands.getStore();
+  return scope !== undefined && !scope.closed && scope.reader === undefined;
+}
+
 /** Undefined only when the one-shot bootstrap checker still owns the request. */
 export function storageCheck(
   folder: string,
