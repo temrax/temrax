@@ -202,6 +202,16 @@ function native(exe: Helper, args: string[]) {
       classifyHelper(callCause(args[0]!, path, result, detail), since),
   };
 }
+// This process's creation time, from the first helper call that answered it exactly. It cannot
+// change while this process lives; no other process's is ever kept.
+let ownCreated: string | undefined;
+function ownCreation(exe: Helper): string {
+  if (ownCreated !== undefined) return ownCreated;
+  const birth = native(exe, ['birth', String(process.pid)]);
+  if (!birth.ran || birth.status !== 0) throw birth.failure();
+  if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
+  return (ownCreated = birth.stdout);
+}
 // 0 for the same living process, 3 when it ended; otherwise the failure, its cause kept.
 function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {
   const answer = native(exe, ['identity', String(target.pid), target.created]);
@@ -574,12 +584,10 @@ async function startAttempt(
   const staged = join(attempt, 'reservation');
   mkdirSync(staged);
   // Before the reservation exists: a failure here proves the job never started.
-  const birth = native(exe, ['birth', String(process.pid)]);
-  if (!birth.ran || birth.status !== 0) throw birth.failure();
-  if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
+  const created = ownCreation(exe);
   writeFileSync(
     join(staged, 'request'),
-    [start.id, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
+    [start.id, ticket.token, fingerprint, process.pid, created].join('\n'),
     { flag: 'wx', flush: true },
   );
   // The generation records the helper version it starts with; every later answer runs that one.
