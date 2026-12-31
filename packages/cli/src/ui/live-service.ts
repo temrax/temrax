@@ -8,6 +8,7 @@ const ADDRESS = '127.0.0.1';
 const START_MS = 30_000;
 const RELOAD_MS = 15_000;
 const ABSENT_MS = 90_000;
+const INPUT_CHECK_MS = 60_000;
 const MAX_REQUEST = 512;
 const MAX_ACTION_REQUEST = 32_768;
 const MAX_KEY_REQUEST = 8_192;
@@ -31,6 +32,7 @@ export interface KeySyncUpdate {
 }
 
 export interface LiveActions {
+  readonly checkInputs?: () => void;
   readonly saveAgents?: (payload: unknown) => Promise<LiveActionOutcome>;
   readonly refreshModels?: (payload: unknown) => Promise<LiveActionOutcome>;
   readonly applyKey?: (payload: unknown) => Promise<LiveActionOutcome>;
@@ -47,6 +49,7 @@ export interface LivePage {
   readonly consumed: AbortSignal;
   readonly claimed: Promise<boolean>;
   readonly closed: Promise<void>;
+  isConnected?(): boolean;
   agentsEpoch?(): number;
   publish(data: PageData, encoded?: Buffer, startedAgentsEpoch?: number): boolean | void;
   refreshing(): void;
@@ -166,6 +169,7 @@ export async function startLivePage(
   let terminalProblem: string | undefined;
   let exchanged = false;
   let connected = false;
+  let nextLook: number | undefined;
   let stopping = false;
   let actionQueue: Promise<void> = Promise.resolve();
   let actionInFlight = 0;
@@ -247,7 +251,12 @@ export async function startLivePage(
     return now;
   }
   const timer = setInterval(() => {
-    if (contactTime() >= deadline) void stop();
+    const now = contactTime();
+    if (now >= deadline) void stop();
+    else if (nextLook !== undefined && now >= nextLook) {
+      nextLook = now + INPUT_CHECK_MS;
+      actions?.checkInputs?.();
+    }
   }, 1_000);
   server.on('error', () => void stop());
   server.on('checkContinue', (_request, response) => refuse(response));
@@ -299,10 +308,12 @@ export async function startLivePage(
       openingFile.abort();
       json({ right });
     } else if (route === '/close' && connected && !fields.length) {
+      nextLook = undefined;
       deadline = now + RELOAD_MS;
       json({});
     } else if (route === '/state' && fields.length === 1 && Number.isSafeInteger(body.since)) {
       // A tab unable to save the right cannot resume. Require its first authenticated read.
+      nextLook ??= connected ? now : now + INPUT_CHECK_MS;
       connected = true;
       claimed.resolve(true);
       if (terminalProblem) {
@@ -442,6 +453,7 @@ export async function startLivePage(
     consumed: openingFile.signal,
     claimed: claimed.promise,
     closed: closed.promise,
+    isConnected: () => !stopping && nextLook !== undefined,
     agentsEpoch() {
       return agentsEpoch;
     },
