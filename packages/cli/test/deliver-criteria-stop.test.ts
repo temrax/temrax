@@ -62,14 +62,17 @@ test('naming a result without reporting it still gets one criteria stop before p
   assert.equal(at.service.advances().length, 1);
 });
 
-test('the first stop names a fixed report beside a missing one but leaves a measurement alone', async (t) => {
+test('the first stop names a fixed report beside a computed name but leaves a measurement alone', async (t) => {
   for (const fixed of [true, false]) {
     const at = await setup(t);
     const { deliver } = deliveries(at);
     commit(
       at.world.work,
       stock + '\nCriterion cost: total cost => 5',
-      measured(fixed ? "await t.test('units-after=2', () => {});" : countedStock),
+      measured(
+        (fixed ? "await t.test('units-after=2', () => {});" : countedStock) +
+          "const suffix = 'st'; await t.test(`co${suffix}=` + (2 + 3), () => {});",
+      ),
     );
     const { answer } = await deliver();
     assert.equal(answer.reason, 'proof_missing');
@@ -77,7 +80,7 @@ test('the first stop names a fixed report beside a missing one but leaves a meas
       answer.message,
       'Nothing was tested or merged yet. ' +
         (fixed ? 'The test writes the expected text itself for: units-after. ' : '') +
-        'No test reports a value for: cost (expected "5"). This is the only stop for criteria on this branch on this computer.',
+        'Temrax found no literal match for cost (expected "5"). Write each name in full in a test file. Use it in only one test in the project. This is the only stop for criteria on this branch on this computer.',
     );
     assert.deepEqual(at.service.advances(), []);
   }

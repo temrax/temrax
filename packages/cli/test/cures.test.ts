@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   baseCure,
+  criteriaStop,
   cures,
   deliveryGitHostMergedMessage,
   deliveryMergedMessage,
+  differentResults,
   passedOnSecond,
   runCure,
 } from '../src/cures.ts';
@@ -22,7 +24,125 @@ const command = (
   ...extra,
 });
 
-test('only a build that stops before reporting tests gets the shell variable hint', () => {
+const environmentAdvice =
+  'Tests inherit only a fixed list of shell variables (including PATH), so for project commands add non-secret names to evidence.stack.environment or name the program in evidence.stack.commands[].tool in temrax.config.json on the default branch.';
+
+test('only a missing literal gets the spelling advice, before tests run', () => {
+  const gaps = {
+    tests: [{ id: 'price-retail', expected: '5' }],
+    files: [],
+    later: false,
+    missing: false,
+    incomplete: false,
+    unreadable: [],
+  };
+  const before = criteriaStop(gaps, { adapter: 'node' });
+  assert.equal(before.reason, 'proof_missing');
+  assert.equal(
+    before.message,
+    'Nothing was tested or merged yet. Temrax found no literal match for price-retail (expected "5"). Write each name in full in a test file. Use it in only one test in the project. This is the only stop for criteria on this branch on this computer.',
+  );
+  assert.equal(
+    criteriaStop(gaps, { adapter: 'node' }, true).message,
+    'The tests passed. Nothing was merged yet. No test reports a value for: price-retail (expected "5"). This is the only stop for criteria on this branch on this computer.',
+  );
+});
+
+test('a single reported difference keeps the original answer', () => {
+  assert.equal(
+    differentResults([{ name: 'price-retail', expected: '5', observed: '4' }]),
+    'The tests are green, but a reported value differs from the expected one: price-retail, expected 5, reported 4. Nothing was merged.',
+  );
+});
+
+test('a missing program or variable points to the failed command test without quoting its message', () => {
+  for (const reason of [
+    'initdb: command not found',
+    '/bin/sh: 1: initdb: not found',
+    'Error: spawn initdb ENOENT',
+    'spawnSync C:\\Program Files\\PostgreSQL\\initdb.exe ENOENT',
+    "docker: 'compose' is not a docker command.",
+    "'initdb' is not recognized as an internal or external command",
+    "The term 'initdb' is not recognized as the name of a cmdlet",
+    'exec: "initdb": executable file not found in $PATH',
+    'Missing environment variable: PG_BIN',
+    'PG_BIN environment variable not set!',
+    'Environment variable PG_BIN is required',
+    'PG_BIN is not set',
+    'line 3: PG_BIN: unbound variable',
+    'Missing env var PG_BIN',
+    'Required environment variable PG_BIN is not defined',
+  ]) {
+    const failed = { ...command(['starts']), reasons: [{ name: 'starts', reason }] };
+    assert.equal(
+      runCure('red_evidence', [], [failed]),
+      'A test failed. Read "commands[].reasons". ' + environmentAdvice + ' Nothing was merged.',
+      reason,
+    );
+  }
+});
+
+test('ordinary failures keep their answer even when a test name mentions a missing program', () => {
+  const name = 'handles command not found';
+  for (const reason of [
+    'Expected 3, got 2',
+    "ENOENT: no such file or directory, open 'cart.json'",
+    'The date is not recognized as valid',
+  ]) {
+    const failed = { ...command([name], 'log'), reasons: [{ name, reason }] };
+    assert.equal(
+      runCure('red_evidence', [], [failed]),
+      'A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+    );
+  }
+});
+
+test('only failure text in the built-in report triggers the environment advice', () => {
+  const hint = (message: string) => {
+    const report = Buffer.from(
+      `<testsuites><testsuite name="db"><testcase name="command not found"><failure message="${message}"/></testcase></testsuite></testsuites>`,
+    );
+    const step = { step: 'node', ...reportedFailures('node', report), details: 'report.xml' };
+    assert.deepEqual(JSON.parse(JSON.stringify(step)), {
+      step: 'node',
+      failed: ['db > command not found'],
+      details: 'report.xml',
+    });
+    return runCure('red_evidence', [], undefined, [step]);
+  };
+  assert.equal(
+    hint('Expected 3, got 2'),
+    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+  );
+  assert.equal(
+    hint('spawn initdb ENOENT'),
+    'A test failed. Read the report in "failures[].details". ' +
+      environmentAdvice +
+      ' Nothing was merged.',
+  );
+});
+
+test('Playwright uses only the last attempt of an unexpected test for the hint', () => {
+  const missing = { error: { message: 'spawn initdb ENOENT' } };
+  const ordinary = { error: { message: 'expected two rows' } };
+  const hint = (results: unknown[]) => {
+    const tests = [
+      { status: 'expected', results: [missing] },
+      { status: 'unexpected', results },
+    ];
+    const report = Buffer.from(JSON.stringify({ suites: [{ specs: [{ title: 'db', tests }] }] }));
+    const step = {
+      step: 'playwright',
+      ...reportedFailures('playwright', report),
+      details: 'test.json',
+    };
+    return runCure('red_evidence', [], undefined, [step]);
+  };
+  assert.equal(hint([missing, ordinary]), cures.redTest);
+  assert.ok(hint([ordinary, missing])?.includes(environmentAdvice));
+});
+
+test('a build that stops before reporting tests gets the shell variable hint', () => {
   const problems = [
     'The command ended with exit code 1 before writing any test report.',
     'CALCULATOR environment variable not set!',

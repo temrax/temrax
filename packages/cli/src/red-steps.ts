@@ -120,10 +120,28 @@ export async function greenCaseCounts(
   }
 }
 
+// Carry only the diagnosis to the hint. A symbol keeps it out of the JSON answer.
+export const missingTestInput = Symbol('missing program or environment variable');
+
+const missingInputMessages = [
+  /\b(?:command not found|executable file not found|is not a docker command)\b/iu,
+  /\b(?:sh|bash|dash|zsh):[^\r\n]*: not found\b/iu,
+  /\bnot recognized as (?:an internal|the name of a (?:cmdlet|command|function)|a command)\b/iu,
+  /\b(?:spawn(?:Sync)?|exec(?:File)?) [^\r\n]+ ENOENT\b/iu,
+  /\b[A-Z][A-Z0-9_]+(?:: unbound variable| (?:is )?(?:not set|unset)| must be set)\b/u,
+  /\bmissing (?:required )?env(?:ironment)? var(?:iable)?\b/iu,
+  /\benv(?:ironment)? var(?:iable)?\b[^\r\n]{0,80}\b(?:not set|not defined|unset|missing|required|undefined)\b/iu,
+];
+
+export function missingProgramOrVariable(message: string): boolean {
+  return missingInputMessages.some((pattern) => pattern.test(message));
+}
+
 export interface RedStep {
   readonly step: string;
   readonly failed: readonly string[];
   readonly globalSetup?: true;
+  readonly [missingTestInput]?: true;
   /** The stored report with the messages of the failed tests. */
   readonly details?: string;
 }
@@ -140,10 +158,13 @@ const records = (value: unknown): Record<string, unknown>[] =>
     ? value.filter((entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
     : [];
 
-function playwrightFailures(report: Uint8Array): Pick<RedStep, 'failed' | 'globalSetup'> {
+type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof missingTestInput>;
+
+function playwrightFailures(report: Uint8Array): ReportedFailures {
   const document: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(report));
   if (!document || typeof document !== 'object') return { failed: [] };
   const failed: string[] = [];
+  let missing = false;
   function visit(suites: unknown, parents: readonly string[]) {
     for (const { title, specs, suites: children } of records(suites)) {
       const path = typeof title === 'string' && title ? [...parents, title] : parents;
@@ -151,9 +172,13 @@ function playwrightFailures(report: Uint8Array): Pick<RedStep, 'failed' | 'globa
         if (typeof spec.title !== 'string' || !spec.title.trim()) continue;
         const file = typeof spec.file === 'string' ? spec.file : '';
         const names = file && path[0] !== file ? [file, ...path] : path;
-        for (const { status, projectName } of records(spec.tests)) {
+        for (const { status, projectName, results } of records(spec.tests)) {
           // The last attempt can fail as expected, or pass unexpectedly.
           if (status !== 'unexpected') continue;
+          const last = records(results).at(-1);
+          missing ||= records([last?.error, ...records(last?.errors)]).some(
+            ({ message }) => typeof message === 'string' && missingProgramOrVariable(message),
+          );
           const prefix =
             typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';
           failed.push(prefix + [...names, spec.title].join(' › '));
@@ -170,23 +195,24 @@ function playwrightFailures(report: Uint8Array): Pick<RedStep, 'failed' | 'globa
         (text) => typeof text === 'string' && /\bglobal[ ._-]?setup\b/iu.test(text),
       ),
     );
-  return setup ? { failed, globalSetup: true } : { failed };
+  return {
+    failed,
+    ...(setup && { globalSetup: true }),
+    ...(missing ? { [missingTestInput]: true } : {}),
+  };
 }
 
-export function reportedFailures(
-  runner: string | null,
-  report: Uint8Array,
-): Pick<RedStep, 'failed' | 'globalSetup'> {
+export function reportedFailures(runner: string | null, report: Uint8Array): ReportedFailures {
   try {
     if (runner === 'playwright') return playwrightFailures(report);
     if (runner === 'jest') {
-      const result = readReport(reportReader('jest-json')!, report, false);
-      return {
-        failed:
-          result.outcome === 'read'
-            ? result.cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id)
-            : [],
-      };
+      const result = readReport(reportReader('jest-json')!, report);
+      if (result.outcome !== 'read') return { failed: [] };
+      const cases = result.cases.filter((entry) => entry.outcome === 'failed');
+      return failureSummary(
+        cases.map((entry) => entry.id),
+        cases,
+      );
     }
     const failed = readJUnit(
       report,
@@ -194,10 +220,22 @@ export function reportedFailures(
     )
       .cases.filter((entry) => nativeOutcome(runner, entry) === 'failed')
       .map((entry) => nameOf(runner, entry));
-    return { failed };
+    if (!failed.length) return { failed };
+    // The native reader supplies suite names but omits messages.
+    const result = readReport(reportReader('junit-xml')!, report);
+    return failureSummary(failed, result.outcome === 'read' ? result.cases : []);
   } catch {
     return { failed: [] };
   }
+}
+
+function failureSummary(
+  failed: string[],
+  cases: readonly { message?: string }[],
+): ReportedFailures {
+  return cases.some(({ message }) => message && missingProgramOrVariable(message))
+    ? { failed, [missingTestInput]: true }
+    : { failed };
 }
 
 /**
