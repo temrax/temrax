@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { removeEntry } from '@temrax/core';
+import { once, removeEntry } from '@temrax/core';
 import {
   callCause,
   classifyHelper,
@@ -533,8 +533,8 @@ export function recordedArtifact(record: ArtifactRecord): string {
  * (`<variant>/<key>/<executable>`, normalized); the variant and version folders pass the store's
  * ownership and redirection check (once per process); the version is complete, its `sha256` file
  * naming the expected digest, which the installed release authorises where the builder names the
- * authorised digests; and its content has that digest now (every file of a helper of several
- * files, and nothing else beside them). Returns the path to run. A path of another form, an
+ * authorised digests; and its content has that digest (every file of a helper of several files, and
+ * nothing else beside them, read once in a command). Returns the path to run. A path of another form, an
  * unauthorised or incomplete version, a changed, missing or added file throws
  * `artifact-unavailable`; a folder the check refuses throws its refusal. Nothing is run and nothing
  * is replaced.
@@ -582,7 +582,12 @@ function checkVersionContent({ path, sha256 }: ArtifactRecord, builder: HelperBu
     const sum = join(version, SUM);
     if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
       throw new Error('incomplete');
-    if (contentDigest(builder, version) !== sha256) throw new Error('changed');
+    // A command reads the many files of the Windows helper once for each version.
+    const read = () => contentDigest(builder, version);
+    const key = ['helper version', path, sha256, builder.files];
+    const isExpected = (found: string) => found === sha256;
+    const found = builder.files ? once('lasting', key, read, isExpected) : read();
+    if (!isExpected(found)) throw new Error('changed');
   } catch {
     throw new Error('artifact-unavailable');
   }

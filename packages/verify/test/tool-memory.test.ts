@@ -25,6 +25,8 @@ function sharedTools(t: TestContext, { age }: { readonly age: number }) {
   const [runtime, runner] = ['runtime', 'runner'].map((name) => {
     const path = join(folder, name);
     writeFileSync(path, `toy ${name}`);
+    // A whole number, which can be put back exactly.
+    utimesSync(path, 1, 1);
     return path;
   }) as [string, string];
   const tools: ReadonlyMap<string, ToolCommand> = new Map([
@@ -102,9 +104,10 @@ test('a tool that changed only just now is opened every time', async (t) => {
   const { tools, runtime, opened } = sharedTools(t, { age: 0 });
   await inCommand(async () => {
     const before = profileOf(tools);
+    assert.equal(profileOf(tools), before);
+    assert.equal(opened.filter((path) => path === runtime).length, 2);
     swapBytes(runtime);
     assert.notEqual(profileOf(tools), before);
-    assert.equal(opened.filter((path) => path === runtime).length, 2);
   });
 });
 

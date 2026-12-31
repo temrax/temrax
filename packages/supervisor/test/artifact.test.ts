@@ -25,6 +25,7 @@ import {
 import { basename, dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
+import { inCommand } from '@temrax/core';
 import {
   checkedHelper,
   helperStore,
@@ -110,6 +111,30 @@ const refusedWith = (detail: string) => (error: unknown) =>
   error.record.cause.detail === detail;
 // A builder of the invented variant for the checks of references and pruning.
 const checker = invented().builder;
+
+/** A builder of three files, and one that authorises other digests for the same files. */
+function severalFiles() {
+  const parts: Record<string, Buffer> = {
+    'helper.bin': randomBytes(64),
+    'helper.lib': randomBytes(64),
+    'helper.cfg': Buffer.from('invented setting'),
+  };
+  const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const manifest = manifestDigest(
+    Object.entries(parts).map(([name, bytes]) => ({ name, sha256: sha(bytes) })),
+  );
+  const several = (authorised: string[]): HelperBuilder => ({
+    ...invented('invented several files').builder,
+    files: Object.keys(parts),
+    authorised,
+    build(temporary) {
+      for (const [name, bytes] of Object.entries(parts))
+        writeFileSync(join(temporary, name), bytes);
+      return join(temporary, 'helper.bin');
+    },
+  });
+  return { manifest, several, builder: several([manifest]) };
+}
 
 test(
   'one version per variant and key is built once and reused; another key sits beside it',
@@ -212,26 +237,7 @@ test(
   supported,
   (t) => {
     freshHelperStore(t);
-    const parts: Record<string, Buffer> = {
-      'helper.bin': randomBytes(64),
-      'helper.lib': randomBytes(64),
-      'helper.cfg': Buffer.from('invented setting'),
-    };
-    const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-    const manifest = manifestDigest(
-      Object.entries(parts).map(([name, bytes]) => ({ name, sha256: sha(bytes) })),
-    );
-    const several = (authorised: string[]): HelperBuilder => ({
-      ...invented('invented several files').builder,
-      files: Object.keys(parts),
-      authorised,
-      build(temporary) {
-        for (const [name, bytes] of Object.entries(parts))
-          writeFileSync(join(temporary, name), bytes);
-        return join(temporary, 'helper.bin');
-      },
-    });
-    const builder = several([manifest]);
+    const { manifest, several, builder } = severalFiles();
     const artifact = provisionHelper(builder);
     assert.equal(artifact.sha256, manifest);
     const version = dirname(artifact.path);
@@ -275,6 +281,38 @@ test(
     }
     // A version the installed release does not authorise never runs, though its files are intact.
     assert.throws(() => checkedHelper(artifact, several(['f'.repeat(64)])), /artifact-unavailable/);
+  },
+);
+
+test(
+  'a command reads a version of several files once; the next command notices what changed',
+  supported,
+  async (t) => {
+    freshHelperStore(t);
+    const { builder } = severalFiles();
+    const artifact = provisionHelper(builder);
+    const file = join(dirname(artifact.path), 'helper.lib');
+    const intact = readFileSync(file);
+    const runs = () => assert.equal(checkedHelper(artifact, builder), artifact.path);
+    const refuses = () => assert.throws(() => checkedHelper(artifact, builder), /unavailable/);
+    await inCommand(async () => {
+      // A version that does not pass is looked at again.
+      writeFileSync(file, 'other');
+      refuses();
+      writeFileSync(file, intact);
+      runs();
+      writeFileSync(file, 'other');
+      runs();
+      // One that was taken away is never named as standing.
+      rmSync(join(dirname(artifact.path), 'sha256'));
+      refuses();
+      writeFileSync(join(dirname(artifact.path), 'sha256'), artifact.sha256);
+      runs();
+    });
+    await inCommand(async () => refuses());
+    refuses();
+    writeFileSync(file, intact);
+    await inCommand(async () => runs());
   },
 );
 

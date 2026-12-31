@@ -377,7 +377,7 @@ A change to `review.second.tags` alone on the base escapes the comparison in
 - **Changes undone during one command.** Within one run Temrax asks Git once for refs, settings and
   origin and asks again after its own writes, after every command of the project and before a
   decision, a merge or a push. It does not notice a change that somebody with your rights makes
-  and takes back between two of these moments.
+  and takes back between two of these moments, nor one in the Windows helper files after their check.
 - Use trusted executables outside the checkout. Local callers can supply a Git
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation

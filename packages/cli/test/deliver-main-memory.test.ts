@@ -11,7 +11,7 @@ test('a delivery looks afresh right before its merge and its push, and forgets a
   const steps: { readonly step: string; readonly reading: number }[] = [];
   watch.seen = (step) => steps.push({ step, reading: reading() });
   assert.equal(await inCommand(() => run()), EXIT.passed, JSON.stringify(world.last()));
-  for (const change of ['merge', 'push']) {
+  const looks = ['merge', 'push'].map((change) => {
     const at = steps.findIndex(({ step }) => step === change);
     const now = steps[at]!.reading;
     const look = steps.findIndex(({ reading }) => reading === now);
@@ -22,7 +22,10 @@ test('a delivery looks afresh right before its merge and its push, and forgets a
       change,
     );
     assert.equal(steps[at + 1]!.reading, now + 1, change);
-  }
+    return steps.slice(look, at).map(({ step }) => step);
+  });
+  // Neither look contains a question that the delivery had asked before it.
+  assert.deepEqual(looks[0], looks[1]);
   const merge = steps.findIndex(({ step }) => step === 'merge');
   assert.ok(steps.slice(0, merge).some(({ reading }) => reading < steps[merge]!.reading));
 });
