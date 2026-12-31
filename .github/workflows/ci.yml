@@ -183,14 +183,19 @@ jobs:
       - name: Run this part of the test suite
         # Compare all four patterns before checking the parts on this checkout.
         # A separate command keeps a failed check visible to bash before mapfile runs.
+        # Private job-local compile cache only: never shared across runs, never enabled for
+        # coverage, fault proofs, or cold-start tests.
         shell: bash
         env:
           TEST_PLAN: ${{ needs.plan.outputs.contract }}
           WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache-${{ matrix.line }}-${{ matrix.part }}
         run: |
           patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
           expected="node --test$(printf ' "%s"' "${patterns[@]}")"
           test "$(node -p 'require("./package.json").scripts.test')" = "$expected"
+          trap 'rm -rf "$NODE_COMPILE_CACHE"' EXIT
+          mkdir -p "$NODE_COMPILE_CACHE"
           node scripts/ci/linux-part.ts ${{ matrix.part }} "${patterns[@]}" > "$RUNNER_TEMP/test-args"
           mapfile -t args < "$RUNNER_TEMP/test-args"
           test "${#args[@]}" -gt 0
