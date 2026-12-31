@@ -47,10 +47,20 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   // An edit of its text would end the QA plan of the pull request.
   assert.match(ship, /List minors in a pull request comment\./u);
   assert.doesNotMatch(ship, /with permission|Read `review\.required`|For each required review/iu);
-  assert.match(
-    ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(`empty-order`-style name; bare `90`, not "the total is 90"; two statements, two lines\)\..*Assert each value before reporting it under that name \(`temrax deliver --help` shows examples\)\. Report what the test measured, never the expected text itself\..*Push the branch\..*Run affected tests\. Mark drafts ready only on success\..*`temrax deliver` from a trusted external installation/u,
-  );
+  let position = 0;
+  for (const step of [
+    'Open a PR, draft where available, from an empty commit, package ID first.',
+    'In that commit\'s message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` (`empty-order`-style name; bare `90`, not "the total is 90"; two statements, two lines).',
+    'Assert each value, then report the measurement by name, never the expected text (see `temrax deliver --help`).',
+    'Push the branch.',
+    'Run only affected tests: `temrax deliver` runs all.',
+    'Mark drafts ready only on success.',
+    '`temrax deliver` from a trusted external installation',
+  ]) {
+    const start = ship.indexOf(step, position);
+    assert.notEqual(start, -1, step);
+    position = start + step.length;
+  }
   // The sentence must name the commit message so an agent does not place criteria in the PR body,
   // and refusals with next steps must not be halted by "Stop on refusals."
   assert.doesNotMatch(ship, /Below its title,/u);
