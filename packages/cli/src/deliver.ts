@@ -87,6 +87,7 @@ import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { safeDirtyTreeStatus, treeDifferenceHint, verifyMerge } from './verify.ts';
+import { postMergeNext } from './deliver-next.ts';
 import {
   prepareProof,
   withGateProof,
@@ -1418,6 +1419,7 @@ async function deliverToRemote(
       host: origin.displayHost,
     }) +
     warning;
+  const cleanup = postMergeNext(repo, remote.target, host.platform);
   host.write(
     JSON.stringify({
       message,
@@ -1425,6 +1427,7 @@ async function deliverToRemote(
       exit: EXIT.passed,
       outcome: 'merged',
       transport: 'git-push',
+      ...cleanup,
       proof: recorded.proof,
       host: origin.displayHost,
       target: remote.target,
@@ -1790,11 +1793,14 @@ async function verifyAndDeliver(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
+      const cleanup =
+        parsed['outcome'] === 'merged' ? postMergeNext(repo, pull.main, host.platform) : {};
       const cure =
         parsed.decision != null ? gateCure(parsed.decision, duties, suggestRequest) : null;
       gateAnswer = {
         ...(message === undefined ? {} : { message }),
         ...parsed,
+        ...cleanup,
         ...(rawReport === undefined ? {} : { report }),
         ...extra,
         ...(cure === null ? {} : { hint: cure }),

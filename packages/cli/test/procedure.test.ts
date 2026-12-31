@@ -89,12 +89,21 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.ok(ship.includes(priority));
   assert.equal(
     previousProcedures.at(-1),
-    procedure.replace('`empty-order`-style name; bare `90`', 'bare value, e.g. `90`'),
+    procedure.replace(
+      '`python3`/`py -3`/`python` `-m venv` (pytest).',
+      '`python3 -m venv` with pytest.',
+    ),
   );
   assert.equal(
     previousProcedures.at(-2),
     previousProcedures
       .at(-1)!
+      .replace('`empty-order`-style name; bare `90`', 'bare value, e.g. `90`'),
+  );
+  assert.equal(
+    previousProcedures.at(-3),
+    previousProcedures
+      .at(-2)!
       .replace(
         priority,
         "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",

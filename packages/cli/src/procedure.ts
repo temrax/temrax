@@ -305,6 +305,11 @@ const promptFirstProcedure = criteriaProcedure.replace(
   "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.",
 );
 
+const criterionNameProcedure = promptFirstProcedure.replace(
+  ' (bare value, e.g. `90`,',
+  ' (`empty-order`-style name; bare `90`,',
+);
+
 export const previousProcedures = [
   ...earlierProcedures,
   versionOneOne,
@@ -312,10 +317,11 @@ export const previousProcedures = [
   targetBranchProcedure,
   criteriaProcedure,
   promptFirstProcedure,
+  criterionNameProcedure,
 ];
 
-// An agent writes its first criteria before it asks for help, so the form of a name stands here.
-export const procedure = promptFirstProcedure.replace(
-  ' (bare value, e.g. `90`,',
-  ' (`empty-order`-style name; bare `90`,',
+// On Windows `python3` is often the Microsoft Store placeholder, so name `py -3` and `python` too.
+export const procedure = criterionNameProcedure.replace(
+  'Python: activate trusted external `python3 -m venv` with pytest.',
+  'Python: activate trusted external `python3`/`py -3`/`python` `-m venv` (pytest).',
 );
