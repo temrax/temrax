@@ -80,7 +80,7 @@ test('an absent report stops once before tests, even across an amend, then remai
   assert.equal(first.answer.reason, 'proof_missing');
   assert.equal(
     first.answer.message,
-    'Nothing was tested or merged yet. No test reports a value for: units-after (expected "2"). This is the only stop for criteria on this branch on this computer.',
+    'Nothing was tested or merged yet. Temrax found no literal match for units-after (expected "2"). Write each name in full in a test file. Use it in only one test in the project. This is the only stop for criteria on this branch on this computer.',
   );
   assert.deepEqual(notices, []);
   assert.equal(existsSync(starts), false);

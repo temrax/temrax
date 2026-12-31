@@ -14,7 +14,7 @@ import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
 import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/judge.ts';
 import { isCheckFormat } from './commands/settings.ts';
-import type { RedStep } from './red-steps.ts';
+import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
 
 export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax to read it.';
@@ -457,6 +457,10 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
 const MISSING_COMMAND_TOOL =
   /(?:(?:^|:\s*)(?:sh|bash|zsh|dash|ash|env)[^\n]*:\s*[^\n]*\bnot found\b|\bcommand not found\b|\berror Command "[^"\n]+" not found\b|\bis not recognized as an internal or external command\b|npx canceled due to missing packages|could not determine executable to run)/iu;
 
+function testEnvironmentHint(where: string) {
+  return `A test failed. Read ${where}. Tests inherit only a fixed list of shell variables (including PATH), so for project commands add non-secret names to evidence.stack.environment or name the program in evidence.stack.commands[].tool in temrax.config.json on the default branch. Nothing was merged.`;
+}
+
 function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
   return commands.some(
     ({ exit, problems }) =>
@@ -592,6 +596,8 @@ export function runCure(
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined) {
+        if (failures.some((step) => step[programNotFound] && step.details))
+          return testEnvironmentHint('the report in "failures[].details"');
         if (failures.some(({ failed }) => failed.length > 0)) return cures.redTest;
         if (failures.some(({ globalSetup }) => globalSetup))
           return 'Playwright global setup failed. Read the report named in "failures" under "details" for the cause.';
@@ -606,6 +612,8 @@ export function runCure(
       const failedTests = commands.filter(
         (entry) => entry.failed.length > 0 && !isCheckFailure(entry),
       );
+      if (failedTests.some(({ reasons }) => reasons?.some(({ reason }) => missingProgram(reason))))
+        return testEnvironmentHint('"commands[].reasons"');
       if (failedTests.length > 0)
         return failedTests.some(({ output }) => output !== undefined)
           ? cures.redTestOfCommand
@@ -897,8 +905,12 @@ function measuredValue(expected: string) {
   return { js: 'error.message', python: 'str(error.value)', go: 'err.Error()' };
 }
 
-export const PYTEST_REPORTING =
+const pytestSetup =
   'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family to xunit1 in your existing pytest configuration.';
+
+export const PYTEST_REPORTING =
+  'Use a literal name unique across the project. For example, in pytest write record_property("nan-discount", str(value)).\n' +
+  pytestSetup;
 
 export const JS_REPORTING =
   "At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');";
@@ -925,7 +937,7 @@ function toolExample(
     'If { annotate } is unavailable (for example, a custom test wrapper), Node tests can write to TEMRAX_PROOF instead:';
   const vitestBrowserNote =
     'In browser-sandboxed tests without Node file access, mark the criterion open with `Criterion <name> open: <reason>`.';
-  const python = PYTEST_REPORTING + '\n' + `record_property("${name}", ${measured.python})`;
+  const python = pytestSetup + '\n' + `record_property("${name}", ${measured.python})`;
   const file =
     JS_REPORTING +
     '\n' +
@@ -970,6 +982,12 @@ export function criteriaStop(
   review = false,
 ) {
   const { incomplete, missing, unreadable, tests, files, later } = gaps;
+  const reason =
+    incomplete || unreadable.length
+      ? 'criteria_unreadable'
+      : missing
+        ? 'criteria_missing'
+        : 'proof_missing';
   const message = [
     tested ? 'The tests passed. Nothing was merged yet.' : 'Nothing was tested or merged yet.',
   ];
@@ -1024,7 +1042,13 @@ export function criteriaStop(
     const requested = tests
       .filter((item) => !item.fixed)
       .map(({ id, expected }) => id + ' (expected ' + JSON.stringify(expected) + ')');
-    if (requested.length)
+    if (requested.length && !tested && reason === 'proof_missing')
+      message.push(
+        'Temrax found no literal match for ' +
+          requested.join(', ') +
+          '. Write each name in full in a test file. Use it in only one test in the project.',
+      );
+    else if (requested.length)
       message.push('No test reports a value for: ' + requested.join(', ') + '.');
   }
   for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
@@ -1055,12 +1079,7 @@ export function criteriaStop(
     );
   }
   return {
-    reason:
-      incomplete || unreadable.length
-        ? 'criteria_unreadable'
-        : missing
-          ? 'criteria_missing'
-          : 'proof_missing',
+    reason,
     message: message.join(' '),
     next,
     without:
