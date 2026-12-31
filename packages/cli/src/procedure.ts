@@ -322,7 +322,11 @@ export const previousProcedures = [
 ];
 
 // The limit of review rounds is the user's, so it stands among their decisions. Two words pay for two.
-export const procedure = namedCriteriaProcedure.replace(
-  'beyond the agreed budget,',
-  'beyond budget, raising `review.rounds`,',
-);
+// On Windows `python3` is often the Microsoft Store placeholder, so `py -3` and `python` stand beside it.
+export const procedure = [
+  ['beyond the agreed budget,', 'beyond budget, raising `review.rounds`,'],
+  [
+    'Python: activate trusted external `python3 -m venv` with pytest.',
+    'Python: activate trusted external `python3`/`py -3`/`python` `-m venv` (pytest).',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), namedCriteriaProcedure);
