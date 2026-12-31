@@ -18,6 +18,7 @@ import type { ConfigOptions } from '../../../gate/test/support/world.ts';
 import { withSmallNode } from './small-node.ts';
 import { gitPath, makeWorld } from './world.ts';
 import type { World } from './world.ts';
+import { plainHead, withoutMaintenance } from '../../../supervisor/test/support/fixture-git.ts';
 
 export const PULL = 7;
 export const NAME = 'example-org/example-repo';
@@ -38,6 +39,7 @@ const GIT_ENV = {
   ),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  ...withoutMaintenance,
   GIT_AUTHOR_NAME: 'Example Author',
   GIT_AUTHOR_EMAIL: 'author@example.invalid',
   GIT_COMMITTER_NAME: 'Example Author',
@@ -46,6 +48,8 @@ const GIT_ENV = {
 
 /** Runs Git in `directory` and answers its trimmed output. */
 export function git(directory: string, args: readonly string[], input?: string): string {
+  const head = plainHead(directory, args);
+  if (head !== null) return head;
   return execFileSync(gitPath(), ['-C', directory, ...args], {
     encoding: 'utf8',
     env: GIT_ENV,

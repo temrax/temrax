@@ -9,6 +9,7 @@ import type { TestContext } from 'node:test';
 import type { CaseInventory, ContractHeadV1 } from '@temrax/schema/verify';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import type { AdapterGroup, PathClass, StepDraft } from '../../src/index.ts';
+import { plainHead, withoutMaintenance } from '../../../supervisor/test/support/fixture-git.ts';
 
 export const gitExecutable = testGit;
 
@@ -18,6 +19,7 @@ const gitEnvironment = {
   ),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null',
+  ...withoutMaintenance,
   GIT_AUTHOR_NAME: 'Toy Author',
   GIT_AUTHOR_EMAIL: 'toy@example.invalid',
   GIT_COMMITTER_NAME: 'Toy Author',
@@ -49,6 +51,7 @@ export function toyRepository(
   const repository = join(temporaryFolder(context, 'repository'), 'toy');
   mkdirSync(repository);
   const run = (...args: string[]) =>
+    plainHead(repository, args) ??
     execFileSync(gitExecutable, ['-C', repository, ...args], {
       encoding: 'utf8',
       env: gitEnvironment,
