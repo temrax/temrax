@@ -6,7 +6,7 @@
 // the two commits and fixed merge settings: a repository with local attributes or its own merge
 // drivers is refused, so its merge results depend on base and head alone.
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -297,11 +297,18 @@ export async function recoverCheckouts(local: LocalRepository, parent: string): 
       const name = basename(folder);
       if (!/^(?:merge|recheck)-[A-Za-z0-9]{6}$/u.test(name)) continue;
       if (!gate && !name.startsWith('merge-')) continue;
-      const own = join(parent, name);
-      if (folder !== own.split(sep).join('/') || lstatSync(own, { throwIfNoEntry: false }))
-        continue;
+      if (folder !== join(parent, name).split(sep).join('/')) {
+        // Windows may record the same home with another case or a short name.
+        if (process.platform !== 'win32' || !isAbsolute(folder)) continue;
+        try {
+          if (realpathSync.native(dirname(folder)) !== realpathSync.native(parent)) continue;
+        } catch {
+          continue;
+        }
+      }
+      if (lstatSync(folder, { throwIfNoEntry: false })) continue;
       // A lock taken since the listing still wins with a single --force.
-      await runGit(local, ['worktree', 'remove', '--force', own]);
+      await runGit(local, ['worktree', 'remove', '--force', folder]);
     }
   } catch {
     // Leave uncertain entries for a later run.
@@ -340,15 +347,15 @@ export async function addCheckout(
   throw new LocalGitFailure('Git could not write the checkout');
 }
 
-/** Removes a worktree `addCheckout` added, its folder included; it never throws. */
+/** Remove this checkout. A filesystem error removing its folder must still stop delivery. */
 export async function removeCheckout(local: LocalRepository, folder: string): Promise<void> {
   try {
     if ((await runGit(local, ['worktree', 'remove', '--force', folder])).code === 0) return;
   } catch {
     // Still try to remove the temporary folder.
   }
+  rmSync(folder, { recursive: true, force: true });
   try {
-    rmSync(folder, { recursive: true, force: true });
     // Other worktrees can be on disconnected drives. Only forget this one.
     await runGit(local, ['worktree', 'remove', '--force', '--force', folder]);
   } catch {

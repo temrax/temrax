@@ -2,7 +2,7 @@
 // same for the same base and head.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
+import fs, {
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,9 +12,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '../src/git.ts';
+import {
+  addCheckout,
+  LocalGitFailure,
+  mergeCommit,
+  recoverCheckouts,
+  removeCheckout,
+} from '../src/git.ts';
 import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 import { answeredCall } from '../../verify/test/support/broken-input.ts';
 import { environment, records } from './support/world.ts';
@@ -149,6 +156,53 @@ test('a checkout is refused and taken away when Git gives no answer on its links
     assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gmu)!.length, 1);
     assert.equal(asked.count(), 1, String(code));
   }
+});
+
+test(
+  'Windows recovery recognizes a second spelling of the same home only',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const world = records(t);
+    const parent = (home: string) =>
+      join(world.root, home, '.temrax', 'state', 'gate', 'checkouts');
+    const own = parent('Home');
+    const other = parent('Other');
+    for (const folder of [own, other]) {
+      mkdirSync(folder, { recursive: true });
+      const checkout = join(folder, 'merge-abc123');
+      await addCheckout(world.local, world.head, checkout);
+      rmSync(checkout, { recursive: true });
+    }
+    if (!existsSync(parent('HOME'))) return t.skip('case-sensitive directory');
+    await recoverCheckouts(world.local, parent('HOME'));
+    const list = world.git(['worktree', 'list', '--porcelain']);
+    assert.doesNotMatch(list, /Home\/\.temrax\/state\/gate\/checkouts\/merge-abc123/iu);
+    assert.match(list, /Other\/\.temrax\/state\/gate\/checkouts\/merge-abc123/iu);
+  },
+);
+
+test('a busy checkout still blocks delivery when Git cannot remove it', async (t) => {
+  const world = records(t);
+  const folder = join(world.root, 'busy');
+  await addCheckout(world.local, world.head, folder);
+  world.git(['worktree', 'lock', folder]);
+  const busy = Object.assign(new Error('directory in use'), { code: 'EBUSY' });
+  const remove = fs.rmSync;
+  fs.rmSync = (path, options) => {
+    if (path === folder) throw busy;
+    remove(path, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(removeCheckout(world.local, folder), (error) => error === busy);
+    assert.ok(existsSync(folder));
+  } finally {
+    fs.rmSync = remove;
+    syncBuiltinESMExports();
+  }
+  await removeCheckout(world.local, folder);
+  assert.equal(existsSync(folder), false);
+  assert.equal(world.git(['worktree', 'list', '--porcelain']).match(/^worktree /gmu)!.length, 1);
 });
 
 test('addCheckout follows user global core.symlinks setting (true and false) when nothing is set locally', async (t) => {
