@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { MARKER } from './test-file-times-reporter.ts';
-import { TIMES_FILE, isSuiteFile, readTimes } from './test-parts.ts';
+import { TIMES_FILE, isSuiteFile, readTimes, type Platform } from './test-parts.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 /** The measurements a file should rest on; fewer are named in the output. */
@@ -89,6 +89,20 @@ export function missingWeights(
   return suite
     .filter((file) => !times || !Object.hasOwn(times, file) || !(times[file]! > 0))
     .sort();
+}
+
+/** The share of files without a weight from which the parts are no longer balanced by measurements. */
+const MOST_MISSING = 0.05;
+
+/** What to do when too many suite files have no weight; `undefined` while the table is good enough. */
+export function outdatedTable(
+  platform: Platform,
+  suite: readonly string[],
+  times: Readonly<Record<string, number>> | undefined,
+): string | undefined {
+  const missing = missingWeights(suite, times).length;
+  if (missing <= suite.length * MOST_MISSING) return undefined;
+  return `${missing} of ${suite.length} ${platform} test files have no weight in ${TIMES_FILE[platform]}, so the parts run unevenly. Refresh the table with scripts/ci/windows-times.ts --platform ${platform}.`;
 }
 
 /** The weights of the suite's files, sorted by path; throws naming every file without a weight. */
