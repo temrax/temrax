@@ -14,7 +14,8 @@ import {
 } from '../../vcs-github/src/answers.ts';
 import { landingAnswer } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
-import { checkDefaultBranch, checkoutPull, deliverProject } from '../src/deliver.ts';
+import { checkDefaultBranch, checkoutPull } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';

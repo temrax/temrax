@@ -7,7 +7,8 @@ import teamProject from '../../core/test/fixtures/team-project.json' with { type
 import { branchRules, defaultBranchAnswer } from '../../vcs-github/test/support/world.ts';
 import { githubCheckout } from '@temrax/verify';
 import { run } from '../src/cli.ts';
-import { checkoutPull, deliverProject, project } from '../src/deliver.ts';
+import { checkoutPull, project } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { typedIn } from './support/typed-in.ts';
 import { githubSite } from '../src/github-site.ts';
 import { EXIT } from '../src/outcome.ts';

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { noRead, pullRule, settings as mergeSettings } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';

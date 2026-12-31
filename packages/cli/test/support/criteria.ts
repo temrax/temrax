@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
-import { deliverProject } from '../../src/deliver.ts';
+import { deliverProject } from './deliver-command.ts';
 import type { Host } from '../../src/host.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { setup } from './delivery.ts';

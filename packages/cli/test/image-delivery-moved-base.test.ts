@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Host } from '../src/host.ts';
 import { run } from '../src/cli.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { storeQa } from '../src/qa.ts';
 import { sha256 } from '../src/qa-order.ts';
 import { roleResult } from '../../gate/test/support/world.ts';

@@ -49,7 +49,7 @@ import { adapter } from './support/queue-world.ts';
 import { command, configuration, makeRepository } from './support/test-command.ts';
 import { CONTRACT, verifyWorld } from './support/verify.ts';
 import { gitPath, makeHost, makeWorld } from './support/world.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { setup } from './support/delivery.ts';
 import {
