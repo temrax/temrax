@@ -109,7 +109,9 @@ names a landing of the number, all of them stay one delivery.
 
 Its `titles()` gives each landing the title its commits say: a squash its subject without the number,
 any other landing the oldest subject it brought after its base, merge commits aside. It reads all of
-main once where a merge commit holds its branch. No title is journaled.
+main once where a merge commit holds its branch. When the first word is a milestone or package ID,
+the page uses its unique named heading from `docs/plan/PLAN.md` or `docs/plan/M*.md` at the observed
+tip of main, with the same cleaning and 120-character limit. No title is journaled.
 
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 

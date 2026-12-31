@@ -53,6 +53,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'origin',
   'checked-out',
   'common-folder',
+  'page-main',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -278,6 +279,19 @@ export async function commonGitFolder(repository: string, git?: string): Promise
   return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
 }
 
+/** The page's Git availability check can also rule out a plan, but only for this exact tip. */
+export async function mainWithoutPlan(
+  repository: string,
+  git: string,
+  main: string,
+): Promise<string | undefined> {
+  checked(refName.test(main));
+  const args = ['rev-parse', '--revs-only', main, `${main}:docs/plan/`];
+  const answer = (await run(repository, 'page-main', args, SETTINGS_MS, git)).trim();
+  // With a plan Git also prints its tree. A missing ref gives no answer.
+  return fullId.test(answer) ? answer : undefined;
+}
+
 /** The commit a checkout stands on. The caller names Git, so no file of the checkout is run. */
 export async function checkedOutCommit(
   checkout: string,
@@ -307,7 +321,7 @@ export function firstParentLog(repository: string, line: string, since?: string)
 
 /** Every commit that the main line holds, in the same form. */
 export function mainLog(repository: string, main: string): Promise<string> {
-  checked(refName.test(main));
+  checked(refName.test(main) || fullId.test(main));
   return run(repository, 'main-log', ['log', ...COMMIT_LINE, main, '--']);
 }
 
@@ -858,6 +872,30 @@ export function treeFiles(repository: string, commit: string, timeout?: number):
   return run(repository, 'tree-files', ['ls-tree', '-r', '-z', '--full-tree', commit], timeout);
 }
 
+const BLOB_BATCH = 500;
+const PLAN_FILE_BYTES = 1024 * 1024;
+const PLAN_BYTES = 16 * 1024 * 1024;
+
+/** A partial plan could make an ambiguous heading look unique. Check sizes before reading blobs. */
+export async function readPlan(repository: string, commit: string): Promise<string[]> {
+  checked(fullId.test(commit));
+  const args = ['ls-tree', '-l', '-z', '--full-tree', commit, '--', 'docs/plan/'];
+  const tree = await run(repository, 'tree-files', args, SETTINGS_MS);
+  const blobs: string[] = [];
+  let total = 0;
+  for (const entry of tree.split('\0')) {
+    const file = /^100(?:644|755) blob (\S+) +(\S+)\tdocs\/plan\/(?:PLAN|M[^/]*)\.md$/u.exec(entry);
+    if (!file) continue;
+    const size = Number(file[2]);
+    total += size;
+    if (!fullId.test(file[1]!) || !Number.isSafeInteger(size) || size < 0) return [];
+    if (blobs.length >= BLOB_BATCH || size > PLAN_FILE_BYTES || total > PLAN_BYTES) return [];
+    blobs.push(file[1]!);
+  }
+  const files = await recordBlobs(repository, blobs);
+  return files.every((file) => file !== null) ? [...files] : [];
+}
+
 /**
  * The entries of a local record store's tip tree (mode, type, object id, name), one per line; an
  * absent store is a read failure the caller treats as no records.
@@ -884,8 +922,8 @@ export async function recordBlobs(
   checked(blobs.every((blob) => fullId.test(blob)));
   if (blobs.length === 0) return [];
   const results: (string | null)[] = [];
-  for (let start = 0; start < blobs.length; start += 500) {
-    const part = blobs.slice(start, start + 500);
+  for (let start = 0; start < blobs.length; start += BLOB_BATCH) {
+    const part = blobs.slice(start, start + BLOB_BATCH);
     const input = part.map((blob) => `${blob}\n`).join('');
     const raw = await runBuffer(
       repository,

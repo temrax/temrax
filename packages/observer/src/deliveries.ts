@@ -1,13 +1,14 @@
 // Deliveries as Git records them: a merge on the main line that a stored merge decision or its
 // subject names, with the delivery that its pull request number or the subject's first word names.
 import type { StoredDecision, StoredDirectDecision } from './decision-commits.ts';
-import { deliveryTitles } from './delivery-titles.ts';
+import { deliveryTitles, hasPlanId, planTitles } from './delivery-titles.ts';
 import {
   firstParentLog,
   GitReadFailure,
   hostedOrigin,
   isDescendantInGraph,
   mainLog,
+  readPlan,
   refName,
 } from './local-git.ts';
 import { readList } from './read-list.ts';
@@ -473,10 +474,21 @@ export async function readMainLine(
   const trees = new Set(commits.map(({ tree }) => tree));
   const formerNames = firstWords(matcher === null ? commits : [], merges);
   const directCommitsIndex: DirectCommitIndex = { totalUnnamed, unnamedThrough };
+  const tip = commits.at(-1)?.commit;
   return {
     merges,
-    /** The titles by landing commit. Only a page asks: it can take one more read of main. */
-    titles: () => titlesOf(repository, settings.main, merges, held, whole),
+    /** Only a page asks. Its earlier Git check may already have ruled out a plan at this tip. */
+    async titles(withoutPlanAt?: string) {
+      if (!tip) return new Map<string, string>();
+      const subjects = await titlesOf(repository, tip, merges, held, whole);
+      if (tip === withoutPlanAt || !hasPlanId(subjects)) return subjects;
+      try {
+        return planTitles(subjects, await readPlan(repository, tip));
+      } catch (error) {
+        if (error instanceof GitReadFailure) return subjects;
+        throw error;
+      }
+    },
     unregistered,
     landings,
     heads,

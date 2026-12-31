@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import type { ChildProcess } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -341,6 +343,63 @@ test('the page asks for a fetch until the decided pull request replaces the old 
   };
   assert.deepEqual(await observedAt(base), { deliveries: 0, unfetched: 1, pulls: [] });
   assert.deepEqual(await observedAt(head), { deliveries: 1, unfetched: 0, pulls: [7] });
+});
+
+test('only the page lists the plan, once for all matching titles and only when needed', async (t) => {
+  const {
+    world: { work, host, head, commitOn, world },
+  } = await gitHostSetup(t, { origin: 'https://forge.example/team/app.git' });
+  const plain = commitOn(head, { 'docs/plan/PLAN.md': '## M1 Find books' }, 'Open the shop (#1)');
+  const books = commitOn(
+    plain,
+    { 'docs/plan/M1.md': '### M1.1 Choose a book' },
+    'M1.1 Define acceptance (#2)',
+  );
+  const planned = commitOn(books, { cart: 'empty' }, 'M1 Write plan (#3)');
+  const absent = commitOn(head, { cart: 'new' }, 'M1.1 No plan (#4)');
+  // A row needs what the gate decided, not only a landing.
+  const store = gitGovernanceStore({ repository: work, git: gitPath() }, 'gate-decision');
+  for (const [index, [base, landed]] of [
+    [head, plain],
+    [plain, books],
+    [books, planned],
+    [head, absent],
+  ].entries()) {
+    const tree = git(work, ['rev-parse', landed + '^{tree}']);
+    const subject = { repository: 'team/app', pullRequest: index + 1, base, head: landed, tree };
+    await store.add(parseGovernanceRecord(decisionText('tests', subject), 'gate-decision'));
+  }
+  const starts = channel('child_process');
+  const check = async (tip: string, command: string[]) => {
+    git(work, ['update-ref', 'refs/remotes/origin/main', tip]);
+    const children: ChildProcess[] = [];
+    const capture = (message: unknown) => {
+      children.push((message as { process: ChildProcess }).process);
+    };
+    starts.subscribe(capture);
+    try {
+      assert.equal(await run(command, host), 0);
+    } finally {
+      starts.unsubscribe(capture);
+    }
+    const calls = children.map((child) => child.spawnargs);
+    return calls.filter((args) => args.includes('ls-tree') && args.includes('docs/plan/')).length;
+  };
+  const page = async (tip: string, listings: number) => {
+    assert.equal(await check(tip, ['ui', '--no-open']), listings);
+    const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+    return dataOf(html)
+      .cost!.outcomes.map((row) => row.title)
+      .sort();
+  };
+  assert.equal(await check(planned, ['observe']), 0);
+  assert.deepEqual(await page(plain, 0), ['Open the shop']);
+  assert.deepEqual(await page(absent, 0), ['M1.1 No plan']);
+  assert.deepEqual(await page(planned, 1), [
+    'M1 Find books',
+    'M1.1 Choose a book',
+    'Open the shop',
+  ]);
 });
 
 test('a confirmed direct push appears once with its commit and the cost of the session', async (t) => {
