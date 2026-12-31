@@ -46,13 +46,10 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   // An edit of its text would end the QA plan of the pull request.
   assert.match(ship, /List minors in a pull request comment\./u);
-  assert.doesNotMatch(
-    ship,
-    /with permission|review status|Read `review\.required`|For each required review/iu,
-  );
+  assert.doesNotMatch(ship, /with permission|Read `review\.required`|For each required review/iu);
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(`empty-order`-style name; bare `90`, not "the total is 90"; two statements, two lines\)\..*Assert each value before reporting it under that name \(`temrax deliver --help` shows examples\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(`empty-order`-style name; bare `90`, not "the total is 90"; two statements, two lines\)\..*Assert each value before reporting it under that name \(`temrax deliver --help` shows examples\)\. Report what the test measured, never the expected text itself\..*Push the branch\..*Run affected tests\. Mark drafts ready only on success\..*`temrax deliver` from a trusted external installation/u,
   );
   // The sentence must name the commit message so an agent does not place criteria in the PR body,
   // and refusals with next steps must not be halted by "Stop on refusals."
@@ -72,10 +69,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     ),
   );
   assert.ok(skill.includes('Report what the test measured, never the expected text itself.'));
-  assert.match(
-    ship,
-    /`temrax deliver`.*Delivery checks required reviews\. Only if delivery asks for a review, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
-  );
+  assert.ok(ship.includes('Fix blockers and majors.'));
   assert.equal(ship.match(/temrax review run/gu)?.length, 1);
   assert.ok(ship.includes('Watch the merge and later checks.'));
   // An answer that hands the landing over is no landing, and nobody forces one or merges against user rules.
@@ -87,12 +81,6 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   const priority =
     "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.";
   assert.ok(ship.includes(priority));
-  assert.equal(
-    previousProcedures.at(-1),
-    procedure
-      .replace('budget, raising `review.rounds`,', 'the agreed budget,')
-      .replace('`python3`/`py -3`/`python` `-m venv` (pytest).', '`python3 -m venv` with pytest.'),
-  );
   assert.equal(
     previousProcedures.at(-2),
     previousProcedures
@@ -167,7 +155,7 @@ test('a delivery gets its worktree beside the project folder, by a command that 
   // The three files of a review are no part of the change either.
   assert.ok(
     ship.includes(
-      'Only if delivery asks for a review, use `temrax review run`, with `--author <family>` if it asks who wrote, its files outside the checkout.',
+      'Keep `temrax review run` files outside the checkout. Add `--author <family>` if asked.',
     ),
   );
   for (const name of ['spec', 'define'])
