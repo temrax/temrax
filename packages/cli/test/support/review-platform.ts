@@ -129,7 +129,7 @@ function runStreamReaderInProcess(command: Parameters<Execution>[0]): ReturnType
       argv: [command.executable, ...command.args.slice(2)],
       env: { ...command.env },
       platform: process.platform,
-      stdin: Readable.from([command.input ?? '']),
+      stdin: Readable.from([Buffer.from(command.input ?? '', 'utf8')]),
       stdout: {
         write(chunk: Buffer | string) {
           if (settled) return true;
