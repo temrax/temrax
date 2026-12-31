@@ -3,26 +3,33 @@
  * Imports all product modules before `markBegin()` so only the measured delivery work counts.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { governanceRefs, type DirectGateDecision } from '../../packages/schema/src/governance.ts';
 import { readStoreSnapshot } from '../../packages/verify/src/digest-store.ts';
 import { storeMessage } from '../../packages/verify/src/governance-store.ts';
-import { gitGovernanceStore } from '../../packages/verify/src/index.ts';
+import { inCommand } from '../../packages/core/src/index.ts';
+import { withFolderChecks } from '../../packages/supervisor/src/host.ts';
+import { verifyMerge } from '../../packages/cli/src/verify.ts';
+import { gitGovernanceStore, repositoryHead } from '../../packages/verify/src/index.ts';
 import { run } from '../../packages/cli/src/cli.ts';
 import { readView } from '../../packages/cli/src/job-run.ts';
 import { placesOf } from '../../packages/cli/src/places.ts';
 import { createSilentHost } from './fixtures.ts';
-import { probeController } from './hook.ts';
-import type { WorkerPayload } from './types.ts';
+import { probeController, traceReaders } from './hook.ts';
+import type { WorkerPayload, Measurement, Phase } from './types.ts';
 
 function hex(seed: string, length: 40 | 64 = 64): string {
   return createHash('sha256').update(seed).digest('hex').slice(0, length);
 }
 
-async function main(): Promise<void> {
-  const payloadFile = process.argv[2];
-  if (!payloadFile) throw new Error('Expected payload JSON path');
-  const payload = JSON.parse(readFileSync(payloadFile, 'utf8')) as WorkerPayload;
+/** The scopes that `run` gives every command: answers remembered once, one shared folder checker. */
+function asCommand<T>(work: () => Promise<T>): Promise<T> {
+  return inCommand(() => withFolderChecks(work));
+}
+
+async function measure(payload: WorkerPayload, phase: Phase, output: string): Promise<Measurement> {
   const { axis, git, meta } = payload;
   const controller = probeController();
 
@@ -32,16 +39,13 @@ async function main(): Promise<void> {
       const store = gitGovernanceStore({ repository: meta.repo!, git }, 'verdict');
       controller.markBegin();
       const records = await store.list();
-      controller.markEnd();
+      const measurement = controller.markEnd();
       if (records.length !== expectedCount) {
         throw new Error(`Expected ${expectedCount} verdicts, got ${records.length}`);
       }
-      return;
+      return measurement;
     }
     case 'verdicts-history': {
-      // Current full-history baseline (`readStoreSnapshot` without reading all N record blobs,
-      // keeping complete record reading isolated on `verdicts-read` and in real judgement).
-      // Once V1.281 lands, this axis targets confirmed-tip + 1 new entry under the <= 20% cap.
       const expectedCount = Number(meta.count);
       const store = { repository: meta.repo!, git, ref: governanceRefs.verdict };
       controller.markBegin();
@@ -50,13 +54,13 @@ async function main(): Promise<void> {
         storeMessage('verdict'),
         'governance_store_broken',
       );
-      controller.markEnd();
+      const measurement = controller.markEnd();
       if (snapshot.tip === null || snapshot.entries.size !== expectedCount) {
         throw new Error(
           `Expected ${expectedCount} verdict snapshot entries, got ${snapshot.entries.size}`,
         );
       }
-      return;
+      return measurement;
     }
     case 'decisions': {
       const store = gitGovernanceStore({ repository: meta.repo!, git }, 'gate-decision');
@@ -71,17 +75,27 @@ async function main(): Promise<void> {
           path: 'team/age-probe',
           target: 'main',
           base: hex('new-base', 40),
-          head: hex('new-head', 40),
+          head: hex(`new-head-${payload.repetition}-${phase}`, 40),
           tree: hex('new-tree', 40),
         },
         inputs: { verify: hex('new-verify') },
       };
       controller.markBegin();
-      await store.add(nextDecision);
-      controller.markEnd();
-      return;
+      const added = await asCommand(() => store.add(nextDecision));
+      const measurement = controller.markEnd();
+      if (added.repeated) throw new Error('Expected a new decision');
+      // Restore the exact baseline before the next append, outside the timer.
+      execFileSync(
+        git,
+        ['-C', meta.repo!, 'update-ref', governanceRefs['gate-decision'], meta.tip!],
+        { windowsHide: true },
+      );
+      return measurement;
     }
-    case 'runs': {
+    case 'runs-known':
+    case 'runs-unknown': {
+      const root = join(meta.obsRoot!, String(payload.repetition));
+      if (phase === 'cold') mkdirSync(root);
       const { host, lines } = createSilentHost(meta.home!);
       controller.markBegin();
       const exit = await run(
@@ -92,7 +106,7 @@ async function main(): Promise<void> {
           '--main',
           'refs/heads/main',
           '--root',
-          meta.obsRoot!,
+          root,
           '--claude-projects',
           meta.emptyClaude!,
           '--codex-home',
@@ -102,25 +116,61 @@ async function main(): Promise<void> {
         ],
         host,
       );
-      controller.markEnd();
+      const measurement = controller.markEnd();
       if (exit !== 0) throw new Error(`observe failed (${exit}): ${lines.join('\n')}`);
-      return;
+      const { reportJson } = JSON.parse(lines.at(-1)!);
+      const report = JSON.parse(readFileSync(reportJson, 'utf8'));
+      const results = report.run.sources.find(
+        (source: { adapter: string }) => source.adapter === 'verify-result',
+      );
+      if (results?.read !== Number(meta.expected) || results.refused !== 0)
+        throw new Error('Unexpected verify results: ' + JSON.stringify(results));
+      return measurement;
+    }
+    case 'reuse': {
+      const { host } = createSilentHost(meta.home!);
+      let original = false;
+      controller.markBegin();
+      const fresh = await asCommand(() =>
+        verifyMerge(
+          host,
+          { repository: meta.work!, git },
+          meta.base!,
+          repositoryHead(),
+          undefined,
+          (digest, _cases, head) => {
+            original = digest === meta.green && head === meta.head;
+          },
+        ),
+      );
+      const measurement = controller.markEnd();
+      if (fresh || !original) throw new Error('Delivery did not reuse the seed green verification');
+      return measurement;
     }
     case 'jobs': {
       const { host } = createSilentHost(meta.home!);
       const places = placesOf(meta.home!);
+      const readerHost = traceReaders(host, output + '.' + phase);
       const security = { exclude: [], secretPatterns: [] };
       controller.markBegin();
-      const result = await readView(
-        host,
-        places,
-        { repository: meta.work!, base: meta.base!, candidate: meta.candidate!, git },
-        security,
-        Date.now() + 60_000,
+      const result = await asCommand(() =>
+        readView(
+          readerHost,
+          places,
+          { repository: meta.work!, base: meta.base!, candidate: meta.candidate!, git },
+          security,
+          Date.now() + 60_000,
+        ),
       );
-      controller.markEnd();
       if (!('view' in result)) throw new Error(`readView failed: ${JSON.stringify(result)}`);
-      return;
+      const measurement = controller.markEnd();
+      // A view adds generations. Remove only those newly completed in this private fixture.
+      for (const name of readdirSync(places.gitJobDirectory)) {
+        const generation = /^generation-(\d+)$/u.exec(name);
+        if (generation && Number(generation[1]) > Number(meta.count))
+          rmSync(join(places.gitJobDirectory, name), { recursive: true });
+      }
+      return measurement;
     }
     case 'commits': {
       const { host, lines } = createSilentHost(meta.home!);
@@ -151,12 +201,18 @@ async function main(): Promise<void> {
         ],
         host,
       );
-      controller.markEnd();
+      const measurement = controller.markEnd();
       if (observeExit !== 0)
         throw new Error(`observe failed (${observeExit}): ${lines.join('\n')}`);
-      return;
+      return measurement;
     }
   }
 }
 
-await main();
+const file = process.argv[2];
+const output = process.env.TEMRAX_AGE_PROBE_OUT;
+if (!file || !output) throw new Error('Expected payload and output paths');
+const payload = JSON.parse(readFileSync(file, 'utf8')) as WorkerPayload;
+const cold = await measure(payload, 'cold', output);
+const warm = await measure(payload, 'warm', output);
+writeFileSync(output, JSON.stringify({ cold, warm }), { flag: 'wx' });
