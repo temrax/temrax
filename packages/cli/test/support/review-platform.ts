@@ -27,6 +27,7 @@ import { json, message, reasoning, response } from '../../../router/test/support
 import { ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
 import { gitPath, KEY_NAME, makeWorld, MODEL, RELEASE } from './world.ts';
 import type { World } from './world.ts';
+import { plainHead } from '../../../supervisor/test/support/fixture-git.ts';
 
 export const PULL = 7;
 export const NAME = 'example-org/example-repo';
@@ -214,7 +215,9 @@ export const plainExecution: Execution = (command) => {
 };
 
 export function git(directory: string, args: readonly string[]): string {
-  return execFileSync(gitPath(), ['-C', directory, ...args], {
+  const head = plainHead(directory, args);
+  if (head !== null) return head;
+  return execFileSync(gitPath(), ['-C', directory, '-c', 'maintenance.auto=false', ...args], {
     encoding: 'utf8',
     env: {
       ...process.env,

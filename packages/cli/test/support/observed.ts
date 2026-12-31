@@ -16,6 +16,7 @@ import {
 import { dirname, join, relative } from 'node:path';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { MODEL, type World } from './world.ts';
+import { plainHead, withoutMaintenance } from '../../../supervisor/test/support/fixture-git.ts';
 
 export const PATTERN = '^TOY\\.[0-9]+$';
 export const MAIN = 'refs/heads/main';
@@ -28,6 +29,8 @@ const fixture = (name: string) =>
   readFileSync(new URL(`../../../telemetry/test/fixtures/${name}`, import.meta.url), 'utf8');
 
 export function git(folder: string, at: string | null, ...args: string[]): string {
+  const head = plainHead(folder, args);
+  if (head !== null) return head;
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
@@ -37,6 +40,7 @@ export function git(folder: string, at: string | null, ...args: string[]): strin
       ...env,
       GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
       GIT_CONFIG_NOSYSTEM: '1',
+      ...withoutMaintenance,
       GIT_AUTHOR_NAME: 'Toy Author',
       GIT_AUTHOR_EMAIL: 'toy@example.invalid',
       GIT_COMMITTER_NAME: 'Toy Author',
