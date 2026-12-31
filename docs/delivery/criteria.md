@@ -26,7 +26,11 @@ Suppose an order of 100 with 7.7 % tax must total `107.70` and an empty order fa
    `Verified: 2 of 2 criteria, checked by tests.`
 
 Temrax reads all commits on your branch not yet on the default branch; criteria named after editing
-still count and are marked as named later.
+still count and are marked as named later. Planning is not editing: commits that change only the
+files of `temrax-spec` and `temrax-define` (`PLAN.md`, `SOURCE.md`, `SOURCE-2.md`, `M1.md` and so on,
+directly in `docs/plan/`) do not make a later criterion late. Any other file does, also in that
+folder or in the same commit. For a criterion `in` one of these plan files, the plan is the edited
+file and counts.
 
 ## Reporting values from tests
 

@@ -621,7 +621,7 @@ test('setup refuses what verification would refuse, before it writes a file', as
 });
 
 test('a checkout with nothing to recognize or nothing to test is refused', async (t) => {
-  for (const files of [{ 'notes.txt': '' }, moved('web', { 'package.json': '{}' })]) {
+  for (const files of [{ 'main.zig': '' }, moved('web', { 'package.json': '{}' })]) {
     const world = project(t, files);
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.refused);

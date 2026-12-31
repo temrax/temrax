@@ -1812,3 +1812,90 @@ test('a computed report across lines takes precedence over a literal assertion',
   });
   assert.equal(await verify.reportsFixedValue(repo, fixed, 'total', '5'), true);
 });
+
+test('a change to the plan alone is no begun work, and everything beside it is', async (t) => {
+  const { base, repo, add, read } = history(t);
+  const other = 'Criterion later: another total => 4';
+  /** The tree of `from` with these files; `null` takes one out, a mode makes it something else. */
+  const change = (
+    from: string,
+    files: Record<string, string | null | readonly [string, string]>,
+  ) => {
+    repo.run('read-tree', from);
+    for (const [path, entry] of Object.entries(files)) {
+      const [mode, text] = typeof entry === 'object' && entry ? entry : ['100644', entry];
+      if (text === null) repo.run('update-index', '--force-remove', '--', path);
+      else {
+        const blob = repo.feed(text, 'hash-object', '-w', '--stdin');
+        repo.run('update-index', '--add', '--cacheinfo', `${mode},${blob},${path}`);
+      }
+    }
+    return add([from], 'Change', repo.run('write-tree'));
+  };
+  const named = async (head: string, main = base) =>
+    Object.fromEntries((await read(head, main)).criteria.map((c) => [c.id, c.named]));
+  const treeOf = (commit: string) => repo.run('rev-parse', commit + '^{tree}');
+  const then = (commit: string, message: string) => add([commit], message, treeOf(commit));
+
+  const plan = change(base, { 'docs/plan/M1.md': '- [ ] delivered\n' });
+  const code = change(base, { 'src/desk.js': 'export {};\n' });
+  const moved = { 'docs/plan/M1.md': null };
+  const rows: [string, string, 'before' | 'after'][] = [
+    ['only the package list', plan, 'before'],
+    ['the plan and its source', change(plan, { 'docs/plan/SOURCE-2.md': 'More.\n' }), 'before'],
+    ['a plan file gone', change(plan, moved), 'before'],
+    ['a plan renamed inside', change(plan, { ...moved, 'docs/plan/M2.md': '- [ ]\n' }), 'before'],
+    ['a plan moved out', change(plan, { ...moved, 'README.md': '- [ ]\n' }), 'after'],
+    ['code', code, 'after'],
+    ['code after the plan', change(plan, { 'src/desk.js': '1;\n' }), 'after'],
+    ['the plan after code', change(code, { 'docs/plan/M1.md': '- [x]\n' }), 'after'],
+    ['both at once', change(base, { 'docs/plan/M1.md': '', 'src/desk.js': '' }), 'after'],
+    ['another text in the folder', change(base, { 'docs/plan/prices.md': '9\n' }), 'after'],
+    ['code in the folder', change(base, { 'docs/plan/check.js': '1;\n' }), 'after'],
+    ['a folder below', change(base, { 'docs/plan/app/M1.md': '# App\n' }), 'after'],
+    ['another folder', change(base, { 'docs/plans/M1.md': '# Plan\n' }), 'after'],
+    ['other spelling', change(base, { 'docs/Plan/M1.md': '# Plan\n' }), 'after'],
+    ['a link', change(base, { 'docs/plan/M1.md': ['120000', '../../src'] }), 'after'],
+    ['a program', change(plan, { 'docs/plan/M1.md': ['100755', '#!/bin/sh\n'] }), 'after'],
+  ];
+  for (const [what, commit, expected] of rows)
+    assert.deepEqual(await named(then(commit, ask)), { amount: expected }, what);
+
+  // The commit that holds the plan may name the results itself.
+  assert.deepEqual(await named(add([base], ask, treeOf(plan))), { amount: 'before' });
+  assert.deepEqual(await named(add([base], ask, treeOf(code))), { amount: 'after' });
+  // Results stay named before when the plan or the code follows them.
+  const ticked = change(change(then(plan, ask), { 'src/desk.js': '' }), {
+    'docs/plan/M1.md': '- [x] delivered\n',
+  });
+  assert.deepEqual(await named(then(ticked, other)), { amount: 'before', later: 'after' });
+
+  // Main brings its own code. A feature branch brings its begun work.
+  const main = change(base, { 'main.js': '1;\n' });
+  const joined = change(main, { 'docs/plan/M1.md': '- [ ] delivered\n' });
+  const merge = (side: string) =>
+    add([add([plan, side], 'Merge', treeOf(joined))], ask, treeOf(joined));
+  assert.deepEqual(await named(merge(main), main), { amount: 'before' });
+  assert.deepEqual(await named(merge(code)), { amount: 'after' });
+
+  // A history that starts with the plan has no parent to compare with.
+  const root = add([], 'Plan', treeOf(plan));
+  assert.deepEqual(await named(then(root, ask)), { amount: 'after' });
+});
+
+test('a result that is read from the plan counts the plan as work', async (t) => {
+  const { base, repo, add, read } = history(t);
+  const plan = repo.commit({ 'docs/plan/PLAN.md': '# Plan\nMilestones: 3\n' }, 'Plan');
+  const tree = repo.run('rev-parse', plan + '^{tree}');
+  const line = 'Criterion count in docs/plan/PLAN.md: how many milestones => Milestones: 3';
+  const named = async (head: string) => (await read(head)).criteria.map((c) => [c.id, c.named]);
+  assert.deepEqual(await named(add([plan], `${line}\n${ask}`, tree)), [
+    ['count', 'after'],
+    ['amount', 'before'],
+  ]);
+  assert.deepEqual(await named(add([add([base], line)], 'Plan', tree)), [['count', 'before']]);
+  // Moving a result there later does not make it older than the plan.
+  const asked = add([plan], 'Criterion count: how many milestones => 3', tree);
+  assert.deepEqual(await named(asked), [['count', 'before']]);
+  assert.deepEqual(await named(add([asked], line, tree)), [['count', 'after']]);
+});

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { temraxCommand, temraxInvocation } from './cli-name.ts';
@@ -69,9 +69,65 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
     hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(withCli(TECHNOLOGY_HINTS['Python']!))}`;
   } else if (shell !== undefined) {
     hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${generalCommandHint()}`;
+  } else {
+    hint += ` If there is no code yet, first commit the smallest project with one running test and run "${temraxCommand('init')}" again.`;
   }
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
+
+const DOTFILE = /(?:^|\/)\.[^/.]+$/u;
+
+// Any file that none of these names counts as code, so a project that Temrax does not know is still asked
+// for its tests. Formats that can carry a program stay out, such as HTML, MDX and office files with macros.
+const DOCUMENTS = [
+  /(?:^|\/)(?:authors|changelog|codeowners|contributing|copying|licen[cs]e|notice|readme)$/iu,
+  /\.(?:adoc|asciidoc|eml|markdown|md|rst|rtf|srt|vtt)$|(?<!(?:^|\/)cmakelists)\.txt$/iu,
+  /\.(?:csv|docx?|mpp|numbers|od[gpst]|pages|pdf|pptx?|tsv|vsdx?|xlsx?)$/iu,
+  /\.(?:avif|bmp|drawio|excalidraw|fig|gif|hei[cf]|ico|jpe?g|png|psd|sketch|svg|tiff?|webp)$/iu,
+  /\.(?:m4a|mov|mp[34]|wav|webm)$/iu,
+  // A leading dot makes no setting out of code: either nothing follows the name, or an ending for settings.
+  DOTFILE,
+  /(?:^\.[^/]+\/(?:.*\/)?|(?:^|\/)\.)[^/]+\.(?:ini|json[5c]?|properties|toml|ya?ml)$/iu,
+];
+
+/** Whether a file is by its name a text, an office file, a picture, a recording or a setting. */
+export const isDocument = (path: string): boolean => DOCUMENTS.some((kind) => kind.test(path));
+
+/** A script without an ending names its program in the first line. What cannot be read counts as one. */
+function isScript(file: string): boolean {
+  // Setup never opens a file that may hold secrets.
+  if (/[\\/]\.env[^\\/]*$/iu.test(file)) return true;
+  let fd: number | undefined;
+  try {
+    if (!lstatSync(file).isFile()) return true;
+    fd = openSync(file, 'r');
+    const start = Buffer.alloc(2);
+    readSync(fd, start, 0, 2, 0);
+    return start.toString('latin1') === '#!';
+  } catch {
+    return true;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Whether a repository holds no code yet, only texts such as its requirements. Uncommitted files count. */
+export function holdsOnlyDocuments(host: Host, root: string): boolean {
+  if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return false;
+  const args = ['ls-files', '--cached', '--others', '--exclude-standard', '-z'];
+  const paths = runGit(host, root, args)?.split('\0');
+  const isText = (path: string) =>
+    isDocument(path) && !(DOTFILE.test(path) && isScript(join(root, path)));
+  return paths?.every((path) => path === '' || isText(path)) ?? false;
+}
+
+/** What comes next without any code: planning now, and a first test before the first delivery. */
+export const planningAdvice = (isNew: boolean, init: string): string =>
+  `${
+    isNew
+      ? 'Temrax found no code here yet, so it set up planning only. Commit these files to the default branch, then'
+      : 'Temrax still finds no code here. Planning is set up:'
+  } use temrax-spec to turn the requirements into a plan. Temrax delivers nothing before a test runs here, so keep the plan's pull request open. Once the user has chosen the technology, commit the smallest project with one running test to the default branch and run "${init}" again. Then deliver the plan first.`;
 
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
