@@ -80,6 +80,16 @@ and answers for a recorded identity `living`, `ended` (the operating system prov
 gone, its PID free or held by another start) or `unknown` (anything not proven, an identity of the
 other platform's form included). On Windows the probe runs the current helper version from the
 helper store (below).
+
+A wait for a job asks `seenRunning(ticket)` between inspections. On Windows it is true while the
+keeper that this very process started lives, seen through the process handle Node holds, and has
+published nothing about an end. It starts no process and is no answer about the job: `inspect`
+decides after any `false`, and other platforms leave the question out. A Windows inspection asks the
+helper for the keeper's identity only when no receipt stands and the keeper is not seen running
+that way. That a keeper has ended is always the helper's answer, by process ID and creation time.
+The calling process's own creation time is asked once of each helper version, before the first
+reservation that names it, and kept after the first exact answer.
+
 `runEnvironment(extra)` gives a job's environment: `extra` over the caller's, one entry per name as
 the platform compares names (Windows without case), leaving out inherited entries a supervised
 command cannot receive. The slots package uses this entry and never branches on the platform.
@@ -154,6 +164,8 @@ version's digest in `sha256`.
 
 Store folders are created with an access of their own (Windows: only the
 user) and checked like job directories (owned by the user, writable by no one else, not redirected).
+On Windows one start of the checker answers for all folders that are asked about at the same moment,
+such as the store, its variant and its version. No answer about a folder is kept for later.
 
 - **Elevated shells (Windows).** An elevated process gives new folders to the Administrators
   group. Store folders the supervisor creates get the user as owner, so the store works from an
@@ -189,7 +201,10 @@ user) and checked like job directories (owned by the user, writable by no one el
   digest now. Windows checks all 34 files and refuses extra files. For a job recorded with the
   previous Windows version, only its original folder and exact 40-file manifest are accepted.
   The identity probe repeats
-  it before every call. A recorded failed build answers before any version of its key.
+  it before every call. A recorded failed build answers before any version of its key. A Windows
+  start names the version that stands, checks it when it registers its use, before the reservation,
+  and checks it again right before the launch. A refusal at the first check proves the job not
+  started. One at the second leaves the reservation to the job's state.
 - **Pruning** (after a new version is published) removes a version only when it is not the current
   one, is at least a week old and no job that may still need it references it: a
   job needs its version until its job directory is gone or a later generation was reserved there

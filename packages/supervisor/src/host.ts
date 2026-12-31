@@ -76,6 +76,11 @@ export interface HostSupervisor {
   start(jobDirectory: string, command: Command, requestId?: string): Promise<Ticket>;
   inspect(ticket: Ticket): State;
   cancel(ticket: Ticket): State;
+  /**
+   * Whether a job this process started plainly still runs, so that an inspection could not tell
+   * more yet. Only for a wait between inspections: `false` says nothing about the job.
+   */
+  seenRunning?(ticket: Ticket): boolean;
   /** The latest ticket of a job directory, or `undefined` when it holds none. */
   recover(jobDirectory: string): Ticket | undefined;
 }
@@ -328,6 +333,7 @@ export const hostSupervisor: HostSupervisor =
         },
         inspect: windows.inspect,
         cancel: windows.cancel,
+        seenRunning: windows.seenRunning,
         recover: windows.recover,
       }
     : {

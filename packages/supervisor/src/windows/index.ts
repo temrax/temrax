@@ -1,9 +1,9 @@
 import { commandDigest, connectIO, validateIO, firstErrorBytes } from '../io.ts';
 import type { CommandIO } from '../io.ts';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { generations, startRequest, type StartRequest } from '../generations.ts';
-import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -19,6 +19,7 @@ import type { HelperFailureRecord } from '../helper.ts';
 import type { ArtifactRecord, PublishHost } from '../artifact.ts';
 import {
   heldDetail,
+  provisionRefusal,
   publishHost,
   publishVersion,
   readArtifactRecord,
@@ -29,6 +30,7 @@ import {
 import { checkOwnedFolder } from './folders.ts';
 import {
   checkedWindowsHelper,
+  chooseVersion,
   FIRST_START_MS,
   keeperArguments,
   provision,
@@ -202,12 +204,39 @@ function native(exe: Helper, args: string[]) {
       classifyHelper(callCause(args[0]!, path, result, detail), since),
   };
 }
+// This process's creation time, by the helper that first answered it exactly. It cannot change
+// while this process lives, and no other process's is ever kept. Another helper is asked itself, so
+// each has run once before a reservation names it: one that is refused or gives no answer here
+// proves the job not started, as at its registration.
+const ownCreated = new Map<string, string>();
+function ownCreation(exe: Helper): string {
+  const known = ownCreated.get(exe.path);
+  if (known !== undefined) return known;
+  let birth: ReturnType<typeof native>;
+  try {
+    birth = native(exe, ['birth', String(process.pid)]);
+  } catch (error) {
+    throw provisionRefusal(error);
+  }
+  if (!birth.ran || birth.status !== 0) throw birth.failure();
+  if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
+  ownCreated.set(exe.path, birth.stdout);
+  return birth.stdout;
+}
 // 0 for the same living process, 3 when it ended; otherwise the failure, its cause kept.
 function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {
   const answer = native(exe, ['identity', String(target.pid), target.created]);
   return answer.ran && (answer.status === 0 || answer.status === 3)
     ? answer.status
     : answer.failure();
+}
+// The keepers this process started, by ticket, until Node reports their exit. Node holds the handle
+// of each: a question through it reaches exactly that process, whatever becomes of its number.
+const startedKeepers = new Map<string, ChildProcess>();
+/** Whether the job's keeper is one this process started and Windows says that it runs now. */
+function runsHere(t: Ticket, keeper: Identity): boolean {
+  const child = startedKeepers.get(t.token);
+  return child !== undefined && child.pid === keeper.pid && child.kill(0);
 }
 function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
@@ -237,8 +266,12 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
     return { state: 'launch-failed' };
   const keeper = identity(owner);
   if (!keeper || owner![0] !== t.token) return unknown('identity-mismatch');
-  // Check identity first. Evidence read after confirmed death can no longer race a writer.
-  const live = living(exe, keeper);
+  // Check identity first. Evidence read after confirmed death can no longer race a writer. A
+  // receipt decides whether its keeper lives or not, and a keeper of this process needs no helper
+  // to be seen running; that it ended is always the helper's answer.
+  const received = fields(folder, 'receipt') !== undefined;
+  const asked = !received && !runsHere(t, keeper);
+  const live = asked ? living(exe, keeper) : 0;
   // A failed identity call stays the cause of every unproven answer read after it.
   const seen = live instanceof HelperFailure ? live : undefined;
   let decided: State;
@@ -259,6 +292,9 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
         return unknown('record-unreadable');
       if (rootRecord && (!root || rootRecord[0] !== t.token)) return unknown('record-unreadable');
       if (receipt) {
+        // The recorded version is checked for every end after its receipt was read: it may have had
+        // nothing to answer, and it may have changed while it answered.
+        exe.checked();
         if (!intent || receipt[0] !== t.token) return unknown('record-unreadable');
         // A fast root may publish its identity and exit between the two reads.
         const terminalRoot = fields(folder, 'root');
@@ -266,7 +302,7 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
           return unknown('record-unreadable');
         return confirmed(receipt, identity(terminalRoot));
       }
-      if (!intent && root) return unknown('record-unreadable');
+      if (received || (!intent && root)) return unknown('record-unreadable');
       if (live === 3) {
         if (!intent) return { state: 'launch-failed' };
         if (!request) return unknown('witness-lost');
@@ -410,6 +446,27 @@ const validTicket = (t: Ticket) =>
   t.generation >= 1 &&
   nonce.test(t.token);
 export const inspect = reap;
+/**
+ * Whether a job this process started plainly still runs: its keeper lives and has published nothing
+ * about an end, so an inspection could not answer more. A wait asks this between inspections. It
+ * is no answer about the job: after `false`, also for a job of another process, `inspect` decides.
+ */
+export function seenRunning(ticket: Ticket): boolean {
+  try {
+    const folder = directory(ticket);
+    const owner = fields(folder, 'keeper');
+    const keeper = identity(owner);
+    return (
+      keeper !== undefined &&
+      owner![0] === ticket.token &&
+      runsHere(ticket, keeper) &&
+      !['receipt', 'empty', 'read-error'].some((name) => existsSync(join(folder, name)))
+    );
+  } catch {
+    // An unreadable record is for the inspection to name.
+    return false;
+  }
+}
 
 // Reads the numbers of the processes in a job object. It opens the job for queries alone, so nothing
 // here can change it, and the pinned keeper needs no verb for it.
@@ -536,7 +593,7 @@ async function startAttempt(
       return ticket;
     }
   }
-  const artifact = provision();
+  const artifact = chooseVersion();
   const exe = helperOfArtifact(artifact);
   if (
     !isAbsolute(command.executable) ||
@@ -553,6 +610,8 @@ async function startAttempt(
     const folder = directory(previous);
     const state = withFirstCause(folder, inspectRecorded(previous));
     if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state)) {
+      // A helper store that would refuse every job is named before the unproven earlier one.
+      if (state.state === 'unconfirmed') provision();
       const occupied: OccupiedDetail = {
         slot,
         generation: previous.generation,
@@ -574,12 +633,10 @@ async function startAttempt(
   const staged = join(attempt, 'reservation');
   mkdirSync(staged);
   // Before the reservation exists: a failure here proves the job never started.
-  const birth = native(exe, ['birth', String(process.pid)]);
-  if (!birth.ran || birth.status !== 0) throw birth.failure();
-  if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
+  const created = ownCreation(exe);
   writeFileSync(
     join(staged, 'request'),
-    [start.id, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
+    [start.id, ticket.token, fingerprint, process.pid, created].join('\n'),
     { flag: 'wx', flush: true },
   );
   // The generation records the helper version it starts with; every later answer runs that one.
@@ -642,6 +699,10 @@ async function startAttempt(
     throw new LaunchUnconfirmed(ticket, error);
   }
 }
+
+// The pauses between the looks at a launch that is not confirmed yet: most confirm soon, and a
+// look only reads files.
+const LAUNCH_PAUSES_MS = [5, 10, 25] as const;
 
 async function launchReserved(
   exe: Helper,
@@ -720,11 +781,17 @@ async function launchReserved(
     outputClosed = true;
   });
   let spawnError: Error | undefined;
-  child.once('error', (error) => {
-    spawnError = error;
+  child.on('error', (error) => {
+    // A process that was created has a number; a later question about it that failed is no launch error.
+    if (child.pid === undefined) spawnError ??= error;
   });
+  if (child.pid !== undefined) {
+    startedKeepers.set(ticket.token, child);
+    child.once('exit', () => startedKeepers.delete(ticket.token));
+  }
   child.unref();
   const deadline = Date.now() + 15000;
+  let looks = 0;
   do {
     if (spawnError) {
       throw failed({ error: spawnError });
@@ -749,7 +816,7 @@ async function launchReserved(
       while (!outputClosed && Date.now() < until) await delay(10);
       throw failed({ status: child.exitCode, signal: child.signalCode });
     }
-    await delay(25);
+    await delay(LAUNCH_PAUSES_MS[Math.min(looks++, LAUNCH_PAUSES_MS.length - 1)]);
   } while (Date.now() < deadline);
   throw new Error('launch-timeout');
 }
