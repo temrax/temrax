@@ -75,8 +75,9 @@ for (const [name, text] of Object.entries(plan.write ?? {})) {
   writeFileSync(path, text);
 }
 if (plan.args) writeFileSync(plan.args, JSON.stringify(process.argv.slice(3)));
-if (plan.print) process.stdout.write(plan.print);
-if (plan.complain) process.stderr.write(plan.complain);
+// An interrupt may follow the witness immediately. Finish both writes first.
+if (plan.print) await new Promise(resolve => process.stdout.write(plan.print, resolve));
+if (plan.complain) await new Promise(resolve => process.stderr.write(plan.complain, resolve));
 if (plan.witness)
   appendFileSync(plan.witness, JSON.stringify([file, process.env.JAVA_HOME ?? null]) + '\\n');
 if (plan.leave) {

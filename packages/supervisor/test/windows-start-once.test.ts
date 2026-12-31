@@ -179,9 +179,10 @@ test(
     assert.deepEqual(asked(alive.started), []);
     assert.equal(seenRunning(ticket), true);
     process.kill(keeper);
-    // Node has reported the exit by now, so nothing but the helper is left to ask.
-    await delay(500);
+    // Wait for Node to report the exit before counting calls to the helper.
     const until = Date.now() + 60_000;
+    while (seenRunning(ticket) && Date.now() < until) await delay(20);
+    assert.equal(seenRunning(ticket), false);
     let after = await counted(() => inspect(ticket));
     while (after.result.state !== 'crash-cleanup' && Date.now() < until) {
       await delay(50);

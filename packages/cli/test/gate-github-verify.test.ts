@@ -106,7 +106,8 @@ test('while the gate runs, a note beside its checkout names a living process', a
         "test('the note of the checkout', () => {",
         '  assert.match(basename(process.cwd()), /^merge-[A-Za-z0-9]{6}$/u);',
         "  const note = JSON.parse(readFileSync(process.cwd() + '.maker', 'utf8'));",
-        '  assert.doesNotThrow(() => process.kill(note.pid, 0));',
+        // This process runs the gate and cannot exit before the inner test returns.
+        `  assert.equal(note.pid, ${process.pid});`,
         "  assert.equal(typeof note.created, 'string');",
         '});',
       ].join('\n'),

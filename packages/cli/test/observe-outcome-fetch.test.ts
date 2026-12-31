@@ -14,7 +14,6 @@ import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { canonicalGovernanceText } from '@temrax/schema/governance';
 import { canonicalJson } from '@temrax/verify';
 import { run } from '../src/cli.ts';
@@ -22,6 +21,7 @@ import { EXIT } from '../src/outcome.ts';
 import { fetchBranch, fetchGitHostMain, fetchMain, startCollection } from '../src/collection.ts';
 import type { GitPushRunner } from '../src/git-push.ts';
 import { accountHome } from './support/account-home.ts';
+import { helperEnded, publishHelper, readHelper } from './support/helper-process.ts';
 import { runRealGit } from './support/git-host.ts';
 import { git } from './support/observed.ts';
 import { gitPath, makeWorld } from './support/world.ts';
@@ -29,36 +29,6 @@ import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 import { commit, digest, project, PULL, put, storeFast } from './support/observe-outcome.ts';
 
 const GITHUB = 'https://github.com/';
-
-function windowsKeeperPaths(): { readonly python: string; readonly keeper: string } {
-  const root = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
-  const python = join(root, 'runtime', 'python.exe');
-  const keeper = join(root, 'keeper.py');
-  assert.equal(existsSync(python), true, `missing Windows keeper Python: ${python}`);
-  assert.equal(existsSync(keeper), true, `missing Windows keeper script: ${keeper}`);
-  return { python, keeper };
-}
-
-function readWindowsBirth(pid: number): string {
-  const { python, keeper } = windowsKeeperPaths();
-  const result = spawnSync(python, ['-I', '-S', '-B', keeper, 'birth', String(pid)], {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 120_000,
-  });
-  assert.equal(result.status, 0, `keeper birth failed for pid ${pid}: ${result.stderr}`);
-  const birth = result.stdout.trim();
-  assert.match(birth, /^\d+$/u, `unexpected keeper birth output for pid ${pid}: ${birth}`);
-  return birth;
-}
-
-function windowsIdentityStatus(pid: number, birth: string): number | null {
-  const { python, keeper } = windowsKeeperPaths();
-  return spawnSync(python, ['-I', '-S', '-B', keeper, 'identity', String(pid), birth], {
-    windowsHide: true,
-    timeout: 120_000,
-  }).status;
-}
 
 test('the collection after a delivery fetches the landing, and a missing origin changes nothing', async (t) => {
   const cleanups: (() => void)[] = [];
@@ -664,12 +634,12 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
     const worker = put(
       join(world.root, 'hold-helper.mjs'),
       [
-        "import { writeFileSync } from 'node:fs';",
         "import { connect } from 'node:net';",
-        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        publishHelper(pidFile),
         `const socket = connect(${signalPort}, '127.0.0.1');`,
         "socket.on('error', () => {});",
-        'setInterval(() => {}, 60_000);',
+        "socket.on('data', () => process.exit(1));",
+        'setTimeout(() => process.exit(1), 600_000);',
         '',
       ].join('\n'),
     );
@@ -697,9 +667,7 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
       realSetTimeout,
       realClearTimeout,
     );
-    const helperPid = Number(readFileSync(pidFile, 'utf8').trim());
-    assert.ok(Number.isInteger(helperPid) && helperPid > 0);
-    const helperBirth = process.platform === 'win32' ? readWindowsBirth(helperPid) : null;
+    const helper = readHelper(pidFile);
     t.mock.timers.tick(35_000);
     await withinRealTime(
       fetched,
@@ -708,7 +676,7 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
       realSetTimeout,
       realClearTimeout,
     );
-    // The grandchild's connection must close promptly, and its PID must disappear once reaped
+    // The grandchild's connection must close promptly, and the original helper must disappear
     // (on Linux a killed grandchild can linger briefly as a zombie until init reaps it).
     await withinRealTime(
       Promise.all(helperClosed),
@@ -718,23 +686,13 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
       realClearTimeout,
     );
     const deadline = performance.now() + 120_000;
-    while (true) {
-      if (helperBirth !== null) {
-        const status = windowsIdentityStatus(helperPid, helperBirth);
-        if (status === 3) break;
-        assert.equal(status, 0, `unexpected keeper identity status ${String(status)}`);
-      } else {
-        try {
-          process.kill(helperPid, 0);
-        } catch {
-          break;
-        }
-      }
+    while (!helperEnded(helper)) {
       assert.ok(performance.now() < deadline, 'credential grandchild stayed alive after timeout');
       await new Promise<void>((done) => realSetTimeout(done, 20).unref());
     }
   } finally {
-    for (const socket of helperSockets) socket.destroy();
+    // Ask only our own helper to exit on failure. Its old PID may already belong to someone else.
+    for (const socket of helperSockets) socket.end('stop');
     if (fetched !== undefined && !fetchSettled) {
       if (timersEnabled) {
         t.mock.timers.tick(35_000);
@@ -747,16 +705,6 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
         realSetTimeout,
         realClearTimeout,
       ).catch(() => {});
-    }
-    if (existsSync(pidFile)) {
-      const pid = Number(readFileSync(pidFile, 'utf8').trim());
-      if (Number.isInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // Already ended.
-        }
-      }
     }
     if (timersEnabled) t.mock.timers.reset();
     for (const socket of helperSockets) socket.destroy();

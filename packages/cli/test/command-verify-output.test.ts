@@ -146,7 +146,6 @@ test('a command that is stopped leaves what it had printed until then', async (t
   const running = world.verify();
   for (const end = Date.now() + 60_000; !existsSync(witness); await delay(20))
     assert.ok(Date.now() < end, 'the command did not begin');
-  await delay(500);
   for (const listener of process.listeners('SIGTERM'))
     if (!before.includes(listener)) listener('SIGTERM');
   const { exit, line } = await running;
@@ -186,7 +185,6 @@ test('a command interrupted on its retry names the first attempt failure and out
   const running = world.verify();
   for (const end = Date.now() + 60_000; !existsSync(witness); await delay(20))
     assert.ok(Date.now() < end, 'the retry attempt did not begin');
-  await delay(500);
   for (const listener of process.listeners('SIGTERM'))
     if (!before.includes(listener)) listener('SIGTERM');
   const { exit, line } = await running;

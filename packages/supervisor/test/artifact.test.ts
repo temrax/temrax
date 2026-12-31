@@ -711,22 +711,38 @@ test(
     const ticket = await hostSupervisor.start(folder, {
       executable: process.execPath,
       cwd: folder,
-      args: ['-e', 'setTimeout(() => {}, 2000)'],
+      args: [
+        '-e',
+        `const { existsSync } = require('node:fs');
+         const end = Date.now() + 60_000;
+         function wait() {
+           if (existsSync('release')) return;
+           if (Date.now() >= end) process.exit(1);
+           setTimeout(wait, 25);
+         }
+         wait();`,
+      ],
     });
-    const keeper = readFileSync(join(folder, 'generation-1', 'keeper'), 'utf8').split('\n');
-    const record = jobArtifact(ticket)!;
-    assert.equal(readFileSync(`/proc/${keeper[1]}/exe`).equals(readFileSync(record.path)), true);
-    assert.equal(
-      execFileSync('readlink', [`/proc/${keeper[1]}/exe`], { encoding: 'utf8' }).trim(),
-      record.path,
-    );
-    // Another store: the running job is still answered from its own records.
-    freshHelperStore(t);
-    assert.notEqual(hostSupervisor.inspect(ticket).state, 'unconfirmed');
+    try {
+      const keeper = readFileSync(join(folder, 'generation-1', 'keeper'), 'utf8').split('\n');
+      const record = jobArtifact(ticket)!;
+      assert.equal(readFileSync(`/proc/${keeper[1]}/exe`).equals(readFileSync(record.path)), true);
+      assert.equal(
+        execFileSync('readlink', [`/proc/${keeper[1]}/exe`], { encoding: 'utf8' }).trim(),
+        record.path,
+      );
+      // Another store: the running job is still answered from its own records.
+      freshHelperStore(t);
+      assert.equal(hostSupervisor.inspect(ticket).state, 'running');
+    } finally {
+      writeFileSync(join(folder, 'release'), '');
+    }
     const until = Date.now() + 120_000;
     while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
       await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    const ended = hostSupervisor.inspect(ticket);
+    assert.equal(ended.state, 'confirmed-end');
+    assert.equal(ended.exitCode, 0, 'the job must see the release before its guard expires');
   },
 );
 

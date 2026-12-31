@@ -1,17 +1,22 @@
 // `temrax route` end to end on the native launcher: a real Git repository, the real supervisor and
 // an invented Claude CLI. No network, no listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseResult } from '@temrax/schema';
 import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
+import {
+  helperEnded,
+  publishHelper,
+  readHelper,
+  windowsBirthAvailable,
+} from './support/helper-process.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import type { StubBehaviour } from './support/stub-cli.ts';
 import { CONFIG, gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
@@ -461,6 +466,20 @@ test(
   },
 );
 
+// A free number proves exit immediately. Even a number we cannot query may
+// belong to another process, so otherwise check the birth or the helper's ticks.
+function numberIsFree(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM') return false;
+    if (code === 'ESRCH') return true;
+    throw error;
+  }
+}
+
 test(
   'claim 9: a probe that outlives the job deadline ends confirmed and leaves no process; the job ends with deadline and starts nothing bound',
   compiledToyOptions(),
@@ -479,35 +498,29 @@ test(
       });
       const pidFile = join(world.root, 'during.pid');
       const expiredFile = join(world.root, 'during.expired');
-      const winKeeperRoot = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
-      const winPython = join(winKeeperRoot, 'runtime', 'python.exe');
-      const winKeeper = join(winKeeperRoot, 'keeper.py');
-      const useWinBirth = slow && process.platform === 'win32' && existsSync(winPython);
-      // During each model call the client waits for a helper of its own that records its process
-      // id (and Windows creation time so the post-check distinguishes PID reuse or a dead handle)
-      // and sleeps far beyond the job's limit (writing a marker if its own guard ever fires); the
-      // twin's helper returns at once.
+      const ticks = join(world.root, 'during.ticks');
+      const useTicks = process.platform === 'win32' && !windowsBirthAvailable();
+      // Without the Windows keeper only this helper can add to its private file.
       const helper = world.file(
-        'slow-helper.cjs',
-        [
-          "const fs = require('node:fs');",
-          "const cp = require('node:child_process');",
-          "const birth = process.argv[4] ? cp.execFileSync(process.argv[4], ['-I', '-S', '-B', process.argv[5], 'birth', String(process.pid)], { encoding: 'utf8', windowsHide: true }).trim() : '';",
-          'const content = birth ? `${process.pid}\\n${birth}` : String(process.pid);',
-          "fs.writeFileSync(process.argv[2] + '.tmp', content);",
-          "fs.renameSync(process.argv[2] + '.tmp', process.argv[2]);",
-          slow
-            ? "setTimeout(() => fs.writeFileSync(process.argv[3], 'expired'), 120_000);"
-            : 'setTimeout(() => {}, 0);',
-        ].join('\n'),
+        'slow-helper.mjs',
+        slow
+          ? [
+              useTicks
+                ? `import * as fs from 'node:fs';
+                   const tick = () => fs.appendFileSync(${JSON.stringify(ticks)}, '.');
+                   tick();
+                   setInterval(tick, 50).unref();
+                   fs.writeFileSync(${JSON.stringify(pidFile + '.tmp')}, String(process.pid));
+                   fs.renameSync(${JSON.stringify(pidFile + '.tmp')}, ${JSON.stringify(pidFile)});`
+                : publishHelper(pidFile),
+              `setTimeout(() => fs.writeFileSync(${JSON.stringify(expiredFile)}, 'expired'), 120_000);`,
+            ].join('\n')
+          : 'setTimeout(() => {}, 0);',
       );
       const stub = claudeStub(join(world.root, 'claude'), {
         billing: 'subscription',
         answer: 'VERDICT: APPROVE',
-        during: {
-          script: helper,
-          args: useWinBirth ? [pidFile, expiredFile, winPython, winKeeper] : [pidFile, expiredFile],
-        },
+        during: { script: helper, args: [] },
       });
       const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
       const result = resultOf(world);
@@ -519,28 +532,19 @@ test(
         assert.equal(reviews.length, 0);
         // The probe's run was started, and its whole tree ended with the job's limit.
         assert.ok(existsSync(pidFile));
-        const [rawPid, birth] = readFileSync(pidFile, 'utf8').trim().split('\n');
-        const pid = Number(rawPid);
-        let gone = false;
-        try {
-          process.kill(pid, 0);
-        } catch (error) {
-          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
-          gone = true;
+        if (useTicks) {
+          const count = statSync(ticks).size;
+          assert.ok(count > 0);
+          const pid = Number(readFileSync(pidFile, 'utf8'));
+          assert.ok(Number.isSafeInteger(pid) && pid > 0);
+          if (!numberIsFree(pid)) {
+            await delay(500);
+            assert.equal(statSync(ticks).size, count, 'helper kept ticking after the deadline');
+          }
+        } else {
+          const child = readHelper(pidFile);
+          assert.ok(numberIsFree(child.pid) || helperEnded(child), 'helper survived the deadline');
         }
-        // On Windows, OpenProcess/uv_kill(pid, 0) still succeeds after termination if the PID was
-        // recycled or an OS handle still references the exited EPROCESS. Verify the exact identity
-        // (PID + creation time + signaled exit) with the keeper instead of sleeping blindly.
-        if (!gone && useWinBirth && birth) {
-          const identity = spawnSync(
-            winPython,
-            ['-I', '-S', '-B', winKeeper, 'identity', String(pid), birth],
-            { windowsHide: true, timeout: 120_000 },
-          );
-          assert.equal(identity.status, 3);
-          gone = true;
-        }
-        assert.equal(gone, true, `helper process ${pid} still alive`);
         assert.equal(existsSync(expiredFile), false, 'helper must end before its own guard');
       } else {
         assert.equal(exit, EXIT.passed);
