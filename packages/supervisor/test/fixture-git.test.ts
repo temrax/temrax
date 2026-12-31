@@ -1,7 +1,7 @@
 // The fixtures' own answer to `rev-parse HEAD` is Git's answer, or none.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,14 @@ import { plainHead, withoutMaintenance } from './support/fixture-git.ts';
 import { testGit } from './support/real-git.ts';
 
 const asked = ['rev-parse', 'HEAD'];
+const environment = {
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  ),
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  ...withoutMaintenance,
+};
 
 for (const format of ['sha1', 'sha256'])
   test(`the head of a fixture is read as Git names it, ${format}`, (t) => {
@@ -19,7 +27,7 @@ for (const format of ['sha1', 'sha256'])
     const git = (folder: string, ...args: string[]) =>
       execFileSync(testGit, ['-C', folder, ...identity, '-c', 'commit.gpgsign=false', ...args], {
         encoding: 'utf8',
-        env: { ...process.env, ...withoutMaintenance },
+        env: environment,
       }).trim();
     const commit = (folder: string) => git(folder, 'commit', '--quiet', '--allow-empty', '-m', 'x');
     const same = (folder: string) => {
@@ -58,6 +66,19 @@ for (const format of ['sha1', 'sha256'])
       ['status'],
     ])
       assert.equal(plainHead(top, args), null);
+    // An environment that names another repository, and a repository that Git refuses.
+    process.env.GIT_DIR = join(root, 'bare');
+    try {
+      assert.equal(plainHead(top, asked), null);
+    } finally {
+      delete process.env.GIT_DIR;
+    }
+    same(top);
+    const objects = join(top, '.git', 'objects');
+    renameSync(objects, objects + '-away');
+    assert.equal(plainHead(top, asked), null);
+    renameSync(objects + '-away', objects);
+    same(top);
     writeFileSync(join(top, '.git', 'HEAD'), 'ref: refs/tags/toy\n');
     assert.equal(plainHead(top, asked), null);
   });

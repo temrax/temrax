@@ -1,6 +1,6 @@
 // What the fixtures of many tests ask Git, for fewer process starts: on Windows each costs 20 to
 // 40 ms, and a fixture commits several times. The product under test never uses this.
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -14,7 +14,8 @@ export const withoutMaintenance = {
 } as const;
 
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-const line = (file: string) => readFileSync(file, 'utf8').trim();
+// Only the line end goes: a branch may end in a space of another kind.
+const line = (file: string) => readFileSync(file, 'utf8').replace(/\r?\n$/u, '');
 
 function headIn(folder: string): string | null {
   const entry = join(folder, '.git');
@@ -22,11 +23,14 @@ function headIn(folder: string): string | null {
   const own = statSync(entry).isDirectory()
     ? entry
     : resolve(folder, line(entry).replace(/^gitdir: /u, ''));
+  const shared = own === entry ? own : resolve(own, line(join(own, 'commondir')));
+  // A HEAD that is a link and a folder without objects are left to Git.
+  if (!lstatSync(join(own, 'HEAD')).isFile() || !statSync(join(shared, 'objects')).isDirectory())
+    return null;
   const head = line(join(own, 'HEAD'));
   if (commitId.test(head)) return head;
   const branch = /^ref: (refs\/heads\/.+)$/u.exec(head)?.[1];
   if (branch === undefined) return null;
-  const shared = own === entry ? own : resolve(own, line(join(own, 'commondir')));
   const commit = line(join(shared, ...branch.split('/')));
   return commitId.test(commit) ? commit : null;
 }
@@ -34,10 +38,12 @@ function headIn(folder: string): string | null {
 /**
  * The answer to `git rev-parse HEAD` in the top folder of a fixture, read from the files that Git has
  * just written, or `null` when they do not say it plainly (a packed ref, a bare or broken
- * repository, another folder). Git answers then. `null` for any other command.
+ * repository, another folder) or the environment names another repository. Git answers then. `null`
+ * for any other command.
  */
 export function plainHead(folder: string, args: readonly string[]): string | null {
   if (args.length !== 2 || args[0] !== 'rev-parse' || args[1] !== 'HEAD') return null;
+  if (Object.keys(process.env).some((name) => /^GIT_(?:COMMON_)?DIR$/iu.test(name))) return null;
   try {
     return headIn(folder);
   } catch {
