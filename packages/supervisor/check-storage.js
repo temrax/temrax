@@ -1,4 +1,6 @@
 // Windows Script Host reads the security descriptor before any local build is executed.
+// Its arguments are a folder, the user and any further folders. The first refused one ends it.
+var folders = WScript.Arguments.length - 1;
 var user = WScript.Arguments(1);
 var fs = new ActiveXObject('Scripting.FileSystemObject');
 var wmi = GetObject('winmgmts:root\\cimv2');
@@ -36,17 +38,14 @@ function allowed(path) {
   return true;
 }
 
-function check(path) {
+// A refused folder is named by its number: this host writes no path of every language correctly.
+function check(number, path) {
   if (allowed(path)) return;
-  if (WScript.Arguments.length === 4)
-    WScript.StdErr.WriteLine('not owned by the user alone, or writable by others: ' + path);
+  WScript.StdOut.WriteLine('refused ' + number);
   WScript.Quit(1);
 }
 
-if (WScript.Arguments.length !== 2 && WScript.Arguments.length !== 4) WScript.Quit(1);
-check(WScript.Arguments(0));
-if (WScript.Arguments.length === 4) {
-  check(WScript.Arguments(2));
-  check(WScript.Arguments(3));
-  WScript.StdOut.WriteLine('checked 3');
-}
+if (folders < 1) WScript.Quit(1);
+check(1, WScript.Arguments(0));
+for (var next = 2; next <= folders; next++) check(next, WScript.Arguments(next));
+WScript.StdOut.WriteLine('checked ' + folders);
