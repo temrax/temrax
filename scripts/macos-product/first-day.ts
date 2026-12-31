@@ -98,11 +98,17 @@ function localGit(cwd: string, args: string[]) {
 export function firstDay(
   root: string,
   release: Release,
-  run: (cwd: string, args: string[]) => Reading,
+  call: (cwd: string, args: string[]) => Reading,
   results: Results,
   flush: () => void,
   executeGit = localGit,
 ) {
+  // A program that ends cleanly on the signal of the time limit still ran out of time.
+  const run = (cwd: string, args: string[]) => {
+    const reading = call(cwd, args);
+    assert(!reading.error, reading.error);
+    return reading;
+  };
   const version = run(root, ['--version']);
   assert.equal(version.status, 0);
   assert.equal(version.stdout, release.version + '\n');

@@ -381,6 +381,17 @@ test('one offline project and one setup commit serve three different verify head
       () => {},
     ),
   );
+  assert.throws(
+    () =>
+      firstDay(
+        root,
+        release(),
+        () => ({ stdout: '1.6.4\n', status: 0, stderr: '', error: 'spawnSync ETIMEDOUT' }),
+        {},
+        () => {},
+      ),
+    /ETIMEDOUT/,
+  );
 });
 
 const tree = ['child', 'grandchild', 'orphan', 'root'];
