@@ -828,31 +828,31 @@ test(
       };
     };
 
-    // A1 + A11: single EACCES -> 2 renames, 1 pause of 100 ms; both initial and ordinary Windows `birth` calls get 15,000 ms.
+    // A1 + A11: single EACCES -> 2 renames, 1 pause of 100 ms; the first `birth` of a new version and an ordinary keeper call get 15,000 ms.
     {
       const s = slot();
       const { host, seen } = plantedHost(['EACCES']);
-      const timeouts: number[] = [];
+      const timeouts = new Map<string, number | undefined>();
+      const noted: Parameters<typeof injected>[0] = {
+        spawnSync: (orig, file, args, opts) => {
+          const verb = (args as readonly string[] | undefined)?.[4];
+          if (verb !== undefined)
+            timeouts.set(verb, (opts as { timeout?: number } | undefined)?.timeout);
+          return orig(file as never, args as never, opts as never);
+        },
+      };
       let ticket!: Ticket;
-      await injected(
-        {
-          spawnSync: (orig, file, args, opts) => {
-            const list = args as readonly string[] | undefined;
-            if (list?.includes('birth')) {
-              const timeout = (opts as { timeout?: number } | undefined)?.timeout;
-              if (timeout !== undefined) timeouts.push(timeout);
-            }
-            return orig(file as never, args as never, opts as never);
-          },
-        },
-        async () => {
-          ticket = await start(s.dir, s.cmd, randomUUID(), host);
-        },
-      );
+      await injected(noted, async () => {
+        ticket = await start(s.dir, s.cmd, randomUUID(), host);
+      });
       assert.equal(ticket.generation, 1);
       assert.deepEqual(seen, { renames: 2, pauses: [100] });
-      assert.deepEqual(timeouts, [15_000, 15_000]);
+      assert.equal(timeouts.get('birth'), 15_000);
       await ended(ticket);
+      // Without its receipt an ended job needs an ordinary call to be decided.
+      rmSync(join(s.dir, 'generation-1', 'receipt'));
+      await injected(noted, () => inspect(ticket));
+      assert.equal(timeouts.get('identity'), 15_000);
     }
 
     // A4: retained attempt is a real directory, 0 generations, 0 refs; ENOSPC retry succeeds.
