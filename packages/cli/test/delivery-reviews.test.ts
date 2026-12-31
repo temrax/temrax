@@ -183,7 +183,7 @@ test('a required review before delivery cannot make a failing test land', async 
   const p = await project(t);
   const reported =
     "const items = ['one', 'two']; await t.test('units-after=' + items.length, () => {});";
-  commit(p.work, stock, measured(reported + " throw Error('stock mismatch');"));
+  commit(p.work, stock, measured("if (process.pid) throw Error('stock mismatch'); " + reported));
   assert.equal(await p.review(true), 'written');
   const { exit, answer } = await p.delivery.deliver();
   assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
