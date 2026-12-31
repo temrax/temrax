@@ -6,6 +6,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { whileChanging } from '@temrax/core';
 import { gitEnvironment, gitSettings, refTips, untrustedConfigurationKeys } from '@temrax/verify';
 import { buildBatchSshCommand, pushTransportEnvironment, type PushOrigin } from './git-push.ts';
 import type { Host } from './host.ts';
@@ -340,16 +341,11 @@ export async function fetchGitHostMain(
     remote,
     `+refs/heads/${branch}:${main}`,
   ];
-  if (host.gitPush) {
-    const result = await host.gitPush(git).run({
-      args,
-      cwd: repository,
-      env,
-      timeoutMs,
-    });
-    return result.exit === 0;
-  }
-  return spawnBoundedGitFetch(git, args, repository, env, timeoutMs);
+  const runner = host.gitPush?.(git);
+  return whileChanging(async () => {
+    if (!runner) return spawnBoundedGitFetch(git, args, repository, env, timeoutMs);
+    return (await runner.run({ args, cwd: repository, env, timeoutMs })).exit === 0;
+  });
 }
 
 /** The fetch itself. Its settings hold against a configuration that names programs, too. */
@@ -394,18 +390,14 @@ function fetchOne(
   const { remote, settings } = source(github, host);
   const integrity = commitOnly ? ['transfer.fsckObjects=true', 'http.followRedirects=false'] : [];
   const configured = [...SETTINGS, ...settings, ...integrity].flatMap((setting) => ['-c', setting]);
-  return spawnBoundedGitFetch(
-    git,
-    [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
-    repository,
-    {
-      ...environment,
-      ...ALONE,
-      GIT_NO_LAZY_FETCH: '1',
-      ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}),
-    },
-    timeoutMs,
-  );
+  const args = [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec];
+  const env = {
+    ...environment,
+    ...ALONE,
+    GIT_NO_LAZY_FETCH: '1',
+    ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}),
+  };
+  return whileChanging(() => spawnBoundedGitFetch(git, args, repository, env, timeoutMs));
 }
 
 function spawnBoundedGitFetch(

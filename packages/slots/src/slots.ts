@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { removeEntry } from '@temrax/core';
+import { removeEntry, whileChanging } from '@temrax/core';
 import {
   slotStateLocation,
   type BoundResource,
@@ -933,7 +933,8 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       slots: entry === 'load' ? (admitted as LoadHold).slots : [],
       deadline,
       environment,
-      run: (command, options = {}) => fenced('running', () => runOnce(command, options)),
+      run: (command, options = {}) =>
+        fenced('running', () => whileChanging(() => runOnce(command, options))),
       cancelRequested: async () => (await own()).hold.cancel !== null,
       release: () => fenced('releasing', releaseOnce),
     };

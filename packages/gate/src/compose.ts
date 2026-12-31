@@ -3,6 +3,7 @@
 // router's view of a pair and the stack adapter in, so the gate imports neither the router nor an
 // adapter. Every unknown keeps the gate closed: as a reason in a recorded block, or as a refusal
 // that writes nothing. `docs/design/gate.md` is the note.
+import { dropLive } from '@temrax/core';
 import type { EffectiveConfig } from '@temrax/core/config';
 import {
   ConfigRefusal,
@@ -395,6 +396,8 @@ async function receive<R extends Verdict | RoleResult>(
 /** What one reading of the composition's inputs judged; `judgeGate` and `judgePreliminary` share it. */
 async function readAndJudge(input: GateInput) {
   const { git, subject } = input;
+  // The decision rests on nothing the command found out before it.
+  dropLive();
   if (input.authors && input.authors.candidate !== subject.head)
     throw new Refused('configuration_refused', { field: 'authors' });
   const configuration = await readBase(git, subject.base);
