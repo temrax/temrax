@@ -7,6 +7,9 @@ import { verify } from '../src/verify.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const file = 'tests/test_version.py';
 const listing: Execution = async () => ({

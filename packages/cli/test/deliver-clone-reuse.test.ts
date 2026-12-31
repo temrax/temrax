@@ -10,6 +10,9 @@ import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a clone that brings the old approvals along goes on with the old runs, and with their failures', async (t) => {
   const { world, hostFor, row } = await setup(t);

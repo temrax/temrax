@@ -12,6 +12,9 @@ import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
 import { APPROVE, CONTRACT, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 function commit(root: string, file: string, text: string) {
   writeFileSync(join(root, file), text);

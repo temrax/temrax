@@ -18,6 +18,9 @@ import { setup as qaProject } from './support/qa-world.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const enterprise = 'division.ghe.com';
 

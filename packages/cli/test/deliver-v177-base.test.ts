@@ -10,6 +10,9 @@ import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('T21 & T22: command stack stops before running tests on non-main default branch (even with stale PR base), still lands refreshed metadata-only move', async (t) => {
   for (const defaultBranch of ['develop', 'release/2027'] as const) {

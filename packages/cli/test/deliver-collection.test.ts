@@ -15,6 +15,9 @@ import { makeHost } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
 import { typedIn } from './support/typed-in.ts';
 import { setup } from './support/delivery.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a decided delivery starts one collection in the background and does not depend on it', async (t) => {
   const { world, target, row, hostFor } = await setup(t);

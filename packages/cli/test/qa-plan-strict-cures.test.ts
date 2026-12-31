@@ -21,6 +21,9 @@ import {
   reviewRefusal,
 } from '../src/qa-plan-check.ts';
 import { setup } from './support/qa-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 async function viewWith(secretPatterns: readonly string[] = []): Promise<ReviewView> {
   const objects = memoryObjects();

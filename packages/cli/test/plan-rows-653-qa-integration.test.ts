@@ -11,6 +11,9 @@ import { storeQa } from '../src/qa.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { setup as setupQa } from './support/qa-world.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test(
   'Part B — B4/B5/B6/B7/B8/B10/B11/B12/B13 CLI integration: full QA correction, round 2, report bytes, B8 boundaries, and direct stored-plan review attribution',

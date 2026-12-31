@@ -7,6 +7,9 @@ import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('scoped delivery does not reuse a green record after main moves', async (t) => {
   const { world, service, target, row, hostFor } = await setup(t, 'scoped');

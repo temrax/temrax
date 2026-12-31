@@ -10,6 +10,9 @@ import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { PROJECT, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('only a .gitignore in the project ignores a file, and the sentence says so', async (t) => {
   const w = verifyWorld(

@@ -3,6 +3,9 @@ import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
 import { example } from './support/deliver-main.ts';
 import { git } from './support/gate-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a failing combined tree stays local', async (t) => {
   const { world, run, current, pushes, service } = await example(t, { 'docs/guide.md': 'wrong\n' });

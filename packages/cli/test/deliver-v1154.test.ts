@@ -21,6 +21,9 @@ import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { greenDigests, setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const NOW = Date.parse('2026-12-25T12:22:00Z');
 const RESET_1300 = String(Date.parse('2026-12-25T13:00:00Z') / 1000);

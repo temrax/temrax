@@ -17,6 +17,9 @@ import { INBOX_NAME, STREAM, sha256 } from './support/claim-7.ts';
 import { REQUIRED, delivery, verified } from './support/claim-7-default-predicate.ts';
 import { MAIN, observed, PATTERN } from './support/observed.ts';
 import { makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('an invalid record is excluded and disclosed in the report while the delivery is judged as before', async (t) => {
   const world = makeWorld(t);

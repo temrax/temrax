@@ -38,6 +38,9 @@ import { setup as qaWorld } from './support/qa-world.ts';
 import { mergedPull } from './support/timing-pull.ts';
 import { typedIn } from './support/typed-in.ts';
 import { gitPath, makeHost, makeWorld } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const site = 'division.ghe.com';
 const versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];

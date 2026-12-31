@@ -12,6 +12,9 @@ import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 /** What `temrax verify run` says of the project that a delivery has just stopped in. */
 async function verified(world: Awaited<ReturnType<typeof setup>>['world']) {

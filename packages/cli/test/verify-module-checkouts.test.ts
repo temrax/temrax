@@ -10,6 +10,9 @@ import { git } from './support/gate-world.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 import { prepare } from './support/verify-module.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a checkout alias and the checkout itself agree on every pin', async (t) => {
   for (const child of [false, true]) {

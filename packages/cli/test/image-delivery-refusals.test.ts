@@ -4,6 +4,9 @@ import test from 'node:test';
 import { fixture } from './support/image-delivery.ts';
 import { hero, requests } from './support/image-reports.ts';
 import { jpeg } from '../../router/test/support/pictures.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('D2: a change of bytes, expectation or capture invalidates the judgement', async (t) => {
   const f = await fixture(t, requests());

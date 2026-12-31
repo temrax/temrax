@@ -27,6 +27,9 @@ import { gateWorld, git } from './support/gate-world.ts';
 import { makeFakeRemote, typedWithoutGh } from './support/git-host.ts';
 import { typedIn } from './support/typed-in.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('Finding 1 (blocker): reused green for commit B cannot authorize pushing commit A after A -> B -> A movement', async (t) => {
   const world = await gateWorld(t, {

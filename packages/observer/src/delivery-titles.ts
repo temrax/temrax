@@ -1,4 +1,4 @@
-// The title of a delivery as its commits say it. It is read for the page alone and never journaled.
+// The title of a delivery is read for the page alone and never journaled.
 
 export interface TitleCommit {
   readonly parents: readonly string[];
@@ -16,13 +16,62 @@ const MERGE_SUBJECT = /^Merge pull request #[1-9][0-9]{0,8} from \S/u;
 const UNSAFE = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu;
 const LENGTH = 120;
 
-/** A subject is foreign text: no control or direction marks, and no longer than a line of the page. */
-function shown(subject: string): string | undefined {
-  const characters = [...subject.replace(UNSAFE, '').trim()];
+/** Both subjects and plan headings are foreign text. */
+function shown(text: string): string | undefined {
+  const characters = [...text.replace(UNSAFE, '').trim()];
   if (characters.length === 0) return undefined;
   return characters.length <= LENGTH
     ? characters.join('')
     : `${characters.slice(0, LENGTH - 1).join('')}…`;
+}
+
+const PLAN_ID = /^M[0-9]+(?:\.[0-9]+[a-z]?)?(?=\s|$)/u;
+
+export function hasPlanId(titles: ReadonlyMap<string, string>): boolean {
+  for (const title of titles.values()) if (PLAN_ID.test(title)) return true;
+  return false;
+}
+
+function* headings(file: string) {
+  let fence = '';
+  for (const line of file.split(/\r?\n/u)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && line.trim() === marker) fence = '';
+      continue;
+    }
+    if (fence) continue;
+    const prefix = /^ {0,3}#{1,6}[ \t]+/u.exec(line);
+    if (prefix)
+      yield line
+        .slice(prefix[0].length)
+        .trimEnd()
+        .replace(/[ \t]#+$/u, '');
+  }
+}
+
+/** Count even empty or repeated headings. Neither can establish a unique name. */
+export function planTitles(
+  subjects: ReadonlyMap<string, string>,
+  files: readonly string[],
+): ReadonlyMap<string, string> {
+  const names = new Map<string, string | undefined>();
+  for (const file of files) {
+    for (const heading of headings(file)) {
+      const id = PLAN_ID.exec(heading)?.[0];
+      if (!id) continue;
+      const title = shown(heading);
+      names.set(id, names.has(id) || title === id ? undefined : title);
+    }
+  }
+  const titles = new Map(subjects);
+  for (const [commit, subject] of subjects) {
+    const id = PLAN_ID.exec(subject)?.[0];
+    const title = id && names.get(id);
+    if (title) titles.set(commit, title);
+  }
+  return titles;
 }
 
 /**

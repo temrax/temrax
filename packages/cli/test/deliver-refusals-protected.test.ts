@@ -12,6 +12,9 @@ import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('a protected main without a merge queue is tested and judged, and the landing is left to GitHub', async (t) => {
   const [at, twin] = [await setup(t, 'counted'), await setup(t)];

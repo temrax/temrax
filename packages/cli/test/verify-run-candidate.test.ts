@@ -7,6 +7,9 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, PROJECT, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 // Model an approval from before the early guard. Use the actual plan, inventory and
 // environment of this checkout. The same record construction must admit the unmixed twin.

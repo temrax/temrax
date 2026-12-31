@@ -11,6 +11,9 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { approve, marker, markerWorld } from './support/verify-marker.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('aggregate: only the assigned window starts; its green run moves the marker; the next window starts there', async (t) => {
   // Node cannot list these cases in advance or distinguish them in the report.

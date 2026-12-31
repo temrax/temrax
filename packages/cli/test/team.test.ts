@@ -19,6 +19,9 @@ import { git } from './support/gate-world.ts';
 import { command, configuration, commitAll } from './support/test-command.ts';
 import { adapter } from './support/queue-world.ts';
 import { project, file, workflowPath, fixture } from './support/team-runner.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('teamCheck starts at version 10 and cannot replace the team governance mode', () => {
   for (const teamCheck of ['workflow-pr', 'workflow-queue']) {

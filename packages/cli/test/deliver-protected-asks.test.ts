@@ -5,6 +5,9 @@ import { EXIT } from '../src/outcome.ts';
 import { realDelivery, ruleInMemory } from './support/protected-rows.ts';
 import { setup } from './support/delivery.ts';
 import { branchRules, classicRule, pullParameters } from '../../vcs-github/test/support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('the hand-over names what the branch asks, and a rule without a word by its own name', async (t) => {
   const at = await setup(t);

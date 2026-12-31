@@ -13,6 +13,9 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('verify accepts a real CRLF clone and records the precise reason for a later refusal', async (t) => {
   const world = verifyWorld(t, {

@@ -35,6 +35,9 @@ import { git, NAME } from './support/gate-world.ts';
 import { setup } from './support/delivery.ts';
 import { commitAll } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const runGh = (args: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<string> =>
   new Promise((resolve, reject) => {

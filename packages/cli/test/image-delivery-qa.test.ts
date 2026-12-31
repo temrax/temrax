@@ -4,6 +4,9 @@ import test from 'node:test';
 import { sha256 } from '../src/qa-order.ts';
 import { fixture } from './support/image-delivery.ts';
 import { hero, requests } from './support/image-reports.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 test('Q3–Q6 & Gap 7: only a finished effective counting QA plan binds; owner_needed, blocked and stale plans do not bind', async (t) => {
   const f = await fixture(t, {}, true);

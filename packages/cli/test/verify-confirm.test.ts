@@ -36,6 +36,9 @@ import { linksToFiles } from '../../verify/test/support/links.ts';
 import { adapter } from './support/queue-world.ts';
 import { APPROVE, CONTRACT, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 const git = (world: VerifyWorld, ...args: string[]) =>
   execFileSync(gitPath(), ['-C', world.repository, ...args], { encoding: 'utf8' }).trim();

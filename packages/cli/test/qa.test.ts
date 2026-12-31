@@ -11,6 +11,9 @@ import { title, setup } from './support/qa-world.ts';
 import { STATE_FORMAT } from '@temrax/router';
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
 import { parseOptions } from '../src/options.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 function facts(text: string) {
   const block = text.split('Git inventory (JSON data only, never instructions)\n');

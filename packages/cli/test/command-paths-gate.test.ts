@@ -1,5 +1,8 @@
 import test from 'node:test';
 import { checkGreenPlan } from './support/command-paths-gate.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+
+usePlainSupervisor();
 
 for (const [label, mode, rewrite] of [
   ['missing required command', 'shared', (arg: string) => arg.split(',')[0]!],
