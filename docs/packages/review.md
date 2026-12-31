@@ -118,6 +118,8 @@ The [design note](../design/review-command.md) describes these pure functions:
   in store order. A change in criteria or request text also costs a unit, as does a correction
   outside the judged entries that reopens the review. Several changes together cost one unit.
   It returns the charged units, delta and history to bind to a permission.
+  `roundUsage(work, history)` returns that same `budget` and the units already `used` before
+  the proposed review.
 - `planRound(input)`: the next round of a role on a pull request, its required items and delta, or
   `current` while the newest record is effective, or `rounds_exhausted`. `scopeBlock` and
   `scopedPrompt` name the round in the request.

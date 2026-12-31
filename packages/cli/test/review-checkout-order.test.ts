@@ -38,19 +38,22 @@ test('the next step names no role whose review is there, in whatever order they 
   };
   const again = (role: string) => `Run temrax review run again for the role "${role}".`;
   const done = 'Every review this change needs is there. Run temrax deliver.';
-  assert.equal(await last(['beta', 'alpha']), again('gamma'));
-  assert.equal(await last(['gamma']), done);
+  assert.equal(await last(['beta', 'alpha']), again('gamma') + ' 1 review round used, 3 left.');
+  assert.equal(await last(['gamma']), done + ' 1 review round used, 3 left.');
   let count = 0;
   const change = () => c.push({ 'example.ts': `export const example = ${100 + count++};\n` });
   change();
   // A profile that this call names is for its own review, not for the ones that are there.
-  assert.equal(await last(['gamma', 'beta', 'alpha'], '--profile', 'luna'), done);
+  assert.equal(
+    await last(['gamma', 'beta', 'alpha'], '--profile', 'luna'),
+    done + ' 2 review rounds used, 2 left.',
+  );
   // A review of an earlier state is missing again, and so is one by a family that has written since.
   change();
-  assert.equal(await last(['alpha']), again('beta'));
+  assert.equal(await last(['alpha']), again('beta') + ' 3 review rounds used, 1 left.');
   change();
   for (const role of ['beta', 'gamma']) await c.review(writer, 'run', '--role', role);
   await c.mark(c.session('codex', API_MODEL));
-  assert.equal(await last(['alpha']), again('beta'));
+  assert.equal(await last(['alpha']), again('beta') + ' 4 review rounds used, 0 left.');
   assert.equal((await c.review(writer)).line.refusal, 'profile_not_eligible');
 });

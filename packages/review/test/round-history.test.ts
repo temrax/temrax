@@ -1,7 +1,7 @@
 // Reference counts from the order. Only the proposed entry changes between twins.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { roundBudget, type RoundWork } from '../src/index.ts';
+import { roundBudget, roundUsage, type RoundWork } from '../src/index.ts';
 
 const original: RoundWork = {
   repository: 'example/project',
@@ -15,6 +15,18 @@ const original: RoundWork = {
   ],
 };
 const first = { ...original, digest: 'first' };
+
+test('status counts completed units before the proposed review, including unchanged replacements', () => {
+  const replacement = { ...original, pullRequest: 5 };
+  const edited = { ...replacement, judged: original.judged.slice(1) };
+  const second = { ...edited, digest: 'second' };
+  assert.equal(roundUsage(original, []).used, 0);
+  assert.equal(roundUsage(replacement, [first]).used, 1);
+  assert.equal(roundUsage(edited, [first]).used, 1);
+  assert.equal(roundUsage(edited, [first, second]).used, 2);
+  assert.equal(roundUsage(replacement, [{ ...first, landed: true }]).used, 0);
+});
+
 test('one unit for either judged side or a withheld item, zero for other inputs', () => {
   const [a, hidden] = original.judged;
   const refreshed = { ...original, head: 'new', profile: 'new', dependencies: ['other'] };

@@ -1323,6 +1323,13 @@ correction outside them. Empty commits and dependency-only refreshes cost none. 
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 
+For each new or current verdict, `run` shows `roundsUsed` and `roundsLeft` in the JSON answer
+and gives both numbers in `hint`. They count the units charged to this role across linked pull
+requests. An extra review can take `roundsUsed` above the limit, and `roundsLeft` stays at zero.
+If changes are needed with one round left, the hint asks you to collect and prove all corrections
+before that round. Only the user decides whether to allow more.
+`status` shows the same counts without charging a planned review.
+
 After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 50 in configuration version 10 or newer, 1 to 10 in versions 5 through 9, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
 options as `status` or with none from the checkout (pass `--request-file <file>` for an extra review with the original request, and supply the same words to `temrax review run`). Read the proposed delta and confirm at the terminal. In
 team mode the acting personal account must be listed. In single-user mode type your listed
@@ -1374,7 +1381,8 @@ a refused write or a failed report, 3 a refusal before any job (an option, the c
 authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 an unexpected
 failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `not_required`, `blocked`, `job_blocked` or
-`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
+`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), `roundsUsed`,
+`roundsLeft` and `hint` for a verdict, the verdict
 line, the number of `findings`, the `findingLines` with `severity` and text in the order of the
 answer (for an earlier review those of its report, the worst first, and null when the report is not in
 this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,

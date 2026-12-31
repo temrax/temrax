@@ -54,6 +54,10 @@ order. Compare path, mode and object on both sides, including withheld units. Ch
 side costs one unit. Going back costs another. A new commit or dependency alone costs none.
 A round reopened by a correction outside the judged files costs one unit too.
 `review.rounds` limits these units. The record sequence above stays local to the pull request.
+For a written or current verdict, `review run` reports the units already charged as `roundsUsed`
+and the remaining allowance as `roundsLeft`, with a minimum of zero. The `hint` gives both counts
+and, when changes are needed with one round left, asks for all corrections and their proof before
+that round. `review status` gives the same counts and excludes any round still to be run.
 
 Keep the history for the same repository, operation and role. Follow it across pull requests
 under the same order through a shared judged path with an equal base entry (including two
