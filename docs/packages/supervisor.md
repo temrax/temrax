@@ -87,7 +87,8 @@ published nothing about an end. It starts no process and is no answer about the 
 decides after any `false`, and other platforms leave the question out. A Windows inspection asks the
 helper for the keeper's identity only when no receipt stands and the keeper is not seen running
 that way. That a keeper has ended is always the helper's answer, by process ID and creation time.
-The calling process's own creation time is asked once and kept after the first exact answer.
+The calling process's own creation time is asked once of each helper version, before the first
+reservation that names it, and kept after the first exact answer.
 
 `runEnvironment(extra)` gives a job's environment: `extra` over the caller's, one entry per name as
 the platform compares names (Windows without case), leaving out inherited entries a supervised

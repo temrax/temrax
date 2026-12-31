@@ -204,12 +204,14 @@ function native(exe: Helper, args: string[]) {
       classifyHelper(callCause(args[0]!, path, result, detail), since),
   };
 }
-// This process's creation time, from the first helper call that answered it exactly. It cannot
-// change while this process lives; no other process's is ever kept. Asked before a reservation: a
-// version that is refused here proves the job not started, as at its registration.
-let ownCreated: string | undefined;
+// This process's creation time, by the helper that first answered it exactly. It cannot change
+// while this process lives, and no other process's is ever kept. Another helper is asked itself, so
+// each has run once before a reservation names it: one that is refused or gives no answer here
+// proves the job not started, as at its registration.
+const ownCreated = new Map<string, string>();
 function ownCreation(exe: Helper): string {
-  if (ownCreated !== undefined) return ownCreated;
+  const known = ownCreated.get(exe.path);
+  if (known !== undefined) return known;
   let birth: ReturnType<typeof native>;
   try {
     birth = native(exe, ['birth', String(process.pid)]);
@@ -218,7 +220,8 @@ function ownCreation(exe: Helper): string {
   }
   if (!birth.ran || birth.status !== 0) throw birth.failure();
   if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
-  return (ownCreated = birth.stdout);
+  ownCreated.set(exe.path, birth.stdout);
+  return birth.stdout;
 }
 // 0 for the same living process, 3 when it ended; otherwise the failure, its cause kept.
 function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {

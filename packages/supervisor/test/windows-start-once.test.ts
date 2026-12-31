@@ -60,9 +60,8 @@ async function ended(ticket: Ticket): Promise<void> {
 const requestOf = (ticket: Ticket) =>
   readFileSync(join(ticket.slot, `generation-${ticket.generation}`, 'request'), 'utf8').split('\n');
 
-// The first test of this file that starts a job: only here the creation time is not known yet.
 test(
-  'the creation time of this process is asked until one answer is exact, then never again',
+  'a helper is asked for the creation time of this process until one answer is exact, then never again',
   onWindows,
   async (t) => {
     const { slot, command } = world(t);
@@ -90,9 +89,15 @@ test(
     const second = await counted(() => start(slot, command));
     assert.equal(births(second.started), 0);
     await ended(second.result);
-    // Windows' own answer for this process, asked anew, is what both requests recorded.
+    // A helper in another store has not answered yet: it runs once before a reservation names it.
+    freshHelperStore(t);
+    provisionCurrentHelper();
+    const other = await counted(() => start(slot, command));
+    assert.equal(births(other.started), 1);
+    await ended(other.result);
+    // Windows' own answer for this process, asked anew, is what every request recorded.
     const { pid, created } = identityProbe().current();
-    for (const ticket of [first.result, second.result])
+    for (const ticket of [first.result, second.result, other.result])
       assert.deepEqual(requestOf(ticket).slice(3), [String(pid), created]);
   },
 );
