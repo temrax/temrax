@@ -99,12 +99,19 @@ function chargeable(work: RoundWork, entries: readonly Past[]) {
 
 /** Records are in append order, including those of replacement pull requests. */
 export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBudget {
+  return roundUsage(work, records).budget;
+}
+
+/** Keep the count before the proposed review separate from the budget bound to a grant. */
+export function roundUsage(work: RoundWork, records: readonly Past[]) {
   const { entries: history, links } = linked(work, records);
   const entries = chargeable(work, history);
+  let used = 0;
   let units = 1;
   let inputsChanged = false;
   let delta: string[] = [];
   for (const [i, item] of entries.entries()) {
+    used = units;
     const next = entries[i + 1];
     const after = next ?? work;
     inputsChanged =
@@ -117,11 +124,12 @@ export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBud
       delta = [...new Set([...delta, ...work.corrected.map((unit) => unit.path)])].sort();
     if (delta.length > 0 || next?.reopened || inputsChanged) units++;
   }
-  return {
+  const budget: RoundBudget = {
     units,
     delta,
     links,
     ...(inputsChanged ? { inputsChanged: true as const } : {}),
     history: history.map((item) => item.digest),
   };
+  return { used, budget };
 }

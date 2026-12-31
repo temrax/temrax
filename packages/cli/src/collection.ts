@@ -106,7 +106,7 @@ export function startCollection(host: Host, delivered: Delivered): void {
         '--gh',
         gh,
       ],
-      environment,
+      { ...environment, TEMRAX_BACKGROUND_OBSERVE: '1' },
     );
   } catch {
     // The delivery is decided. A collection that does not start changes nothing about it.

@@ -236,17 +236,26 @@ export function hintForTechnology(title: string, sample?: PresetCommand): string
 }
 
 /** Runs Git read-only with `core.fsmonitor=false` so repository hooks/monitors never run. */
-export function runGit(host: Host, root: string, args: readonly string[]): string | null {
+export function runGit(
+  host: Host,
+  root: string,
+  args: readonly string[],
+  input?: string,
+): string | null {
   try {
     const git = gitExecutable(host, parseOptions([], {}));
     return execFileSync(git, ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
       env: { ...host.environment, GIT_TERMINAL_PROMPT: '0' },
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      input,
       maxBuffer: 16 * 1024 * 1024,
       windowsHide: true,
     });
-  } catch {
+  } catch (error) {
+    // check-ignore exits with 1 when none of the paths matched.
+    if (input !== undefined && error instanceof Error && 'status' in error && error.status === 1)
+      return '';
     return null;
   }
 }
@@ -257,19 +266,20 @@ export const NOT_A_REPOSITORY_ADVICE =
 export const SUBFOLDER_ADVICE =
   'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
 
-/** Whether `root` is outside every Git repository. */
-export function isOutsideRepository(host: Host, root: string): boolean {
-  return runGit(host, root, ['rev-parse', '--show-toplevel']) === null;
+/** A nonempty prefix ends in a slash. The top itself can contain line breaks. */
+export function checkRepositoryRoot(host: Host, root: string): string {
+  const location = runGit(host, root, ['rev-parse', '--show-toplevel', '--show-prefix']);
+  if (location === null) throw new CliRefusal('checkout_refused', notARepositoryAdvice());
+  if (/\/\r?\n$/u.test(location)) throw new CliRefusal('checkout_refused', subfolderAdvice());
+  return location.trimEnd();
 }
 
-/** Whether `root` lies below the top folder of a Git repository. */
-export function isBelowRepositoryRoot(host: Host, root: string): boolean {
-  const prefix = runGit(host, root, ['rev-parse', '--show-prefix']);
-  return prefix !== null && prefix.trim() !== '';
-}
-
-export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
-  const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
+export function diagnoseCheckoutRefusal(
+  host: Host,
+  root: string,
+  fallback: string,
+  top = runGit(host, root, ['rev-parse', '--show-toplevel']),
+): string {
   if (top === null) return notARepositoryAdvice();
   try {
     if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return subfolderAdvice();
@@ -375,15 +385,17 @@ export function ignoredFiles(
   names: readonly string[],
   tracked?: ReadonlySet<string>,
 ): readonly IgnoredFile[] {
-  // Without a match, and outside a repository, Git ends with an error.
-  const said = runGit(host, root, [
-    '-c',
-    'core.quotePath=false',
-    'check-ignore',
-    '-v',
-    '--',
-    ...names,
-  ]);
+  const args = ['-c', 'core.quotePath=false', 'check-ignore', '-v'];
+  // Workspace entries used to be asked about separately. Keep the original answer for
+  // quoted names and isolate a bad path (for example, one beyond a symlink) from its peers.
+  let said: string | null;
+  if (tracked && names.length > 1) {
+    const quoted = names.some((name) => /["\\\x00-\x1f\x7f]/u.test(name));
+    said = quoted ? null : runGit(host, root, [...args, '--stdin'], names.join('\n') + '\n');
+    if (said === null) return names.flatMap((name) => ignoredFiles(host, root, [name], tracked));
+  } else {
+    said = runGit(host, root, [...args, '--', ...names]);
+  }
   return (said ?? '').split('\n').flatMap((line) => {
     // The drive of a global ignore file on Windows has a colon, too.
     const match = /^(.+?):(\d+):(.*)\t(.+)$/u.exec(line);
@@ -391,7 +403,8 @@ export function ignoredFiles(
     if (!match || match[3]!.startsWith('!')) return [];
     const [, source, at, pattern, name] = match as unknown as readonly string[];
     if (tracked && !tracked.has(source!)) return [];
-    return [{ name: name!, rule: `"${pattern}" in ${source}, line ${at}` }];
+    const path = tracked && names.length === 1 ? names[0]! : name!;
+    return [{ name: path, rule: `"${pattern}" in ${source}, line ${at}` }];
   });
 }
 

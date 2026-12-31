@@ -2494,15 +2494,17 @@ async function readStored(
   account: string | undefined,
   onNewerVersion: () => void,
   seen?: Map<string, JournalEntry>,
+  reused?: CollectResult['reused'],
 ) {
   // A team's private journal holds each event in another envelope than the report reads.
   const readEntry = entryReader(account === undefined && seen ? seen : new Map(), onNewerVersion);
   const privateRead = account
-    ? await readJournal(destination, { account, onNewerVersion }).catch(() => null)
+    ? (reused?.journal ??
+      (await readJournal(destination, { account, onNewerVersion }).catch(() => null)))
     : null;
   const lines = account
     ? (privateRead?.entries ?? []).map((entry) => JSON.stringify(entry))
-    : await journalLinesOf(destination);
+    : (reused?.lines ?? (await journalLinesOf(destination)));
   return { privateRead, readEntry, selected: selectStream(lines, stream, readEntry) };
 }
 
@@ -2699,6 +2701,9 @@ export interface ObserveRun {
   readonly view: JournalView | null;
 }
 
+// Allow two observed 13-second collections with a little room for scheduling.
+const COLLECTION_WAIT_MS = 30_000;
+
 /**
  * `temrax observe`: reads this host's telemetry of the repository (Claude Code transcripts and
  * Codex rollouts of its worktrees, router results, verify results), its deliveries and work windows from Git,
@@ -2726,6 +2731,9 @@ export async function observe(
     options,
     project,
     optionsOverride?.checkCommits,
+    host.liveCollection || host.environment.TEMRAX_BACKGROUND_OBSERVE === '1'
+      ? 0
+      : COLLECTION_WAIT_MS,
   );
   const origin =
     project.request.githubHost === 'github.com' && project.request.github === null
@@ -2974,6 +2982,7 @@ async function collectProject(
   options: ParsedOptions,
   project: Project,
   checkCommits: typeof checkKnownCommits = checkKnownCommits,
+  waitMs = 0,
 ): Promise<ObserveRun> {
   const { ci, config, settings, assignmentRoles, allowRequestedLine, predicate } = project;
   const { request, observedAt, merges, worktrees, deliveries, team } = project;
@@ -3361,6 +3370,11 @@ async function collectProject(
   // The last collection before this one: the newest report a collection of the stream wrote.
   const previous = readCollectionState(request.root, local, request.stream).lastReport;
   const collectOptions: CollectOptions = {
+    project: request.project.name ?? request.project.folder ?? undefined,
+    waitMs,
+    requested: request.github?.pullRequest
+      ? merges.merges.find((merge) => merge.pullRequest === request.github?.pullRequest)
+      : undefined,
     ...(team ? {} : { attempts: { seen: knownAttempts, open: attempts } }),
     root: request.root,
     settings: local,
@@ -3427,6 +3441,7 @@ async function collectProject(
     account,
     project.newerRecord,
     seen,
+    collection.reused,
   );
   if (
     collection.status === 'collected' &&

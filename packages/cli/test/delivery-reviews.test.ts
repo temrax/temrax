@@ -169,6 +169,29 @@ for (const both of [false, true]) {
   );
 }
 
+test('a required review before delivery lets passing tests land', async (t) => {
+  const p = await project(t);
+  commit(p.work, stock, report);
+  assert.equal(await p.review(true), 'written');
+  const { exit, answer } = await p.delivery.deliver();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'merged');
+  assert.deepEqual(answer.decision.models, [API_MODEL]);
+});
+
+test('a required review before delivery cannot make a failing test land', async (t) => {
+  const p = await project(t);
+  const reported =
+    "const items = ['one', 'two']; await t.test('units-after=' + items.length, () => {});";
+  commit(p.work, stock, measured("if (process.pid) throw Error('stock mismatch'); " + reported));
+  assert.equal(await p.review(true), 'written');
+  const { exit, answer } = await p.delivery.deliver();
+  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'blocked');
+  assert.equal(answer.reason, 'red_evidence');
+  assert.deepEqual(answer.failures[0].failed, ['stock']);
+});
+
 test('a missing or stale review names the file, and only the current approval counts', async (t) => {
   const p = await project(t);
   commit(p.work, stock, report);

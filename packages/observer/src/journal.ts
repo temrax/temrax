@@ -63,6 +63,8 @@ function frozen<T>(value: T): T {
 }
 
 export interface ReadOptions {
+  /** Preserve the exact bytes of a validated snapshot for a subsequent report. */
+  readonly onLine?: (line: string) => void;
   readonly onNewerVersion?: () => void;
   /**
    * Admit notes. Defaults to true: notes written while free text was on stay readable after the
@@ -77,7 +79,7 @@ export interface ReadOptions {
 /** Reads and validates every line of a destination. */
 export async function readJournal(
   destination: Pick<ObservationDestination, 'lines'>,
-  { freeText = true, account, seen, onNewerVersion }: ReadOptions = {},
+  { freeText = true, account, seen, onNewerVersion, onLine }: ReadOptions = {},
 ): Promise<JournalRead> {
   const entries: JournalEntry[] = [];
   let tip: JournalTip | null = null;
@@ -104,6 +106,7 @@ export async function readJournal(
       continue;
     }
     entries.push(entry);
+    onLine?.(line);
     tip = { sequence: entry.sequence, hash: sha256(line) };
   }
   return { entries, tip, invalid, outOfChain };

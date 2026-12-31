@@ -298,16 +298,19 @@ async function findPinnedInSnapshot(
  * `origin/main`, `main`, and fetched `refs/remotes/origin/*` tips (such as an Enterprise `trunk`
  * checkout). Never reads HEAD or the working tree.
  */
-export async function pinnedGithubHost(repo: GitRepository): Promise<string | null> {
-  let refs: SiteRefs;
+export async function pinnedGithubHost(
+  repo: GitRepository,
+  init?: InitSite,
+): Promise<string | null> {
+  let site: Awaited<ReturnType<typeof readSite>>;
   try {
-    refs = await readSiteRefs(repo);
+    site = await (init?.read ?? readSite)(repo);
   } catch {
     // Non-Git or unreadable repositories have no Enterprise pin.
     return null;
   }
   try {
-    return (await findPinnedInSnapshot(refs, createConfigReader(repo)))?.host ?? null;
+    return (await findPinnedInSnapshot(site.refs, site.readConfig))?.host ?? null;
   } catch (error) {
     if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     throw error;
@@ -404,6 +407,20 @@ function configuredHost(config: EffectiveConfig) {
 export interface InitSite {
   readonly confirm?: string;
   readonly team?: boolean;
+  readonly read?: typeof readSite;
+}
+
+async function readSite(repo: GitRepository) {
+  return { refs: await readSiteRefs(repo), readConfig: createConfigReader(repo) };
+}
+
+/** The pin check and host selection in one setup see the same refs and committed files. */
+export function initSite(team: boolean, confirm?: string): InitSite {
+  let site: Awaited<ReturnType<typeof readSite>> | undefined;
+  return {
+    ...(confirm === undefined ? { team } : { confirm }),
+    read: async (repo) => (site ??= await readSite(repo)),
+  };
 }
 
 // Never take a host from HEAD, the working tree or a caller's proposed base.
@@ -418,8 +435,7 @@ export async function githubSite(
       'Use a lowercase hostname without a scheme, port or path for --github-host.',
     );
   try {
-    const refs = await readSiteRefs(repo);
-    const readConfig = createConfigReader(repo);
+    const { refs, readConfig } = await (init?.read ?? readSite)(repo);
     let name: string;
     let commit: string | null;
     if (refs.originHead !== null) {

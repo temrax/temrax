@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { isBranchName } from '@temrax/vcs-github';
-import { pinnedGithubHost } from './github-site.ts';
+import { pinnedGithubHost, type InitSite } from './github-site.ts';
 import {
   buildBatchSshCommand,
   gitPushCommand,
@@ -119,14 +119,14 @@ async function remoteBranchTip(
 }
 
 /** No origin, several origins, GitHub and pinned Enterprise hosts keep their existing checkout checks. */
-export async function otherSetup(host: Host, root: string, checkRemote = true) {
+export async function otherSetup(host: Host, root: string, site: InitSite, checkRemote: boolean) {
   let git: string;
   try {
     git = gitExecutable(host, parseOptions([], {}));
   } catch {
     return null;
   }
-  if ((await pinnedGithubHost({ repository: root, git })) !== null) return null;
+  if ((await pinnedGithubHost({ repository: root, git }, site)) !== null) return null;
   const raw = runGit(host, root, [
     'config',
     '--no-includes',

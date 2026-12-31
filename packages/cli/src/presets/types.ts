@@ -8,8 +8,8 @@ export interface PresetProject {
   readonly paths: readonly string[];
   /** The text of a tracked file, or `null` when it cannot be read. */
   readonly read: (path: string) => string | null;
-  /** Whether a project .gitignore excludes an untracked path. */
-  readonly ignored?: (path: string) => boolean;
+  /** Whether a project .gitignore excludes this path. Ask about the other candidates on a cache miss. */
+  readonly ignored?: (path: string, candidates: () => readonly string[]) => boolean;
   /** For a project in a folder of its own: where it stands, and the tracked files around it. */
   readonly repository?: {
     readonly folder: string;

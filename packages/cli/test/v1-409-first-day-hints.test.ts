@@ -42,7 +42,7 @@ test('V1.409(a): procedure, Python guide, and verify --python refusal hold on Wi
   git(dir, ['commit', '-qm', 'Initial']);
   assert.equal(await run(['init', '--repository', dir], host), EXIT.passed);
   const currentAgents = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
-  const prior = previousProcedures.at(-1)!;
+  const prior = previousProcedures.findLast((text) => text.includes('`python3 -m venv`'))!;
   assert.match(prior, /`python3 -m venv`/u);
   const oldAgents = currentAgents.replace(procedure.trimEnd(), prior.trimEnd());
   assert.notEqual(oldAgents, currentAgents);

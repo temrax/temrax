@@ -88,7 +88,7 @@ for (const supplied of [false, true]) {
         line.hint,
         'The review asks for changes: correct the findings, commit, push and run ' +
           command +
-          ' again.',
+          ' again. 1 review round used, 1 left. Collect and prove all corrections before the one remaining round, because only the user can allow more rounds after that.',
       );
     }
     assert.equal(c.api.requests, 1);
@@ -115,7 +115,7 @@ test('the next required reviewer also needs the supplied file', async (t) => {
   assert.equal(exit, EXIT.passed, JSON.stringify(line));
   assert.equal(
     line.hint,
-    'Run temrax review run --request-file <file> again for the role "second".',
+    'Run temrax review run --request-file <file> again for the role "second". 1 review round used, 1 left.',
   );
   assert.equal(c.api.requests, 1);
 });

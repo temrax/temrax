@@ -52,6 +52,7 @@ import {
   recordReasons,
   releasedPaths,
   roundBudget,
+  roundUsage,
   renderReport,
   scopeBlock,
   scopedPrompt,
@@ -713,6 +714,8 @@ interface Planned {
   readonly plan: RoundPlan | null;
   /** The reviews the change is charged, the one the plan is about included. */
   readonly units?: number;
+  /** Completed reviews only, even when the plan proposes another one. */
+  readonly roundsUsed?: number;
   /** The newest review that counted, which a replaced pull request may hold. */
   readonly counted?: StoredGovernanceRecord<Kind> | null;
   /** The record's release, a view or the changes could not be read. */
@@ -884,13 +887,11 @@ async function planReview(
     shortCheck: settings.shortCheck,
   };
   const result = { ...planned, pair, read, authored, cause: null };
-  // A verdict that asks for changes counts against the limit at once: a correction needs the next review.
-  const red = !!newest && asksForChanges(newest.record, config);
   const current =
     validity?.status === 'effective'
       ? { ...result, reviewedWords: validity.request === true, plan: planRound(input) }
       : null;
-  if (current && !red) return current;
+  if (current && newest?.record.kind !== 'verdict') return current;
   const { judged, order, imports, rules } = reviewContent(
     read.view,
     config,
@@ -948,16 +949,19 @@ async function planReview(
       const { rows, counted } = await charged();
       // The charge as it stood when this pull request's last review ran.
       const own = rows.findLast((row) => row.pullRequest === target.number);
-      const units = own ? roundBudget(own, rows).units : newest!.record.binding.assignment.round;
-      return { ...current, units, counted };
+      const usage = own && roundUsage(own, rows);
+      const units = usage?.budget.units ?? newest!.record.binding.assignment.round;
+      return { ...current, units, roundsUsed: usage?.used ?? units, counted };
     } catch {
       // A history that cannot be read lifts no limit: the record's own round still counts.
-      return { ...current, units: newest!.record.binding.assignment.round };
+      const units = newest!.record.binding.assignment.round;
+      return { ...current, units, roundsUsed: units };
     }
   }
   const { rows, counted } = await charged();
   const next = await budgetedPlan(repository, config, input, work, rows, { imports, rules });
-  return { ...result, ...next, units: roundBudget(work, rows).units, counted };
+  const { used, budget } = roundUsage(work, rows);
+  return { ...result, ...next, units: budget.units, roundsUsed: used, counted };
 }
 
 /** The review a call is about, or `null` when the changed files need none. */
@@ -1322,6 +1326,21 @@ function recordAnswer(record: Recorded, config: EffectiveConfig): DomainAnswer {
 const answerExit = (answer: DomainAnswer): ExitCode =>
   answer.blocks ? EXIT.domainBlocked : EXIT.passed;
 
+function roundCounts(roundsUsed: number, rounds: number) {
+  return { roundsUsed, roundsLeft: Math.max(0, rounds - roundsUsed) };
+}
+
+export function roundSummary(roundsUsed: number, rounds: number, changes: boolean, step?: string) {
+  const counts = roundCounts(roundsUsed, rounds);
+  const noun = roundsUsed === 1 ? 'round' : 'rounds';
+  const summary = `${roundsUsed} review ${noun} used, ${counts.roundsLeft} left.`;
+  const last =
+    changes && counts.roundsLeft === 1
+      ? 'Collect and prove all corrections before the one remaining round, because only the user can allow more rounds after that.'
+      : '';
+  return { ...counts, hint: [step, summary, last].filter(Boolean).join(' ') };
+}
+
 function recordSummary(digest: string, record: Recorded, config: EffectiveConfig) {
   const settings = reviewSettings(config);
   const standing = readProfileStanding(record.readProfile, settings);
@@ -1603,6 +1622,19 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
           : firstStep(chosen));
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   const qa = await qaPlans(host, target, planned);
+  const hint = known === null ? spent : step;
+  const rounds = reviewSettings(config).rounds;
+  const progress =
+    target.operation !== 'review' || planned.roundsUsed === undefined
+      ? {}
+      : plan?.status === 'current'
+        ? roundSummary(
+            planned.roundsUsed,
+            rounds,
+            asksForChanges(newest!.record, config),
+            hint ?? undefined,
+          )
+        : roundCounts(planned.roundsUsed, rounds);
   host.write(
     JSON.stringify({
       command: 'review',
@@ -1624,10 +1656,10 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
         : recordSummary(planned.newest.digest, planned.newest.record, planned.config)),
       plan: planned.plan,
       ...(planned.cause === null ? {} : { cause: planned.cause }),
-      ...(known === null
-        ? {}
-        : { roles, authors: authorship(known), ...(step === null ? {} : { hint: step }) }),
-      ...(spent === null ? {} : { ...(await lastFindings(target, planned)), hint: spent }),
+      ...(known === null ? {} : { roles, authors: authorship(known) }),
+      ...(spent === null ? {} : await lastFindings(target, planned)),
+      ...(hint === null ? {} : { hint }),
+      ...progress,
     }),
   );
   return exit;
@@ -2156,7 +2188,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       planned.bound && !request.words && !planned.reviewedWords
         ? "This review did not read the user's own words, so the delivery cannot be called Verified. Put them into a file outside the project and add --request-file <file>."
         : '';
-    return hint || advice ? { hint: [hint, advice].filter(Boolean).join(' ') } : {};
+    return [hint, advice].filter(Boolean).join(' ');
+  };
+  const progress = (answer: DomainAnswer, hint: string) => {
+    if (target.operation !== 'review') return hint ? { hint } : {};
+    const used = plan?.status === 'current' ? planned.roundsUsed! : planned.units!;
+    return roundSummary(used, review.rounds, answer.reasons.includes('changes_required'), hint);
   };
   const head: ResultHead = {
     job: randomUUID(),
@@ -2217,8 +2254,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       report: reported,
       ...(here === null ? {} : { authors: authorship(known) }),
       ...(isUsedUp(planned)
-        ? { ...(await lastFindings(target, planned)), hint: spent(true) }
-        : next(answer)),
+        ? { ...(await lastFindings(target, planned)), ...progress(answer, spent(true)) }
+        : progress(answer, next(answer))),
     });
   }
 
@@ -2491,9 +2528,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     report: reported,
     ...files,
     // This review may have been the last one: then its findings go to the user, not into a correction.
-    ...(answer.reasons.includes('changes_required') && planned.units! >= review.rounds
-      ? { hint: spent(true) }
-      : next(answer, other)),
+    ...progress(
+      answer,
+      answer.reasons.includes('changes_required') && planned.units! >= review.rounds
+        ? spent(true)
+        : next(answer, other),
+    ),
     ...(noteFailed && {
       message: 'The local request note could not be saved, so the next run may need a new review.',
     }),

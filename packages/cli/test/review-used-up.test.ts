@@ -1,5 +1,4 @@
-// The answers once the reviews of a change are used up: in the state with the last verdict still asking
-// for changes, with a call that names the pull request by options, and in a replacing pull request.
+// What the caller learns about the reviews left for a change, including on a replacing pull request.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
@@ -12,6 +11,48 @@ import { MODEL } from './support/world.ts';
 
 const USER = 'Only the user decides on more';
 const ONE = { blocker: 0, major: 1, minor: 0 };
+const LAST =
+  'Collect and prove all corrections before the one remaining round, because only the user can allow more rounds after that.';
+
+test('run and status count finished reviews and warn only before the last correction', async (t) => {
+  const { p, invoke } = setup(t, false, 3);
+  p.api.answer = FINDING;
+  const initial = await invoke('status', EXIT.passed);
+  assert.deepEqual([initial.roundsUsed, initial.roundsLeft], [0, 3]);
+  for (const [used, left, text] of [
+    [1, 2, '1 review round used, 2 left.'],
+    [2, 1, '2 review rounds used, 1 left.'],
+    [3, 0, '3 review rounds used, 0 left.'],
+  ] as const) {
+    if (used > 1) p.head = p.commitOn(p.head, edit(used));
+    for (const action of ['run', 'run', 'status'] as const) {
+      const answer = await invoke(action, action === 'run' ? EXIT.domainBlocked : EXIT.passed);
+      assert.deepEqual([answer.roundsUsed, answer.roundsLeft], [used, left]);
+      assert.ok(answer.hint.includes(text), answer.hint);
+      assert.equal(answer.hint.includes(LAST), left === 1, answer.hint);
+      assert.equal(answer.hint.includes(USER), left === 0, answer.hint);
+    }
+    assert.equal(p.api.requests, used);
+  }
+});
+
+test('an approval counts linked reviews without asking for corrections or charging a replay', async (t) => {
+  const { p, invoke, state } = setup(t, false, 3);
+  p.api.answer = FINDING;
+  await invoke('run', EXIT.domainBlocked);
+  state.number = 8;
+  p.head = p.commitOn(p.head, edit(2));
+  const pending = await invoke('status', EXIT.passed);
+  assert.deepEqual([pending.roundsUsed, pending.roundsLeft], [1, 2]);
+  p.api.answer = APPROVE;
+  for (const action of ['run', 'run', 'status'] as const) {
+    const answer = await invoke(action, EXIT.passed);
+    assert.equal(answer.record.round, 1);
+    assert.deepEqual([answer.roundsUsed, answer.roundsLeft], [2, 1]);
+    assert.equal(answer.hint, '2 review rounds used, 1 left.');
+  }
+  assert.equal(p.api.requests, 2);
+});
 
 test('the last permitted review that asks for changes already leaves the next one to the user', async (t) => {
   for (const rounds of [1, 2]) {
@@ -27,6 +68,7 @@ test('the last permitted review that asks for changes already leaves the next on
       const { line } = await c.review(writer, action);
       const where = `${rounds} ${action}: ${line.hint}`;
       assert.equal(line.hint.includes(USER), rounds === 1, where);
+      assert.equal(line.hint.includes(LAST), rounds === 2, where);
       assert.equal(line.hint.includes('correct the findings'), true, where);
       if (rounds > 1) continue;
       assert.ok(line.hint.includes('once the correction is pushed'), where);

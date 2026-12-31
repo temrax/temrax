@@ -4335,7 +4335,10 @@ function planNestedSubprojects(
     const project = {
       paths: subPaths,
       read: subRead,
-      ...(parent.ignored && { ignored: (path: string) => parent.ignored!(prefix + path) }),
+      ...(parent.ignored && {
+        ignored: (path: string, candidates: () => readonly string[]) =>
+          parent.ignored!(prefix + path, () => candidates().map((file) => prefix + file)),
+      }),
     };
     const workspace = workspaceIn(project);
     let testFiles = entry.testFiles;
