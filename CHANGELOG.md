@@ -47,8 +47,9 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 Run `temrax init` once to refresh the instructions.
 
-The guarantees, non-promises, qualified environments and gaps are the same
-as in [1.6.1](#161).
+The guarantees, non-promises and qualified environments are the same as in
+[1.6.1](#161). The [known limits](docs/delivery/gaps.md) name what Temrax gives up
+by remembering answers within one command.
 
 ## 1.6.3
 
