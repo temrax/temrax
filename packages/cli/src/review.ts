@@ -19,7 +19,7 @@ import {
   operationSettings,
   reviewSettings,
 } from '@temrax/core/config';
-import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
+import type { EffectiveConfig, EffectiveConfigFromV5, ReadConfinement } from '@temrax/core/config';
 import { GovernanceStoreRefusal, type StoredGovernanceRecord } from '@temrax/core/governance-store';
 import {
   AdapterRefusal,
@@ -42,6 +42,7 @@ import {
   correctedUnits,
   declaredFor,
   domainAnswer,
+  judgeEntries,
   listedProfiles,
   planRound,
   readProfileStanding,
@@ -54,6 +55,7 @@ import {
   roundBudget,
   roundUsage,
   renderReport,
+  resolveRole,
   scopeBlock,
   scopedPrompt,
   verdictOutcome,
@@ -103,6 +105,7 @@ import {
 } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { ghCommand } from '@temrax/core';
+import { callingSession, startedByClient } from '@temrax/telemetry';
 import { githubOrder, githubTarget } from '@temrax/vcs-github';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
@@ -152,6 +155,7 @@ import { failedCheck } from './probe-message.ts';
 import type { ClientSettings } from './providers.ts';
 import { checkDays, passedChecks } from './qualification.ts';
 import { providerOf, writerHere } from './agents/computer.ts';
+import { clientProviders } from './agents/selection.ts';
 import { SUGGESTED } from './agents/template.ts';
 import { reviewPrompt } from './reviewer.ts';
 import {
@@ -1042,8 +1046,118 @@ async function chooseReview(
   return chosen;
 }
 
+const CHECK_AUTHORS =
+  'If a session under "authors" wrote nothing, name the writers with --author <family>.';
 const NO_REVIEWER =
-  'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
+  'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. ' +
+  CHECK_AUTHORS;
+
+// Both commands replace a list. Keep the existing order and edit only the list that was used.
+function addReviewer(
+  config: EffectiveConfigFromV5,
+  role: unknown,
+  authors: readonly DeclaredAuthor[],
+): string | null {
+  const resolved = resolveRole(config, role);
+  if ('status' in resolved) return null;
+  const { entries, chosenBy } = resolved.listFor(authors);
+  const families = new Set(authors.map(({ family }) => family));
+  const extra = Object.values(SUGGESTED).find(
+    (unit) =>
+      !families.has(unit.family) &&
+      !config.models.some(
+        (model) => model.provider === unit.provider && families.has(model.family),
+      ),
+  );
+  if (!extra) return 'Every supported provider has an author on this change.';
+  const provider = families.size === 2 ? 'a third provider' : 'another provider';
+  const models = shellWord(
+    [...entries, extra].map(({ model, effort }) => `${model}:${effort}`).join(','),
+  );
+  let action = chosenBy ? ' in review.writtenBy' : ' to this role';
+  const agent = shellWord(resolved.role);
+  if (models && !chosenBy && agent) {
+    action = ` with temrax agents set --agent ${agent} --models ${models}`;
+  } else if (
+    models &&
+    chosenBy &&
+    config.review.required.length === 1 &&
+    config.review.required[0]?.role === role
+  ) {
+    const selectors = new Set(
+      authors
+        .filter(({ kind }) => kind === 'author')
+        .map((author) =>
+          resolved.listFor([author]).chosenBy === 'model'
+            ? shellWord(author.model)
+            : SUGGESTED[author.family]?.provider,
+        ),
+    );
+    if ([...selectors].every(Boolean)) {
+      const groups = [...selectors].map((name) => `--written-by ${name} --by ${models}`);
+      action = ` with temrax agents review ${groups.join(' ')}`;
+    }
+  }
+  const upgrade = config.schemaVersion < 7 ? 'After upgrading to schema version 7, add' : 'Add';
+  return `${upgrade} a reviewer from ${provider}${action} (effective on the default branch).`;
+}
+
+function reviewerHint(
+  { skipped, role }: Blocked['reason']['detail'],
+  authors: readonly DeclaredAuthor[],
+  config: EffectiveConfig,
+): string {
+  if (
+    !Array.isArray(skipped) ||
+    !skipped.length ||
+    !skipped.every((entry) => entry?.cause === 'family_shared') ||
+    !fromVersion5(config)
+  )
+    return NO_REVIEWER;
+  const remedy = addReviewer(config, role, authors);
+  if (!remedy) return NO_REVIEWER;
+  return `Every model that may review wrote in this change, or one of its family did. ${remedy} Before setting this role's policy to "any" in review.familyPolicy, ask the user whether to allow self-review. ${CHECK_AUTHORS}`;
+}
+
+export function correctionWarning(
+  config: EffectiveConfig,
+  role: string,
+  authors: readonly DeclaredAuthor[],
+  environment: Host['environment'],
+  callerProvider: string | null,
+): string {
+  const session = callingSession(environment);
+  if (!session && startedByClient(environment)) return '';
+  const provider = session ? clientProviders[session.client] : callerProvider;
+  if (!provider || (callerProvider && callerProvider !== provider) || !fromVersion5(config))
+    return '';
+  const models = config.models.filter((model) => model.provider === provider);
+  const family = models[0]?.family;
+  if (
+    !family ||
+    models.some((model) => model.family !== family) ||
+    authors.some((author) => author.family === family)
+  )
+    return '';
+  const resolved = resolveRole(config, role);
+  if ('status' in resolved || resolved.policy !== 'other-family') return '';
+  // The client identifies a family, not a particular model. Its models can choose different lists.
+  for (const model of ['unknown', ...models.map((profile) => profile.model)]) {
+    const writers: DeclaredAuthor[] = [...authors, { kind: 'author', family, model }];
+    const { eligible } = judgeEntries({
+      entries: resolved.listFor(writers).entries,
+      policy: resolved.policy,
+      familyMode: config.review.familyMode,
+      authors: writers,
+      firstReview: null,
+    });
+    if (eligible.length) return '';
+  }
+  const author = authors.find(({ kind }) => kind === 'author');
+  return author
+    ? `Corrections by ${family} leave no reviewer, so let ${author.family} make them or add a reviewer.`
+    : '';
+}
 
 /** What to do when a job ended before its first call, `null` when only the message can say it. */
 function jobCure(
@@ -1307,11 +1421,18 @@ const authorship = ({ from, authors, planning = 0 }: Declared) => ({
 });
 
 /** The answer when no model may review. A call without options learns what to do. */
-const notAssigned = (reason: Blocked['reason'], known: Declared, isShort = true) => ({
+export const notAssigned = (
+  reason: Blocked['reason'],
+  known: Declared,
+  config: EffectiveConfig,
+  isShort = true,
+) => ({
   status: 'blocked',
   reason,
   authors: authorship(known),
-  ...(isShort && reason.code === 'no_eligible_profile' ? { hint: NO_REVIEWER } : {}),
+  ...(isShort && reason.code === 'no_eligible_profile'
+    ? { hint: reviewerHint(reason.detail, known.authors.entries, config) }
+    : {}),
 });
 
 // The answer of a stored record under the base configuration.
@@ -1597,7 +1718,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
         pullRequest,
         roles,
       };
-      const answer = { ...fields, exit: EXIT.refused, ...notAssigned(first.reason, known) };
+      const answer = { ...fields, exit: EXIT.refused, ...notAssigned(first.reason, known, config) };
       host.write(JSON.stringify(answer));
       return EXIT.refused;
     }
@@ -2184,11 +2305,21 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
   const next = (answer: DomainAnswer, open: string | null = null) => {
     const hint = here === null ? '' : nextStep(chosen, answer, open, !!request.words);
+    const warning =
+      target.operation === 'review' && answer.reasons.includes('changes_required')
+        ? correctionWarning(
+            config,
+            target.role,
+            authors.entries,
+            host.environment,
+            request.callerProvider,
+          )
+        : '';
     const advice =
       planned.bound && !request.words && !planned.reviewedWords
         ? "This review did not read the user's own words, so the delivery cannot be called Verified. Put them into a file outside the project and add --request-file <file>."
         : '';
-    return [hint, advice].filter(Boolean).join(' ');
+    return [warning, hint, advice].filter(Boolean).join(' ');
   };
   const progress = (answer: DomainAnswer, hint: string) => {
     if (target.operation !== 'review') return hint ? { hint } : {};
@@ -2271,7 +2402,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     });
   if (open !== null) throw open;
   const refused = (reason: Blocked['reason']) =>
-    out(EXIT.refused, notAssigned(reason, known, here !== null));
+    out(EXIT.refused, notAssigned(reason, known, config, here !== null));
   const assign = await assignmentFor(planned, target, authors, request.firstRole);
   const first = assign(read);
   if (first.status !== 'assigned') return refused(first.reason);
