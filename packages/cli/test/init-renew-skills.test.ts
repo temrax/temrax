@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EXIT } from '../src/outcome.ts';
+import { previousProcedures } from '../src/procedure.ts';
 import { skillFiles } from '../src/skills.ts';
 import { project } from './support/init-project.ts';
 import { commitAll } from './support/test-command.ts';
@@ -156,6 +157,24 @@ test('SHIP proves every statement of a check in the running program, and renews 
   assert.doesNotMatch(old, /not at a helper/u);
   assert.match(texts[0]!.text, /one line per statement of its `Check`, refusals included/u);
   assert.match(texts[0]!.text, /To prove absence, first send it through\./u);
+  const p = project(t, { ...files, ...Object.fromEntries(texts.map(({ name }) => [name, old])) });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const { name, text } of texts)
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+});
+
+test('init renews the published SHIP files and procedure of 1.6.4', async (t) => {
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  // Digests of the texts on the tag v1.6.4, with LF endings.
+  assert.equal(
+    digest(previousProcedures.at(-1)!),
+    'a112d759fe0704b008b1953216cf598d50faac8af48a2f552bd0bf5f55045639',
+  );
+  const texts = skillFiles.filter(({ name }) => name.endsWith('/temrax-ship/SKILL.md'));
+  const old = texts[0]!.previous.find(
+    (text) => digest(text) === '12429863c468c9104ee0a94db63ad2b066b6d30a1c681adee710f0a2115d8971',
+  )!;
+  assert.match(old, /If delivery asks for a review/u);
   const p = project(t, { ...files, ...Object.fromEntries(texts.map(({ name }) => [name, old])) });
   assert.equal((await p.init()).exit, EXIT.passed);
   for (const { name, text } of texts)

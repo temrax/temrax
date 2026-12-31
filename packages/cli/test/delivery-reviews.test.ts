@@ -181,7 +181,9 @@ test('a required review before delivery lets passing tests land', async (t) => {
 
 test('a required review before delivery cannot make a failing test land', async (t) => {
   const p = await project(t);
-  commit(p.work, stock, measured("throw Error('stock mismatch')"));
+  const reported =
+    "const items = ['one', 'two']; await t.test('units-after=' + items.length, () => {});";
+  commit(p.work, stock, measured(reported + " throw Error('stock mismatch');"));
   assert.equal(await p.review(true), 'written');
   const { exit, answer } = await p.delivery.deliver();
   assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
