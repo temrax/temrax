@@ -58,8 +58,11 @@ test('refresh explains a PATH-only client without running it or printing its loc
   const result = await lookupClientModels(host, 'codex', { repository, runner });
   assert.equal(calls.length, 0);
   assert.deepEqual(result, { status: 'not_installed', detail: pathNotice });
-  assert.equal(await listModels(['--refresh', '--repository', repository], host), EXIT.passed);
-  assert.ok(lines.join('\n').includes(pathNotice));
+  // The command reads a path of this machine, so it runs as the platform of this machine.
+  writeFileSync(join(bin, 'codex'), 'stub', { mode: 0o755 });
+  const here = { ...host, platform: process.platform };
+  assert.equal(await listModels(['--refresh', '--repository', repository], here), EXIT.passed);
+  assert.match(lines.join('\n'), /Codex found on PATH\. Temrax (?:only asks|has no trusted)/u);
   assert.doesNotMatch(lines.join('\n'), /private-name|version-manager|Codex is not installed/u);
 });
 
