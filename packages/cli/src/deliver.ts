@@ -94,7 +94,6 @@ import {
   type PreparedProof,
 } from './delivery-proof.ts';
 import type { OwnedPlaces } from './verify-plan.ts';
-import { usedRounds } from './review.ts';
 import {
   branchGit,
   fetchMovedMain,
@@ -1839,7 +1838,9 @@ async function verifyAndDeliver(
   } finally {
     if (gateAnswer) {
       const { decision, outcome } = gateAnswer;
-      // A step that asks for a review is no help once the user's limit refuses it.
+      // A step that asks for a review is no help once the user's limit refuses it. The review module
+      // loads here: it imports this one, and a load from the top closes a cycle that stops the program.
+      const { usedRounds } = await import('./review.ts');
       const limit =
         outcome === 'blocked' && decision && gateCure(decision, duties)
           ? await usedRounds(
