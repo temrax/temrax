@@ -185,18 +185,14 @@ export function checkOwnedFolders(folders: readonly string[]): void {
 // Learned from the first one. It only decides what is tried first, never what passes.
 let foreignOwner = false;
 
-/** Whether `error` is the checker's refusal of exactly this folder, after all asked before it passed. */
-function isRefusalOf(folder: string, error: unknown): boolean {
-  if (!(error instanceof HelperFailure)) return false;
-  const { status, detail } = error.record.cause;
-  const refused = callCause(
-    'owner-check',
-    directoryCheck,
-    {},
-    refusedFolder(canonicalFolder(folder)),
-  );
-  return status === 1 && detail === refused.detail;
-}
+/**
+ * Whether `error` is the checker's refusal of exactly this folder, after all asked before it passed.
+ * A path too long to stand whole in the message is no match.
+ */
+const isRefusalOf = (folder: string, error: unknown): boolean =>
+  error instanceof HelperFailure &&
+  error.record.cause.status === 1 &&
+  error.record.cause.detail === refusedFolder(canonicalFolder(folder));
 
 /**
  * Checks a folder this process has just created, together with the folders `above` it. One that

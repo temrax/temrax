@@ -377,6 +377,9 @@ test('a version put back from its retired folder is checked anew', onWindows, as
   const artifact = provisionCurrentHelper();
   const version = dirname(artifact.path);
   const retired = join(dirname(version), `retired-${artifact.key}-${randomUUID()}`);
+  const refusedVersion = (error: unknown) =>
+    error instanceof HelperFailure &&
+    error.record.cause.detail === 'not owned by the user alone, or writable by others: ' + version;
   // Another installation takes the version away right after its folders have passed.
   const taken = (open: boolean) => {
     let isTaken = false;
@@ -396,13 +399,25 @@ test('a version put back from its retired folder is checked anew', onWindows, as
     );
   };
   assert.deepEqual(await taken(false), artifact);
-  await assert.rejects(
-    taken(true),
-    (error) =>
-      error instanceof HelperFailure &&
-      error.record.cause.detail ===
-        'not owned by the user alone, or writable by others: ' + version,
+  await assert.rejects(taken(true), refusedVersion);
+  icacls(version, '/remove:g', '*S-1-1-0');
+  // The folder at that name changes at the same moment: the first answer no longer holds.
+  let isOpened = false;
+  const opened = injected(
+    {
+      execFileSync: (original, file, args, ...rest) => {
+        const answer = (original as Call)(file, args, ...rest);
+        if (!isOpened && program(file, args) === 'cscript.exe') {
+          isOpened = true;
+          icacls(version, '/grant', '*S-1-1-0:(W)');
+        }
+        return answer;
+      },
+    },
+    provisionCurrentHelper,
   );
+  await assert.rejects(opened, refusedVersion);
+  assert.equal(isOpened, true);
 });
 
 test(

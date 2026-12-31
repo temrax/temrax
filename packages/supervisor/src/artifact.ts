@@ -240,16 +240,23 @@ export function failedBuildFolder(builder: HelperBuilder): string {
 // The failed checks of prebuilt helpers in this process, by the place a kept failure would have.
 const failedHere = new Map<string, HelperFailure>();
 
+/** What changes when another folder stands at this name or when its access changes. */
+function folderState(path: string): string {
+  const { dev, ino, ctimeNs } = lstatSync(path, { bigint: true });
+  return [dev, ino, ctimeNs].join(':');
+}
+
 // Where the platform asks about several folders at once and the current version stands, its folder
 // is checked together with the store's. Everything else creates and checks them one by one.
-function checkedStanding(builder: HelperBuilder): string | undefined {
+function checkedStanding(builder: HelperBuilder) {
   if (builder.checkFolders === undefined) return undefined;
   const store = helperStore();
   const variant = join(store, builder.variant);
   const version = join(variant, versionKey(builder));
   if (!isFolder(version)) return undefined;
+  const state = folderState(version);
   builder.checkFolders([store, variant, version]);
-  return variant;
+  return { variant, isUnchanged: () => folderState(version) === state };
 }
 
 /**
@@ -269,7 +276,7 @@ export function standingHelper(builder: HelperBuilder): HelperArtifact | undefin
 
 function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArtifact {
   const standing = checkedStanding(builder);
-  const variant = standing ?? variantFolder(builder);
+  const variant = standing?.variant ?? variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
   const failed = join(variant, 'failed-' + key);
@@ -285,8 +292,9 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
     throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
   }
   let found = readVersion(version, key, builder);
-  // The folders and the whole content of a standing version were read for this very answer.
-  if (found && standing !== undefined && builder.authorised?.includes(found.sha256)) return found;
+  // The folders and the whole content of a standing version were read for this very answer, unless
+  // another process put a folder there in between.
+  if (found && standing?.isUnchanged() && builder.authorised?.includes(found.sha256)) return found;
   if (found === undefined && restoreRetired(variant, key))
     found = readVersion(version, key, builder);
   if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
