@@ -67,7 +67,7 @@ the landed version starts with a different base entry.
 
 After a request for changes, both kinds of follow-up review carry the previous round's findings
 when readable, one per line. The reviewer checks first whether they are cured. An approval or
-an unreadable report supplies no findings. A change to either required list calls for a full
+an unreadable report supplies no findings. Up to 1.6.4 a short check carries none either. A change to either required list calls for a full
 reassessment instead.
 
 - A regular follow-up requires the items of the delta paths and every changed item in the new

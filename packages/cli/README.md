@@ -1313,7 +1313,7 @@ The newest verdict for `review` or result for `role` on this pull request determ
   Changed lists of required paths call for a full review instead.
 - With the defaults, round 2 is a short check if every path changed since round 1 is in the view.
   If the delta does not show a fix, the reviewer checks that finding against the current view.
-  The reviewer then judges only the delta.
+  The reviewer then judges only the delta. Up to 1.6.4 a short check got no findings of the last round.
 - A regular follow-up requires all changed items and the delta. It judges the corrections and what
   they affect. Findings on untouched lines are minor unless verification, review or approval could
   be bypassed or users' data, secrets or repository could be harmed. Set `review.shortCheck` to
