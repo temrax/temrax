@@ -234,10 +234,9 @@ function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {
 // of each: a question through it reaches exactly that process, whatever becomes of its number.
 const startedKeepers = new Map<string, ChildProcess>();
 /** Whether the job's keeper is one this process started and Windows says that it runs now. */
-function runsHere(t: Ticket, keeper?: Identity): boolean {
+function runsHere(t: Ticket, keeper: Identity): boolean {
   const child = startedKeepers.get(t.token);
-  if (child === undefined || (keeper !== undefined && child.pid !== keeper.pid)) return false;
-  return child.kill(0);
+  return child !== undefined && child.pid === keeper.pid && child.kill(0);
 }
 function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
@@ -293,8 +292,9 @@ function inspectWith(exe: Helper, t: Ticket, mutate = true): State {
         return unknown('record-unreadable');
       if (rootRecord && (!root || rootRecord[0] !== t.token)) return unknown('record-unreadable');
       if (receipt) {
-        // The recorded version is checked for every end, also when it had nothing to answer.
-        if (!asked) exe.checked();
+        // The recorded version is checked for every end after its receipt was read: it may have had
+        // nothing to answer, and it may have changed while it answered.
+        exe.checked();
         if (!intent || receipt[0] !== t.token) return unknown('record-unreadable');
         // A fast root may publish its identity and exit between the two reads.
         const terminalRoot = fields(folder, 'root');
@@ -452,10 +452,20 @@ export const inspect = reap;
  * is no answer about the job: after `false`, also for a job of another process, `inspect` decides.
  */
 export function seenRunning(ticket: Ticket): boolean {
-  return (
-    runsHere(ticket) &&
-    !['receipt', 'empty', 'read-error'].some((name) => existsSync(join(directory(ticket), name)))
-  );
+  try {
+    const folder = directory(ticket);
+    const owner = fields(folder, 'keeper');
+    const keeper = identity(owner);
+    return (
+      keeper !== undefined &&
+      owner![0] === ticket.token &&
+      runsHere(ticket, keeper) &&
+      !['receipt', 'empty', 'read-error'].some((name) => existsSync(join(folder, name)))
+    );
+  } catch {
+    // An unreadable record is for the inspection to name.
+    return false;
+  }
 }
 
 // Reads the numbers of the processes in a job object. It opens the job for queries alone, so nothing
@@ -772,7 +782,8 @@ async function launchReserved(
   });
   let spawnError: Error | undefined;
   child.on('error', (error) => {
-    spawnError ??= error;
+    // A process that was created has a number; a later question about it that failed is no launch error.
+    if (child.pid === undefined) spawnError ??= error;
   });
   if (child.pid !== undefined) {
     startedKeepers.set(ticket.token, child);

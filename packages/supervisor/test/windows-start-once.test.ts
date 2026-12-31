@@ -2,9 +2,18 @@
 // programs are counted where Node creates them; keeper, checker, folders and jobs are real.
 import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -199,6 +208,14 @@ test(
       const other = await counted(() => inspect(ticket));
       assert.equal(other.result.state, 'running');
       assert.deepEqual(asked(other.started), ['identity']);
+      assert.equal(seenRunning(ticket), false);
+      // The right process under another ticket, and no record at all.
+      writeFileSync(record, own.replace(ticket.token, randomUUID()));
+      assert.equal(seenRunning(ticket), false);
+      rmSync(record);
+      assert.equal(seenRunning(ticket), false);
+      writeFileSync(record, own);
+      assert.equal(seenRunning(ticket), true);
     } finally {
       writeFileSync(record, own);
       cancel(ticket);
@@ -277,27 +294,47 @@ test(
     const home = freshHelperStore(t);
     rmdirSync(disposableFolder('temrax-merge', home));
     const { result: folder, started } = await counted(() => disposableFolder('temrax-merge', home));
-    // An elevated process also sets the owner of its new folder first.
+    // An elevated process also sets the owner of its new folder, once those above it have passed.
     assert.deepEqual(
-      started.filter((name) => name !== 'icacls.exe'),
-      ['cscript.exe'],
+      started,
+      started.includes('icacls.exe')
+        ? ['cscript.exe', 'icacls.exe', 'cscript.exe']
+        : ['cscript.exe'],
     );
     checkOwnedFolder(folder);
     rmdirSync(folder);
     const work = join(home, '.temrax', 'state', 'tmp');
     for (const open of [work, dirname(work)]) {
       icacls(open, '/grant', '*S-1-1-0:(W)');
-      assert.throws(
-        () => disposableFolder('temrax-merge', home),
-        (error) =>
-          error instanceof HelperFailure &&
-          error.record.cause.detail ===
-            'not owned by the user alone, or writable by others: ' + open,
+      const refused = await counted(() =>
+        assert.throws(
+          () => disposableFolder('temrax-merge', home),
+          (error) =>
+            error instanceof HelperFailure &&
+            error.record.cause.detail ===
+              'not owned by the user alone, or writable by others: ' + open,
+        ),
       );
+      // Below an open folder no owner is set: another user may have put something else there.
+      assert.deepEqual(refused.started, ['cscript.exe']);
       assert.deepEqual(readdirSync(work), []);
       icacls(open, '/remove:g', '*S-1-1-0');
     }
     rmdirSync(disposableFolder('temrax-merge', home));
+    // A checker that ends without naming a folder is a failure and no refusal to cure.
+    const begun: string[] = [];
+    await injected(
+      {
+        execFileSync: (original, file, args, ...rest) => {
+          begun.push(program(file, args));
+          if (begun.at(-1) !== 'cscript.exe') return (original as Call)(file, args, ...rest);
+          throw Object.assign(new Error('ended'), { status: 1, stdout: 'part', stderr: '' });
+        },
+      },
+      () => assert.throws(() => disposableFolder('temrax-merge', home), HelperFailure),
+    );
+    assert.deepEqual(begun, ['cscript.exe']);
+    assert.deepEqual(readdirSync(work), []);
   },
 );
 
@@ -332,6 +369,94 @@ test(
     writeFileSync(record, artifact.sha256);
     writeFileSync(script, bytes);
     assert.deepEqual(provisionCurrentHelper(), artifact);
+  },
+);
+
+test('a version put back from its retired folder is checked anew', onWindows, async (t) => {
+  freshHelperStore(t);
+  const artifact = provisionCurrentHelper();
+  const version = dirname(artifact.path);
+  const retired = join(dirname(version), `retired-${artifact.key}-${randomUUID()}`);
+  // Another installation takes the version away right after its folders have passed.
+  const taken = (open: boolean) => {
+    let isTaken = false;
+    return injected(
+      {
+        execFileSync: (original, file, args, ...rest) => {
+          const answer = (original as Call)(file, args, ...rest);
+          if (!isTaken && program(file, args) === 'cscript.exe') {
+            isTaken = true;
+            renameSync(version, retired);
+            if (open) icacls(retired, '/grant', '*S-1-1-0:(W)');
+          }
+          return answer;
+        },
+      },
+      provisionCurrentHelper,
+    );
+  };
+  assert.deepEqual(await taken(false), artifact);
+  await assert.rejects(
+    taken(true),
+    (error) =>
+      error instanceof HelperFailure &&
+      error.record.cause.detail ===
+        'not owned by the user alone, or writable by others: ' + version,
+  );
+});
+
+test(
+  'a receipt that appears while the helper answers counts only beside the unchanged helper',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const ticket = await start(slot, command);
+    await ended(ticket);
+    while (seenRunning(ticket)) await delay(20);
+    const receipt = join(slot, 'generation-1', 'receipt');
+    const text = readFileSync(receipt);
+    const script = join(dirname(provisionCurrentHelper().path), 'keeper.py');
+    const bytes = readFileSync(script);
+    const appearing = (change: () => void) => {
+      rmSync(receipt);
+      return injected(
+        {
+          spawnSync: (original, file, args, ...rest) => {
+            const answer = (original as Call)(file, args, ...rest);
+            if (program(file, args) === 'identity') {
+              writeFileSync(receipt, text);
+              change();
+            }
+            return answer;
+          },
+        },
+        () => inspect(ticket),
+      );
+    };
+    assert.equal((await appearing(() => {})).state, 'confirmed-end');
+    const changed = await appearing(() => writeFileSync(script, Buffer.concat([bytes, bytes])));
+    assert.deepEqual(changed, { state: 'unconfirmed', reason: 'artifact-unavailable' });
+    writeFileSync(script, bytes);
+    assert.equal(inspect(ticket).state, 'confirmed-end');
+  },
+);
+
+test(
+  'a failed question about a keeper that runs is no failure of its launch',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const ticket = await injected(
+      {
+        spawn: (original, file, args, ...rest) => {
+          const child = (original as Call)(file, args, ...rest) as ChildProcess;
+          setImmediate(() => child.emit('error', Object.assign(new Error('kill EPERM'), {})));
+          return child;
+        },
+      },
+      () => start(slot, command),
+    );
+    await ended(ticket);
   },
 );
 
@@ -393,6 +518,35 @@ test(
     const ticket = await start(fresh, command);
     assert.equal(ticket.generation, 1);
     await ended(ticket);
+  },
+);
+
+test(
+  'a version that changes while the first references folder is made reserves nothing',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const version = dirname(provisionCurrentHelper().path);
+    const references = join(dirname(version), 'refs');
+    assert.equal(existsSync(references), false);
+    let isChanged = false;
+    await injected(
+      {
+        execFileSync: (original, file, args, ...rest) => {
+          const answer = (original as Call)(file, args, ...rest);
+          if (!isChanged && existsSync(references)) {
+            isChanged = true;
+            icacls(version, '/grant', '*S-1-1-0:(W)');
+          }
+          return answer;
+        },
+      },
+      () => assert.rejects(start(slot, command), HelperFailure),
+    );
+    assert.equal(isChanged, true);
+    assert.deepEqual(generations(slot), []);
+    icacls(version, '/remove:g', '*S-1-1-0');
+    await ended(await start(slot, command));
   },
 );
 

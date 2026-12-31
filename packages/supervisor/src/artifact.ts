@@ -285,13 +285,11 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
     throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
   }
   let found = readVersion(version, key, builder);
+  // The folders and the whole content of a standing version were read for this very answer.
+  if (found && standing !== undefined && builder.authorised?.includes(found.sha256)) return found;
   if (found === undefined && restoreRetired(variant, key))
     found = readVersion(version, key, builder);
-  if (found !== undefined) {
-    // The folders and the whole content of a standing version were read for this very answer.
-    if (standing !== undefined && builder.authorised?.includes(found.sha256)) return found;
-    return { ...found, path: checkedHelper(found, builder) };
-  }
+  if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
   const temporary = mkdtempSync(join(variant, BUILD_PREFIX));
   let outcome: PublishOutcome;
   try {
@@ -754,9 +752,12 @@ export function useArtifact(
   const file = referenceOf(artifact, token);
   const references = dirname(file);
   try {
-    const stand = isFolder(references);
-    checkVersionFolders(artifact, stand ? [references] : [], builder);
-    if (!stand) storeFolder(references, builder);
+    if (!isFolder(references)) {
+      // Nothing is created below a folder that has not passed, and creating takes its time.
+      checkVersionFolders(artifact, [], builder);
+      storeFolder(references, builder);
+    }
+    checkVersionFolders(artifact, [references], builder);
     writeFileSync(file, JSON.stringify({ key: artifact.key, job }), {
       flag: 'wx',
       flush: true,

@@ -185,18 +185,33 @@ export function checkOwnedFolders(folders: readonly string[]): void {
 // Learned from the first one. It only decides what is tried first, never what passes.
 let foreignOwner = false;
 
+/** Whether `error` is the checker's refusal of exactly this folder, after all asked before it passed. */
+function isRefusalOf(folder: string, error: unknown): boolean {
+  if (!(error instanceof HelperFailure)) return false;
+  const { status, detail } = error.record.cause;
+  const refused = callCause(
+    'owner-check',
+    directoryCheck,
+    {},
+    refusedFolder(canonicalFolder(folder)),
+  );
+  return status === 1 && detail === refused.detail;
+}
+
 /**
  * Checks a folder this process has just created, together with the folders `above` it. One that
- * Windows gave to the administrators group is made the user's own and asked about again.
+ * Windows gave to the administrators group is made the user's own and asked about again, but only
+ * once the folders above it have passed: below a folder others may write, nothing is changed.
  */
 export function checkCreatedFolder(created: string, above: readonly string[]): void {
   const folders = [...above, created];
-  if (!foreignOwner)
+  if (foreignOwner) checkOwnedFolders(above);
+  else
     try {
       return checkOwnedFolders(folders);
     } catch (error) {
-      // Only a refusal can be cured by the owner; a check that did not answer stays the failure.
-      if (!(error instanceof HelperFailure) || error.record.cause.status !== 1) throw error;
+      // Only a refusal of the new folder can be cured by its owner. Any other failure stays.
+      if (!isRefusalOf(created, error)) throw error;
     }
   ownFolder(created);
   checkOwnedFolders(folders);
