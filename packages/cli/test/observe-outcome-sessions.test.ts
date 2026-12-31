@@ -317,6 +317,8 @@ for (const recorded of [[], [42], [41, 42]])
     const at = (minute: string) => `2030-01-02T${minute}:00Z`;
     const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000020${digit}`;
 
+    // The gate decided on what main was before both landings.
+    const base = main();
     // The upper branch starts on the lower one. Each has a commit that its session marked, and one above.
     const lower = change('lower', at('10:00'));
     await mark(lower, '10:01', session(1));
@@ -349,7 +351,7 @@ for (const recorded of [[], [42], [41, 42]])
       // Both heads hold the lower commits, and only the upper one was marked itself.
       const decided = (pullRequest: number, head: string) =>
         decisionText('tests', {
-          ...{ repository: 'toy-org/toy-repo', pullRequest, base: main(), head },
+          ...{ repository: 'toy-org/toy-repo', pullRequest, base, head },
           tree: git(repository, null, 'rev-parse', `${head}^{tree}`),
         });
       const above = git(upper, null, 'rev-parse', 'HEAD');
