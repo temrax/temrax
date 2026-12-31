@@ -373,6 +373,7 @@ export function ignoredFiles(
   host: Host,
   root: string,
   names: readonly string[],
+  tracked?: ReadonlySet<string>,
 ): readonly IgnoredFile[] {
   // Without a match, and outside a repository, Git ends with an error.
   const said = runGit(host, root, [
@@ -389,6 +390,7 @@ export function ignoredFiles(
     // A pattern with "!" takes a file back in.
     if (!match || match[3]!.startsWith('!')) return [];
     const [, source, at, pattern, name] = match as unknown as readonly string[];
+    if (tracked && !tracked.has(source!)) return [];
     return [{ name: name!, rule: `"${pattern}" in ${source}, line ${at}` }];
   });
 }
