@@ -87,6 +87,7 @@ import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { safeDirtyTreeStatus, treeDifferenceHint, verifyMerge } from './verify.ts';
+import { postMergeNext } from './deliver-next.ts';
 import {
   prepareProof,
   withGateProof,
@@ -374,6 +375,8 @@ const COMMIT_ID = /^[a-f0-9]{40}$/u;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
 const PULLS_PER_PAGE = 10;
 const CLOSED_PULLS_MAX_PAGES = 10;
+/** The reasons of the gate after which the next step is a review. */
+const REVIEW_DUE = new Set(['assignment_missing', 'record_stale', 'changes_requested']);
 
 const safeBranch = (value: unknown): string | null =>
   typeof value === 'string' && isBranchName(value) ? value : null;
@@ -1418,6 +1421,7 @@ async function deliverToRemote(
       host: origin.displayHost,
     }) +
     warning;
+  const cleanup = postMergeNext(repo, remote.target, host.platform);
   host.write(
     JSON.stringify({
       message,
@@ -1425,6 +1429,7 @@ async function deliverToRemote(
       exit: EXIT.passed,
       outcome: 'merged',
       transport: 'git-push',
+      ...cleanup,
       proof: recorded.proof,
       host: origin.displayHost,
       target: remote.target,
@@ -1790,11 +1795,14 @@ async function verifyAndDeliver(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
+      const cleanup =
+        parsed['outcome'] === 'merged' ? postMergeNext(repo, pull.main, host.platform) : {};
       const cure =
         parsed.decision != null ? gateCure(parsed.decision, duties, suggestRequest) : null;
       gateAnswer = {
         ...(message === undefined ? {} : { message }),
         ...parsed,
+        ...cleanup,
         ...(rawReport === undefined ? {} : { report }),
         ...extra,
         ...(cure === null ? {} : { hint: cure }),
@@ -1835,7 +1843,31 @@ async function verifyAndDeliver(
     });
   } finally {
     if (gateAnswer) {
-      const answer = gateAnswer;
+      const { decision, outcome } = gateAnswer;
+      // A step that asks for a review is no help once the user's limit refuses it. The review module
+      // loads here: it imports this one, and a load from the top closes a cycle that stops the program.
+      const { usedRounds } = await import('./review.ts');
+      const limit =
+        outcome === 'blocked' && decision && gateCure(decision, duties)
+          ? await usedRounds(
+              host,
+              {
+                repository: repo.repository,
+                git: repo.git,
+                name,
+                number: pull.number,
+                adapter: { vcs: 'github', gh },
+              },
+              [
+                ...new Set(
+                  decision.reasons.flatMap(({ role, code }) =>
+                    role !== null && REVIEW_DUE.has(code) ? [role] : [],
+                  ),
+                ),
+              ],
+            )
+          : null;
+      const answer = limit === null ? gateAnswer : { ...gateAnswer, hint: limit };
       const result = await withGateProof(answer, finish, duties).catch(() => answer);
       host.write(JSON.stringify(result));
     }

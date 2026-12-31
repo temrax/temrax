@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { whileChanging } from '@temrax/core';
 import {
   AdapterRefusal,
   isReviewReport,
@@ -299,7 +300,7 @@ export async function createLocalVcs(path: string, options: LocalOptions = {}): 
     ]),
   );
   const queue = options.queue === true;
-  if (queue) checked(await git(directory, ['config', queueKey, 'true']));
+  if (queue) checked(await whileChanging(() => git(directory, ['config', queueKey, 'true'])));
   return new LocalAdapter(directory, queue);
 }
 

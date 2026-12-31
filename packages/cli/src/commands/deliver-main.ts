@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
-import { ghCommand } from '@temrax/core';
+import { dropLive, ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
 import { readVitestSuites, vitestRunnerName } from '@temrax/runner-vitest';
@@ -237,6 +237,20 @@ async function checkRemote(
   return true;
 }
 
+/** Right before a merge or a push: rests on nothing that the command found out earlier. */
+async function lastLook(
+  host: Host,
+  target: Project,
+  pull: Pull,
+  read: ReadPull,
+  git: BranchGit,
+  checkedOut = target,
+) {
+  dropLive();
+  await checkRemote(host, target, pull, read);
+  await checkCheckout(checkedOut, git);
+}
+
 function progress(host: Host, message: string) {
   const terminal = host.terminal?.();
   if (terminal) terminal.show(message);
@@ -309,16 +323,20 @@ export async function mergeMain(
   });
   if (path.path !== 'fast-forward' || path.target !== pull.main)
     stop('GitHub did not confirm direct updates to main. Check the branch rules and your access.');
-  await checkRemote(host, target, pull, read);
-  await checkCheckout(target, git);
+  await lastLook(host, target, pull, read, git);
   progress(
     host,
     `Merging main once, verifying here and pushing this PR branch if green. To check only, use ${temraxCommand('verify run')} --repository "${repo.repository}" --base ${base}`,
   );
-  if (
-    git(repo, ['merge', '--no-edit', '--no-autostash', '--no-overwrite-ignore', pull.base]) === null
-  )
-    stop('The merge stopped. ' + localMergeHint());
+  const result = git(repo, [
+    'merge',
+    '--no-edit',
+    '--no-autostash',
+    '--no-overwrite-ignore',
+    pull.base,
+  ]);
+  dropLive();
+  if (result === null) stop('The merge stopped. ' + localMergeHint());
   const merged = await resolveCommit(repo, 'HEAD');
   if (
     !merged ||
@@ -332,23 +350,21 @@ export async function mergeMain(
     head: merged,
     async publish() {
       try {
-        await checkRemote(host, target, pull, read);
-        await checkCheckout(updated, git);
+        await lastLook(host, target, pull, read, git, updated);
       } catch (error) {
         if (error instanceof CliRefusal)
           throw new CliRefusal(error.code, error.message + ' ' + localMergeHint());
         throw error;
       }
-      if (
-        git(repo, [
-          'push',
-          '--no-follow-tags',
-          '--recurse-submodules=no',
-          'origin',
-          merged + ':refs/heads/' + branch,
-        ]) === null
-      )
-        stop('The branch push was refused or unconfirmed. ' + localMergeHint());
+      const pushed = git(repo, [
+        'push',
+        '--no-follow-tags',
+        '--recurse-submodules=no',
+        'origin',
+        merged + ':refs/heads/' + branch,
+      ]);
+      dropLive();
+      if (pushed === null) stop('The branch push was refused or unconfirmed. ' + localMergeHint());
       await confirmPush(host, updated, pull, read);
     },
   };

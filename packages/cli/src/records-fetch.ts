@@ -11,6 +11,7 @@
 import { execFile } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { whileChanging } from '@temrax/core';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
 import type { PublishedTip } from '@temrax/gate';
@@ -98,7 +99,7 @@ async function runTransport(
   await checkOwnConfiguration(git);
   const home = disposableFolder('temrax-records-home');
   try {
-    return await transportRun(git, transport, args, home);
+    return await whileChanging(() => transportRun(git, transport, args, home));
   } finally {
     await rm(home, { recursive: true, force: true });
   }

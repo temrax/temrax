@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { whileChanging } from '@temrax/core';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { isBranchName } from '@temrax/vcs-github';
 import {
@@ -874,7 +875,7 @@ export async function pushConditionally(
       origin.protocol === 'ssh'
         ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
         : undefined;
-    const pushResult = await waitForNetwork(host, origin.host, TRANSPORT_TIMEOUT_MS / 1_000, () =>
+    const push = () =>
       runner.run({
         args: pushTransportArgs(
           room,
@@ -895,7 +896,9 @@ export async function pushConditionally(
         cwd: room,
         env,
         timeoutMs: TRANSPORT_TIMEOUT_MS,
-      }),
+      });
+    const pushResult = await whileChanging(() =>
+      waitForNetwork(host, origin.host, TRANSPORT_TIMEOUT_MS / 1_000, push),
     );
     const combined = `${pushResult.stdout}\n${pushResult.stderr}`;
     const porcelain = parsePorcelainPushStatus(pushResult.stdout, update.target);
@@ -1145,7 +1148,7 @@ export async function advanceOriginTrackingRef(
       oldValue = '0'.repeat(head.length);
     }
 
-    return await updateNonSymrefAtomically(repo, trackingRef, head, oldValue);
+    return await whileChanging(() => updateNonSymrefAtomically(repo, trackingRef, head, oldValue));
   } catch {
     return false;
   }

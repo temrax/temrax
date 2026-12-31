@@ -199,6 +199,7 @@ test('the actual guard starts without installed packages and sees both names and
     'scripts/queue-gate/v5/json.ts',
     'packages/verify/src/guard.ts',
     'packages/core/src/config.ts',
+    'packages/core/src/command-memory.ts',
     'packages/core/src/config-source.ts',
     'packages/schema/src/config.ts',
     'packages/schema/src/config-types.ts',

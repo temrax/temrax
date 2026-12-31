@@ -50,7 +50,7 @@ test('Temrax lands only commits that the repository takes as they are', async (t
     assert.equal(service.advances().length, outcome === 'merged' ? 1 : 0);
     const command = `gh pr merge 7 --repo ${NAME} --WAY --match-head-commit ${row.head}`;
     const way = / --(squash|merge|rebase) /u.exec(next?.merge ?? '')?.[1];
-    if (next) assert.equal(next.merge, command.replace('WAY', way!));
+    if (outcome === 'verified') assert.equal(next?.merge, command.replace('WAY', way!));
     return { outcome, way, hint };
   };
   const squashOnly = settings(true, false, false);

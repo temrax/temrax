@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { dropLive } from '@temrax/core';
 import {
   gitEnvironment,
   gitSettings,
@@ -62,6 +63,8 @@ export function fetchTeam(
     invoke(repo, ['checkout', '--quiet', '--detach', event.commit]);
   } catch {
     throw new TeamBlocked('fetch_failed');
+  } finally {
+    dropLive();
   }
 }
 

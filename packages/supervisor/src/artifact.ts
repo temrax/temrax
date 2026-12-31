@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { removeEntry } from '@temrax/core';
+import { once, removeEntry } from '@temrax/core';
 import {
   callCause,
   classifyHelper,
@@ -169,6 +169,17 @@ export function versionKey(builder: HelperBuilder): string {
   return digest(JSON.stringify([KEY_FORMAT, builder.variant, builder.identity()]));
 }
 
+/**
+ * Whether the version folder holds exactly this content. A command reads the many files of the
+ * Windows helper once for each version, also when it was provisioned first and is used afterwards.
+ */
+function holdsContent(version: string, sha256: string, builder: HelperBuilder): boolean {
+  const read = () => contentDigest(builder, version);
+  const isExpected = (found: string) => found === sha256;
+  const key = ['helper version', version, sha256, builder.files];
+  return isExpected(builder.files ? once('lasting', key, read, isExpected) : read());
+}
+
 // The published version in `folder`, read exactly; `undefined` when there is none. A folder that
 // exists but is not a complete version (a link, a missing or changed file) refuses: it is never
 // run and never rebuilt in place.
@@ -188,7 +199,7 @@ function readVersion(
     const sum = join(folder, SUM);
     if (!lstatSync(file).isFile() || !lstatSync(sum).isFile()) throw new Error('not-a-file');
     const recorded = readFileSync(sum, 'utf8');
-    if (!versionName.test(recorded) || contentDigest(builder, folder) !== recorded)
+    if (!versionName.test(recorded) || !holdsContent(folder, recorded, builder))
       throw new Error('changed');
     return { path: file, sha256: recorded, key };
   } catch {
@@ -533,8 +544,8 @@ export function recordedArtifact(record: ArtifactRecord): string {
  * (`<variant>/<key>/<executable>`, normalized); the variant and version folders pass the store's
  * ownership and redirection check (once per process); the version is complete, its `sha256` file
  * naming the expected digest, which the installed release authorises where the builder names the
- * authorised digests; and its content has that digest now (every file of a helper of several
- * files, and nothing else beside them). Returns the path to run. A path of another form, an
+ * authorised digests; and its content has that digest (every file of a helper of several files, and
+ * nothing else beside them, read once in a command). Returns the path to run. A path of another form, an
  * unauthorised or incomplete version, a changed, missing or added file throws
  * `artifact-unavailable`; a folder the check refuses throws its refusal. Nothing is run and nothing
  * is replaced.
@@ -582,7 +593,7 @@ function checkVersionContent({ path, sha256 }: ArtifactRecord, builder: HelperBu
     const sum = join(version, SUM);
     if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
       throw new Error('incomplete');
-    if (contentDigest(builder, version) !== sha256) throw new Error('changed');
+    if (!holdsContent(version, sha256, builder)) throw new Error('changed');
   } catch {
     throw new Error('artifact-unavailable');
   }

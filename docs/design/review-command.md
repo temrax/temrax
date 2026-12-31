@@ -62,6 +62,11 @@ its own verdict but may start at the limit for unchanged entries. A new delivery
 the landed version starts with a different base entry.
 
 A regular follow-up takes the items of the delta paths and every changed item in the new view.
+Its prompt carries the findings of the last round, asks first whether they are cured, and has the
+reviewer judge the delta and what it touches. A finding in lines that did not change since then
+is a blocker or a major only when something could land that is not verified, reviewed or approved,
+or when the change harms the data, secrets or repository of its users. When a required list
+changed, the round judges the whole change again.
 At the limit, `review.shortCheck` narrows that scope to the delta items only when every delta
 path has an item in the view. Otherwise retain every changed item, including withheld items.
 The plan lists its sorted scope and delta without duplicates. The first ordinary review on
