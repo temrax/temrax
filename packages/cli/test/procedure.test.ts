@@ -52,7 +52,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(bare value, e\.g\. `90`, not "the total is 90"; two statements, two lines\)\..*Assert each value before reporting it under that name \(`temrax deliver --help` shows examples\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(`empty-order`-style name; bare `90`, not "the total is 90"; two statements, two lines\)\..*Assert each value before reporting it under that name \(`temrax deliver --help` shows examples\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
   // The sentence must name the commit message so an agent does not place criteria in the PR body,
   // and refusals with next steps must not be halted by "Stop on refusals."
@@ -89,10 +89,16 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.ok(ship.includes(priority));
   assert.equal(
     previousProcedures.at(-1),
-    procedure.replace(
-      priority,
-      "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
-    ),
+    procedure.replace('`empty-order`-style name; bare `90`', 'bare value, e.g. `90`'),
+  );
+  assert.equal(
+    previousProcedures.at(-2),
+    previousProcedures
+      .at(-1)!
+      .replace(
+        priority,
+        "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+      ),
   );
   assert.ok(
     skill.includes(
