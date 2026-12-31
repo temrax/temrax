@@ -11,6 +11,7 @@ import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
+import { isTestNode } from './support/small-node.ts';
 import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
 
 test('a protected main without a merge queue is tested and judged, and the landing is left to GitHub', async (t) => {
@@ -66,7 +67,7 @@ test('a protected main without a merge queue is tested and judged, and the landi
     execution: (slot) => {
       const execute = host.execution(slot);
       return async (request) => {
-        if (request.executable === process.execPath) return execute(request);
+        if (isTestNode(request.executable)) return execute(request);
         started.add(request.executable);
         throw new Error('stopped in the test');
       };
