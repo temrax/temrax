@@ -103,7 +103,8 @@ function policyConfig(extra = '', caller = source) {
   };
 }
 
-async function policyWorld(t: TestContext, initial = policyConfig()) {
+// `asCommand` also runs the gate and `review status` on the effective records.
+async function policyWorld(t: TestContext, initial = policyConfig(), asCommand = true) {
   const p = onPlatform(t, initial);
   const repo = { repository: p.world.repository, git: gitPath() };
   const read = (...args: string[]) => git(repo.repository, args);
@@ -211,21 +212,68 @@ async function policyWorld(t: TestContext, initial = policyConfig()) {
     assert.equal(read('diff', '--name-only', p.tip, p.head), source);
     assert.equal(entries(p.head), originalEntries);
   };
-  assert.deepEqual(await check('effective'), { status: 'current', round: 1, digest });
-  return { p, repo, places, base, read, check, keep, integrate, record: records[0]! };
+  if (asCommand)
+    assert.deepEqual(await check('effective'), { status: 'current', round: 1, digest });
+  return { p, repo, places, base, approved, read, check, keep, integrate, record: records[0]! };
 }
 
-for (const role of ['code-review', 'other-review', 'qa', 'other-qa']) {
-  for (const action of ['add', 'remove']) {
-    test(`${action} an unused ${role} path invalidates both decisions`, async (t) => {
-      const w = await policyWorld(t, policyConfig(action === 'remove' ? role : ''));
-      await w.integrate(policyConfig(action === 'add' ? role : ''));
-      const next = await w.check('stale');
-      assert.equal(next.status, 'review');
-      assert.equal(next.round, 2);
-    });
-  }
+/** What the two functions say about the verdict and the QA plan against the current tip. */
+async function validities(
+  { p, repo, places, record }: Awaited<ReturnType<typeof policyWorld>>,
+  config: Awaited<ReturnType<typeof baseConfiguration>>['config'],
+  views = pairViews(p.host, places, repo),
+) {
+  const subject = { base: p.tip, head: p.head };
+  const stored = await gitGovernanceStore(repo, 'role-result').list();
+  const verdict = await recordValidity(record, subject, {
+    content: {
+      config,
+      contract: repositoryHead(),
+      configAt: async (id) => (await baseConfiguration(repo, id)).config,
+    },
+    viewOf: (pair) => views(pair, config),
+    changes: (from, to) => changedPaths(repo, from, to),
+  });
+  const plans = await qaResults(repo, subject, config, orderHash, stored);
+  return { verdict, plans: plans.map((item) => item.validity.status) };
 }
+
+async function expectStaleAfter(
+  w: Awaited<ReturnType<typeof policyWorld>>,
+  next: ReturnType<typeof policyConfig>,
+) {
+  const current = async () => validities(w, (await baseConfiguration(w.repo, w.p.tip)).config);
+  w.p.tip = w.base;
+  w.p.head = w.approved;
+  const before = await current();
+  assert.equal(before.verdict.status, 'effective');
+  assert.deepEqual(before.plans, ['effective']);
+  await w.integrate(next);
+  const after = await current();
+  assert.partialDeepStrictEqual(after.verdict, { status: 'stale', requiredPathsChanged: true });
+  assert.deepEqual(after.plans, ['stale']);
+}
+
+// The one case through the whole command: a role that the change does not require.
+test('add an unused other-review path invalidates both decisions', async (t) => {
+  const w = await policyWorld(t);
+  await w.integrate(policyConfig('other-review'));
+  const next = await w.check('stale');
+  assert.equal(next.status, 'review');
+  assert.equal(next.round, 2);
+});
+
+test('adding an unused path to any other role makes both records stale', async (t) => {
+  const w = await policyWorld(t, policyConfig(), false);
+  for (const role of ['code-review', 'qa', 'other-qa'])
+    await expectStaleAfter(w, policyConfig(role));
+});
+
+for (const role of ['code-review', 'other-review', 'qa', 'other-qa'])
+  test(`removing an unused ${role} path makes both records stale`, async (t) => {
+    const w = await policyWorld(t, policyConfig(role), false);
+    await expectStaleAfter(w, policyConfig());
+  });
 
 test('candidate rules cannot remove either assignment from the base', async (t) => {
   const { p, read, keep } = await policyWorld(t);
@@ -237,7 +285,8 @@ test('candidate rules cannot remove either assignment from the base', async (t) 
 });
 
 test('both decisions need the historical policy and recover when its blob returns', async (t) => {
-  const { p, repo, places, base, read, integrate, check, keep, record } = await policyWorld(t);
+  const w = await policyWorld(t);
+  const { p, repo, places, base, read, integrate, check, keep } = w;
   const next = policyConfig();
   next.router.timeoutMs += 1000;
   await integrate(next);
@@ -245,23 +294,10 @@ test('both decisions need the historical policy and recover when its blob return
   const subject = { base: p.tip, head: p.head };
   const { config } = await baseConfiguration(repo, p.tip);
   const views = pairViews(p.host, places, repo);
-  const stored = await gitGovernanceStore(repo, 'role-result').list();
   const validity = async (expected: 'unknown' | 'effective') => {
-    const result = await recordValidity(record, subject, {
-      content: {
-        config,
-        contract: repositoryHead(),
-        configAt: async (id) => (await baseConfiguration(repo, id)).config,
-      },
-      viewOf: (pair) => views(pair, config),
-      changes: (from, to) => changedPaths(repo, from, to),
-    });
-    assert.equal(result.status, expected);
-    const plans = await qaResults(repo, subject, config, orderHash, stored);
-    assert.deepEqual(
-      plans.map((item) => item.validity.status),
-      [expected],
-    );
+    const { verdict, plans } = await validities(w, config, views);
+    assert.equal(verdict.status, expected);
+    assert.deepEqual(plans, [expected]);
   };
   const blob = read('rev-parse', `${base}:${policyFile}`);
   assert.notEqual(blob, read('rev-parse', `${p.tip}:${policyFile}`));
