@@ -38,6 +38,7 @@ import {
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { once } from '@temrax/core';
 import {
   readEvidence,
   type EvidenceStore,
@@ -318,7 +319,7 @@ const toolBytes = Buffer.allocUnsafe(256 * 1024);
 /** The SHA-256 of a regular file's bytes. The caller has checked what kind of file it is. */
 type BytesDigest = (path: string) => string;
 
-const readBytes: BytesDigest = (path) => {
+const hashBytes: BytesDigest = (path) => {
   const hash = createHash('sha256');
   const file = openSync(path, 'r');
   try {
@@ -328,6 +329,21 @@ const readBytes: BytesDigest = (path) => {
     closeSync(file);
   }
   return hash.digest('hex');
+};
+
+/**
+ * A command hashes a tool file once for as long as the system reports the same file, size and times
+ * for it. A file that changed only just now is hashed again: a further change could get the same time.
+ */
+const readBytes: BytesDigest = (path) => {
+  const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true });
+  const isOld = BigInt(Date.now()) * NANOSECONDS_PER_MILLISECOND - ctimeNs > RACY_WINDOW_NS;
+  return once(
+    'lasting',
+    ['tool file', path, ...[dev, ino, size, mtimeNs, ctimeNs].map(String)],
+    () => hashBytes(path),
+    () => isOld && ctimeNs > 0n,
+  );
 };
 
 /**
@@ -408,7 +424,7 @@ function toolDigest(tool: ToolCommand, allowSymlink = false, bytesDigest = readB
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
  * every tool with the digest of its executable (regular file, or for Python a verified symlink
  * with its link and resolved target bytes), of each absolute file among its arguments and of any
- * bound auxiliary files, read now: the bytes of a file that several tools share only once. The
+ * bound auxiliary files. Every file is looked at now, and `readBytes` says when its bytes are. The
  * digest must match the binding both before and after every dispatch, including the final command.
  */
 export function environmentProfileDigest(

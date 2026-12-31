@@ -374,6 +374,10 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   observed on earlier releases, the agent changed an ignore rule, a Git setting
   or the line endings of every file and delivered again. Temrax then checked the
   changed state. Look for such changes before you rely on the merge.
+- **Changes undone during one command.** Within one run Temrax asks Git once for refs, settings and
+  origin and asks again after its own writes, after every command of the project and before a
+  decision, a merge or a push. It does not notice a change that somebody with your rights makes
+  and takes back between two of these moments.
 - Use trusted executables outside the checkout. Local callers can supply a Git
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation

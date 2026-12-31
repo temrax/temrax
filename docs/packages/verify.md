@@ -412,8 +412,8 @@ record, a refused configuration) starts nothing either. The approval format reta
 `baseConfiguration({ repository, git }, base)` reads `temrax.config.json` from the base commit
 through Git, never from the working tree, resolves it with the core loader and returns the digest of
 its bytes, the effective configuration and its evidence settings. One Git process answers for the
-commit, its tree and the file, and each has to hash to the ID that names it. Every reading asks Git
-again. A base that is no commit with the content of its ID refuses `unsupported_source`, a base
+commit, its tree and the file, and each has to hash to the ID that names it. One command asks Git
+once for the configuration at a commit and checks the answer at every reading. A base that is no commit with the content of its ID refuses `unsupported_source`, a base
 without the file `source_unavailable`, and a tree or file with other content `git_failed`.
 
 `checkProvenance(candidate, sources)` takes the candidate's working tree and the checkers that will
@@ -476,9 +476,9 @@ when a step writes beside it); an
 untracked ignore file that was there at the start is still there with the bytes it had then (one inside a cache
 folder that the tree ignores whole may change; on Windows a file in a folder whose name ends in a dot is
 not seen here); and, before the start and before and after every completed dispatch (including the
-last step), the environment and the tools read again give the bound profile digest. One such reading
-takes the bytes of a file that several tools share only once; no digest is kept for a later check,
-and the tool digest of a dispatch is a reading of its own. Before a
+last step), the environment and the tools read again give the bound profile digest. One command
+hashes the bytes of a tool file once while the system reports the same file, size and times for it,
+and again after any change of these or when the file changed in the last two seconds. Before a
 dispatch it runs once the slot hold is acquired, right before anything is removed and the command
 starts, so nothing waits between the check and the start. A failed check before a dispatch blocks it
 (`tree_changed` or `profile_changed`, run reason `stale_plan`) and stops the run; after a dispatch
