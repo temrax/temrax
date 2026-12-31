@@ -10,6 +10,20 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.6.2
+
+- `temrax deliver --help` and SHIP explain how to name a criterion, with
+  lowercase letters and hyphens. If Temrax cannot read a criterion line,
+  the stop message explains the required format.
+- DEFINE now tells agents that move from planning to building to record
+  the `implementer` role. Run `temrax init` to refresh the instructions.
+- At the end of a delivery through a pull request on GitHub, Temrax now
+  removes only its own worktree entries. A worktree on a disconnected
+  drive keeps its staged changes. The same fix applies to `temrax verify confirm`.
+
+The guarantees, non-promises, qualified environments and gaps are the same
+as in [1.6.1](#161).
+
 ## 1.6.1
 
 We tagged 1.6.0 but did not publish it to npm. Version 1.6.1 includes all

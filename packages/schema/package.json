@@ -1,6 +1,6 @@
 {
   "name": "@temrax/schema",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Versioned JSON schemas and strict parsers for temrax.",
   "type": "module",
   "license": "Apache-2.0",
