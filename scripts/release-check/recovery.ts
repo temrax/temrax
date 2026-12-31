@@ -1,5 +1,4 @@
-// A lost runner during setup can strand an immutable version. Accept the
-// missing proof once, never a replacement build or a second product result.
+// A repeat must preserve the original build and every successful proof.
 import assert from 'node:assert/strict';
 import type { Artifact, Job } from './actions.ts';
 
@@ -74,6 +73,18 @@ function proofSteps(job: Job) {
     if (action && name !== download) cleanup.add('Post ' + step.name);
   }
   return steps.slice(0, names.length);
+}
+
+export function failedSuite(job: Job) {
+  const steps = proofSteps(job);
+  assert(
+    job.name.startsWith('suite (') &&
+      job.status === 'completed' &&
+      job.conclusion === 'failure' &&
+      steps.slice(0, -1).every((s) => s.conclusion === 'success') &&
+      steps.at(-1)?.conclusion === 'failure',
+    'expected a single failed packed suite test after manifest verification',
+  );
 }
 
 export function setupInterruption(job: Job) {

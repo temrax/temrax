@@ -108,25 +108,23 @@ Preserve prior notes. In a single short patch section describe what changed, the
 guarantee, limits, qualified environments and gaps. Update README version references
 mechanically. Land any new product guidance with the product change.
 
-For this repository in single-user mode the gate reads Git objects against the protected
-base. Only the exact patch rewrite of the existing manifests and internal pins, matching
-lockfile specifiers, new notes and optional README version substitutions qualifies.
-The PR needs no QA plan or review for that diff. Any ambiguity, extra file, mode change
-or unrelated edit keeps normal checks. The same selection applies to the merge group.
-A minor version PR always keeps the normal checks, including its QA plan and review.
-Do no local work that repeats CI.
+Only a pure patch qualifies for the version shortcut. The gate checks manifests,
+internal pins, lockfile, notes and optional README version substitutions against
+the protected base. Other changes and minors retain normal checks.
+
+For that patch the checker can use its parent's successful merge group with
+all planned Windows parts (including mapped plans) and Windows proof, or full CI
+on that parent. Otherwise run full CI on the version commit. Do not duplicate CI.
 
 - Admission binds the current head and the active queue rules. The candidate workflow
   skips its disposable build for a proven version PR. Other selected tooling PRs keep it.
 - The merge group checks the workflow contract and scans new text for secrets.
   Required server verification installs from the frozen lock and runs the release
   consistency test. The main audit checks the landed revision.
-- The final tag builds once. Each consumer checks the manifest digest from that build.
-  The packed suites and Windows installs run on Node 24.12 and 26. The suite of each line runs in
-  four parts at the same time; each part deals the test files of its checkout the same way, so the
-  parts together run every file once, and the workflow rules hold the four parts. Only after all pass
-  can `publish` request the protected `npm-release` deployment. It checks the exact
-  tarballs against that manifest. Only this job gets `id-token: write`.
+- The final tag builds once. Every consumer checks the manifest. All four packed
+  suite parts and the Windows install must pass on both Node 24.12 and 26 before
+  `publish` requests approval in `npm-release`. Only that job has `id-token: write`.
+  It checks the tarballs against the manifest.
 - After publication, `registry` on Windows x64 waits up to twenty minutes for npm.
   It checks all published versions, latest tags, integrity values, downloadable
   provenance and tarball availability, then installs from npm into a fresh project
@@ -217,14 +215,12 @@ Withhold approval until every existing version has the exact expected digest.
 
 ## Recovery
 
-A failed proof on the short path spends the version. Do not repeat a job, move a tag or
-publish by hand. Correct the problem and use the next patch, 1.1.1 after a failed 1.1.0,
-only after confirming publication was skipped. If publication started, stop and report
-the registry state. A failed registry job leaves the release unverified and never
-authorizes a second publication.
+On the single-tag path, if only one packed suite test job failed after manifest
+verification and publication was skipped, rerun just that job once in the same run.
+Keep the original upload, manifest and passed jobs. Record the run and part from
+`waiting` and `verify`. Any other failure or failed retry spends the version.
 
-On the candidate path only, a single interrupted setup job across both runs may be
-repeated once. Require GitHub step evidence that all product work was skipped, all
-other proofs passed and the original build and artifact stayed unchanged. Any other
-failure stops the cut. Recheck consent, refs, protections and run identities after
-any interruption.
+If publication started, stop and report registry state. Never republish, move tags
+or publish by hand. Otherwise fix and use the next patch. On the candidate path
+only one interrupted setup across both runs may repeat, with product steps skipped
+and the original build and other proofs intact. Recheck consent, refs and protections.

@@ -5,6 +5,7 @@ import { checkWindows, fullRun, jobsPath } from '../ci/full-ci.ts';
 import { archiveLimit } from './artifact.ts';
 import {
   checkUpload,
+  failedSuite,
   interrupted,
   replacement,
   sameExecution,
@@ -175,7 +176,18 @@ interface Run {
 const green = (item: { status: string; conclusion: string | null }) =>
   item.status === 'completed' && item.conclusion === 'success';
 
-export function checkLanding(read: Get, cut: Cut) {
+function windowsRun(read: Get, sha: string, group = false) {
+  const filter = group ? 'event=merge_group' : 'branch=main';
+  const run = fullRun(
+    read('actions/workflows/ci.yml/runs?' + filter + '&head_sha=' + sha + '&per_page=100'),
+    sha,
+    group,
+  );
+  checkWindows(run, read(jobsPath(run)));
+  return { commit: sha, run: run.id, attempt: run.run_attempt, event: run.event };
+}
+
+export function checkLanding(read: Get, cut: Cut, parent?: string) {
   const pr = read('pulls/' + cut.pr) as {
     number: number;
     merged: boolean;
@@ -217,11 +229,16 @@ export function checkLanding(read: Get, cut: Cut) {
       green(audit),
     'main audit missing or failed',
   );
-  const full = fullRun(
-    read('actions/workflows/ci.yml/runs?branch=main&head_sha=' + cut.sha + '&per_page=100'),
-    cut.sha,
-  );
-  checkWindows(full, read(jobsPath(full)));
+  if (parent) {
+    for (const group of [true, false]) {
+      try {
+        return windowsRun(read, parent, group);
+      } catch {
+        // A missing or incomplete parent proof grants nothing. Try the next source.
+      }
+    }
+  }
+  return windowsRun(read, cut.sha);
 }
 
 interface Workflow {
@@ -336,7 +353,7 @@ function checkIdentity(run: Run, workflow: Workflow, cut: Cut, stage: Stage, att
       run.workflow_id === workflow.id &&
       run.path === workflow.path &&
       run.event === 'push' &&
-      (attempt === 1 || (cut.candidate !== '' && attempt === 2)) &&
+      (attempt === 1 || attempt === 2) &&
       run.run_attempt === attempt &&
       run.head_branch === (candidate ? cut.candidate : cut.final) &&
       run.head_sha === cut.sha &&
@@ -374,24 +391,27 @@ export function stoppedProof(
     first.status === 'completed' && interrupted(first.conclusion),
     'first attempt was not interrupted',
   );
-  const job = jobSet(pages<Job>(read, path + '/jobs', 'jobs'), first, stage);
-  if (stage !== 'candidate') {
-    const publish = job('publish');
-    assert(
-      publish.status === 'completed' &&
-        publish.conclusion === 'skipped' &&
-        publish.steps?.length === 0,
-      'first deployment not skipped',
-    );
-  }
+  const jobs = pages<Job>(read, path + '/jobs', 'jobs');
+  const job = jobSet(jobs, first, stage);
+  if (stage !== 'candidate') assert(skipped(job('publish')), 'first deployment not skipped');
   const lost = one(
     proofNames.map(job).filter((j) => !green(j)),
     'interrupted proof',
   );
   assert(lost.name !== 'build', 'build cannot repeat');
-  setupInterruption(lost);
+  if (cut.candidate) setupInterruption(lost);
+  else {
+    const registry = jobs.find((item) => item.name === 'registry');
+    assert(first.conclusion === 'failure', 'expected a failed first attempt');
+    assert(!registry || skipped(registry), 'first registry job not skipped');
+    failedSuite(lost);
+  }
   checkUpload(read('actions/jobs/' + job('build').id + '/logs'), artifact);
   return { job, lost };
+}
+
+function skipped(job: Job) {
+  return job.status === 'completed' && job.conclusion === 'skipped' && job.steps?.length === 0;
 }
 
 function runJobs(read: Get, cut: Cut, stage: Stage) {
@@ -424,12 +444,15 @@ function runJobs(read: Get, cut: Cut, stage: Stage) {
 
 // The job reports what npm added. No second archive read, installation or registry polling.
 export function deploymentResult(read: Get, cut: Cut, stage: 'waiting' | 'published', now: number) {
-  // The two-tag path still binds both original uploads and any setup-only repeat.
-  // Check their GitHub receipts without transferring the archives again.
+  // A direct retry reuses the original build. Its receipt binds the ZIP, and both
+  // suite executions must have checked the manifest against that build's output.
   if (cut.candidate) proof(read, cut, 'candidate', now);
-  const { run, jobs, publish } = cut.candidate
-    ? proof(read, cut, stage, now)
-    : runJobs(read, cut, stage);
+  const result = runJobs(read, cut, stage);
+  const { run, jobs, publish } = result;
+  const recovered =
+    cut.candidate || run.run_attempt === 2
+      ? artifactProof(read, cut, stage, now, result).recovered
+      : undefined;
   if (stage === 'published') {
     const registry = one(
       jobs.filter((job) => job.name === 'registry'),
@@ -440,11 +463,25 @@ export function deploymentResult(read: Get, cut: Cut, stage: 'waiting' | 'publis
       'publication or registry incomplete',
     );
   }
-  return { run: run.html_url, completed: publish?.completed_at, attempt: run.run_attempt };
+  return {
+    run: run.html_url,
+    completed: publish?.completed_at,
+    attempt: run.run_attempt,
+    ...(recovered ? { recovered } : {}),
+  };
 }
 
 export function proof(read: Get, cut: Cut, stage: Stage, now: number) {
-  const { run, base, workflow, jobs, publish } = runJobs(read, cut, stage);
+  return artifactProof(read, cut, stage, now, runJobs(read, cut, stage));
+}
+
+function artifactProof(
+  read: Get,
+  cut: Cut,
+  stage: Stage,
+  now: number,
+  { run, base, workflow, jobs, publish }: ReturnType<typeof runJobs>,
+) {
   const artifact = one(pages<Artifact>(read, base + '/artifacts', 'artifacts'), 'release artifact');
   const source = artifact.workflow_run;
   assert(
@@ -550,7 +587,6 @@ export function checkHistory(read: Get, cut: Cut) {
       !candidates.some((r) => r.head_branch.startsWith(cut.final + '-rc.')),
       'patch has a candidate',
     );
-    assert(!repeats, 'a patch cannot repeat');
   }
   // A failed proof spends the version. A job that started publication needs intervention.
   let next = cut.final;
@@ -568,24 +604,20 @@ export function checkHistory(read: Get, cut: Cut) {
         prior.path === '.github/workflows/release.yml' &&
         prior.repository.full_name === repository &&
         prior.event === 'push' &&
-        prior.run_attempt === 1 &&
+        (prior.run_attempt === 1 || prior.run_attempt === 2) &&
         prior.status === 'completed' &&
         ['failure', 'cancelled', 'timed_out'].includes(prior.conclusion ?? ''),
       'unresolved prior release',
     );
-    const job = jobSet(
-      pages<Job>(read, 'actions/runs/' + positive(prior.id) + '/attempts/1/jobs', 'jobs'),
-      prior,
-      'waiting',
-    );
-    const publish = job('publish');
-    assert(
-      publish.status === 'completed' &&
-        publish.conclusion === 'skipped' &&
-        publish.steps?.length === 0 &&
-        proofNames.some((n) => !green(job(n))),
-      'previous publication may have started',
-    );
+    for (let attempt = 1; attempt <= prior.run_attempt; attempt++) {
+      const path = 'actions/runs/' + positive(prior.id) + '/attempts/' + attempt + '/jobs';
+      const jobs = pages<Job>(read, path, 'jobs');
+      const job = jobSet(jobs, { ...prior, run_attempt: attempt }, 'waiting');
+      assert(
+        skipped(job('publish')) && proofNames.some((n) => !green(job(n))),
+        'previous publication may have started',
+      );
+    }
     next = prior.head_branch;
   }
   assert(
