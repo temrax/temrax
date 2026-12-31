@@ -9,6 +9,8 @@ import { mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'nod
 import { governanceRefs, type DirectGateDecision } from '../../packages/schema/src/governance.ts';
 import { readStoreSnapshot } from '../../packages/verify/src/digest-store.ts';
 import { storeMessage } from '../../packages/verify/src/governance-store.ts';
+import { inCommand } from '../../packages/core/src/index.ts';
+import { withFolderChecks } from '../../packages/supervisor/src/host.ts';
 import { verifyMerge } from '../../packages/cli/src/verify.ts';
 import { gitGovernanceStore, repositoryHead } from '../../packages/verify/src/index.ts';
 import { run } from '../../packages/cli/src/cli.ts';
@@ -20,6 +22,11 @@ import type { WorkerPayload, Measurement, Phase } from './types.ts';
 
 function hex(seed: string, length: 40 | 64 = 64): string {
   return createHash('sha256').update(seed).digest('hex').slice(0, length);
+}
+
+/** The scopes that `run` gives every command: answers remembered once, one shared folder checker. */
+function asCommand<T>(work: () => Promise<T>): Promise<T> {
+  return inCommand(() => withFolderChecks(work));
 }
 
 async function measure(payload: WorkerPayload, phase: Phase, output: string): Promise<Measurement> {
@@ -74,7 +81,7 @@ async function measure(payload: WorkerPayload, phase: Phase, output: string): Pr
         inputs: { verify: hex('new-verify') },
       };
       controller.markBegin();
-      const added = await store.add(nextDecision);
+      const added = await asCommand(() => store.add(nextDecision));
       const measurement = controller.markEnd();
       if (added.repeated) throw new Error('Expected a new decision');
       // Restore the exact baseline before the next append, outside the timer.
@@ -124,15 +131,17 @@ async function measure(payload: WorkerPayload, phase: Phase, output: string): Pr
       const { host } = createSilentHost(meta.home!);
       let original = false;
       controller.markBegin();
-      const fresh = await verifyMerge(
-        host,
-        { repository: meta.work!, git },
-        meta.base!,
-        repositoryHead(),
-        undefined,
-        (digest, _cases, head) => {
-          original = digest === meta.green && head === meta.head;
-        },
+      const fresh = await asCommand(() =>
+        verifyMerge(
+          host,
+          { repository: meta.work!, git },
+          meta.base!,
+          repositoryHead(),
+          undefined,
+          (digest, _cases, head) => {
+            original = digest === meta.green && head === meta.head;
+          },
+        ),
       );
       const measurement = controller.markEnd();
       if (fresh || !original) throw new Error('Delivery did not reuse the seed green verification');
@@ -144,12 +153,14 @@ async function measure(payload: WorkerPayload, phase: Phase, output: string): Pr
       const readerHost = traceReaders(host, output + '.' + phase);
       const security = { exclude: [], secretPatterns: [] };
       controller.markBegin();
-      const result = await readView(
-        readerHost,
-        places,
-        { repository: meta.work!, base: meta.base!, candidate: meta.candidate!, git },
-        security,
-        Date.now() + 60_000,
+      const result = await asCommand(() =>
+        readView(
+          readerHost,
+          places,
+          { repository: meta.work!, base: meta.base!, candidate: meta.candidate!, git },
+          security,
+          Date.now() + 60_000,
+        ),
       );
       if (!('view' in result)) throw new Error(`readView failed: ${JSON.stringify(result)}`);
       const measurement = controller.markEnd();
