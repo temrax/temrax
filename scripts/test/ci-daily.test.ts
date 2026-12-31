@@ -8,14 +8,15 @@ import { parseVerifyResult } from '../../packages/schema/src/verify-result.ts';
 import { placesOf } from '../../packages/cli/src/places.ts';
 import { verifyPlaces } from '../../packages/cli/src/verify-plan.ts';
 import {
+  loadJournal,
   localEvidenceStore,
   readGreenPointer,
   readGreenRecord,
 } from '../../packages/verify/src/index.ts';
-import { parseProbeArgs, runAgeProbe } from '../age-probe.ts';
+import { measureInChild, parseProbeArgs, runAgeProbe } from '../age-probe.ts';
 import { buildReport, evaluateAxis, formatMarkdown } from '../age-probe/evaluate.ts';
-import { buildRunsFixture, resolveGitExecutable } from '../age-probe/fixtures.ts';
-import type { Measurement } from '../age-probe/types.ts';
+import { buildJobsFixture, buildRunsFixture, resolveGitExecutable } from '../age-probe/fixtures.ts';
+import type { Measurement, Sample, AgeProbeReport } from '../age-probe/types.ts';
 import { report } from '../ci/daily-issue.ts';
 import { recentFullRun } from '../ci/full-ci.ts';
 
@@ -124,6 +125,7 @@ test('only a recent full result can enable mapped groups, a later cancelled run 
 
 const sampleMeasurement = (overrides: Partial<Measurement> = {}): Measurement => ({
   starts: 10,
+  gitStarts: 8,
   byCommand: {},
   bytes: 1000,
   childStdoutBytes: 800,
@@ -136,140 +138,112 @@ const sampleMeasurement = (overrides: Partial<Measurement> = {}): Measurement =>
   ...overrides,
 });
 
-test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s per 1,000 rule to verdicts-read', () => {
-  const base = sampleMeasurement();
-  // Exact 1.20x passes on growth-cap axes.
-  const atLimit = sampleMeasurement({
-    starts: 12,
-    bytes: 1200,
-    decodedEntries: 60,
-    peakRssMB: 120,
-    wallMs: 240,
-  });
-  const okDecisions = evaluateAxis('decisions', 50, 5000, base, atLimit);
-  assert.equal(okDecisions.passed, true);
+const required = ['decisions', 'runs-known', 'runs-unknown', 'jobs', 'reuse'] as const;
+const sample = (overrides: Partial<Measurement> = {}): Sample => ({
+  cold: sampleMeasurement(overrides),
+  warm: sampleMeasurement(overrides),
+});
 
-  // 1.21x on any single work metric fails red and appears in the failing list.
-  const overBytes = sampleMeasurement({ bytes: 1210 });
-  const redJobs = evaluateAxis('jobs', 50, 5000, base, overBytes);
-  assert.equal(redJobs.passed, false);
-  assert.deepEqual(
-    redJobs.checks.filter((c) => !c.passed).map((c) => c.metric),
-    ['bytes'],
+function completeSamples(): AgeProbeReport['samples'] {
+  return Object.fromEntries(
+    required.map((axis) => [
+      axis,
+      {
+        small: Array.from({ length: 5 }, () => sample()),
+        large: Array.from({ length: 5 }, () => sample()),
+      },
+    ]),
   );
+}
 
-  // Unrounded boundary twins: 250 -> 300 (+20.0%) passes, 250 -> 301 (+20.4%) fails even though 1.204 rounds to 1.20.
-  assert.equal(
+test('every row allows exactly 2,475 additional ms and 20% more starts regardless of work volume', () => {
+  const samples = completeSamples();
+  for (const axis of required)
+    samples[axis]!.large.fill(
+      sample({
+        starts: 12,
+        wallMs: 2675,
+        bytes: 1e9,
+        decodedEntries: 50000,
+        peakRssMB: 2000,
+      }),
+    );
+  const report = buildReport(50, 5000, samples);
+  assert.equal(report.passed, true);
+  assert.equal(report.axes.length, 10);
+  assert.match(formatMarkdown(report), /1000000000.*50000.*2000/u);
+});
+
+test('a fraction of a millisecond over the time budget fails even if display rounds down', () => {
+  const samples = completeSamples();
+  samples.reuse!.large.fill({ ...sample(), warm: sampleMeasurement({ wallMs: 2675.001 }) });
+  const report = buildReport(50, 5000, samples);
+  assert.equal(report.passed, false);
+  assert.equal(report.failing.length, 1);
+  assert.match(formatMarkdown(report), /reuse warm .*wall.*2475 ms/u);
+});
+
+test('the time budget scales with the difference in entries', () => {
+  const check = (wallMs: number) =>
+    evaluateAxis('jobs', 'cold', 50, 500, sampleMeasurement(), sampleMeasurement({ wallMs }))
+      .failures;
+  assert.deepEqual(check(425), []);
+  assert.equal(check(425.01).length, 1);
+});
+
+test('one start above 20% fails even when the displayed ratio would round to 1.20', () => {
+  const check = (small: number, large: number) =>
     evaluateAxis(
-      'decisions',
+      'runs-unknown',
+      'cold',
       50,
       5000,
-      sampleMeasurement({ bytes: 250 }),
-      sampleMeasurement({ bytes: 300 }),
-    ).passed,
-    true,
-  );
-  assert.equal(
-    evaluateAxis(
-      'decisions',
-      50,
-      5000,
-      sampleMeasurement({ bytes: 250 }),
-      sampleMeasurement({ bytes: 301 }),
-    ).passed,
-    false,
-  );
-  // Unrounded RSS twins: 102400 -> 122880 KiB (+20.0%) passes; +1 4 KiB page (122884 KiB) fails.
-  assert.equal(
-    evaluateAxis(
-      'decisions',
-      50,
-      5000,
-      sampleMeasurement({ peakRssMB: 102400 / 1024 }),
-      sampleMeasurement({ peakRssMB: 122880 / 1024 }),
-    ).passed,
-    true,
-  );
-  assert.equal(
-    evaluateAxis(
-      'decisions',
-      50,
-      5000,
-      sampleMeasurement({ peakRssMB: 102400 / 1024 }),
-      sampleMeasurement({ peakRssMB: 122884 / 1024 }),
-    ).passed,
-    false,
-  );
-  // Unrounded wallMs twins on growth-cap axes: 250 -> 300 (+20.0%) passes; 250 -> 300.5 (+20.2%) fails.
-  assert.equal(
-    evaluateAxis(
-      'commits',
-      50,
-      5000,
-      sampleMeasurement({ wallMs: 250 }),
-      sampleMeasurement({ wallMs: 300 }),
-    ).passed,
-    true,
-  );
-  const redWall = evaluateAxis(
-    'commits',
-    50,
-    5000,
-    sampleMeasurement({ wallMs: 250 }),
-    sampleMeasurement({ wallMs: 300.5 }),
-  );
-  assert.equal(redWall.passed, false);
-  assert.deepEqual(
-    redWall.checks.filter((c) => !c.passed).map((c) => c.metric),
-    ['wallMs'],
-  );
+      sampleMeasurement({ starts: small }),
+      sampleMeasurement({ starts: large }),
+    ).failures;
+  assert.deepEqual(check(250, 300), []);
+  assert.match(check(250, 301)[0]!, /starts/u);
+  assert.deepEqual(check(0, 0), []);
+  assert.equal(check(0, 1).length, 1);
+});
 
-  // 0 -> 1 growth is infinite and fails red.
-  const redZero = evaluateAxis(
-    'runs',
-    50,
-    5000,
-    sampleMeasurement({ decodedEntries: 0 }),
-    sampleMeasurement({ decodedEntries: 1 }),
+test('five measurements give independent medians and retain the raw runs', () => {
+  const samples = completeSamples();
+  samples.jobs!.large = [9, 100, 10, 1, 5].map((n, i) =>
+    sample({ wallMs: n, starts: 10 - i, gitStarts: i }),
   );
-  assert.equal(redZero.passed, false);
+  const report = buildReport(50, 5000, samples);
+  assert.equal(report.passed, true);
+  const jobs = report.axes.find((row) => row.axis === 'jobs')!;
+  assert.equal(jobs.large.wallMs, 9);
+  assert.equal(jobs.large.starts, 8);
+  assert.equal(jobs.large.gitStarts, 2);
+  assert.equal(report.samples.jobs!.large[1]!.cold.wallMs, 100);
+});
 
-  // Full verdict read uses the <= 500 ms per 1,000 entries exception exclusively (unrounded: 2500 passes, 2500.2 fails).
-  const fastVerdicts = evaluateAxis(
-    'verdicts-read',
-    50,
-    5000,
-    base,
-    sampleMeasurement({ bytes: 100_000_000, decodedEntries: 5000, wallMs: 2500 }),
-  );
-  assert.equal(fastVerdicts.passed, true);
-  assert.equal(
-    evaluateAxis('verdicts-read', 50, 5000, base, sampleMeasurement({ wallMs: 2500.2 })).passed,
-    false,
-  );
-  const slowVerdicts = evaluateAxis(
-    'verdicts-read',
-    50,
-    5000,
-    base,
-    sampleMeasurement({ wallMs: 2501 }),
-  );
-  assert.equal(slowVerdicts.passed, false);
-
-  const summary = buildReport(50, 5000, [okDecisions, redJobs, slowVerdicts]);
-  assert.equal(summary.passed, false);
-  assert.deepEqual(
-    summary.failing.map((item) => item.axis),
-    ['jobs', 'verdicts-read'],
-  );
-  const md = formatMarkdown(summary);
-  assert.match(md, /Status: \*\*RED\*\* \(2 of 3 axes over target\)/u);
-  assert.match(md, /## Failing axes \(red list\)/u);
-  assert.match(md, /- \*\*jobs\*\*: bytes:/u);
-  assert.match(md, /- \*\*verdicts-read\*\*: wallMsPer1000=500\.2 ms/u);
+test('missing rows, failed workers and incomplete measurements cannot pass', () => {
+  for (const axis of required) {
+    const samples = completeSamples();
+    delete samples[axis];
+    const report = buildReport(50, 5000, samples);
+    assert.equal(report.passed, false);
+    assert.ok(report.failing[0]!.includes(axis));
+  }
+  const incomplete = completeSamples();
+  incomplete['runs-known']!.small.pop();
+  assert.equal(buildReport(50, 5000, incomplete).passed, false);
+  const invalid = completeSamples();
+  invalid.jobs!.large[4] = sample({ wallMs: NaN });
+  assert.equal(buildReport(50, 5000, invalid).passed, false);
+  const failed = buildReport(50, 5000, completeSamples(), { decisions: 'run failed' });
+  assert.equal(failed.passed, false);
+  assert.match(formatMarkdown(failed), /decisions .*run failed/u);
 });
 
 test('age probe CLI parser accepts valid options and refuses invalid flags or scales', () => {
+  assert.deepEqual(parseProbeArgs([]).axes, required);
+  assert.throws(() => parseProbeArgs(['--scales', '50,50']), /Invalid --scales/u);
+  assert.throws(() => parseProbeArgs(['--scales', '5000,50']), /Invalid --scales/u);
   const parsed = parseProbeArgs([
     '--scales',
     '10,200',
@@ -303,7 +277,33 @@ test('nightly age-probe workflow pins all actions, uses read-only permissions, a
   );
 });
 
-test('age probe measures real isolated child-process starts, bytes, and decoded entries across store axes', async () => {
+test('both machines must finish successfully even if the matrix loses a runner', () => {
+  const workflow = readFileSync(
+    new URL('../../.github/workflows/age-probe.yml', import.meta.url),
+    'utf8',
+  );
+  assert.match(workflow, /fail-fast: false/u);
+  assert.match(workflow, /os: \[ubuntu-latest, windows-latest\]/u);
+  assert.match(workflow, /runs-on: \$\{\{ matrix.os \}\}\s+timeout-minutes: 15/u);
+  assert.match(workflow, /name: age-probe-report-\$\{\{ runner.os \}\}/u);
+  assert.match(workflow, /needs: age-probe\s+if: always\(\)/u);
+  assert.ok(workflow.includes("process.platform + '=passed'"));
+  for (const platform of ['linux', 'win32']) {
+    assert.ok(workflow.includes('steps.probe.outputs.' + platform));
+    assert.ok(workflow.includes('needs.age-probe.outputs.' + platform));
+  }
+  const expected = workflow.match(/run: test "\$RESULT\/\$LINUX\/\$WINDOWS" = "([^"]+)"/u)?.[1];
+  assert.equal(expected, 'success/passed/passed');
+  for (const missing of [
+    'failure/passed/passed',
+    'cancelled/passed/passed',
+    'success//passed',
+    'success/passed/',
+  ])
+    assert.notEqual(missing, expected);
+});
+
+test('real workers measure cold and warm stores and flag incomplete coverage', async () => {
   const result = await runAgeProbe({
     smallScale: 2,
     largeScale: 6,
@@ -311,27 +311,24 @@ test('age probe measures real isolated child-process starts, bytes, and decoded 
     outDir: null,
     verdictPathCount: 4,
   });
-  assert.equal(result.axes.length, 3);
-  for (const axis of result.axes) {
-    assert.ok(axis.small.starts > 0, `${axis.axis} small starts`);
-    assert.ok(axis.large.bytes > axis.small.bytes, `${axis.axis} bytes grow`);
-    if (axis.axis === 'verdicts-history') {
-      // History check stays isolated from full N-verdict JSON blob decoding.
-      assert.equal(axis.small.decodedEntries, 0);
-      assert.equal(axis.large.decodedEntries, 0);
-    } else {
-      assert.ok(axis.large.decodedEntries > axis.small.decodedEntries, `${axis.axis} decoded grow`);
-    }
-    assert.ok(axis.large.peakRssMB > 0, `${axis.axis} peakRssMB`);
+  assert.equal(result.axes.length, 6, formatMarkdown(result));
+  for (const row of result.axes) {
+    assert.ok(row.small.gitStarts > 0, row.axis);
+    assert.ok(row.small.starts >= row.small.gitStarts);
+    assert.ok(row.large.bytes > row.small.bytes, row.axis);
+    if (row.axis === 'verdicts-history') assert.equal(row.large.decodedEntries, 0);
+    else assert.ok(row.large.decodedEntries > row.small.decodedEntries, row.axis);
+    assert.ok(row.large.peakRssMB > 0);
   }
   assert.equal(result.passed, false);
-  assert.ok(result.failing.some((item) => item.axis === 'decisions'));
+  assert.ok(result.failing.some((item) => item.includes('reuse')));
 });
 
 test('runs fixture generates schema-valid VerifyResult and discoverable green pointers for every replicated run', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'temrax-age-runs-valid-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const meta = await buildRunsFixture(scratch, resolveGitExecutable(), 4);
+  const git = resolveGitExecutable();
+  const meta = await buildRunsFixture(scratch, git, 4);
   const places = verifyPlaces(placesOf(meta.home!).state);
   const runFolders = readdirSync(places.results);
   assert.equal(runFolders.length, 4);
@@ -356,7 +353,60 @@ test('runs fixture generates schema-valid VerifyResult and discoverable green po
     const record = await readGreenRecord(evidence, digest);
     assert.ok(record, `expected readable green record for ${journalRunId}`);
     assert.equal(record.run, journalRunId);
+    assert.ok(candidates.has(record.binding.head));
+    const journal = loadJournal(meta.journalStoreDir!, journalRunId);
+    assert.ok(journal.dispatches.length > 0);
+    assert.ok(journal.dispatches.every((entry) => entry.terminal?.entry === 'end'));
     greenRuns.add(record.run);
   }
   assert.equal(greenRuns.size, 4);
+  const payload = { git, meta, repetition: 0 };
+  // The worker checks the production source tally and the original digest on both calls.
+  const known = measureInChild({ ...payload, axis: 'runs-known' }, scratch);
+  assert.ok(known.cold.gitStarts > 0);
+  const reused = measureInChild({ ...payload, axis: 'reuse' }, scratch);
+  assert.ok(reused.cold.gitStarts > 0 && reused.warm.gitStarts > 0);
+  assert.equal(readdirSync(meta.journalStoreDir!).length, 4);
+  assert.throws(
+    () =>
+      measureInChild(
+        { ...payload, axis: 'reuse', repetition: 1, meta: { ...meta, green: '0'.repeat(64) } },
+        scratch,
+      ),
+    /did not reuse the seed/u,
+  );
+});
+
+test('observe excludes all unknown candidates on both reads', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'temrax-age-foreign-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const git = resolveGitExecutable();
+  const meta = await buildRunsFixture(scratch, git, 4, 'unknown');
+  assert.equal(meta.expected, '0');
+  const places = verifyPlaces(placesOf(meta.home!).state);
+  const candidates = readdirSync(places.results).map(
+    (run) =>
+      parseVerifyResult(readFileSync(join(places.results, run, 'verify-result.json'), 'utf8'))
+        .candidate,
+  );
+  assert.equal(new Set(candidates).size, 4);
+  assert.ok(!candidates.includes(meta.head!));
+  const result = measureInChild({ axis: 'runs-unknown', meta, git, repetition: 0 }, scratch);
+  assert.ok(result.cold.gitStarts > 0 && result.warm.gitStarts > 0);
+});
+
+test('the supervised readers count nested Git starts and restore the initial generations', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'temrax-age-jobs-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const git = resolveGitExecutable();
+  const meta = await buildJobsFixture(scratch, git, 6);
+  const result = measureInChild({ axis: 'jobs', meta, git, repetition: 0 }, scratch);
+  for (const row of [result.cold, result.warm]) {
+    assert.ok(row.byCommand['supervised node']!.count > 0);
+    assert.ok(row.gitStarts > 0 && row.starts > row.gitStarts);
+  }
+  const generations = readdirSync(placesOf(meta.home!).gitJobDirectory).filter((name) =>
+    name.startsWith('generation-'),
+  );
+  assert.equal(generations.length, 6);
 });

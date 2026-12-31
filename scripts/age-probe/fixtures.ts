@@ -1,5 +1,5 @@
 /**
- * Deterministic private-directory fixture builders for all five age axes.
+ * Deterministic private-directory fixture builders for the age probe.
  * Everything here runs strictly outside the measured interval.
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -12,9 +12,14 @@ import {
 } from '../../packages/schema/src/governance.ts';
 import type { DirectGateDecision, Verdict } from '../../packages/schema/src/governance.ts';
 import { parseVerifyResult } from '../../packages/schema/src/verify-result.ts';
-import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
+import { parseVerifyRecord, type GreenRecord } from '../../packages/schema/src/verify.ts';
 import { canonicalJson } from '../../packages/verify/src/canonical.ts';
-import { readGreenPointer } from '../../packages/verify/src/index.ts';
+import {
+  readGreenPointer,
+  journalLine,
+  loadJournal,
+  readExecutionRecord,
+} from '../../packages/verify/src/index.ts';
 import { run } from '../../packages/cli/src/cli.ts';
 import { processHost } from '../../packages/cli/src/host.ts';
 import { readView } from '../../packages/cli/src/job-run.ts';
@@ -86,7 +91,7 @@ export function createSilentHost(home: string) {
   environment.APPDATA = join(home, 'AppData', 'Roaming');
   environment.LOCALAPPDATA = join(home, 'AppData', 'Local');
   environment.XDG_CONFIG_HOME = join(home, '.config');
-  environment.XDG_DATA_HOME = join(home, '.local', 'share');
+  environment.XDG_DATA_HOME = join(home, 'share');
   delete environment.CODEX_HOME;
   delete environment.CLAUDE_CONFIG_DIR;
   delete environment.GITHUB_TOKEN;
@@ -103,7 +108,7 @@ export function createSilentHost(home: string) {
   return { host, lines };
 }
 
-/** Axis 1 (`verdicts-read` & `verdicts-history`): N canonical review-verdict-v4 records. */
+/** `verdicts-read` & `verdicts-history`: N canonical review-verdict-v4 records. */
 export async function buildVerdictFixture(
   dir: string,
   git: string,
@@ -186,7 +191,7 @@ export async function buildVerdictFixture(
   return { repo, count: String(count) };
 }
 
-/** Axis 2 (`decisions`): N canonical direct-delivery gate-decision v2 records. */
+/** `decisions`: N canonical direct-delivery gate-decision v2 records. */
 export async function buildDecisionFixture(
   dir: string,
   git: string,
@@ -225,7 +230,11 @@ export async function buildDecisionFixture(
       await send('\n');
     }
   });
-  return { repo, count: String(count) };
+  return {
+    repo,
+    count: String(count),
+    tip: runGit(git, repo, ['rev-parse', 'refs/temrax/decisions']),
+  };
 }
 
 function writeSampleNodeProject(work: string): void {
@@ -287,27 +296,102 @@ function writeSampleNodeProject(work: string): void {
   );
 }
 
-/** Axis 3 (`runs`): N prior completed verify runs in journal/evidence/results. */
+// One side branch gives observe distinct, resolvable commits without growing main.
+async function priorCandidates(work: string, git: string, base: string, count: number) {
+  if (!count) return [];
+  const ref = 'refs/heads/prior';
+  await fastImport(git, work, async (send) => {
+    for (let i = 0; i < count; i++) {
+      const stamp = `Age Probe <age-probe@temrax.invalid> ${1700000000 + i} +0000`;
+      const body = String(i);
+      const parent = i === 0 ? `from ${base}\n` : '';
+      await send(
+        `commit ${ref}\ncommitter ${stamp}\ndata 5\nprior\n${parent}M 100644 inline history.txt\ndata ${body.length}\n${body}\n`,
+      );
+    }
+  });
+  const commits = runGit(git, work, ['log', '--format=%H %T', base + '..' + ref]).split(/\r?\n/u);
+  if (commits.length !== count) throw new Error('Missing prior commits');
+  return commits.map((line) => {
+    const [head, tree] = line.split(' ');
+    return { head: head!, tree: tree! };
+  });
+}
+
+// deliveryGreen checks the original and indexes every earlier dispatch, receipt and execution.
+function journalTemplate(root: string, evidence: string, seed: GreenRecord) {
+  const read = (digest: string) => readFileSync(join(evidence, digest.slice(0, 2), digest), 'utf8');
+  const steps = loadJournal(root, seed.run).dispatches.map(({ dispatch, terminal }) => {
+    if (terminal?.entry !== 'end') throw new Error('Missing seed completion');
+    const record = parseVerifyRecord(read(terminal.record), 'step-record');
+    if (record.origin !== 'fresh' || record.outcome !== 'passed')
+      throw new Error('Expected fresh seed pass');
+    return {
+      dispatch: parseVerifyRecord(read(dispatch), 'dispatch'),
+      record,
+      execution: readExecutionRecord(read(terminal.execution)),
+    };
+  });
+  if (!steps.length || steps.length !== seed.steps.length)
+    throw new Error('Incomplete seed journal');
+  const buckets = new Set<string>();
+  function store(value: unknown) {
+    const text = canonicalJson(value);
+    const digest = hex(text);
+    const folder = join(evidence, digest.slice(0, 2));
+    if (!buckets.has(folder)) {
+      mkdirSync(folder, { recursive: true });
+      buckets.add(folder);
+    }
+    writeFileSync(join(folder, digest), text);
+    return digest;
+  }
+  return (
+    run: string,
+    candidate: { head: string; tree: string },
+    timing: { startedAt: string; endedAt: string },
+  ) => {
+    const binding = { ...seed.binding, ...candidate };
+    const folder = join(root, run);
+    mkdirSync(folder);
+    let journal = journalLine({ entry: 'run', schemaVersion: 1, run });
+    const priorSteps = steps.map((step) => {
+      const { sequence } = step.dispatch;
+      const dispatch = store({ ...step.dispatch, run, binding, startedAt: timing.startedAt });
+      const record = store({
+        ...step.record,
+        run,
+        receipt: { ...step.record.receipt, dispatch, endedAt: timing.endedAt },
+      });
+      const execution = store({ ...step.execution, dispatch, endedAt: timing.endedAt });
+      journal += journalLine({ entry: 'start', sequence, dispatch });
+      journal += journalLine({ entry: 'end', sequence, dispatch, record, execution });
+      return { step: step.record.step, record };
+    });
+    const green = store({ ...seed, run, binding, steps: priorSteps, finishedAt: timing.endedAt });
+    writeFileSync(join(folder, 'journal'), journal);
+    writeFileSync(join(folder, 'green'), canonicalJson({ green }) + '\n');
+  };
+}
+
 export async function buildRunsFixture(
   dir: string,
   git: string,
   count: number,
+  candidates: 'known' | 'unknown' = 'known',
 ): Promise<Record<string, string>> {
-  const origin = join(dir, 'origin.git');
+  const origin = join(dir, 'origin');
   const work = join(dir, 'work');
   const home = join(dir, 'home');
   mkdirSync(origin, { recursive: true });
   mkdirSync(work, { recursive: true });
   mkdirSync(home, { recursive: true });
   createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
-  runGit(git, origin, ['init', '--quiet', '--bare', '--initial-branch=main']);
-  runGit(git, work, ['init', '--quiet', '--initial-branch=main']);
-  runGit(git, work, ['remote', 'add', 'origin', origin]);
-  writeSampleNodeProject(work);
-  runGit(git, work, ['add', '-A']);
-  runGit(git, work, ['commit', '--quiet', '-m', 'Initial project']);
-  runGit(git, work, ['push', '--quiet', '-u', 'origin', 'main']);
-  runGit(git, work, ['remote', 'set-head', 'origin', 'main']);
+  runGit(git, origin, ['init', '--quiet', '--initial-branch=main', '--template=']);
+  writeSampleNodeProject(origin);
+  runGit(git, origin, ['add', '-A']);
+  runGit(git, origin, ['commit', '--quiet', '-m', 'Initial project']);
+  runGit(git, dir, ['clone', '--quiet', origin, work]);
   const base = runGit(git, work, ['rev-parse', 'HEAD']);
 
   // Seed one real verify run on a branch so we replicate real canonical artifacts.
@@ -350,69 +434,56 @@ export async function buildRunsFixture(
     throw new Error('Seed green pointer unreadable through production reader');
   }
 
-  for (let i = 1; i < count; i += 1) {
-    const journalRunId = hex(`prior-run-${i}`).slice(0, 32);
-    const resultRunId = hex(journalRunId);
-    const priorCandidate = hex(`prior-head-${i}`, 40);
-    const priorTree = hex(`prior-tree-${i}`, 40);
+  const known = candidates === 'known';
+  const commits = known ? await priorCandidates(work, git, base, count - 1) : [];
+  const replicate = known ? journalTemplate(journalStoreDir, places.evidence, seedGreen) : null;
+  // The real seed counts toward the known population. Replace its result for the all-foreign row.
+  for (let i = known ? 1 : 0; i < count; i++) {
+    const run = hex(`prior-run-${i}`).slice(0, 32);
+    const resultRun = i === 0 ? seedRunId : hex(run);
+    const candidate = known
+      ? commits[i - 1]!
+      : { head: hex(`prior-head-${i}`, 40), tree: hex(`prior-tree-${i}`, 40) };
     const startedMs = 1700000000000 + i * 2000;
-    const priorResult = {
+    const timing = {
+      startedAt: new Date(startedMs).toISOString(),
+      endedAt: new Date(startedMs + 500).toISOString(),
+    };
+    const text = canonicalJson({
       ...seedResult,
-      run: resultRunId,
-      candidate: priorCandidate,
-      tree: priorTree,
-      timing: {
-        startedAt: new Date(startedMs).toISOString(),
-        endedAt: new Date(startedMs + 500).toISOString(),
-      },
-    };
-    const priorResultText = canonicalJson(priorResult);
-    if (i === 1 || i === count - 1) parseVerifyResult(priorResultText);
-    const resultFolder = join(places.results, resultRunId);
-    mkdirSync(resultFolder, { recursive: true });
-    writeFileSync(join(resultFolder, 'verify-result.json'), priorResultText);
-
-    const priorGreen = {
-      ...seedGreen,
-      run: journalRunId,
-      binding: {
-        ...seedGreen.binding,
-        head: priorCandidate,
-        tree: priorTree,
-      },
-    };
-    const priorGreenText = canonicalJson(priorGreen);
-    if (i === 1 || i === count - 1) parseVerifyRecord(priorGreenText, 'green-record');
-    const greenBytes = Buffer.from(priorGreenText, 'utf8');
-    const greenDigest = createHash('sha256').update(greenBytes).digest('hex');
-    const evidenceBucket = join(places.evidence, greenDigest.slice(0, 2));
-    mkdirSync(evidenceBucket, { recursive: true });
-    writeFileSync(join(evidenceBucket, greenDigest), greenBytes);
-
-    const journalFolder = join(journalStoreDir, journalRunId);
-    mkdirSync(journalFolder, { recursive: true });
-    writeFileSync(join(journalFolder, 'green'), `${canonicalJson({ green: greenDigest })}\n`);
-    if (i === 1 || i === count - 1) {
-      if (readGreenPointer(journalStoreDir, journalRunId) !== greenDigest) {
-        throw new Error(`Replicated green pointer unreadable for ${journalRunId}`);
-      }
-    }
+      run: resultRun,
+      candidate: candidate.head,
+      tree: candidate.tree,
+      timing,
+    });
+    if (i <= 1 || i === count - 1) parseVerifyResult(text);
+    const folder = join(places.results, resultRun);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'verify-result.json'), text);
+    replicate?.(run, candidate, timing);
   }
 
-  // Keep the real seed run intact so deliveryGreen / observe scan all N runs.
-  if (!existsSync(join(places.results, seedRunId, 'verify-result.json'))) {
-    throw new Error('Seed verify result missing after fixture setup');
-  }
   const obsRoot = join(dir, 'obs');
   const emptyClaude = join(dir, 'claude-empty');
   const emptyCodex = join(dir, 'codex-empty');
   mkdirSync(obsRoot, { recursive: true });
   mkdirSync(emptyClaude, { recursive: true });
   mkdirSync(emptyCodex, { recursive: true });
-  return { work, home, base, head, obsRoot, emptyClaude, emptyCodex, journalStoreDir };
+  return {
+    work,
+    home,
+    base,
+    head,
+    obsRoot,
+    emptyClaude,
+    emptyCodex,
+    journalStoreDir,
+    green: parsed.green,
+    expected: String(known ? count : 0),
+  };
 }
 
-/** Axis 4 (`jobs`): N retired supervisor generation folders in shared `places.gitJobDirectory`. */
+/** `jobs`: N retired supervisor generation folders in shared `places.gitJobDirectory`. */
 export async function buildJobsFixture(
   dir: string,
   git: string,
@@ -462,10 +533,10 @@ export async function buildJobsFixture(
   for (let gen = startGen; gen <= count; gen += 1) {
     cpSync(templateFolder, join(places.gitJobDirectory, `generation-${gen}`), { recursive: true });
   }
-  return { work, home, base, candidate };
+  return { work, home, base, candidate, count: String(Math.max(count, existing.length)) };
 }
 
-/** Axis 5 (`commits`): N linear commits on main + the exact same 1-file delivery branch. */
+/** `commits`: N linear commits on main + the exact same 1-file delivery branch. */
 export async function buildCommitsFixture(
   dir: string,
   git: string,
@@ -567,7 +638,6 @@ export async function buildCommitsFixture(
   );
   runGit(git, work, ['add', 'src/math.mjs']);
   runGit(git, work, ['commit', '--quiet', '-m', 'Add sub']);
-  runGit(git, work, ['push', '--quiet', '-u', 'origin', 'feat/delivery']);
   const head = runGit(git, work, ['rev-parse', 'HEAD']);
   const obsRoot = join(dir, 'obs');
   const emptyClaude = join(dir, 'claude-empty');
