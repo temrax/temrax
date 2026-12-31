@@ -54,62 +54,85 @@ const marker = canonicalText({
 const resolvesHead = (start: GitStart) =>
   start.args[0] === 'rev-parse' && start.args.includes('HEAD^{commit}');
 
-test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24 and 8)', async (t) => {
-  const world = await executionWorld(t);
-  const { result, starts } = await countGitStarts(
-    world.world.toy.git,
-    () => executePlan(world.input(allGreen)),
-    () => world.witnessed.length,
-  );
-  assert.equal(executed(result).verdict, 'passed');
-  assert.equal(world.witnessed.length, 3);
-  // The run's start, then for each dispatch the check before and the check after its command.
-  const moments: GitStart[][] = [];
-  for (const start of starts) {
-    if (resolvesHead(start) || moments.length === 0) moments.push([]);
-    moments.at(-1)!.push(start);
-  }
-  assert.equal(moments.length, 1 + 2 * 3, subcommands(starts).join(' '));
-  // The start keeps the very tree listing that it has compared with the disk.
-  assert.equal(subcommands(moments[0]!).filter((name) => name === 'ls-tree').length, 1);
-  const before = [
-    'rev-parse',
-    // The checkout index identifies submodules before comparing the staged tree.
-    'ls-tree',
-    'diff-index',
-    'hash-object',
-    'read-tree',
-    'ls-files',
-    'ls-files',
-    'ls-files',
-    // Listed again after the stale outputs are removed, for the inputs right before the command.
-    'ls-files',
-  ];
-  const after = before.slice(0, -1);
-  const indexes = new Set<string>();
-  for (let dispatch = 1; dispatch <= 3; dispatch += 1) {
-    const checks = [moments[2 * dispatch - 1]!, moments[2 * dispatch]!];
-    assert.deepEqual(checks.map(subcommands), [before, after]);
-    assert.equal(checks.flat().length, 17);
-    assert.ok(checks[0]!.every((start) => start.commands === dispatch - 1));
-    assert.ok(checks[1]!.every((start) => start.commands === dispatch));
-    // One temporary index per moment: read once from the bound commit, then every listing uses it.
-    const own = checks.map((check) => {
-      const named = check.filter((start) => start.index !== null);
-      assert.deepEqual(subcommands(named), [
-        'read-tree',
-        ...Array(named.length - 1).fill('ls-files'),
-      ]);
-      assert.equal(new Set(named.map((start) => start.index)).size, 1);
-      return named[0]!.index!;
-    });
-    assert.notEqual(own[0], own[1]);
-    for (const index of own) indexes.add(index);
-  }
-  assert.equal(indexes.size, 6);
-  // Every temporary index is gone once its moment is over.
-  for (const index of indexes) assert.equal(existsSync(dirname(index)), false);
-});
+const beforeDispatch = [
+  'rev-parse',
+  // The tree names the submodules and is what the staged entries are compared with.
+  'ls-tree',
+  // The staged entries, with the untracked files and folders beside them.
+  'ls-files',
+  // Every untracked file, then every untracked entry with no ignore rule applied.
+  'ls-files',
+  'ls-files',
+  // Listed again after the stale outputs are removed, for the inputs right before the command.
+  'ls-files',
+];
+// An index of version 4 is not asked for its entries: Git compares it, and lists beside a fresh one.
+const beforeDispatchWithFreshIndex = [
+  'rev-parse',
+  'ls-tree',
+  'diff-index',
+  'read-tree',
+  'ls-files',
+  'ls-files',
+  'ls-files',
+  'ls-files',
+];
+
+for (const [version, before, perDispatch] of [
+  [2, beforeDispatch, 11],
+  [4, beforeDispatchWithFreshIndex, 15],
+] as const)
+  test(`a dispatch starts ${perDispatch} Git processes with an index of version ${version} (was 17)`, async (t) => {
+    const world = await executionWorld(t);
+    world.world.toy.run('update-index', '--index-version', String(version));
+    const { result, starts } = await countGitStarts(
+      world.world.toy.git,
+      () => executePlan(world.input(allGreen)),
+      () => world.witnessed.length,
+    );
+    assert.equal(executed(result).verdict, 'passed');
+    assert.equal(world.witnessed.length, 3);
+    // The run's start, then for each dispatch the check before and the check after its command.
+    const moments: GitStart[][] = [];
+    for (const start of starts) {
+      if (resolvesHead(start) || moments.length === 0) moments.push([]);
+      moments.at(-1)!.push(start);
+    }
+    assert.equal(moments.length, 1 + 2 * 3, subcommands(starts).join(' '));
+    // The start keeps the very tree listing that it has compared with the disk.
+    assert.equal(subcommands(moments[0]!).filter((name) => name === 'ls-tree').length, 1);
+    const after = before.slice(0, -1);
+    const indexes = new Set<string>();
+    for (let dispatch = 1; dispatch <= 3; dispatch += 1) {
+      const checks = [moments[2 * dispatch - 1]!, moments[2 * dispatch]!];
+      assert.deepEqual(checks.map(subcommands), [before, after]);
+      assert.equal(checks.flat().length, perDispatch);
+      assert.ok(checks[0]!.every((start) => start.commands === dispatch - 1));
+      assert.ok(checks[1]!.every((start) => start.commands === dispatch));
+      if (version === 2) {
+        assert.ok(checks.flat().every((start) => start.index === null));
+        // Each listing that has no index of its own shows again what the checkout's index holds.
+        const listings = checks.flat().filter((start) => start.args[0] === 'ls-files');
+        assert.ok(listings.every((start) => start.args.includes('--stage')));
+        continue;
+      }
+      // One temporary index per moment: read once from the bound commit, then every listing uses it.
+      const own = checks.map((check) => {
+        const named = check.filter((start) => start.index !== null);
+        assert.deepEqual(subcommands(named), [
+          'read-tree',
+          ...Array(named.length - 1).fill('ls-files'),
+        ]);
+        assert.equal(new Set(named.map((start) => start.index)).size, 1);
+        return named[0]!.index!;
+      });
+      assert.notEqual(own[0], own[1]);
+      for (const index of own) indexes.add(index);
+    }
+    assert.equal(indexes.size, version === 2 ? 0 : 6);
+    // Every temporary index is gone once its moment is over.
+    for (const index of indexes) assert.equal(existsSync(dirname(index)), false);
+  });
 
 test('the check of a clean working tree starts these Git commands and no other', async (t) => {
   const { toy } = await toyWorld(t);
@@ -121,15 +144,12 @@ test('the check of a clean working tree starts these Git commands and no other',
       workingTreeDifference(toy, head),
     );
     assert.equal(result, null);
-    assert.deepEqual(
-      subcommands(starts).sort(),
-      ['diff-index', 'ls-tree', 'hash-object', 'read-tree', 'ls-files'].sort(),
-    );
+    assert.deepEqual(subcommands(starts).sort(), ['ls-tree', 'ls-files'].sort());
   }
-  // What is clean only since folders without a file and with ignored ones alone pass costs up to three more.
+  // What is clean only since folders without a file and with ignored ones alone pass costs up to two more.
   for (const [path, most] of [
-    ['toy/static', 6],
-    ['toy/cache/a.pyc', 8],
+    ['toy/static', 3],
+    ['toy/cache/a.pyc', 4],
   ] as const) {
     const { toy, head } = await toyWorld(t, {
       baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
@@ -430,6 +450,9 @@ test('submodule checks keep equal Git starts for 1 vs 100 files and read blobs o
   assert.equal(large.copyOutCatFile, 2);
 
   assert.deepEqual(large.copyStepsCmds, small.copyStepsCmds);
+  // The index of a submodule, also of its private copy, answers for itself.
+  for (const commands of [small.directCmds, small.copyOutCmds, small.copyStepsCmds])
+    assert.ok(!commands.includes('diff-index') && !commands.includes('read-tree'), commands.join());
   assert.equal(small.copyStepsCatFile, 2);
   assert.equal(large.copyStepsCatFile, 2);
 });

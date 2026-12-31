@@ -258,10 +258,15 @@ const define163 = define162.replace(
 );
 
 // Tests stay green when an output that others read gets a new field, so the draft has to say it.
-const define = define163.replace(
-  'Write the user, the result and the check into the draft. For',
-  'Write the user, the result and the check into the draft, and what existing output, interface or\ndata changes for whom. For',
-);
+const define = define163
+  .replace(
+    'Write the user, the result and the check into the draft. For',
+    'Write the user, the result and the check into the draft, and what existing output, interface or\ndata changes for whom. For',
+  )
+  .replace(
+    'Account for every promise of the milestone: a package, existing behavior or the remainder with\n   its reason.',
+    'Account for every promise of the milestone and every rule under "For every milestone": a package\n   whose check proves it, existing behavior or the remainder with its reason. A numbered point that\n   stands only under "Source" is not covered.',
+  );
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',

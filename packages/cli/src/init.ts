@@ -110,6 +110,7 @@ import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
 import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
+import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
 import { readManifest, scriptsOf } from './presets/javascript-project.ts';
@@ -1079,7 +1080,12 @@ function retainedPython(observed: readonly Observation[], setup: CommandSetup) {
 }
 
 /** The commands of the presets, and the tests they see but do not start. */
-function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
+function recognized(
+  root: string,
+  paths: readonly string[],
+  adapter: 'node' | 'python' | null,
+  host: Host,
+) {
   const notRun: TestsNotRun[] = [];
   const observed: Observation[] = [];
   const realRoot = realpathSync.native(root);
@@ -1096,13 +1102,23 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
     }
   };
   const inferred = new Set<TestsNotRun>();
+  const rules = new Set(paths.filter((path) => posix.basename(path) === '.gitignore'));
+  const ignored = new Map<string, boolean>();
+  const isIgnored = (path: string) => {
+    if (!ignored.has(path)) ignored.set(path, ignoredFiles(host, root, [path], rules).length > 0);
+    return ignored.get(path)!;
+  };
   const tracked = notingNotRun(findProjects(paths, readMarker), notRun, inferred).map(
     (entry): FoundProject => ({
       folder: entry.folder,
       preset: {
         ...entry.preset,
         commands: (project) => {
-          const answer = entry.preset.commands(project);
+          const answer = entry.preset.commands(
+            rules.size
+              ? { ...project, ignored: (path) => isIgnored(posix.join(entry.folder, path)) }
+              : project,
+          );
           observed.push({ project: entry, answer });
           return answer;
         },
@@ -1393,12 +1409,25 @@ async function stackSettings(
     );
     const saved = { ...standard, stack: COMMAND_STACK, settings: kept, files, profiles };
     try {
-      const { setup, notes: presetNotes, notRun, observed = [] } = recognize(root, paths, adapter);
+      const {
+        setup,
+        notes: presetNotes,
+        notRun,
+        observed = [],
+      } = recognize(root, paths, adapter, host);
       const extraNotes = unconfiguredCommands(observed, configured);
       const existing = { ...saved, presetNotes: extraNotes };
       if (setup && isDeepStrictEqual(configured, setup.commands)) {
         if (options.flag('--json'))
-          return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
+          return {
+            ...existing,
+            presetNotes: [
+              ...extraNotes,
+              ...presetNotes.filter((note) => note.startsWith(WORKSPACE_BUILD_NOTE)),
+            ],
+            notCovered: setup.withoutTests ?? [],
+            notRun,
+          };
         return {
           ...existing,
           presetNotes: [...new Set([...extraNotes, ...presetNotes])],
@@ -1430,7 +1459,7 @@ async function stackSettings(
     notRun,
     observed = [],
     retained,
-  } = recognize(root, paths, adapter);
+  } = recognize(root, paths, adapter, host);
   const keptBuiltIn = isFresh ? null : ownBuiltIn(root, adapter);
   // Schema 7 alone does not date a setup. Only renew a known earlier installation
   // whose untouched Node defaults cannot read its Jest script.
@@ -1956,7 +1985,10 @@ export async function init(
   ].flatMap((note) => (typeof note === 'string' && note ? note.split('\n') : []));
   const jsonNotes = [
     ...presetNotes.filter(
-      (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+      (note) =>
+        note === PYTHON_FILES_NOTE ||
+        note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX) ||
+        note.startsWith(WORKSPACE_BUILD_NOTE),
     ),
     ...advice,
   ];
