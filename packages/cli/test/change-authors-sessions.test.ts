@@ -54,7 +54,6 @@ test('the correction round remembers the authors of the first round', async (t) 
   const status = await c.review(codex, 'status');
   assert.equal(status.exit, EXIT.refused);
   assert.equal(status.line.hint, line.hint);
-  assert.match(line.hint, /temrax agents set --agent code-review .*default branch.*ask the user/u);
 });
 
 test('in the single-family mode the model decides', async (t) => {

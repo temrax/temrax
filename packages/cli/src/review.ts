@@ -18,9 +18,8 @@ import {
   mergeGovernanceSettings,
   operationSettings,
   reviewSettings,
-  writtenByEntries,
 } from '@temrax/core/config';
-import type { EffectiveConfig, EffectiveConfigFromV5, ReadConfinement } from '@temrax/core/config';
+import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import { GovernanceStoreRefusal, type StoredGovernanceRecord } from '@temrax/core/governance-store';
 import {
   AdapterRefusal,
@@ -157,7 +156,7 @@ import type { ClientSettings } from './providers.ts';
 import { checkDays, passedChecks } from './qualification.ts';
 import { providerOf, writerHere } from './agents/computer.ts';
 import { clientProviders } from './agents/selection.ts';
-import { newId, sameUnit, SUGGESTED, type Unit } from './agents/template.ts';
+import { SUGGESTED } from './agents/template.ts';
 import { reviewPrompt } from './reviewer.ts';
 import {
   commonFolder,
@@ -1054,102 +1053,12 @@ async function chooseReview(
   return chosen;
 }
 
-const CHECK_AUTHORS =
-  'If a session under "authors" wrote nothing, name the writers with --author <family>.';
-const NO_REVIEWER =
-  'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. ' +
-  CHECK_AUTHORS;
-
-function manualReviewer(config: EffectiveConfigFromV5, extra: Unit, fields: readonly string[]) {
-  const saved = config.models.find((model) => sameUnit(model, extra));
-  const id = saved?.id ?? newId(config.models, `${extra.provider}-review`);
-  const create = saved ? '' : `add ${JSON.stringify({ id, ...extra })} to models and `;
-  return `${create}append ${JSON.stringify(id)} to ${new Intl.ListFormat('en').format(fields)}`;
-}
-
-// Both commands replace a list. Keep the existing order and edit only the list that was used.
-function addReviewer(
-  config: EffectiveConfigFromV5,
-  role: unknown,
-  authors: readonly DeclaredAuthor[],
-): string | null {
-  const resolved = resolveRole(config, role);
-  if ('status' in resolved) return null;
-  const { entries } = resolved.listFor(authors);
-  const families = new Set(authors.map(({ family }) => family));
-  const extra = Object.values(SUGGESTED).find(
-    (unit) =>
-      !families.has(unit.family) &&
-      !config.models.some(
-        (model) => model.provider === unit.provider && families.has(model.family),
-      ),
-  );
-  if (!extra) return 'Every supported provider has an author on this change.';
-  const provider = families.size === 2 ? 'a third provider' : 'another provider';
-  const models = shellWord(
-    [...entries, extra].map(({ model, effort }) => `${model}:${effort}`).join(','),
-  );
-  const upgrade = config.schemaVersion < 7 ? 'After upgrading to schema version 7, add' : 'Add';
-  const when = ' (effective on the default branch).';
-  const agent = shellWord(resolved.role);
-  const writers = authors
-    .filter(({ kind }) => kind === 'author')
-    .map((author) => ({
-      author,
-      ...resolved.listFor([author]),
-    }));
-  // Identical lists can come from several rows. If they differ, only the general list applies.
-  const byAuthor =
-    writers.some(({ chosenBy }) => chosenBy) &&
-    writers.every((writer) => isDeepStrictEqual(writer.entries, entries));
-  if (models && !byAuthor && agent) {
-    return `${upgrade} a reviewer from ${provider} with temrax agents set --agent ${agent} --models ${models}${when}`;
-  }
-  if (
-    models &&
-    byAuthor &&
-    config.review.required.length === 1 &&
-    config.review.required[0]?.role === role
-  ) {
-    const selectors = new Set(
-      writers.map(({ author, chosenBy }) =>
-        chosenBy === 'model' ? shellWord(author.model) : SUGGESTED[author.family]?.provider,
-      ),
-    );
-    if ([...selectors].every(Boolean)) {
-      const groups = [...selectors].map((name) => `--written-by ${name} --by ${models}`);
-      return `${upgrade} a reviewer from ${provider} with temrax agents review ${groups.join(' ')}${when}`;
-    }
-  }
-  const general = `router.assignments[${config.router.assignments.findIndex((row) => row.role === role)}].profiles`;
-  const fields = byAuthor
-    ? writers.map(({ author, chosenBy }) => {
-        if (!chosenBy) return general;
-        const index = writtenByEntries(config).findIndex(
-          (row) => row.role === role && row[chosenBy] === author[chosenBy],
-        );
-        return `review.writtenBy[${index}].profiles`;
-      })
-    : [general];
-  const edit = manualReviewer(config, extra, [...new Set(fields)]);
-  return `To add a reviewer from ${provider} in temrax.config.json, ${edit}${when}`;
-}
-
-function reviewerHint(
-  { skipped, role }: Blocked['reason']['detail'],
-  authors: readonly DeclaredAuthor[],
-  config: EffectiveConfig,
-): string {
-  if (
-    !Array.isArray(skipped) ||
-    !skipped.length ||
-    !skipped.every((entry) => entry?.cause === 'family_shared') ||
-    !fromVersion5(config)
-  )
-    return NO_REVIEWER;
-  const remedy = addReviewer(config, role, authors);
-  if (!remedy) return NO_REVIEWER;
-  return `Every model that may review wrote in this change, or one of its family did. ${remedy} Before setting this role's policy to "any" in review.familyPolicy, ask the user whether to allow self-review. ${CHECK_AUTHORS}`;
+function reviewerHint({ skipped }: Blocked['reason']['detail']): string {
+  return Array.isArray(skipped) &&
+    skipped.length > 0 &&
+    skipped.every((entry) => entry?.cause === 'family_shared')
+    ? 'Every model that may review wrote in this change, or one of its family did. Add a reviewer of a provider that did not, on the page Agents of "temrax ui" or with "temrax agents set". It takes effect once it is on the default branch. Only the user decides whether a family may review its own work. If a session under "authors" wrote nothing, name the writers with --author <family>.'
+    : 'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
 }
 
 export function correctionWarning(
@@ -1461,17 +1370,12 @@ const authorship = ({ from, authors, planning = 0 }: Declared) => ({
 });
 
 /** The answer when no model may review. A call without options learns what to do. */
-export const notAssigned = (
-  reason: Blocked['reason'],
-  known: Declared,
-  config: EffectiveConfig,
-  isShort = true,
-) => ({
+export const notAssigned = (reason: Blocked['reason'], known: Declared, isShort = true) => ({
   status: 'blocked',
   reason,
   authors: authorship(known),
   ...(isShort && reason.code === 'no_eligible_profile'
-    ? { hint: reviewerHint(reason.detail, known.authors.entries, config) }
+    ? { hint: reviewerHint(reason.detail) }
     : {}),
 });
 
@@ -1654,7 +1558,7 @@ async function checkSelection(
   target: PullTarget,
   authors: AuthorDeclaration | null,
   firstRole: string | null,
-): Promise<void> {
+): Promise<AuthorDeclaration | null> {
   const { config, plan, newest, pair } = planned;
   const record = plan?.status === 'current' ? newest!.record : null;
   if (
@@ -1677,7 +1581,8 @@ async function checkSelection(
   }
   if (authors && authors.candidate !== pair.head)
     throw new CliRefusal('authors_unbound', 'the author declaration must name the current head');
-  if ((target.profile === null && record?.kind !== 'verdict') || 'cause' in planned.read) return;
+  if ((target.profile === null && record?.kind !== 'verdict') || 'cause' in planned.read)
+    return authors;
   requireReadRole(config, target.role);
   const declaration =
     authors ?? (record && { candidate: pair.head, entries: record.binding.authors });
@@ -1690,7 +1595,7 @@ async function checkSelection(
     // Without a declaration a new round can check only the lists of the role.
     if (!target.profile || !listedProfiles(config, target.role).includes(target.profile))
       ineligible();
-    return;
+    return null;
   }
   const assign = await assignmentFor(planned, target, declaration, firstRole);
   const assignment = assign(planned.read);
@@ -1709,6 +1614,7 @@ async function checkSelection(
       used.effort !== chosen.effort)
   )
     throw new CliRefusal('record_mismatch', 'the selected profile has changed since this review');
+  return declaration;
 }
 
 // `status`: the role's records, the newest one's standing and the next round; no job, no write.
@@ -1770,7 +1676,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
         pullRequest,
         roles,
       };
-      const answer = { ...fields, exit: EXIT.refused, ...notAssigned(first.reason, known, config) };
+      const answer = { ...fields, exit: EXIT.refused, ...notAssigned(first.reason, known) };
       host.write(JSON.stringify(answer));
       return EXIT.refused;
     }
@@ -2229,9 +2135,9 @@ async function checkStored(
   { target, planned }: Pick<Chosen, 'target' | 'planned'>,
   authors: AuthorDeclaration,
   firstRole: string | null,
-): Promise<void> {
+) {
   try {
-    await checkSelection(planned, target, authors, firstRole);
+    return await checkSelection(planned, target, authors, firstRole);
   } catch (error) {
     const codes = ['no_eligible_profile', 'profile_not_eligible'];
     if (!(error instanceof CliRefusal) || !codes.includes(error.code)) throw error;
@@ -2274,15 +2180,13 @@ async function checkWriters(
   chosen: Chosen,
   { authors, open = null }: Declared,
   firstRole: string | null,
-): Promise<void> {
+) {
   const { plan, newest } = chosen.planned;
   // The authors of a role result have to be the same ones, which an open question cannot show.
   const counts = open === null || newest?.record.kind === 'verdict';
-  for (const review of [
-    ...chosen.passed,
-    ...(plan?.status === 'current' && counts ? [chosen] : []),
-  ])
-    await checkStored(review, authors, firstRole);
+  for (const review of chosen.passed) await checkStored(review, authors, firstRole);
+  if (plan?.status === 'current' && counts) return checkStored(chosen, authors, firstRole);
+  return authors;
 }
 
 async function readOrder(host: Host, { gh, githubHost, target }: Here): Promise<string> {
@@ -2372,15 +2276,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     if (target.operation !== 'review') return hint ? { hint } : {};
     const used = plan?.status === 'current' ? planned.roundsUsed! : planned.units!;
     const changes = answer.reasons.includes('changes_required');
-    const warning = changes
-      ? correctionWarning(
-          config,
-          target.role,
-          authors.entries,
-          host.environment,
-          request.callerProvider,
-        )
-      : '';
+    const warning =
+      changes && checked && open === null
+        ? correctionWarning(
+            config,
+            target.role,
+            checked.entries,
+            host.environment,
+            request.callerProvider,
+          )
+        : '';
     return roundSummary(
       used,
       review.rounds,
@@ -2425,10 +2330,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   }
   const given = declaredAuthors(request.authors, target, planned);
   const known = here === null ? given! : await authorsHere(host, here, given, planned);
-  if (here !== null) await checkWriters(chosen, known, request.firstRole);
   const { authors, open = null } = known;
+  const checked =
+    here !== null
+      ? await checkWriters(chosen, known, request.firstRole)
+      : plan.status === 'current'
+        ? await checkSelection(planned, target, authors, request.firstRole)
+        : authors;
   if (plan.status === 'current') {
-    if (here === null) await checkSelection(planned, target, given!.authors, request.firstRole);
     // No job: the effective record answers, and is reported from the record alone.
     const stored = planned.newest!;
     const answer = recordAnswer(stored.record, config);
@@ -2465,7 +2374,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     });
   if (open !== null) throw open;
   const refused = (reason: Blocked['reason']) =>
-    out(EXIT.refused, notAssigned(reason, known, config, here !== null));
+    out(EXIT.refused, notAssigned(reason, known, here !== null));
   const assign = await assignmentFor(planned, target, authors, request.firstRole);
   const first = assign(read);
   if (first.status !== 'assigned') return refused(first.reason);
