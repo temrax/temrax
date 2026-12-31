@@ -1,6 +1,6 @@
 {
   "name": "@temrax/review",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Independent review assignment and verdict recording for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -39,8 +39,8 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.2",
-    "@temrax/router": "workspace:1.6.2",
-    "@temrax/schema": "workspace:1.6.2"
+    "@temrax/core": "workspace:1.6.3",
+    "@temrax/router": "workspace:1.6.3",
+    "@temrax/schema": "workspace:1.6.3"
   }
 }
