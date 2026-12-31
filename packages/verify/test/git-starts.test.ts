@@ -450,6 +450,9 @@ test('submodule checks keep equal Git starts for 1 vs 100 files and read blobs o
   assert.equal(large.copyOutCatFile, 2);
 
   assert.deepEqual(large.copyStepsCmds, small.copyStepsCmds);
+  // The index of a submodule, also of its private copy, answers for itself.
+  for (const commands of [small.directCmds, small.copyOutCmds, small.copyStepsCmds])
+    assert.ok(!commands.includes('diff-index') && !commands.includes('read-tree'), commands.join());
   assert.equal(small.copyStepsCatFile, 2);
   assert.equal(large.copyStepsCatFile, 2);
 });

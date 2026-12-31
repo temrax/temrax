@@ -615,6 +615,9 @@ test('a file that is gone, no file, or of another size at its end has no digest'
   const handle = await open(place);
   const prototype = Object.getPrototypeOf(handle);
   await handle.close();
+  const other = t.mock.method(prototype, 'stat', async () => ({ isFile: () => false, size: 4 }));
+  assert.equal(await fileBlobDigest(place, 40), null, 'no file');
+  other.mock.restore();
   // It had this size when it was opened: it grew, or it was cut off.
   for (const size of [0, 3, 5]) {
     const status = t.mock.method(prototype, 'stat', async () => ({ isFile: () => true, size }));
