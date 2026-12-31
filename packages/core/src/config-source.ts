@@ -63,7 +63,11 @@ interface GitAnswer {
   readonly stdout: Buffer;
 }
 
-function askGit(source: BaseSource, args: readonly string[], input: Buffer): Promise<GitAnswer> {
+function askGit(
+  source: BaseSource,
+  args: readonly string[],
+  input: string | Buffer = '',
+): Promise<GitAnswer> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       source.gitExecutable,
@@ -89,11 +93,23 @@ const configurationFile = 'temrax.config.json';
  */
 export type NoConfiguration = 'no_object' | 'no_commit' | 'no_file' | 'unreadable';
 
-/** What `cat-file --batch` is asked to read the configuration at a commit: the commit, its tree, the file. */
-const questionNames = (commit: string) =>
-  [commit, `${commit}^{tree}`, `${commit}:${configurationFile}`] as const;
-export const configurationQuestion = (commit: string): Buffer =>
-  Buffer.from(questionNames(commit).join('\n') + '\n', 'utf8');
+/** The path of each of these nested folders from the top: `a`, then `a/b`. */
+const pathsOf = (folders: readonly string[]) =>
+  folders.map((_, index) => folders.slice(0, index + 1).join('/'));
+
+/**
+ * What `cat-file --batch` is asked to read the configuration at a commit: the commit, its tree, each
+ * of the nested `folders` that lead to the file, and the file.
+ */
+export const configurationQuestion = (commit: string, folders: readonly string[] = []): Buffer =>
+  Buffer.from(
+    [
+      commit,
+      `${commit}^{tree}`,
+      ...pathsOf([...folders, configurationFile]).map((path) => `${commit}:${path}`),
+    ].join('\n') + '\n',
+    'utf8',
+  );
 
 class UnreadableAnswer extends Error {}
 
@@ -107,7 +123,7 @@ function isContentOf(object: string, type: 'blob' | 'commit' | 'tree', bytes: Bu
 function batchAnswer(output: Buffer, start: number, name: string) {
   const lineEnd = output.indexOf(0x0a, start);
   if (lineEnd < 0) throw new UnreadableAnswer();
-  const header = output.toString('latin1', start, lineEnd);
+  const header = output.toString('utf8', start, lineEnd);
   if (header === `${name} missing`) return { found: null, end: lineEnd + 1 };
   const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
   const bytesEnd = lineEnd + 1 + Number(match?.[3]);
@@ -116,10 +132,13 @@ function batchAnswer(output: Buffer, start: number, name: string) {
   return { found: { object: match[1]!, type: match[2]!, bytes }, end: bytesEnd + 1 };
 }
 
-/** The object of the one regular file `name` in the bytes of a tree, or `null`. */
-function regularFileIn(tree: Buffer, idBytes: number, name: string): string | null {
+const folderMode = 0o040000;
+const fileMode = 0o100000;
+
+/** The object of the one entry `name` of that kind in the bytes of a tree, or `null`. */
+function entryIn(tree: Buffer, idBytes: number, name: string, kind: number): string | null {
   const wanted = Buffer.from(name, 'utf8');
-  const files: (string | null)[] = [];
+  const entries: (string | null)[] = [];
   for (let start = 0; start < tree.length;) {
     const space = tree.indexOf(0x20, start);
     const nul = tree.indexOf(0, start);
@@ -128,29 +147,39 @@ function regularFileIn(tree: Buffer, idBytes: number, name: string): string | nu
     if (tree.subarray(space + 1, nul).equals(wanted)) {
       // Git takes an unusual mode of a regular file for one of the two that it writes itself.
       const mode = Number.parseInt(tree.toString('latin1', start, space), 8);
-      files.push((mode & 0o170000) === 0o100000 ? tree.toString('hex', nul + 1, end) : null);
+      entries.push((mode & 0o170000) === kind ? tree.toString('hex', nul + 1, end) : null);
     }
     start = end;
   }
-  return files.length === 1 ? files[0]! : null;
+  return entries.length === 1 ? entries[0]! : null;
 }
 
-function readAnswer(commit: string, output: Buffer): Buffer | NoConfiguration {
-  const [commitName, treeName, fileName] = questionNames(commit);
-  const { found: top, end: treeStart } = batchAnswer(output, 0, commitName);
+function readAnswer(
+  commit: string,
+  folders: readonly string[],
+  output: Buffer,
+): Buffer | NoConfiguration {
+  const { found: top, end: treeStart } = batchAnswer(output, 0, commit);
   if (top === null) return 'no_object';
   if (top.type !== 'commit' || top.object !== commit || !isContentOf(commit, 'commit', top.bytes))
     return 'no_commit';
-  const { found: tree, end: fileStart } = batchAnswer(output, treeStart, treeName);
-  if (
-    tree?.type !== 'tree' ||
-    !top.bytes.toString('latin1').startsWith(`tree ${tree.object}\n`) ||
-    !isContentOf(tree.object, 'tree', tree.bytes)
-  )
-    return 'unreadable';
-  const listed = regularFileIn(tree.bytes, commit.length / 2, configurationFile);
-  if (listed === null) return 'no_file';
-  const { found: file, end } = batchAnswer(output, fileStart, fileName);
+  let { found: tree, end } = batchAnswer(output, treeStart, `${commit}^{tree}`);
+  let listed: string | null =
+    /^tree ([0-9a-f]+)\n/u.exec(top.bytes.toString('latin1'))?.[1] ?? null;
+  const names = [...folders, configurationFile];
+  for (const [index, path] of pathsOf(names).entries()) {
+    if (
+      tree?.type !== 'tree' ||
+      tree.object !== listed ||
+      !isContentOf(tree.object, 'tree', tree.bytes)
+    )
+      return 'unreadable';
+    const kind = index === folders.length ? fileMode : folderMode;
+    listed = entryIn(tree.bytes, commit.length / 2, names[index]!, kind);
+    if (listed === null) return 'no_file';
+    ({ found: tree, end } = batchAnswer(output, end, `${commit}:${path}`));
+  }
+  const file = tree;
   // A forged tree can point a file entry at a tag or at an object that is not there.
   if (file === null || (file.object === listed && file.type !== 'blob')) return 'no_file';
   if (file.object !== listed || !isContentOf(listed, 'blob', file.bytes) || end !== output.length)
@@ -160,27 +189,40 @@ function readAnswer(commit: string, output: Buffer): Buffer | NoConfiguration {
 
 /**
  * The configuration's bytes from Git's answer to `configurationQuestion`, or why there are none. The
- * commit, its tree and the file each have to hash to the ID that names them. Nothing is kept: every
+ * commit, every tree on the way and the file each have to hash to the ID that names them. Nothing is kept: every
  * reading asks Git again.
  */
-export function configurationAnswer(commit: string, answer: GitAnswer): Buffer | NoConfiguration {
+export function configurationAnswer(
+  commit: string,
+  answer: GitAnswer,
+  folders: readonly string[] = [],
+): Buffer | NoConfiguration {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)) return 'no_commit';
   // Without a single answer Git could not open the repository, which then has no such commit.
   if (answer.code !== 0) return answer.stdout.length === 0 ? 'no_object' : 'unreadable';
   try {
-    return readAnswer(commit, answer.stdout);
+    return readAnswer(commit, folders, answer.stdout);
   } catch (error) {
     if (error instanceof UnreadableAnswer) return 'unreadable';
     throw error;
   }
 }
 
+/** The folders that lead from the top of the repository to `source.repository`: none at the top. */
+async function foldersTo(source: BaseSource): Promise<readonly string[]> {
+  const { code, stdout } = await askGit(source, ['rev-parse', '--show-prefix']);
+  // Git ends the path with a slash and the line. A name with a line break cannot be asked about.
+  const path = /^((?:[^\n/]+\/)*)\n$/u.exec(stdout.toString('utf8'))?.[1];
+  if (code !== 0 || path === undefined) throw new ConfigRefusal('source_unavailable', 'project');
+  return path.split('/').slice(0, -1);
+}
+
+// The configuration of a project in a folder of its repository stands in that folder.
 async function readBase(source: BaseSource): Promise<Buffer> {
-  const question = configurationQuestion(source.commit);
-  const bytes = configurationAnswer(
-    source.commit,
-    await askGit(source, ['cat-file', '--batch'], question),
-  );
+  const folders = await foldersTo(source);
+  const question = configurationQuestion(source.commit, folders);
+  const answer = await askGit(source, ['cat-file', '--batch'], question);
+  const bytes = configurationAnswer(source.commit, answer, folders);
   if (bytes === 'no_object' || bytes === 'no_file')
     throw new ConfigRefusal('source_unavailable', 'project');
   // Never report an object that Git cannot vouch for as an absent configuration.

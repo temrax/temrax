@@ -145,14 +145,14 @@ test(
   },
 );
 
-test('the configuration is read with one Git start, and an object with other content is refused, not absent', async (context) => {
+test('the configuration is read with two Git starts, and an object with other content is refused, not absent', async (context) => {
   const { source } = await repositoryFixture(context);
   const { repository, commit } = source;
   const git = (...args: string[]) =>
     execFileSync(gitExecutable, ['-C', repository, ...args], { encoding: 'utf8' }).trim();
   const { result, starts } = await countGitStarts(gitExecutable, () => loadConfig({ source }));
   assert.equal(result.router.maxBudgetUsd, 7);
-  assert.equal(starts.length, 1);
+  assert.equal(starts.length, 2);
   const blob = git('rev-parse', `${commit}:temrax.config.json`);
   const other = objectFile('blob', '{"schemaVersion":1,"router":{"maxBudgetUsd":9}}');
   const refusedAs = (code: string) => (error: unknown) =>
@@ -185,7 +185,54 @@ test('a commit without the file, a missing commit and an object that is no commi
       (error) => error instanceof ConfigRefusal && error.code === code,
       JSON.stringify(change),
     );
-  // The file in the top folder counts from every folder of the repository, as in verification.
-  const below = await loadConfig({ source: { ...source, repository: folder } });
-  assert.equal(below.router.maxBudgetUsd, 7);
+  // The file in the top folder is not the one of a project in a folder below.
+  await assert.rejects(
+    loadConfig({ source: { ...source, repository: folder } }),
+    (error) => error instanceof ConfigRefusal && error.code === 'source_unavailable',
+  );
 });
+
+for (const [where, atTop] of [
+  ['only there', false],
+  ['there and at the top', true],
+] as const)
+  test(`a project in a folder is read with the configuration that stands ${where}`, async (context) => {
+    const { source } = await repositoryFixture(context);
+    const { repository } = source;
+    const git = (...args: string[]) =>
+      execFileSync(gitExecutable, ['-C', repository, ...args], { encoding: 'utf8' }).trim();
+    const name = 'pakete/zweites ä 中';
+    const folder = join(repository, ...name.split('/'));
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, 'temrax.config.json'),
+      '{"schemaVersion":1,"router":{"maxBudgetUsd":3}}',
+    );
+    git('add', '-A');
+    if (!atTop) git('rm', '--quiet', 'temrax.config.json');
+    const identity = ['-c', 'user.name=Toy Author', '-c', 'user.email=toy@example.invalid'];
+    git(...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy folder');
+    const commit = git('rev-parse', 'HEAD');
+    // What stands in the folder now does not count, only the commit.
+    await writeFile(join(folder, 'temrax.config.json'), 'changed');
+    const below = { ...source, repository: folder, commit };
+    assert.equal((await loadConfig({ source: below })).router.maxBudgetUsd, 3);
+    const refusedAs = (code: string) => (error: unknown) =>
+      error instanceof ConfigRefusal && error.code === code;
+    // The commit before had no such folder.
+    await assert.rejects(
+      loadConfig({ source: { ...below, commit: source.commit } }),
+      refusedAs('source_unavailable'),
+    );
+    const top = loadConfig({ source: { ...source, commit } });
+    if (atTop) assert.equal((await top).router.maxBudgetUsd, 7);
+    else await assert.rejects(top, refusedAs('source_unavailable'));
+    // Every tree on the way has to be the one its ID names.
+    for (const at of ['pakete', name]) {
+      const tree = git('rev-parse', `${commit}:${at}`);
+      const restore = swapObjectFile(repository, tree, objectFile('tree', ''));
+      await assert.rejects(loadConfig({ source: below }), refusedAs('unsupported_source'), at);
+      restore();
+    }
+    assert.equal((await loadConfig({ source: below })).router.maxBudgetUsd, 3);
+  });
