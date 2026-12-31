@@ -66,7 +66,7 @@ test('a protected main without a merge queue is tested and judged, and the landi
     execution: (slot) => {
       const execute = host.execution(slot);
       return async (request) => {
-        if (request.executable === process.execPath) return execute(request);
+        if (request.executable === host.node) return execute(request);
         started.add(request.executable);
         throw new Error('stopped in the test');
       };

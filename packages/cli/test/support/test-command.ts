@@ -23,6 +23,7 @@ import { runCommand, type RunnableCommand } from '../../src/commands/run-command
 import type { Host } from '../../src/host.ts';
 import { git } from './gate-world.ts';
 import { adapter } from './queue-world.ts';
+import { withSmallNode } from './small-node.ts';
 import { gitPath, makeHost, removeAll } from './world.ts';
 
 export const suite = (cases: string, attributes = '') =>
@@ -180,7 +181,7 @@ function evidenceOf({ name, format }: TestCommandConfig, reports: string, exit: 
 
 /** A project whose `change` is verified against its base with `temrax verify run`. */
 export function commandWorld(t: TestContext, files: Files, config: unknown, change: Files = {}) {
-  const world = makeHost(t);
+  const world = withSmallNode(makeHost(t));
   const repository = makeRepository(world.root, {
     'temrax.config.json': JSON.stringify(config),
     ...files,

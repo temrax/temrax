@@ -46,22 +46,12 @@ export const files = {
 export function verifySelection(path: string, expected: readonly string[]) {
   return async (t: TestContext) => {
     const change: Record<string, string> =
-      path === 'temrax.config.json'
-        ? { [path]: JSON.stringify(configuration([web])) }
-        : path === 'temrax.config.json+shared'
-          ? { 'temrax.config.json': JSON.stringify(configuration([web])), 'shared/a': 'new' }
-          : path === 'mixed'
-            ? { 'web/a': 'new', README: 'unowned' }
-            : {};
+      path === 'temrax.config.json' ? { [path]: JSON.stringify(configuration([web])) } : {};
     const world = commandWorld(t, files, configuration(commands), change);
     if (path.startsWith('rename')) {
       if (path === 'rename') {
         mkdirSync(join(world.repository, 'web'), { recursive: true });
         git(world.repository, ['mv', 'backend/a', 'web/a']);
-      } else if (path === 'rename-out') {
-        git(world.repository, ['mv', 'backend/a', 'outside']);
-      } else if (path === 'rename-in') {
-        git(world.repository, ['mv', 'outside-file', 'web/moved-in']);
       } else if (path === 'rename-same') {
         git(world.repository, ['mv', 'web/existing', 'web/renamed']);
       } else if (path === 'rename-case') {

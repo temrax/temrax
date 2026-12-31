@@ -5,7 +5,6 @@ import {
   assertRow,
   bench,
   execute,
-  noCompilerTools,
   plans,
   rowsOf,
   type PlanName,
@@ -25,7 +24,7 @@ for (const plan of Object.keys(plans) as PlanName[]) {
 }
 
 test('executePlan with a tool the profile does not resolve', async (t) => {
-  const b = await bench(t, 'std', { tools: noCompilerTools });
+  const b = await bench(t, 'std', { withoutTool: 'toy-compiler' });
   for (const row of rowsOf('std', true)) {
     await t.test(row.name, async (s) => {
       await assertRow(b, row, await execute(s, b, row.given));

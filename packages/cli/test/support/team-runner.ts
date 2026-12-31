@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type TestContext } from 'node:test';
 import { run } from '../../src/cli.ts';
+import { withSmallNode } from './small-node.ts';
 import { makeHost } from './world.ts';
 import { git } from './gate-world.ts';
 import {
@@ -31,7 +32,7 @@ export function fixture(
   changes: Record<string, string> = {},
   advance = false,
 ) {
-  const world = makeHost(t, null);
+  const world = withSmallNode(makeHost(t, null));
   const summary = join(world.root, 'summary');
   const event = join(world.root, 'event.json');
   const repository = makeRepository(world.root, {

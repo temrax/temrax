@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildView, MAX_BLOB_BYTES, type GitObjects, type SecurityRules } from '@temrax/router';
 import type { Execution } from '@temrax/supervisor/execution';
@@ -14,6 +16,7 @@ import {
   readGitMetadata,
   readGitObjects,
 } from '../src/git-objects.ts';
+import { plainExecution } from './support/review-platform.ts';
 import { gitPath } from './support/world.ts';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -949,5 +952,60 @@ cp.spawn = () => {
     Buffer.concat([Buffer.from(`${realId} blob ${realBlob.length}\n`), realBlob, Buffer.from('X')]), // bad trailer
   ]) {
     await assert.rejects(runWith(hostile, [realId]), GitReadFailure);
+  }
+});
+
+test('the reader inside a test process answers and ends as the started program does', async (t) => {
+  const repo = makeRepo(t);
+  repo.write('a.txt', 'one\n');
+  const base = repo.commit('base');
+  repo.write('a.txt', 'two\n');
+  const candidate = repo.commit('candidate');
+  const input = {
+    node: process.execPath,
+    git: gitPath(),
+    repository: repo.folder,
+    workingFolder: repo.folder,
+    environment: winEnv(),
+    deadline: Date.now() + 60_000,
+  };
+  const { spawn } = childProcess;
+  let gitStarts = 0;
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
+    gitStarts += 1;
+    return spawn(...args);
+  }) as typeof spawn;
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.spawn = spawn;
+    syncBuiltinESMExports();
+  });
+  const both: Execution = async (command) => {
+    const answer = await plainExecution(command);
+    assert.deepEqual(answer, await directExecution()(command));
+    return answer;
+  };
+  const metadata = (from: string) =>
+    readGitMetadata({ ...input, execution: both, base: from, candidate });
+  const blobs = (id: string) => readGitBlobs({ ...input, execution: both, ids: [id] });
+
+  const [change] = (await metadata(base)).diff;
+  const { loaded } = await blobs(change!.candidateId!);
+  assert.equal(Buffer.from(loaded.get(change!.candidateId!)!.bytes).toString('utf8'), 'two\n');
+
+  // The first Git program finds the fault. No other one starts behind the answer, and a late error
+  // of the reader would fail this test.
+  const missing = '1'.repeat(40);
+  for (const [read, line] of [
+    [metadata, /bad object/u],
+    [blobs, /object missing/u],
+  ] as const) {
+    gitStarts = 0;
+    await assert.rejects(
+      read(missing),
+      (error: unknown) => error instanceof GitReadFailure && line.test(error.line),
+    );
+    await nextTurn();
+    assert.equal(gitStarts, 1);
   }
 });
