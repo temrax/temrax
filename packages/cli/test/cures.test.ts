@@ -55,7 +55,7 @@ test('a single reported difference keeps the original answer', () => {
   );
 });
 
-test('a missing program or variable points to the failed command test without quoting its message', () => {
+test('a missing program points to the failed command test without quoting its message', () => {
   for (const reason of [
     'initdb: command not found',
     '/bin/sh: 1: initdb: not found',
@@ -65,13 +65,6 @@ test('a missing program or variable points to the failed command test without qu
     "'initdb' is not recognized as an internal or external command",
     "The term 'initdb' is not recognized as the name of a cmdlet",
     'exec: "initdb": executable file not found in $PATH',
-    'Missing environment variable: PG_BIN',
-    'PG_BIN environment variable not set!',
-    'Environment variable PG_BIN is required',
-    'PG_BIN is not set',
-    'line 3: PG_BIN: unbound variable',
-    'Missing env var PG_BIN',
-    'Required environment variable PG_BIN is not defined',
   ]) {
     const failed = { ...command(['starts']), reasons: [{ name: 'starts', reason }] };
     assert.equal(
@@ -88,6 +81,9 @@ test('ordinary failures keep their answer even when a test name mentions a missi
     'Expected 3, got 2',
     "ENOENT: no such file or directory, open 'cart.json'",
     'The date is not recognized as valid',
+    // A test can demand a variable on purpose.
+    'PG_BIN is not set',
+    'Missing environment variable: PG_BIN',
   ]) {
     const failed = { ...command([name], 'log'), reasons: [{ name, reason }] };
     assert.equal(

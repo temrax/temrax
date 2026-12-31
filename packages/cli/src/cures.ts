@@ -14,7 +14,7 @@ import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
 import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/judge.ts';
 import { isCheckFormat } from './commands/settings.ts';
-import { missingProgramOrVariable, missingTestInput, type RedStep } from './red-steps.ts';
+import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
 
 export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax to read it.';
@@ -596,7 +596,7 @@ export function runCure(
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined) {
-        if (failures.some((step) => step[missingTestInput] && step.details))
+        if (failures.some((step) => step[programNotFound] && step.details))
           return testEnvironmentHint('the report in "failures[].details"');
         if (failures.some(({ failed }) => failed.length > 0)) return cures.redTest;
         if (failures.some(({ globalSetup }) => globalSetup))
@@ -612,11 +612,7 @@ export function runCure(
       const failedTests = commands.filter(
         (entry) => entry.failed.length > 0 && !isCheckFailure(entry),
       );
-      if (
-        failedTests.some(({ reasons }) =>
-          reasons?.some(({ reason }) => missingProgramOrVariable(reason)),
-        )
-      )
+      if (failedTests.some(({ reasons }) => reasons?.some(({ reason }) => missingProgram(reason))))
         return testEnvironmentHint('"commands[].reasons"');
       if (failedTests.length > 0)
         return failedTests.some(({ output }) => output !== undefined)

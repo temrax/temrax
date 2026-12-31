@@ -120,28 +120,26 @@ export async function greenCaseCounts(
   }
 }
 
-// Carry only the diagnosis to the hint. A symbol keeps it out of the JSON answer.
-export const missingTestInput = Symbol('missing program or environment variable');
+// Carry only the diagnosis to the hint. A symbol keeps it out of the JSON answer. A missing variable
+// gets no hint: a test can demand it on purpose, so its message proves no difference to the shell.
+export const programNotFound = Symbol('a failed test did not find a program');
 
-const missingInputMessages = [
+const missingProgramMessages = [
   /\b(?:command not found|executable file not found|is not a docker command)\b/iu,
   /\b(?:sh|bash|dash|zsh):[^\r\n]*: not found\b/iu,
   /\bnot recognized as (?:an internal|the name of a (?:cmdlet|command|function)|a command)\b/iu,
   /\b(?:spawn(?:Sync)?|exec(?:File)?) [^\r\n]+ ENOENT\b/iu,
-  /\b[A-Z][A-Z0-9_]+(?:: unbound variable| (?:is )?(?:not set|unset)| must be set)\b/u,
-  /\bmissing (?:required )?env(?:ironment)? var(?:iable)?\b/iu,
-  /\benv(?:ironment)? var(?:iable)?\b[^\r\n]{0,80}\b(?:not set|not defined|unset|missing|required|undefined)\b/iu,
 ];
 
-export function missingProgramOrVariable(message: string): boolean {
-  return missingInputMessages.some((pattern) => pattern.test(message));
+export function missingProgram(message: string): boolean {
+  return missingProgramMessages.some((pattern) => pattern.test(message));
 }
 
 export interface RedStep {
   readonly step: string;
   readonly failed: readonly string[];
   readonly globalSetup?: true;
-  readonly [missingTestInput]?: true;
+  readonly [programNotFound]?: true;
   /** The stored report with the messages of the failed tests. */
   readonly details?: string;
 }
@@ -158,7 +156,7 @@ const records = (value: unknown): Record<string, unknown>[] =>
     ? value.filter((entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
     : [];
 
-type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof missingTestInput>;
+type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof programNotFound>;
 
 function playwrightFailures(report: Uint8Array): ReportedFailures {
   const document: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(report));
@@ -177,7 +175,7 @@ function playwrightFailures(report: Uint8Array): ReportedFailures {
           if (status !== 'unexpected') continue;
           const last = records(results).at(-1);
           missing ||= records([last?.error, ...records(last?.errors)]).some(
-            ({ message }) => typeof message === 'string' && missingProgramOrVariable(message),
+            ({ message }) => typeof message === 'string' && missingProgram(message),
           );
           const prefix =
             typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';
@@ -198,7 +196,7 @@ function playwrightFailures(report: Uint8Array): ReportedFailures {
   return {
     failed,
     ...(setup && { globalSetup: true }),
-    ...(missing ? { [missingTestInput]: true } : {}),
+    ...(missing ? { [programNotFound]: true } : {}),
   };
 }
 
@@ -233,8 +231,8 @@ function failureSummary(
   failed: string[],
   cases: readonly { message?: string }[],
 ): ReportedFailures {
-  return cases.some(({ message }) => message && missingProgramOrVariable(message))
-    ? { failed, [missingTestInput]: true }
+  return cases.some(({ message }) => message && missingProgram(message))
+    ? { failed, [programNotFound]: true }
     : { failed };
 }
 
