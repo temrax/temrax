@@ -472,7 +472,9 @@ when a step writes beside it); an
 untracked ignore file that was there at the start is still there with the bytes it had then (one inside a cache
 folder that the tree ignores whole may change; on Windows a file in a folder whose name ends in a dot is
 not seen here); and, before the start and before and after every completed dispatch (including the
-last step), the environment and the tools read again give the bound profile digest. Before a
+last step), the environment and the tools read again give the bound profile digest. One such reading
+takes the bytes of a file that several tools share only once; no digest is kept for a later check,
+and the tool digest of a dispatch is a reading of its own. Before a
 dispatch it runs once the slot hold is acquired, right before anything is removed and the command
 starts, so nothing waits between the check and the start. A failed check before a dispatch blocks it
 (`tree_changed` or `profile_changed`, run reason `stale_plan`) and stops the run; after a dispatch
