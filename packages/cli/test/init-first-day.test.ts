@@ -1,6 +1,7 @@
 // Setup in a project that existed before: its formatter, its Git settings, a second setup after a
 // change of mind, and what setup says when it stops.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs, {
   chmodSync,
   existsSync,
@@ -18,7 +19,8 @@ import { run } from '../src/cli.ts';
 import { withDenied } from '../src/claude-settings.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
-import { previousProcedures } from '../src/procedure.ts';
+import { previousProcedures, procedure } from '../src/procedure.ts';
+import { skillFiles } from '../src/skills.ts';
 import { git } from './support/gate-world.ts';
 import { makeHost } from './support/world.ts';
 
@@ -145,6 +147,43 @@ test('the section stays ours whatever a formatter did to its blank lines', async
     assert.equal(p.answer().message, 'Already set up.');
     assert.equal(p.read('AGENTS.md'), form);
   }
+});
+
+test('init renews untouched 1.6.1 instructions together and preserves an edited section', async (t) => {
+  const p = repository(t);
+  assert.equal(await p.init(), EXIT.passed);
+  // Digests of the unmodified 1.6.1 procedure and complete skill files, with LF endings.
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  assert.equal(
+    digest(procedure),
+    'd6d5334706bb575a690406f84f2b3c16a05f69fbde128001d54ecb6be6100a01',
+  );
+  const today = p.read('AGENTS.md');
+  const skills = skillFiles.filter(({ name }) => /temrax-(define|ship)\/SKILL\.md$/u.test(name));
+  assert.equal(skills.length, 4);
+  for (const { name, previous } of skills) {
+    const file = previous.at(-1)!;
+    assert.equal(
+      digest(file),
+      name.includes('define')
+        ? 'a23e5f6296a2f13db5162d606064637202c345411bb4822e110de278d861584c'
+        : 'b920abc1d0e1b461bd4290ae8d03aef9c53232ffc50e55ebd6a8e934cc690830',
+    );
+    writeFileSync(p.path(name), file);
+  }
+  const changed = skills[0]!;
+  const edited = changed.previous.at(-1)! + 'Local instructions.\n';
+  writeFileSync(p.path(changed.name), edited);
+  p.commit('Edited 1.6.1 instructions');
+  assert.equal(await p.init(), EXIT.refused);
+  assert.equal(p.answer().refusal, 'init_conflict');
+  for (const { name, previous } of skills)
+    assert.equal(p.read(name), name === changed.name ? edited : previous.at(-1));
+  writeFileSync(p.path(changed.name), changed.previous.at(-1)!);
+  p.commit('Restore the generated section');
+  assert.equal(await p.init(), EXIT.passed);
+  assert.equal(p.read('AGENTS.md'), today);
+  for (const { name, text } of skills) assert.equal(p.read(name), text);
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {

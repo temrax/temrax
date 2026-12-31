@@ -34,7 +34,7 @@ changed.
   `Criterion none: <reason>` for a change without a testable result. Prove
   each criterion through a measured test value (`node --test`, Vitest 3.2+
   `annotate`, pytest `record_property`, Go 1.25+ `t.Attr`, JUnit 5
-  `TestReporter.publishEntry`, or `TEMRAX_PROOF`), a required check name
+  `TestReporter.publishEntry` with Gradle 9.4+, or `TEMRAX_PROOF`), a required check name
   expecting `passed` (for example `Criterion audit: licence check => passed`),
   or a newly added file line (`Criterion <name> in <file>: <request> => <exact line>`).
   `temrax deliver` compares expected and observed values as exact text

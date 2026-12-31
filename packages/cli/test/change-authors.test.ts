@@ -328,6 +328,21 @@ test('a result of temrax route counts by the project that stands beside it', asy
   }
 });
 
+test('review run asks a planner who wrote until that session switches to implementer', async (t) => {
+  const c = reviewCheckout(t);
+  const session = c.session('claude-code', MODEL);
+  await c.mark(session, { role: 'architect', pullRequest: PULL, at: new Date(Date.now() - 1000) });
+  const plan = await c.review(session, 'run');
+  assert.deepEqual([plan.exit, plan.line.refusal], [EXIT.refused, 'authors_unknown']);
+  assert.equal(c.api.calls, 0);
+  await c.mark(session, { role: 'implementer' });
+  const built = await c.review(session, 'run');
+  assert.equal(built.exit, EXIT.passed, JSON.stringify(built.line));
+  assert.deepEqual(built.line.authors.entries, [
+    { kind: 'author', family: 'claude', model: MODEL },
+  ]);
+});
+
 test('status asks for the authors where run does, and counts the ones that planned', async (t) => {
   const c = reviewCheckout(t);
   const claude = c.session('claude-code', MODEL);

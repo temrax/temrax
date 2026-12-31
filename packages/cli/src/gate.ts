@@ -741,7 +741,6 @@ async function withCheckout<T>(
   createPrivateFolder(places.state, host.platform, host.environment);
   const parent = join(places.state, 'gate', 'checkouts');
   mkdirSync(parent, { recursive: true });
-  // What a command left that was ended from outside goes first; the prune below forgets it.
   const folder = newCheckout(parent, 'merge');
   try {
     try {

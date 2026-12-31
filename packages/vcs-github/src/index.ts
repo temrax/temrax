@@ -11,6 +11,7 @@ export {
   LocalGitFailure,
   mergeCommit,
   mergeTree,
+  recoverCheckouts,
   removeCheckout,
   type LocalRepository,
   type MergeCommit,

@@ -99,7 +99,7 @@ A milestone nobody wants any more keeps its ID and gets the line \`- Dropped: <r
     ## Remainder
     - <promise or idea>: <why it is not planned>`;
 
-const define = `# DEFINE: from a milestone to packages, from a package to its acceptance
+const define161 = `# DEFINE: from a milestone to packages, from a package to its acceptance
 
 The order is a milestone ID, a package ID or a clear request. Work in a worktree beside the project
 folder and on its own branch, as SHIP in \`AGENTS.md\` says. DEFINE ends before building. Look at
@@ -232,7 +232,12 @@ const previousSpec = spec120
     '   files. Then run `temrax observe session --role architect --pull-request <number>` with its\n   number, so that this work counts for it, and go on whatever it answers. Show the owner the',
   );
 
-const define120 = define.replace(
+const define = define161.replace(
+  'Show the draft and stop.',
+  'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
+);
+
+const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
   '',
 );
@@ -266,10 +271,17 @@ write the user's request word for word into a file outside the checkout and pass
 release).`,
 );
 
-const ship = criteriaShip.replace(
+const ship161 = criteriaShip.replace(
   'Follow its SHIP section for the\norder given with this command.',
   'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
 );
+
+const ship = ship161
+  .replace(
+    'In the first, empty commit, put each requested result on its own line below the title',
+    'In the first, empty commit, list one requested result per line below the title',
+  )
+  .replace('`, e.g. `Criterion empty-order:', '`, lowercase name, e.g. `Criterion empty-order:');
 
 const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
@@ -336,7 +348,7 @@ const commands = [
     'temrax-define',
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
-    [define120, previousDefine],
+    [define120, previousDefine, define161],
   ],
   [
     'temrax-ship',
@@ -355,6 +367,7 @@ const commands = [
       previousShipOnMainWithoutFlag,
       previousShip,
       criteriaShip,
+      ship161,
     ],
   ],
 ] as const;

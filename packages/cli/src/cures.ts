@@ -1028,6 +1028,10 @@ export function criteriaStop(
       message.push('No test reports a value for: ' + requested.join(', ') + '.');
   }
   for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
+  if (unreadable.some(({ why }) => why === 'unreadable'))
+    message.push(
+      'Write each result on one line as Criterion <name>: <request> => <value>. Use a lowercase name like nan-discount (1 to 64 characters, first a-z, then a-z, 0-9, - or _). Give both the request and the value 1 to 200 characters each. Leave out secrets and control characters.',
+    );
   if (criteria) topics.push('criteria');
   message.push(
     'This is the only stop for ' + topics.join(' and ') + ' on this branch on this computer.',
