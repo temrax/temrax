@@ -625,3 +625,90 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     }
   }
 });
+
+test('init passes the format check for TOML, overrides, EditorConfig globs and line ends, and says what it cannot do', async (t) => {
+  const prettierBin = createRequire(import.meta.url).resolve('prettier/bin/prettier.cjs');
+  const setUp = async (name: string, files: Record<string, string>) => {
+    const repo = makeRepo(t, name, { 'package.json': '{ "name": "demo" }\n', ...files });
+    const { dir, client, lines } = repo;
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    return { ...repo, result: JSON.parse(lines.at(-1)!) };
+  };
+  const unformatted = (dir: string, changed: readonly string[]): readonly string[] => {
+    const files = changed.filter((file) => file !== '.gitignore');
+    try {
+      execFileSync(process.execPath, [prettierBin, '--check', ...files], {
+        cwd: dir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      return [];
+    } catch (error) {
+      return String((error as { stderr: Buffer }).stderr)
+        .split('\n')
+        .flatMap((line) => files.filter((file) => line.trim().endsWith(` ${file}`)));
+    }
+  };
+  const note = (result: { notes?: string[] }, pattern: RegExp) =>
+    (result.notes ?? []).filter((line) => pattern.test(line));
+  const UNREAD = /cannot read the format settings/u;
+
+  const cured: Record<string, Record<string, string>> = {
+    toml: { '.prettierrc.toml': '# style\ntabWidth = 4\nuseTabs = true\n' },
+    'json-override': {
+      '.prettierrc': '{"overrides":[{"files":"*.json","options":{"tabWidth":4}}]}\n',
+    },
+    'yaml-override': {
+      '.prettierrc.json': '{"overrides":[{"files":["*.{yml,yaml}"],"options":{"tabWidth":4}}]}\n',
+    },
+    'editorconfig-brace': {
+      '.prettierrc': '{}\n',
+      '.editorconfig': 'root = true\n[{*.json,*.yaml}]\nindent_size = 4\n',
+    },
+    'editorconfig-crlf': {
+      '.prettierrc': '{}\n',
+      '.editorconfig': 'root = true\n[*]\nend_of_line = crlf\n',
+    },
+    'empty-config': { '.prettierrc': '' },
+    'prettier-crlf': { '.prettierrc': '{"endOfLine":"crlf"}\n' },
+  };
+  for (const [name, files] of Object.entries(cured)) {
+    const { dir, result } = await setUp(name, files);
+    assert.deepEqual(unformatted(dir, result.changed), [], name);
+    assert.deepEqual(note(result, UNREAD), [], name);
+  }
+
+  // Biome indents with tabs unless the project says otherwise.
+  for (const [name, text, start] of [
+    ['biome-default', '{}\n', '{\n\t"'],
+    ['biome-space', '{"formatter":{"indentStyle":"space"}}\n', '{\n  "'],
+    ['biome-off', '{"formatter":{"enabled":false}}\n', '{\n  "'],
+  ] as const) {
+    const { dir } = await setUp(name, { 'biome.json': text });
+    assert.ok(readFileSync(join(dir, 'temrax.config.json'), 'utf8').startsWith(start), name);
+  }
+
+  for (const [name, files] of Object.entries({
+    'shared-config': { 'package.json': '{ "name": "demo", "prettier": "@example/style" }\n' },
+    'imported-config': { 'prettier.config.mjs': "export { default } from '@example/style';\n" },
+    'spread-config': {
+      'prettier.config.mjs': "import base from './base.mjs';\nexport default { ...base };\n",
+    },
+  } as Record<string, Record<string, string>>)) {
+    const { result } = await setUp(name, files);
+    const [line, ...more] = note(result, UNREAD);
+    assert.ok(line?.includes('temrax.config.json') && more.length === 0, name);
+  }
+
+  for (const wrap of ['always', 'never']) {
+    const { dir, result } = await setUp(`prose-${wrap}`, {
+      '.prettierrc': `{"proseWrap":"${wrap}"}\n`,
+    });
+    const [line, ...more] = note(result, /\.prettierignore/u);
+    assert.equal(more.length, 0);
+    for (const file of unformatted(dir, result.changed)) assert.ok(line?.includes(file), file);
+  }
+  const { result } = await setUp('prose-preserve', {
+    '.prettierrc': '{"proseWrap":"preserve"}\n',
+  });
+  assert.deepEqual(note(result, /\.prettierignore|cannot read/u), []);
+});

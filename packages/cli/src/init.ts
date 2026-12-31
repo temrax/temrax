@@ -1965,6 +1965,16 @@ export async function init(
       )
     : null;
   const reports = reportsInCheckout(commands);
+  const written = changed.filter((name) => name !== GITIGNORE);
+  const markdown = written.filter((name) => name.endsWith('.md'));
+  const unreadNote =
+    style.unreadFormatSettings && written.length > 0
+      ? `Temrax cannot read the format settings in ${style.unreadFormatSettings} without running it, so check these files with your format check before committing them: ${written.join(', ')}.`
+      : null;
+  const rewrapNote =
+    style.rewrapsMarkdown && markdown.length > 0
+      ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
+      : null;
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
   const advice = [
     ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,
@@ -1978,6 +1988,8 @@ export async function init(
     rustNote,
     upgradeSetupNote,
     pythonVenvNote,
+    unreadNote,
+    rewrapNote,
     ...nonExecutableWrapperNotes(host, root, configured, files.committed),
     changes.length > 0 && reports.length > 0
       ? `Git has to ignore the test reports: ${reports.join(', ')}.`
