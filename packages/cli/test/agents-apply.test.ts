@@ -376,7 +376,8 @@ test('an image setup checks the route the written file will use', async (t) => {
     }
   }
 
-  // Whole CLI boundary check: one config_refused, one budget_exceeded, and one passing write.
+  // Whole CLI boundary check covering every branch of `apply.ts` (`accepted`, `routeAfter`,
+  // `payment === 'api' && maxBudgetUsd === 0 && checksPictures`, explicit route, and passing write).
   const project = makeProject(t, verifyOnly);
   const args = [
     'agents',
@@ -388,20 +389,23 @@ test('an image setup checks the route the written file will use', async (t) => {
     '--image',
     'on',
   ];
-  for (const [route, assigned, maxBudgetUsd, refusal, expected] of [
-    ['subscription-first', false, 10, 'config_refused', null],
-    [undefined, true, 0, 'budget_exceeded', null],
-    [undefined, false, 10, null, 'subscription-only'],
+  for (const [route, assigned, required, maxBudgetUsd, budgetPolicy, refusal, expected] of [
+    ['subscription-first', false, false, 10, 'warn', 'config_refused', null],
+    [undefined, true, false, 0, 'warn', 'budget_exceeded', null],
+    [undefined, false, true, 0, 'stop', null, 'subscription-only'],
+    ['subscription-only', true, false, 0, 'stop', null, 'subscription-only'],
+    [undefined, true, false, 10, 'stop', null, 'api-first'],
   ] as const) {
     project.write({
       ...verifyOnly,
       schemaVersion: 10,
       models,
+      review: required ? review : undefined,
       router: {
         route,
         assignments: assigned ? router.assignments : undefined,
         maxBudgetUsd,
-        budgetPolicy: 'warn',
+        budgetPolicy,
       },
     });
     const before = textOf(project);
