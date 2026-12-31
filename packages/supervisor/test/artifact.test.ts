@@ -285,6 +285,28 @@ test(
 );
 
 test(
+  'a command reads a version once to provision and to use it; the next command notices what changed',
+  supported,
+  async (t) => {
+    freshHelperStore(t);
+    // Where the folders are checked together, provisioning reads a standing version only once.
+    const builder: HelperBuilder = { ...severalFiles().builder, checkFolders: () => {} };
+    const standing = provisionHelper(builder);
+    const file = join(dirname(standing.path), 'helper.lib');
+    const intact = readFileSync(file);
+    await inCommand(async () => {
+      assert.deepEqual(provisionHelper(builder), standing);
+      writeFileSync(file, 'other');
+      assert.equal(checkedHelper(standing, builder), standing.path);
+    });
+    const refused = refusedWith('invalid-helper-artifact');
+    await inCommand(async () => assert.throws(() => provisionHelper(builder), refused));
+    writeFileSync(file, intact);
+    await inCommand(async () => assert.deepEqual(provisionHelper(builder), standing));
+  },
+);
+
+test(
   'a command reads a version of several files once; the next command notices what changed',
   supported,
   async (t) => {

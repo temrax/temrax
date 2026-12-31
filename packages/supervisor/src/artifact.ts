@@ -169,6 +169,17 @@ export function versionKey(builder: HelperBuilder): string {
   return digest(JSON.stringify([KEY_FORMAT, builder.variant, builder.identity()]));
 }
 
+/**
+ * Whether the version folder holds exactly this content. A command reads the many files of the
+ * Windows helper once for each version, also when it was provisioned first and is used afterwards.
+ */
+function holdsContent(version: string, sha256: string, builder: HelperBuilder): boolean {
+  const read = () => contentDigest(builder, version);
+  const isExpected = (found: string) => found === sha256;
+  const key = ['helper version', version, sha256, builder.files];
+  return isExpected(builder.files ? once('lasting', key, read, isExpected) : read());
+}
+
 // The published version in `folder`, read exactly; `undefined` when there is none. A folder that
 // exists but is not a complete version (a link, a missing or changed file) refuses: it is never
 // run and never rebuilt in place.
@@ -188,7 +199,7 @@ function readVersion(
     const sum = join(folder, SUM);
     if (!lstatSync(file).isFile() || !lstatSync(sum).isFile()) throw new Error('not-a-file');
     const recorded = readFileSync(sum, 'utf8');
-    if (!versionName.test(recorded) || contentDigest(builder, folder) !== recorded)
+    if (!versionName.test(recorded) || !holdsContent(folder, recorded, builder))
       throw new Error('changed');
     return { path: file, sha256: recorded, key };
   } catch {
@@ -582,12 +593,7 @@ function checkVersionContent({ path, sha256 }: ArtifactRecord, builder: HelperBu
     const sum = join(version, SUM);
     if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
       throw new Error('incomplete');
-    // A command reads the many files of the Windows helper once for each version.
-    const read = () => contentDigest(builder, version);
-    const key = ['helper version', path, sha256, builder.files];
-    const isExpected = (found: string) => found === sha256;
-    const found = builder.files ? once('lasting', key, read, isExpected) : read();
-    if (!isExpected(found)) throw new Error('changed');
+    if (!holdsContent(version, sha256, builder)) throw new Error('changed');
   } catch {
     throw new Error('artifact-unavailable');
   }
