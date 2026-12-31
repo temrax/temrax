@@ -11,13 +11,13 @@ import test, { type TestContext } from 'node:test';
 import timers, { setTimeout as delay } from 'node:timers/promises';
 import { disposableFolder } from '../src/disposable.ts';
 import { nativeExecution } from '../src/execution.ts';
-import { publishHost } from '../src/artifact.ts';
+import { contentDigest, publishHost } from '../src/artifact.ts';
 import { HelperFailure, LaunchUnconfirmed } from '../src/helper.ts';
 import { identityProbe, provisionCurrentHelper } from '../src/host.ts';
 import { checkOwnedFolder, checkOwnedFolders, createOwnedFolder } from '../src/windows/folders.ts';
 import { cancel, inspect, recover, start, seenRunning } from '../src/windows/index.ts';
 import type { Ticket } from '../src/windows/index.ts';
-import { keeperArguments } from '../src/windows/provision.ts';
+import { keeperArguments, windowsBuilder } from '../src/windows/provision.ts';
 import { injected, refusedSync } from './support/inject.ts';
 
 const onWindows = { skip: process.platform !== 'win32' };
@@ -165,6 +165,8 @@ test(
     assert.deepEqual(asked(alive.started), []);
     assert.equal(seenRunning(ticket), true);
     process.kill(keeper);
+    // Node has reported the exit by now, so nothing but the helper is left to ask.
+    await delay(500);
     const until = Date.now() + 60_000;
     let after = await counted(() => inspect(ticket));
     while (after.result.state !== 'crash-cleanup' && Date.now() < until) {
@@ -318,6 +320,11 @@ test(
     const bytes = readFileSync(script);
     writeFileSync(script, Buffer.concat([bytes, Buffer.from('#')]));
     assert.throws(provisionCurrentHelper, refusedFor('invalid-helper-artifact'));
+    // Its digest record changed along with it: complete, but no version this release names.
+    const record = join(version, 'sha256');
+    writeFileSync(record, contentDigest(windowsBuilder, version));
+    assert.throws(provisionCurrentHelper, refusedFor('artifact-unavailable'));
+    writeFileSync(record, artifact.sha256);
     writeFileSync(script, bytes);
     assert.deepEqual(provisionCurrentHelper(), artifact);
   },
