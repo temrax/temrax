@@ -291,7 +291,7 @@ a command that is not on PATH.
 
 If you installed Temrax both globally and in this project, compare `temrax --version` and
 `npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
-configuration version 11 written by 1.6.2.
+configuration version 11 written by 1.6.3.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
