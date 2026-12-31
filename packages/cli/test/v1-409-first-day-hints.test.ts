@@ -335,6 +335,18 @@ test('a checkout that Git does not list is the main one and is not offered for r
   assert.equal(next?.updateMain, 'git -C /tmp/app fetch origin refs/heads/main:refs/heads/main');
 });
 
+test('two folders that differ only in case are two worktrees, also on Windows', () => {
+  const list = parseWorktreeList(
+    'worktree C:/w/app\0HEAD 1111111\0branch refs/heads/main\0\0' +
+      'worktree C:/w/Feature\0HEAD 2222222\0branch refs/heads/one\0\0' +
+      'worktree C:/w/feature\0HEAD 3333333\0branch refs/heads/two\0\0',
+  );
+  assert.equal(
+    buildPostMergeNext(list, 'C:/w/feature', 'main', 'win32')?.removeWorktree,
+    'git -C C:/w/app worktree remove C:/w/feature',
+  );
+});
+
 test('V1.409(c): bug report template already lists all seven diagnostic fields from CHANGELOG 1.6.0', () => {
   const bugForm = readFileSync(
     new URL('../../../.github/ISSUE_TEMPLATE/bug.yml', import.meta.url),
