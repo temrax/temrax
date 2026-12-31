@@ -45,6 +45,8 @@ test('project runtime', () => {
   const adapterExecutables = new Set<string>();
   const host: Host = {
     ...world.host,
+    // Here the real program is what the test is about.
+    node: process.execPath,
     execution(slot) {
       const execute = world.host.execution(slot);
       return (command) => {

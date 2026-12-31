@@ -11,6 +11,7 @@ import type { Host } from '../../src/host.ts';
 import { verifyPlaces, type OwnedPlaces } from '../../src/verify-plan.ts';
 import { git } from './gate-world.ts';
 import { adapter } from './queue-world.ts';
+import { withSmallNode } from './small-node.ts';
 import {
   command,
   configuration,
@@ -146,7 +147,7 @@ export function fixture(
   files: Record<string, string> = {},
   execution: Host['execution'] = () => adapter,
 ) {
-  const world = makeHost(t, null);
+  const world = withSmallNode(makeHost(t, null));
   const repository = makeRepository(world.root, {
     [file]: JSON.stringify(original),
     [workflow]: 'required',

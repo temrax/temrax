@@ -15,6 +15,7 @@ import type { Host } from '../../src/host.ts';
 import teamProject from '../../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { contractHead, projectText, screens } from '../../../gate/test/support/world.ts';
 import type { ConfigOptions } from '../../../gate/test/support/world.ts';
+import { withSmallNode } from './small-node.ts';
 import { gitPath, makeWorld } from './world.ts';
 import type { World } from './world.ts';
 
@@ -168,7 +169,7 @@ export async function gateWorld(
   t: TestContext,
   options: GateWorldOptions = {},
 ): Promise<GateWorld> {
-  const world = makeWorld(t);
+  const world = withSmallNode(makeWorld(t));
   const work = join(world.root, 'work');
   const bare = join(world.root, 'vcs');
   const checkout = join(world.root, 'checkout');
