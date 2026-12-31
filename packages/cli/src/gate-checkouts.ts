@@ -2,7 +2,7 @@
 // A command that is ended from outside (an agent's time limit, a closed terminal) cannot remove
 // its checkout, and nothing else did: each one stayed, a whole copy of the project. So the next
 // command removes what is certainly Temrax's own and certainly dead, before it makes its own
-// checkout. Git forgets the worktrees of removed folders at the prune that follows every checkout.
+// checkout. The current repository can then forget its missing temporary worktrees.
 import {
   lstatSync,
   mkdtempSync,
@@ -14,7 +14,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { identityProbe } from '@temrax/supervisor/host';
 
 /** A checkout's name exactly as it is made: its kind and the six characters of `mkdtemp`. */
@@ -83,11 +83,17 @@ function makerOf(folder: string, probe: Makers): 'ended' | 'living' | 'unknown' 
   }
 }
 
-/** A worktree as Git makes it: its `.git` is a file that names the repository. */
-function isCheckout(folder: string): boolean {
+/** Git may still be making a locked worktree. Keep its folder as well as its registration. */
+function isUnlockedCheckout(folder: string): boolean {
   try {
     const pointer = join(folder, POINTER);
-    return lstatSync(pointer).isFile() && readFileSync(pointer, 'utf8').startsWith('gitdir: ');
+    if (!lstatSync(pointer).isFile()) return false;
+    const named = /^gitdir: (.+?)\r?\n?$/u.exec(readFileSync(pointer, 'utf8'));
+    if (!named) return false;
+    // Never query a share through a pointer. For these checkouts the maker and age decide.
+    if (/^[\\/]{2}/u.test(named[1]!)) return true;
+    const lock = resolve(folder, named[1]!, 'locked');
+    return lstatSync(lock, { throwIfNoEntry: false }) === undefined;
   } catch {
     return false;
   }
@@ -121,7 +127,7 @@ export function removeDeadCheckouts(parent: string, probe: Makers, now: number =
         } catch {
           rmdirSync(folder);
         }
-      } else if (entry.isDirectory() && isCheckout(folder)) {
+      } else if (entry.isDirectory() && isUnlockedCheckout(folder)) {
         // A program that still stands inside can hold a part or the folder itself back. The pointer
         // stays until everything else is gone, and is restored if removing the folder fails so what
         // is left is still known as a checkout the next time.

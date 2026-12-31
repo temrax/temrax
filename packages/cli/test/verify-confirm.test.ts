@@ -13,8 +13,10 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -25,8 +27,11 @@ import { addCheckout, removeCheckout } from '@temrax/vcs-github';
 import { readApproval } from '@temrax/verify';
 import { workingTreeDifference } from '../../verify/src/git.ts';
 import { run } from '../src/cli.ts';
+import { DEAD_AFTER_MS, forgetMaker, newCheckout } from '../src/gate-checkouts.ts';
+import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import { confirm } from '../src/verify-confirm.ts';
+import { answeredCall } from '../../verify/test/support/broken-input.ts';
 import { linksToFiles } from '../../verify/test/support/links.ts';
 import { adapter } from './support/queue-world.ts';
 import { APPROVE, CONTRACT, verifyWorld, type VerifyWorld } from './support/verify.ts';
@@ -247,6 +252,113 @@ const worktreeCount = (world: VerifyWorld) =>
   git(world, 'worktree', 'list', '--porcelain')
     .split('\n')
     .filter((entry) => entry.startsWith('worktree ')).length;
+
+/** A linked worktree on a disconnected drive must keep its own index. */
+function disconnectWorktree(world: VerifyWorld) {
+  const folder = join(world.home, 'other');
+  const away = join(world.home, 'disconnected');
+  git(world, 'worktree', 'add', '--quiet', '--detach', folder, world.base);
+  writeFileSync(join(folder, 'staged.txt'), 'saved in the index');
+  git(world, '-C', folder, 'add', 'staged.txt');
+  renameSync(folder, away);
+  return (expected = 2) => {
+    renameSync(away, folder);
+    assert.equal(git(world, '-C', folder, 'status', '--porcelain'), 'A  staged.txt');
+    assert.equal(worktreeCount(world), expected);
+  };
+}
+
+test('recheck cleanup preserves a disconnected worktree when its own folder is gone', async (t) => {
+  const world = teamWorld(t);
+  const reconnect = disconnectWorktree(world);
+  const folder = join(world.home, 'recheck');
+  const target = request(world, headOf(world));
+  await addCheckout(target, target.head, folder);
+  rmSync(folder, { recursive: true });
+  await removeCheckout(target, folder);
+  reconnect();
+});
+
+test('confirm preserves a disconnected worktree after the first removal fails', async (t) => {
+  const world = teamWorld(t);
+  const reconnect = disconnectWorktree(world);
+  let first = true;
+  const removal = answeredCall(t, (args) => {
+    if (!first || !args.includes('remove')) return false;
+    first = false;
+    return true;
+  });
+  removal.answer(1);
+  const exit = await confirm(world.host, request(world, headOf(world)), async (_host, checkout) => {
+    rmSync(checkout.repository, { recursive: true });
+    return EXIT.passed;
+  });
+  assert.equal(exit, EXIT.passed);
+  assert.equal(removal.count(), 1);
+  reconnect();
+});
+
+test('confirm preserves a disconnected worktree when writing the checkout fails', async (t) => {
+  const world = teamWorld(t);
+  const reconnect = disconnectWorktree(world);
+  const reset = answeredCall(t, (args) => args.includes('reset'));
+  reset.answer(1);
+  await assert.rejects(
+    confirm(world.host, request(world, headOf(world)), async () => assert.fail('checkout failed')),
+    { code: 'git_failed', message: 'the worktree of the predicted merge was not made' },
+  );
+  assert.equal(reset.count(), 1);
+  reconnect();
+});
+
+for (const kind of ['gate', 'confirm'] as const) {
+  test(`${kind} recovers an abandoned checkout and keeps live, locked and unrelated worktrees`, async (t) => {
+    const world = teamWorld(t);
+    const target = request(world, headOf(world));
+    const reconnect = disconnectWorktree(world);
+    const state = placesOf(world.home).state;
+    const parent =
+      kind === 'gate' ? join(state, 'gate', 'checkouts') : join(state, 'verify', 'confirm');
+    mkdirSync(parent, { recursive: true });
+    const checkout = (name: string) => {
+      const folder = join(parent, name);
+      git(world, 'worktree', 'add', '--quiet', '--detach', folder, world.base);
+      return folder;
+    };
+    const dead = checkout('merge-dead01');
+    const old = new Date(Date.now() - 2 * DEAD_AFTER_MS);
+    utimesSync(dead, old, old);
+    const live = checkout('merge-live01');
+    const locked = checkout('merge-lock01');
+    git(world, 'worktree', 'lock', '--reason', 'in use', locked);
+    rmSync(locked, { recursive: true });
+    const held = checkout('merge-held01');
+    git(world, 'worktree', 'lock', held);
+    utimesSync(held, old, old);
+    const foreign = checkout('personal');
+    rmSync(foreign, { recursive: true });
+    const nested = checkout('nested/merge-dead02');
+    rmSync(nested, { recursive: true });
+
+    if (kind === 'gate') {
+      const next = newCheckout(parent, 'recheck');
+      await addCheckout(target, world.base, next);
+      await removeCheckout(target, next);
+      forgetMaker(next);
+    } else {
+      assert.equal(await confirm(world.host, target, async () => EXIT.passed), EXIT.passed);
+    }
+
+    reconnect(7);
+    assert.ok(existsSync(join(held, '.git')));
+    assert.ok(!existsSync(dead));
+    assert.ok(existsSync(join(live, '.git')));
+    const listed = git(world, 'worktree', 'list', '--porcelain');
+    assert.doesNotMatch(listed, /merge-dead01/u);
+    for (const name of ['merge-live01', 'merge-lock01', 'personal', 'merge-dead02'])
+      assert.ok(listed.includes(name), name);
+  });
+}
 
 test('confirm: a replace object does not change what the worktree of the merge holds', async (t) => {
   const world = teamWorld(t);

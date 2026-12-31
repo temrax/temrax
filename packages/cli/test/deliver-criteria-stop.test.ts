@@ -16,6 +16,33 @@ import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { command, configuration } from './support/test-command.ts';
 
+test('an unreadable name gets the spelling rule and a measured lowercase name delivers', async (t) => {
+  for (const name of ['nanDiscount', 'nan-discount']) {
+    const at = await withInstructions(t);
+    const { deliver } = deliveries(at);
+    commit(
+      at.world.work,
+      `Criterion ${name}: discount on an empty cart => 0`,
+      measured(`await t.test('${name}=' + (5 - 5), () => {});`),
+    );
+    const { exit, answer } = await deliver();
+    if (name === 'nanDiscount') {
+      assert.equal(answer.reason, 'criteria_unreadable');
+      assert.equal(answer.unreadable[0].why, 'unreadable');
+      assert.match(answer.message, /one line as Criterion <name>: <request> => <value>/u);
+      assert.match(
+        answer.message,
+        /lowercase name like nan-discount .*64 characters.*a-z, 0-9, - or _/u,
+      );
+      assert.match(answer.message, /1 to 200 characters each/u);
+      assert.equal(at.service.advances().length, 0);
+    } else {
+      assert.equal(exit, 0, JSON.stringify(answer));
+      assert.equal(answer.proof.state, 'verified');
+    }
+  }
+});
+
 test('naming a result without reporting it still gets one criteria stop before publication', async (t) => {
   const at = await withInstructions(t);
   const { deliver } = deliveries(at);

@@ -76,6 +76,23 @@ test('a checkout whose maker is proven ended goes with its note, even one minute
   assert.deepEqual(readdirSync(parent), []);
 });
 
+test('a network pointer needs no remote lock lookup and a living maker stays protected', (t) => {
+  const parent = parentOf(t);
+  for (const [name, owner, prefix] of [
+    ['merge-dead01', ENDED, '//'],
+    ['merge-dead02', ENDED, '\\\\'],
+    ['merge-live01', LIVING, '//'],
+  ] as const) {
+    const folder = checkout(parent, name, 2 * DEAD_AFTER_MS, JSON.stringify(owner));
+    writeFileSync(
+      join(folder, '.git'),
+      'gitdir: ' + prefix + 'example.invalid/share/worktrees/' + name + '\n',
+    );
+  }
+  removeDeadCheckouts(parent, probe, NOW);
+  assert.deepEqual(readdirSync(parent).sort(), ['merge-live01', 'merge-live01.maker']);
+});
+
 test('a checkout whose maker lives stays at any age', (t) => {
   const parent = parentOf(t);
   checkout(parent, 'merge-bbbbbb', 3 * DEAD_AFTER_MS, JSON.stringify(LIVING));

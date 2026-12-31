@@ -399,6 +399,7 @@ Verify the pushed branch of this checkout and land it: the ready pull request on
 
 Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
   Criterion <name>: <request> => <value>
+Use a lowercase name like nan-discount. Start with a letter (a-z), then use only a-z, 0-9, hyphens or underscores, up to 64 characters in all.
 Assert each result first. At the end of the test, report the value you measured under the same name.
   node --test   await t.test('<name>=' + value, () => {});
   Vitest 3.2+   await annotate(String(value), '<name>');  (take { annotate } from the test context)
