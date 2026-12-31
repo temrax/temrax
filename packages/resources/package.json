@@ -1,6 +1,6 @@
 {
   "name": "@temrax/resources",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Managed test resource providers (none and postgres-docker) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -32,8 +32,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.2",
-    "@temrax/schema": "workspace:1.6.2"
+    "@temrax/core": "workspace:1.6.3",
+    "@temrax/schema": "workspace:1.6.3"
   },
   "publishConfig": {
     "access": "public",

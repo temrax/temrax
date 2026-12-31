@@ -23,6 +23,7 @@ import { markText, writeMark } from '../../../router/test/support/personal-host.
 import { personalHostPlace } from '../../src/host.ts';
 import type { Host } from '../../src/host.ts';
 import { createPrivateFolder } from '../../src/places.ts';
+import { plainHead } from '../../../supervisor/test/support/fixture-git.ts';
 
 // A model of the bundled price catalog: under a job budget the router starts no API attempt for a
 // model it cannot price.
@@ -122,6 +123,8 @@ export interface World {
 }
 
 function git(repository: string, args: string[]): string {
+  const head = plainHead(repository, args);
+  if (head !== null) return head;
   return execFileSync(gitPath(), ['-C', repository, ...args], {
     encoding: 'utf8',
     env: {

@@ -12,6 +12,7 @@ import { canonicalText, sha256, storeContract, type GitRepository } from '@temra
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { projectText } from './world.ts';
 import type { ConfigOptions } from './world.ts';
+import { plainHead, withoutMaintenance } from '../../../supervisor/test/support/fixture-git.ts';
 
 const environment = {
   ...Object.fromEntries(
@@ -19,6 +20,7 @@ const environment = {
   ),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null',
+  ...withoutMaintenance,
   GIT_AUTHOR_NAME: 'Toy Author',
   GIT_AUTHOR_EMAIL: 'toy@example.invalid',
   GIT_COMMITTER_NAME: 'Toy Author',
@@ -72,6 +74,7 @@ function newRepository(context: TestContext): string {
 
 function commands(repository: string) {
   const run = (...args: string[]) =>
+    plainHead(repository, args) ??
     execFileSync(testGit, ['-C', repository, ...args], {
       encoding: 'utf8',
       env: environment,
