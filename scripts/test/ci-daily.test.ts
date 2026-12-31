@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,12 @@ import {
 } from '../../packages/verify/src/index.ts';
 import { measureInChild, parseProbeArgs, runAgeProbe } from '../age-probe.ts';
 import { buildReport, evaluateAxis, formatMarkdown } from '../age-probe/evaluate.ts';
-import { buildJobsFixture, buildRunsFixture, resolveGitExecutable } from '../age-probe/fixtures.ts';
+import {
+  buildJobsFixture,
+  buildRunsFixture,
+  resolveGitExecutable,
+  seedVerifyError,
+} from '../age-probe/fixtures.ts';
 import type { Measurement, Sample, AgeProbeReport } from '../age-probe/types.ts';
 import { report } from '../ci/daily-issue.ts';
 import { recentFullRun } from '../ci/full-ci.ts';
@@ -240,6 +245,40 @@ test('missing rows, failed workers and incomplete measurements cannot pass', () 
   assert.match(formatMarkdown(failed), /decisions .*run failed/u);
 });
 
+test('a failed seed leaves reuse a clean fixture and reports the first cause', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const result = await runAgeProbe(
+    { smallScale: 2, largeScale: 4, axes: required, outDir: null },
+    async (axis, dir) => {
+      mkdirSync(join(dir, 'origin'));
+      if (axis === 'runs-known')
+        throw seedVerifyError(3, [
+          '{"command":"verify","exit":3,"refusal":"helper_start_failed","message":"secondary detail"}',
+        ]);
+      if (axis === 'jobs') throw new Error('Seed readView failed: end_unconfirmed');
+      return {};
+    },
+    ({ axis }) => {
+      if (axis === 'runs-unknown')
+        throw new Error(
+          'Worker failed: file:///tmp/worker.ts:111\nError: observe failed\n    at measure',
+        );
+      return sample();
+    },
+  );
+  assert.equal(result.passed, false);
+  assert.equal(result.samples.reuse?.large.length, 5);
+  assert.deepEqual(result.failing, [
+    'runs-known — Seed verify run failed (3): helper_start_failed',
+    'runs-unknown — Error: observe failed',
+    'jobs — Seed readView failed: end_unconfirmed',
+  ]);
+  const summary = formatMarkdown(result);
+  assert.match(summary, /runs-known .*helper_start_failed/u);
+  assert.match(summary, /jobs .*end_unconfirmed/u);
+  assert.doesNotMatch(summary, /secondary detail|worker\.ts|at measure/u);
+});
+
 test('age probe CLI parser accepts valid options and refuses invalid flags or scales', () => {
   assert.deepEqual(parseProbeArgs([]).axes, required);
   assert.throws(() => parseProbeArgs(['--scales', '50,50']), /Invalid --scales/u);
@@ -267,13 +306,41 @@ test('nightly age-probe workflow pins all actions, uses read-only permissions, a
   assert.match(workflow, /schedule:\n\s+- cron:/u);
   assert.match(workflow, /workflow_dispatch:/u);
   assert.match(workflow, /permissions:\n\s+contents: read/u);
-  assert.doesNotMatch(workflow, /write|secrets\.|ci-gate/u);
+  assert.doesNotMatch(workflow, /:\s*write|secrets\.|ci-gate/u);
   const uses = [...workflow.matchAll(/uses:\s+([^\s#]+)/gu)].map((match) => match[1]!);
   assert.ok(uses.length >= 4);
   for (const ref of uses) assert.match(ref, /@[0-9a-f]{40}$/u, `unpinned action ${ref}`);
   assert.match(
     workflow,
     /node scripts\/age-probe\.ts --scales "\$SCALES" --out "\$RUNNER_TEMP\/age-probe"/u,
+  );
+});
+
+test('the Windows age probe matches the pins, keeper and owner setup in the package tests', () => {
+  const workflows = new URL('../../.github/workflows/', import.meta.url);
+  const probe = readFileSync(new URL('age-probe.yml', workflows), 'utf8');
+  const ci = readFileSync(new URL('ci.yml', workflows), 'utf8');
+  const part = ci.split('  windows-test-part:\n')[1]!.split('  windows-proof:\n')[0]!;
+  for (const pin of ci.match(/^  PNPM_\w+: .+$/gmu)!) assert.ok(probe.includes(pin.trim()));
+  for (const pin of part.match(/(?:uses:|node-version:) .+$/gmu)!) assert.ok(probe.includes(pin));
+  assert.match(probe, /uses: pnpm\/action-setup@.+\n +if: runner.os == 'Linux'/u);
+  for (const step of [
+    'Cache the pnpm archive',
+    'Install the pinned pnpm with a checked digest',
+    'Verify the checked-out commit',
+    'Cache the archive of the Windows keeper runtime',
+    'Install the pinned runtime of the Windows keeper',
+  ])
+    assert.ok(probe.includes(`name: ${step}\n        if: runner.os == 'Windows'`));
+  const install = part.match(/node scripts\/keeper-runtime\.ts install .+/u)![0];
+  const setup = part.slice(part.indexOf('Add-Type'), part.indexOf('$files ='));
+  const windows = probe.split('Run age probe on Windows')[1]!.split('Run age probe on Linux')[0]!;
+  assert.match(windows, /if: runner.os == 'Windows'/u);
+  assert.ok(probe.indexOf(install) >= 0 && probe.indexOf(install) < probe.indexOf(windows));
+  assert.ok(windows.includes(setup + 'node scripts/age-probe.ts --scales "$env:SCALES"'));
+  assert.match(
+    windows,
+    /if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}\s+node -p "process.platform \+ '=passed'" >> \$env:GITHUB_OUTPUT/u,
   );
 });
 
@@ -288,8 +355,8 @@ test('both machines must finish successfully even if the matrix loses a runner',
   assert.match(workflow, /name: age-probe-report-\$\{\{ runner.os \}\}/u);
   assert.match(workflow, /needs: age-probe\s+if: always\(\)/u);
   assert.ok(workflow.includes("process.platform + '=passed'"));
-  for (const platform of ['linux', 'win32']) {
-    assert.ok(workflow.includes('steps.probe.outputs.' + platform));
+  for (const [platform, step] of Object.entries({ linux: 'probe', win32: 'windows' })) {
+    assert.ok(workflow.includes(`steps.${step}.outputs.${platform}`));
     assert.ok(workflow.includes('needs.age-probe.outputs.' + platform));
   }
   const expected = workflow.match(/run: test "\$RESULT\/\$LINUX\/\$WINDOWS" = "([^"]+)"/u)?.[1];

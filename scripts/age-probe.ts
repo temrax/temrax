@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildReport, formatMarkdown } from './age-probe/evaluate.ts';
 import {
@@ -127,39 +127,49 @@ async function buildFixture(
   }
 }
 
-export async function runAgeProbe(options: ProbeOptions): Promise<AgeProbeReport> {
+function firstCause(error: unknown): string {
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+    const tool = (error as NodeJS.ErrnoException).syscall?.match(/^spawn(?:Sync)? (.+)$/u)?.[1];
+    return tool ? `${basename(tool)}: ${error.code}` : error.code;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  // Node prints the source location before an uncaught worker error. Git prints the command first.
+  const line =
+    message.match(/^(?:\w*Error|fatal): .+$/mu)?.[0] ?? message.trim().split(/\r?\n/u)[0];
+  return (line || 'Unknown failure')
+    .replace(/(?:[A-Za-z]:[\\/]|\/)[^"']*/gu, '[path]')
+    .slice(0, 300);
+}
+
+export async function runAgeProbe(
+  options: ProbeOptions,
+  createFixture = buildFixture,
+  measure = measureInChild,
+): Promise<AgeProbeReport> {
   const git = resolveGitExecutable();
   const pathCount = options.verdictPathCount ?? 400;
   const root = mkdtempSync(join(tmpdir(), 'temrax-age-probe-'));
   const samples: AgeProbeReport['samples'] = {};
   const errors: Partial<Record<AxisName, string>> = {};
-  const fixtures = new Map<string, Record<string, string>>();
   try {
     for (const axis of options.axes) {
       try {
         const pair = { small: [] as Sample[], large: [] as Sample[] };
         for (const size of ['small', 'large'] as const) {
           const scale = size === 'small' ? options.smallScale : options.largeScale;
-          const fixture =
-            axis === 'reuse' ? 'runs-known' : axis === 'verdicts-history' ? 'verdicts-read' : axis;
-          const key = fixture + '-' + scale;
-          const dir = join(root, key);
-          let meta = fixtures.get(key);
-          if (!meta) {
-            mkdirSync(dir, { recursive: true });
-            meta = await buildFixture(axis, dir, git, scale, pathCount);
-            fixtures.set(key, meta);
-          }
+          const dir = join(root, axis + '-' + scale);
+          mkdirSync(dir);
+          const meta = await createFixture(axis, dir, git, scale, pathCount);
           const runDir = join(root, 'run-' + axis + '-' + scale);
           mkdirSync(runDir);
           for (let repetition = 0; repetition < REPETITIONS; repetition++) {
-            pair[size].push(measureInChild({ axis, git, meta, repetition }, runDir));
+            pair[size].push(measure({ axis, git, meta, repetition }, runDir));
           }
         }
         samples[axis] = pair;
       } catch (error) {
         console.error(axis, error);
-        errors[axis] = 'run failed (see log)';
+        errors[axis] = firstCause(error);
       }
     }
     const report = buildReport(options.smallScale, options.largeScale, samples, errors);

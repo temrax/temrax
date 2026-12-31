@@ -374,6 +374,19 @@ function journalTemplate(root: string, evidence: string, seed: GreenRecord) {
   };
 }
 
+export function seedVerifyError(exit: number, lines: readonly string[]): Error {
+  const last = lines.at(-1) || 'no answer';
+  let detail = last;
+  try {
+    const answer = JSON.parse(last) as Record<string, unknown>;
+    const code = answer.refusal ?? answer.code ?? answer.reason ?? answer.failure;
+    if (typeof code === 'string') detail = code;
+  } catch {
+    // Keep a non-JSON diagnostic instead of replacing it with a parse error.
+  }
+  return new Error(`Seed verify run failed (${exit}): ${detail}`, { cause: lines });
+}
+
 export async function buildRunsFixture(
   dir: string,
   git: string,
@@ -409,7 +422,7 @@ export async function buildRunsFixture(
     ['verify', 'run', '--repository', work, '--base', base, '--git', git],
     host,
   );
-  if (exit !== 0) throw new Error(`Seed verify run failed (${exit}): ${lines.join('\n')}`);
+  if (exit !== 0) throw seedVerifyError(exit, lines);
   const parsed = JSON.parse(lines.at(-1)!) as { resultFile: string; green: string };
 
   const places = verifyPlaces(placesOf(home).state);
@@ -521,7 +534,7 @@ export async function buildJobsFixture(
     Date.now() + 60_000,
   );
   if (!('view' in seedView)) {
-    throw new Error(`Seed readView failed: ${JSON.stringify(seedView)}`);
+    throw new Error(`Seed readView failed: ${seedView.cause}`, { cause: seedView.failure });
   }
 
   const existing = readdirSync(places.gitJobDirectory)
