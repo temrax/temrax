@@ -26,6 +26,7 @@ import {
   measurementsFromLog,
   medianTimes,
   missingWeights,
+  outdatedTable,
   weightsFor,
 } from '../ci/windows-times.ts';
 
@@ -549,6 +550,19 @@ test('times: missingWeights names unweighted or zero-weighted suite files and re
   assert.deepEqual(missingWeights(['toString'], {}), ['toString']);
 });
 
+test('times: a table is out of date once more than one file in twenty has no weight', () => {
+  const suite = Array.from({ length: 40 }, (_, at) => `packages/a/test/${at}.test.ts`);
+  const without = (count: number) =>
+    Object.fromEntries(suite.slice(count).map((file) => [file, 100]));
+  assert.equal(outdatedTable('windows', suite, without(0)), undefined);
+  assert.equal(outdatedTable('windows', suite, without(2)), undefined);
+  assert.match(
+    outdatedTable('linux', suite, without(3))!,
+    /^3 of 40 linux test files have no weight in scripts\/ci\/linux-times\.json, .* --platform linux\.$/,
+  );
+  assert.match(outdatedTable('windows', suite, undefined)!, /^40 of 40 windows/);
+});
+
 test('times: the real weights file gives every file a weight above 0', (t) => {
   const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
     .split('\0')
@@ -562,12 +576,14 @@ test('times: the real weights file gives every file a weight above 0', (t) => {
     assert.ok(Object.keys(times).length > 0, file);
     for (const [entry, ms] of Object.entries(times))
       assert.ok(ms > 0, `${file}: ${entry} weighs ${ms}`);
-    const missing = missingWeights(
-      tracked.filter((entry) => isSuiteFile(platform, entry)),
-      times,
-    );
+    const suite = tracked.filter((entry) => isSuiteFile(platform, entry));
+    const missing = missingWeights(suite, times);
     if (missing.length > 0)
       t.diagnostic(`${file} missing weights (${missing.length}): ${missing.join(', ')}`);
+    // GitHub shows this line on the page of the run. A new test file never fails a change for it.
+    const outdated = outdatedTable(platform, suite, times);
+    if (outdated !== undefined && process.env.GITHUB_ACTIONS === 'true')
+      process.stdout.write(`\n::warning title=Test weights are out of date::${outdated}\n`);
   }
 });
 
