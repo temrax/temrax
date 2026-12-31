@@ -4,10 +4,14 @@
 // repository, a working repository as Temrax's own main folder is. The initial pair is the merge
 // base of the platform's base tip and the head, then the head; the gate's validity rule judges the
 // record against the tip. Repositories, records, accounts and keys are invented.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
 import type { TestContext } from 'node:test';
+import * as zlib from 'node:zlib';
 import { loadConfig } from '@temrax/core/config';
 import { releasedPaths, verdictValidity } from '@temrax/review';
 import type { ReviewView } from '@temrax/router';
@@ -56,9 +60,117 @@ export const CONFIG = {
   mergeGovernance: { verdict: { effectLevel: 'required' } },
 };
 
-// Git's object read as a plain child process: no supervisor, no helper.
-export const plainExecution: Execution = (command) =>
-  new Promise((resolve) => {
+// In-process runner for git-objects' STREAM_READER so tests do not launch a fresh `node -e` process
+// on every object/metadata read while still spawning the exact same plain `git` child processes.
+type ReaderFn = (
+  req: (specifier: string) => unknown,
+  proc: Record<string, unknown>,
+  buf: typeof Buffer,
+) => void;
+const readerCache = new Map<string, ReaderFn>();
+const nodeCrypto = { createHash };
+
+function isStreamReaderCommand(command: Parameters<Execution>[0]): boolean {
+  return (
+    command.executable === process.execPath &&
+    command.args[0] === '-e' &&
+    typeof command.args[1] === 'string' &&
+    command.args[1].includes('function streamDiffSha256()') &&
+    command.args[1].includes('main().catch(')
+  );
+}
+
+function runStreamReaderInProcess(command: Parameters<Execution>[0]): ReturnType<Execution> {
+  const source = command.args[1]!;
+  let compiled = readerCache.get(source);
+  if (!compiled) {
+    const body = source.replace(
+      /main\(\)\.catch\(([\s\S]*?)\);\s*$/u,
+      'return main().then(() => process.exit(0), $1);',
+    );
+    compiled = new Function('require', 'process', 'Buffer', body) as ReaderFn;
+    readerCache.set(source, compiled);
+  }
+  return new Promise((resolve) => {
+    const children = new Set<ChildProcess>();
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let settled = false;
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      for (const child of children) {
+        if (child.exitCode === null && !child.killed) child.kill();
+      }
+      children.clear();
+      resolve({
+        started: true,
+        code,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+        aborted: false,
+        expired: false,
+        confirmedEnd: true,
+      });
+    };
+    const trackedSpawn = (...spawnArgs: Parameters<typeof spawn>) => {
+      const child = spawn(...spawnArgs);
+      children.add(child);
+      child.once('close', () => children.delete(child));
+      return child;
+    };
+    const req = (specifier: string): unknown => {
+      if (specifier === 'node:child_process') return { spawn: trackedSpawn };
+      if (specifier === 'node:crypto') return nodeCrypto;
+      if (specifier === 'node:zlib') return zlib;
+      return createRequire(import.meta.url)(specifier);
+    };
+    const fakeProcess = {
+      argv: [command.executable, ...command.args.slice(2)],
+      env: { ...command.env },
+      platform: process.platform,
+      stdin: Readable.from([Buffer.from(command.input ?? '', 'utf8')]),
+      stdout: {
+        write(chunk: Buffer | string) {
+          if (settled) return true;
+          outChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'));
+          return true;
+        },
+      },
+      stderr: {
+        write(chunk: Buffer | string) {
+          if (settled) return true;
+          errChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'));
+          return true;
+        },
+      },
+      exit(code = 0): void {
+        finish(code);
+      },
+    };
+    try {
+      const result = compiled!(req, fakeProcess, Buffer) as unknown;
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        (result as Promise<unknown>).catch((error) => {
+          if (!settled) {
+            errChunks.push(Buffer.from(String(error), 'utf8'));
+            finish(3);
+          }
+        });
+      }
+    } catch (error) {
+      if (!settled) {
+        errChunks.push(Buffer.from(String(error), 'utf8'));
+        finish(3);
+      }
+    }
+  });
+}
+
+// Git's object read without a supervisor or helper; runs git-objects' stream reader in-process.
+export const plainExecution: Execution = (command) => {
+  if (isStreamReaderCommand(command)) return runStreamReaderInProcess(command);
+  return new Promise((resolve) => {
     const child = spawn(command.executable, [...command.args], {
       cwd: command.cwd,
       env: { ...command.env },
@@ -84,6 +196,7 @@ export const plainExecution: Execution = (command) =>
     child.stdin.on('error', () => undefined);
     child.stdin.end(command.input);
   });
+};
 
 export function git(directory: string, args: readonly string[]): string {
   return execFileSync(gitPath(), ['-C', directory, ...args], {
