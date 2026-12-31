@@ -356,7 +356,8 @@ decides:
    comparison also matches; or, when effective
    `core.symlinks` is `false`, a regular file whose exact raw bytes match the link's blob without
    line-ending conversion), a file that is not a regular
-   file whose bytes match its blob directly or after Git's built-in check-in conversion.
+   file whose bytes match its blob directly or after Git's built-in check-in conversion, or a file
+   that nobody can read.
    Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
    core.eol settings. A remaining difference confined to line endings has its own reason,
    `dirty_tree_line_endings`. Filter programs never run. A file also counts as changed when,
@@ -365,7 +366,8 @@ decides:
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
    file, folder or link (a FIFO, a socket, a device); or an untracked file or folder
    is there that the `.gitignore` files in the working tree do not ignore (named
-   against a fresh index read from the head's tree, with `.git/info/grafts` ignored everywhere; an
+   against an index that holds exactly the head's tree: the checkout's own one if the same answer of
+   Git lists just these entries in it, else a fresh one; `.git/info/grafts` is ignored everywhere; an
    untracked folder counts as ignored when a rule in a `.gitignore` of the head's tree matches every
    file and link in it, as `check-ignore` says (never `.git/info/exclude` or a negated rule), one
    without any file included, since no commit can hold it, and when it holds no `.gitignore` or

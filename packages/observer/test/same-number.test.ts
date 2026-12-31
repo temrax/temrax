@@ -84,6 +84,23 @@ test('a landing that the gate decided takes its number from the older ones of an
   });
 });
 
+test('a landing before or at the decision base cannot stand in for a missing one', async (t) => {
+  const { branch, decide, forward, read, landings } = moved(t);
+  branch('five', 4);
+  decide(5, 'five', 5);
+  branch('six', 6);
+  decide(6, 'six', 7);
+
+  assert.deepEqual(await landings(), []);
+  const line = await read();
+  assert.deepEqual(line.heads, []);
+  assert.equal(line.witnessedHeads.size, 0);
+  assert.equal(line.formerNames.get('Something'), null);
+
+  const five = forward('five');
+  assert.deepEqual(await landings(), [['5', five, true]]);
+});
+
 test('without a decision that names one of its landings, a number keeps them all', async (t) => {
   const { repo, oldMerge, oldSquash, branch, decide, landings } = moved(t);
   branch('five', 4);

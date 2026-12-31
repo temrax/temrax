@@ -313,6 +313,36 @@ test('Claude and Codex use the closest worktree', (t) => {
   ]);
 });
 
+test('the page asks for a fetch until the decided pull request replaces the old number', async (t) => {
+  const {
+    world: { work, host, head: start, commitOn, world },
+  } = await gitHostSetup(t, { origin: 'https://forge.example/team/app.git' });
+  const base = commitOn(start, { old: 'old' }, 'Old work (#7)');
+  const head = commitOn(base, { next: 'new' }, 'New work');
+  const tree = git(work, ['rev-parse', head + '^{tree}']);
+  const record = decisionText('tests', {
+    repository: 'team/app',
+    pullRequest: 7,
+    base,
+    head,
+    tree,
+  });
+  const store = gitGovernanceStore({ repository: work, git: gitPath() }, 'gate-decision');
+  await store.add(parseGovernanceRecord(record, 'gate-decision'));
+
+  const observedAt = async (tip: string) => {
+    git(work, ['update-ref', 'refs/remotes/origin/main', tip]);
+    assert.equal(await run(['observe'], host), 0);
+    const { deliveries } = JSON.parse(world.lines.at(-1)!);
+    assert.equal(await run(['ui', '--no-open'], host), 0);
+    const { page } = JSON.parse(world.lines.at(-1)!);
+    const { unfetched, outcomes } = dataOf(readFileSync(page, 'utf8')).cost!;
+    return { deliveries, unfetched, pulls: outcomes.map((row) => row.pullRequest) };
+  };
+  assert.deepEqual(await observedAt(base), { deliveries: 0, unfetched: 1, pulls: [] });
+  assert.deepEqual(await observedAt(head), { deliveries: 1, unfetched: 0, pulls: [7] });
+});
+
 test('a confirmed direct push appears once with its commit and the cost of the session', async (t) => {
   const { world, branch, invoke } = await gitHostSetup(t, {
     origin: 'https://forge.example:8443/team/sub/app.git',
