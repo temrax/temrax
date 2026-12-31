@@ -73,6 +73,7 @@ import {
   dotnetMtpHint,
   generalCommandHint,
   hintForTechnology,
+  holdsOnlyDocuments,
   ignoredDetails,
   ignoredFiles,
   ignoredNote,
@@ -83,6 +84,7 @@ import {
   lowercaseFirst,
   notARepositoryAdvice,
   personalIgnoreNote,
+  planningAdvice,
   runGit,
   subfolderAdvice,
   uncommittedPaths,
@@ -1504,6 +1506,9 @@ async function stackSettings(
       upgradeSetupNote,
     };
   }
+  // Without a configuration every other command says that setup is missing, so nothing can be delivered.
+  if (own === 'unknown' && holdsOnlyDocuments(host, root))
+    return { ...standard, files, planningOnly: true };
   if (committed && own === 'unknown') throw unknownProject(paths);
   if (retained) return { ...standard, ...retained, notRun, files, upgradeSetupNote: null };
   return { ...standard, notCovered, presetNotes, notRun, files, upgradeSetupNote: null };
@@ -1638,6 +1643,8 @@ export async function init(
     return EXIT.refused;
   }
   const { stack, presetNotes, files } = selected;
+  const planningOnly = 'planningOnly' in selected;
+  if (planningOnly && team) throw unknownProject(files.paths);
   let settings = team ? withTeamSwitch(selected.settings, team.mode) : selected.settings;
   const commands =
     selected.commands.length > 0 ? selected.commands : commandsFromSettings(settings);
@@ -1665,7 +1672,7 @@ export async function init(
   const other =
     !team && confirm === undefined ? await otherSetup(host, root, arg === undefined) : null;
   if (arg === undefined && !other) {
-    if (stack === 'unknown') throw unknownProject(files.paths);
+    if (stack === 'unknown' && !planningOnly) throw unknownProject(files.paths);
     let checkout;
     try {
       checkout = await project(host, root, undefined, initHost);
@@ -1774,7 +1781,9 @@ export async function init(
   const skipped = skills.files.filter(({ target }) => target === null);
   const notInstalled = skipped.map(({ name }) => name);
   const wanted: PreparedChange[] = [
-    prepareConfiguration(root, formattedSettings, stack, style.eol, team ? team.mode : null),
+    ...(planningOnly
+      ? []
+      : [prepareConfiguration(root, formattedSettings, stack, style.eol, team ? team.mode : null)]),
     agents,
     ...instructions.imports.map(({ name, text }) =>
       prepare(root, name, text, true, style.eol, style.licenceHeader),
@@ -1867,15 +1876,17 @@ export async function init(
   );
   const read = textIn(root);
   const pythonLookup = createInitPythonLookup(host, root);
-  const problem = setupHint(
-    host,
-    root,
-    stack,
-    configured,
-    saved.checks ?? [],
-    { paths: files.paths, read },
-    pythonLookup,
-  );
+  const problem = planningOnly
+    ? null
+    : setupHint(
+        host,
+        root,
+        stack,
+        configured,
+        saved.checks ?? [],
+        { paths: files.paths, read },
+        pythonLookup,
+      );
   const hint =
     problem === cures.scriptUnread &&
     scriptsOf(readManifest(read, 'package.json'))['test']?.startsWith('node --test ')
@@ -1918,6 +1929,12 @@ export async function init(
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
+  const planningNote = planningOnly
+    ? planningAdvice(
+        changes.length > 0,
+        temraxCommand(githubHost === publicHost ? 'init' : `init --github-host ${githubHost}`),
+      )
+    : null;
   const reports = reportsInCheckout(commands);
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
   const advice = [
@@ -1961,8 +1978,8 @@ export async function init(
       hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
-      ...(coverageNote
-        ? { message: coverageNote.message }
+      ...(planningNote || coverageNote
+        ? { message: planningNote ?? coverageNote?.message }
         : changes.length === 0
           ? { message: pendingChecks ?? 'Already set up.' }
           : {}),
@@ -2007,6 +2024,7 @@ export async function init(
       ),
     );
   const next =
+    planningNote ??
     coverageNote?.message ??
     pendingChecks ??
     (changes.length
@@ -2084,6 +2102,7 @@ export async function init(
       : [
           other &&
           !changes.length &&
+          !planningNote &&
           !coverageNote &&
           !pendingChecks &&
           !hint &&
