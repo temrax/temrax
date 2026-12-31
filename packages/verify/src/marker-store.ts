@@ -8,6 +8,7 @@ import type { MarkerStore } from '@temrax/core/evidence';
 import { readCanonicalRecord } from './canonical.ts';
 import { checkStoreRef, readStoreTip } from './digest-store.ts';
 import {
+  absentRef,
   decodeText,
   gitText,
   objectContent,
@@ -100,13 +101,6 @@ async function readAt(store: GitMarkerStoreInput, tip: string): Promise<string> 
   return text;
 }
 
-async function zeroId(store: GitMarkerStoreInput): Promise<string> {
-  const format = (await gitText(store, ['rev-parse', '--show-object-format'])).trim();
-  if (format === 'sha1') return '0'.repeat(40);
-  if (format === 'sha256') return '0'.repeat(64);
-  throw new VerifyRefusal('git_failed');
-}
-
 /** The marker store of the repository at `ref`. */
 export function gitMarkerStore(store: GitMarkerStoreInput): MarkerStore {
   async function read(): Promise<string | null> {
@@ -150,7 +144,7 @@ export function gitMarkerStore(store: GitMarkerStoreInput): MarkerStore {
       '--no-deref',
       store.ref,
       commit,
-      tip ?? (await zeroId(store)),
+      tip ?? absentRef(commit),
     ]);
     if (moved.code === 0) return true;
     // Another writer moved the ref first: a lost race, never a write over it.

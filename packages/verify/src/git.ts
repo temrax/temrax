@@ -460,6 +460,9 @@ export function decodeText(bytes: Uint8Array): string {
 
 export const objectIdPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
+/** The old value that lets `update-ref` only create a ref: zeros in the length of the repository's IDs. */
+export const absentRef = (commit: string): string => '0'.repeat(commit.length);
+
 /** The commit a revision names, or `null` when it names none. */
 export async function resolveCommit(
   target: GitRepository,

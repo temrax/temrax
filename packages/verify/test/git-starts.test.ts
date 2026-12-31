@@ -142,7 +142,7 @@ test('the check of a clean working tree starts these Git commands and no other',
   }
 });
 
-test('a record read starts 4 Git processes; the ref name is checked once per store (was 7)', async (t) => {
+test('a record read starts 4 Git processes (was 7)', async (t) => {
   const world = await toyWorld(t);
   const digest = recordDigest(approvalOf(world.scaffold));
   const store = { ...world.store };
@@ -153,7 +153,7 @@ test('a record read starts 4 Git processes; the ref name is checked once per sto
   assert.deepEqual(first.result, approvalOf(world.scaffold));
   assert.deepEqual(again.result, world.plan);
   const read = ['for-each-ref', 'ls-tree', 'cat-file', 'cat-file'];
-  assert.deepEqual(subcommands(first.starts), ['check-ref-format', ...read]);
+  assert.deepEqual(subcommands(first.starts), read);
   assert.deepEqual(subcommands(again.starts), read);
   // The entries' types in one batch, then the record's type and bytes together.
   assert.match(again.starts[2]!.args[1]!, /^--batch-check=/u);
@@ -162,7 +162,7 @@ test('a record read starts 4 Git processes; the ref name is checked once per sto
   const absent = { ...world.store, ref: 'refs/temrax/none' };
   const none = await countGitStarts(world.toy.git, () => readApproval(absent, digest));
   assert.equal(none.result, null);
-  assert.deepEqual(subcommands(none.starts), ['check-ref-format', 'for-each-ref', 'symbolic-ref']);
+  assert.deepEqual(subcommands(none.starts), ['for-each-ref', 'symbolic-ref']);
 });
 
 test('the plans of 5 earlier runs start as many Git processes as the plan of 1 (was 4 for each)', async (t) => {
@@ -170,7 +170,6 @@ test('the plans of 5 earlier runs start as many Git processes as the plan of 1 (
   for (const versions of [[1], [1, 2, 3, 4, 5]]) {
     const world = await toyWorld(t);
     const { evidence, journal } = await earlierRuns(t, world, versions.length);
-    // A store object of its own: the name of the ref is checked once for each.
     const { result, starts } = await countGitStarts(world.toy.git, () =>
       indexJournals(journal, '', evidence, { ...world.store }),
     );
@@ -178,27 +177,19 @@ test('the plans of 5 earlier runs start as many Git processes as the plan of 1 (
       result?.map((entry) => entry.adapter.version),
       versions,
     );
-    assert.equal(starts.length, 5);
+    assert.equal(starts.length, 4);
     readings.push(subcommands(starts));
   }
   assert.deepEqual(readings[1], readings[0]);
 });
 
-test('a marker read starts 3 Git processes after the first (was 7)', async (t) => {
+test('a marker read starts 3 Git processes (was 7)', async (t) => {
   const world = await toyWorld(t);
   const markers = gitMarkerStore({ ...world.store, ref: 'refs/temrax/marker' });
   assert.equal(await markers.compareAndSet(null, marker), true);
   const read = await countGitStarts(world.toy.git, () => markers.read());
   assert.equal(read.result, marker);
   assert.deepEqual(subcommands(read.starts), ['for-each-ref', 'ls-tree', 'cat-file']);
-  const fresh = gitMarkerStore({ ...world.store, ref: 'refs/temrax/marker' });
-  const first = await countGitStarts(world.toy.git, () => fresh.read());
-  assert.deepEqual(subcommands(first.starts), [
-    'check-ref-format',
-    'for-each-ref',
-    'ls-tree',
-    'cat-file',
-  ]);
 });
 
 test('tree check with 1 and 50 tracked links starts identical Git sequences and zero hash-object --stdin', async (t) => {
