@@ -170,7 +170,7 @@ function withRole<T extends { readonly role: string }>(
 const isAuthorOf = ({ family, model }: WrittenBy, profile: ModelProfile) =>
   profile.family === family || profile.model === model;
 
-function newId(models: readonly ModelProfile[], base: string, first = 1): string {
+export function newId(models: readonly ModelProfile[], base: string, first = 1): string {
   for (let next = first; ; next += 1) {
     const id = next === 1 ? base : `${base}-${next}`;
     if (!models.some((profile) => profile.id === id)) return id;

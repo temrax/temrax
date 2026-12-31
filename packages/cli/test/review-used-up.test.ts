@@ -1,14 +1,16 @@
 // What the caller learns about the reviews left for a change, including on a replacing pull request.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { usedRounds } from '../src/review.ts';
 import { APPROVE, FINDING } from './support/review-answers.ts';
 import { REVIEWED, reviewCheckout } from './support/review-checkout.ts';
-import { CONFIG, git, onPlatform } from './support/review-platform.ts';
+import { API_MODEL, CONFIG, git, NAME, onPlatform } from './support/review-platform.ts';
 import { edit, setup } from './support/review-rounds.ts';
-import { MODEL } from './support/world.ts';
+import { gitPath, MODEL } from './support/world.ts';
 
 const USER = 'Only the user decides on more';
 const ONE = { blocker: 0, major: 1, minor: 0 };
@@ -80,6 +82,61 @@ test('without linked rounds the hint stays unchanged', async (t) => {
   assert.equal('hint' in (await invoke('status', EXIT.passed)), false);
   for (const action of ['run', 'status'] as const)
     assert.equal((await invoke(action, EXIT.passed)).hint, '1 review round used, 1 left.');
+});
+
+test('delivery names the linked rounds for a current verdict and a blocked replacement', async (t) => {
+  const { p, invoke, state, host } = setup(t);
+  const deliveryHint = () =>
+    usedRounds(
+      host,
+      {
+        repository: p.world.repository,
+        git: gitPath(),
+        name: NAME,
+        number: state.number,
+        adapter: { vcs: 'github', gh: join(p.world.root, 'gh-stand-in') },
+      },
+      ['code-review'],
+    );
+  p.api.answer = FINDING;
+  await invoke('run', EXIT.domainBlocked);
+  state.number = 8;
+  p.head = p.commitOn(p.head, edit(2));
+  await invoke('run', EXIT.domainBlocked);
+  const current = await deliveryHint();
+  state.number = 9;
+  p.head = p.commitOn(p.head, edit(3));
+  const blocked = await deliveryHint();
+  assert.ok(
+    current?.endsWith('2 review rounds used, 0 left (1 in pull request #7 for the same change).'),
+    current ?? 'no hint',
+  );
+  assert.ok(
+    blocked?.endsWith(
+      '2 review rounds used, 0 left (1 in pull request #7 and 1 in pull request #8 for the same change).',
+    ),
+    blocked ?? 'no hint',
+  );
+  assert.equal(p.api.requests, 2);
+});
+
+test('the last round warns a known caller on both the written and current verdict', async (t) => {
+  const c = reviewCheckout(t, { ...REVIEWED, review: { ...REVIEWED.review, rounds: 1 } });
+  const caller = c.session('codex', API_MODEL);
+  c.api.answer = FINDING;
+  const written = await c.review(caller, 'run', '--author', 'claude');
+  const current = await c.review(caller, 'run', '--author', 'claude');
+  const unknown = await c.review(null, 'run', '--author', 'claude');
+  assert.deepEqual([written.line.status, current.line.status], ['written', 'current']);
+  assert.doesNotMatch(unknown.line.hint, /Corrections by/u);
+  assert.ok(unknown.line.hint.includes(USER));
+  const warning =
+    'Corrections by gpt leave no reviewer, so let claude make them or add a reviewer. ';
+  for (const { line, exit } of [written, current]) {
+    assert.equal(exit, EXIT.domainBlocked);
+    assert.equal(line.hint, warning + unknown.line.hint, line.status);
+  }
+  assert.equal(c.api.requests, 1);
 });
 
 test('the last permitted review that asks for changes already leaves the next one to the user', async (t) => {

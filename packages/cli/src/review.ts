@@ -18,6 +18,7 @@ import {
   mergeGovernanceSettings,
   operationSettings,
   reviewSettings,
+  writtenByEntries,
 } from '@temrax/core/config';
 import type { EffectiveConfig, EffectiveConfigFromV5, ReadConfinement } from '@temrax/core/config';
 import { GovernanceStoreRefusal, type StoredGovernanceRecord } from '@temrax/core/governance-store';
@@ -156,7 +157,7 @@ import type { ClientSettings } from './providers.ts';
 import { checkDays, passedChecks } from './qualification.ts';
 import { providerOf, writerHere } from './agents/computer.ts';
 import { clientProviders } from './agents/selection.ts';
-import { SUGGESTED } from './agents/template.ts';
+import { newId, sameUnit, SUGGESTED, type Unit } from './agents/template.ts';
 import { reviewPrompt } from './reviewer.ts';
 import {
   commonFolder,
@@ -1059,6 +1060,13 @@ const NO_REVIEWER =
   'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. ' +
   CHECK_AUTHORS;
 
+function manualReviewer(config: EffectiveConfigFromV5, extra: Unit, fields: readonly string[]) {
+  const saved = config.models.find((model) => sameUnit(model, extra));
+  const id = saved?.id ?? newId(config.models, `${extra.provider}-review`);
+  const create = saved ? '' : `add ${JSON.stringify({ id, ...extra })} to models and `;
+  return `${create}append ${JSON.stringify(id)} to ${new Intl.ListFormat('en').format(fields)}`;
+}
+
 // Both commands replace a list. Keep the existing order and edit only the list that was used.
 function addReviewer(
   config: EffectiveConfigFromV5,
@@ -1067,7 +1075,7 @@ function addReviewer(
 ): string | null {
   const resolved = resolveRole(config, role);
   if ('status' in resolved) return null;
-  const { entries, chosenBy } = resolved.listFor(authors);
+  const { entries } = resolved.listFor(authors);
   const families = new Set(authors.map(({ family }) => family));
   const extra = Object.values(SUGGESTED).find(
     (unit) =>
@@ -1081,32 +1089,50 @@ function addReviewer(
   const models = shellWord(
     [...entries, extra].map(({ model, effort }) => `${model}:${effort}`).join(','),
   );
-  let action = chosenBy ? ' in review.writtenBy' : ' to this role';
+  const upgrade = config.schemaVersion < 7 ? 'After upgrading to schema version 7, add' : 'Add';
+  const when = ' (effective on the default branch).';
   const agent = shellWord(resolved.role);
-  if (models && !chosenBy && agent) {
-    action = ` with temrax agents set --agent ${agent} --models ${models}`;
-  } else if (
+  const writers = authors
+    .filter(({ kind }) => kind === 'author')
+    .map((author) => ({
+      author,
+      ...resolved.listFor([author]),
+    }));
+  // Identical lists can come from several rows. If they differ, only the general list applies.
+  const byAuthor =
+    writers.some(({ chosenBy }) => chosenBy) &&
+    writers.every((writer) => isDeepStrictEqual(writer.entries, entries));
+  if (models && !byAuthor && agent) {
+    return `${upgrade} a reviewer from ${provider} with temrax agents set --agent ${agent} --models ${models}${when}`;
+  }
+  if (
     models &&
-    chosenBy &&
+    byAuthor &&
     config.review.required.length === 1 &&
     config.review.required[0]?.role === role
   ) {
     const selectors = new Set(
-      authors
-        .filter(({ kind }) => kind === 'author')
-        .map((author) =>
-          resolved.listFor([author]).chosenBy === 'model'
-            ? shellWord(author.model)
-            : SUGGESTED[author.family]?.provider,
-        ),
+      writers.map(({ author, chosenBy }) =>
+        chosenBy === 'model' ? shellWord(author.model) : SUGGESTED[author.family]?.provider,
+      ),
     );
     if ([...selectors].every(Boolean)) {
       const groups = [...selectors].map((name) => `--written-by ${name} --by ${models}`);
-      action = ` with temrax agents review ${groups.join(' ')}`;
+      return `${upgrade} a reviewer from ${provider} with temrax agents review ${groups.join(' ')}${when}`;
     }
   }
-  const upgrade = config.schemaVersion < 7 ? 'After upgrading to schema version 7, add' : 'Add';
-  return `${upgrade} a reviewer from ${provider}${action} (effective on the default branch).`;
+  const general = `router.assignments[${config.router.assignments.findIndex((row) => row.role === role)}].profiles`;
+  const fields = byAuthor
+    ? writers.map(({ author, chosenBy }) => {
+        if (!chosenBy) return general;
+        const index = writtenByEntries(config).findIndex(
+          (row) => row.role === role && row[chosenBy] === author[chosenBy],
+        );
+        return `review.writtenBy[${index}].profiles`;
+      })
+    : [general];
+  const edit = manualReviewer(config, extra, [...new Set(fields)]);
+  return `To add a reviewer from ${provider} in temrax.config.json, ${edit}${when}`;
 }
 
 function reviewerHint(
@@ -1291,6 +1317,12 @@ function moreRounds(config: EffectiveConfig, ways: Ways, uncorrected: boolean): 
   return `This change has used ${used} that review.rounds allows. Only the user decides on more: the limit protects their money and stops a loop. Stop now, and do not raise the limit or merge such a change unasked. Show the user the findings of the last review ("findingLines" of ${ways.findings}) and ask. If the user agrees: ${listed ? approver : ''}"rounds" under "review" in temrax.config.json goes from ${rounds} to the number the user names, on the default branch, in a pull request of its own. Then merge that branch into this one, ${uncorrected ? 'correct the findings, commit, ' : ''}push and run ${ways.run}.`;
 }
 
+// A refusal and a delivery have no round summary of their own.
+function withLinkedRounds({ roundsUsed, config, linkedRounds }: Planned, hint: string) {
+  if (!linkedRounds?.size || roundsUsed === undefined) return hint;
+  return roundSummary(roundsUsed, reviewSettings(config).rounds, false, hint, linkedRounds).hint;
+}
+
 /** The findings of the newest review that counted, to show to the user. */
 async function lastFindings(target: PullTarget, { newest, counted }: Planned) {
   const stored = counted ?? newest;
@@ -1321,11 +1353,12 @@ export async function usedRounds(
       const planned = await planReview(host, placesOf(host.home), { ...common, ...place, role });
       if (!isUsedUp(planned)) continue;
       const ways = hereWays(!!planned.bound);
-      return moreRounds(
+      const hint = moreRounds(
         planned.config,
         { ...ways, findings: 'temrax review run, which calls no reviewer now' },
         planned.plan?.status === 'current',
       );
+      return withLinkedRounds(planned, hint);
     } catch {
       continue;
     }
@@ -2325,40 +2358,34 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
   const exhaustedHint = () => {
     const hint = spent(false);
-    if (
-      target.operation !== 'review' ||
-      !planned.linkedRounds?.size ||
-      planned.roundsUsed === undefined
-    )
-      return hint;
-    return roundSummary(planned.roundsUsed, review.rounds, false, hint, planned.linkedRounds).hint;
+    return target.operation === 'review' ? withLinkedRounds(planned, hint) : hint;
   };
   const next = (answer: DomainAnswer, open: string | null = null) => {
     const hint = here === null ? '' : nextStep(chosen, answer, open, !!request.words);
-    const warning =
-      target.operation === 'review' && answer.reasons.includes('changes_required')
-        ? correctionWarning(
-            config,
-            target.role,
-            authors.entries,
-            host.environment,
-            request.callerProvider,
-          )
-        : '';
     const advice =
       planned.bound && !request.words && !planned.reviewedWords
         ? "This review did not read the user's own words, so the delivery cannot be called Verified. Put them into a file outside the project and add --request-file <file>."
         : '';
-    return [warning, hint, advice].filter(Boolean).join(' ');
+    return [hint, advice].filter(Boolean).join(' ');
   };
   const progress = (answer: DomainAnswer, hint: string) => {
     if (target.operation !== 'review') return hint ? { hint } : {};
     const used = plan?.status === 'current' ? planned.roundsUsed! : planned.units!;
+    const changes = answer.reasons.includes('changes_required');
+    const warning = changes
+      ? correctionWarning(
+          config,
+          target.role,
+          authors.entries,
+          host.environment,
+          request.callerProvider,
+        )
+      : '';
     return roundSummary(
       used,
       review.rounds,
-      answer.reasons.includes('changes_required'),
-      hint,
+      changes,
+      [warning, hint].filter(Boolean).join(' '),
       planned.linkedRounds,
     );
   };

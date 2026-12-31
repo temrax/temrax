@@ -113,6 +113,72 @@ test('a mixed or empty skip list keeps the existing hint', () => {
   }
 });
 
+test('with several roles the hint appends to each selected author list in place', () => {
+  const second = 'design-review';
+  const profiles = ['sol', 'opus'];
+  const review = {
+    required: [...project.review.required, { role: second, paths: 'repository' }],
+    familyPolicy: [...project.review.familyPolicy, { role: second, policy: 'other-family' }],
+    writtenBy: [
+      { role: second, family: 'claude', profiles },
+      { role, family: 'claude', profiles: ['sol'] },
+      { role, model: claude.model, profiles },
+      { role, family: 'gpt', profiles },
+    ],
+  };
+  const multi = {
+    ...project,
+    router: { assignments: [...project.router.assignments, { role: second, profiles }] },
+    review,
+  };
+  const reason = { code: 'no_eligible_profile' as const, detail: { role, skipped } };
+  const hintFor = (models: readonly object[]) =>
+    notAssigned(reason, known, resolveConfig({ project: JSON.stringify({ ...multi, models }) }))
+      .hint!;
+  const hint = hintFor(project.models);
+  const neon = {
+    id: 'google-review',
+    provider: 'google',
+    family: 'gemini',
+    model: 'gemini-4-neon',
+    effort: 'high',
+  };
+  assert.ok(hint.includes(`add ${JSON.stringify(neon)} to models`), hint);
+  assert.ok(
+    hint.includes(
+      'append "google-review" to review.writtenBy[2].profiles and review.writtenBy[3].profiles',
+    ),
+    hint,
+  );
+  assert.match(hint, /temrax\.config\.json.*default branch.*ask the user/u);
+  assert.doesNotMatch(hint, /temrax agents|writtenBy\[[01]\]/u);
+  const existing = hintFor([...project.models, { ...neon, id: 'neon' }]);
+  assert.match(existing, /append "neon" to review\.writtenBy\[2\]\.profiles/u);
+  assert.doesNotMatch(existing, /to models/u);
+  const taken = hintFor([...project.models, { ...neon, effort: 'low' }]);
+  assert.match(taken, /"id":"google-review-2".*append "google-review-2"/u);
+
+  const edited = resolveConfig({
+    project: JSON.stringify({
+      ...multi,
+      models: [...project.models, neon],
+      review: {
+        ...review,
+        writtenBy: review.writtenBy.map((row, index) =>
+          index === 2 || index === 3 ? { ...row, profiles: [...row.profiles, neon.id] } : row,
+        ),
+      },
+    }),
+  });
+  assert.ok(fromVersion5(edited));
+  const resolved = resolveRole(edited, role);
+  assert.ok(!('status' in resolved));
+  assert.deepEqual(
+    resolved.listFor(authors).entries.map(({ id }) => id),
+    ['sol', 'opus', 'google-review'],
+  );
+});
+
 test('a correction can switch from an author list to the general list with a third provider', () => {
   const neon = {
     id: 'neon',
