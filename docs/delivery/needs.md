@@ -180,8 +180,8 @@ when the command ends. A new start clears files left by stopped commands.
 **File mode.** `temrax ui --file` opens a snapshot. `temrax ui --no-open` writes it without opening
 it. Set `TEMRAX_UI=file` in your user environment to keep using files. Agents, CI, SSH and
 sessions without a terminal or a usable browser get the file and a reason. File mode opens no port.
-The file contains its own styles, fonts and data. Its content policy forbids every network request.
-Its data includes the title of each delivery, read from its commit subjects.
+The file embeds styles, fonts and data and blocks network requests. Delivery titles, when
+available, come from commit subjects or matching plan headings.
 
 On macOS the keeper uses a local socket in a folder that only the user can read. For resources
 that need Docker, Docker publishes the database on `127.0.0.1`.
@@ -295,14 +295,14 @@ of the system, or the data of a browser.
 | Kept | Figures: model, effort, tokens, times. Free fields can hold field names, the first word of a merge subject and parts of paths. The store keeps an entry after the client has deleted its file |
 | Sent | The live page receives the report on this computer. The session files stay on this computer |
 
-Direct Git delivery and a merge left to the owner start no background collector. After Temrax
-merges on GitHub, a background `node` process can fetch the landed state
-(`git fetch`, 35 seconds at most), ask GitHub for the times of this pull request, read the
-figures and exit. `"observation": { "collectAfterDelivery": false }` turns off only this run.
-`temrax observe` and `temrax ui` read the session files when called. The live command also refreshes
-the figures after a commit, a delivery or a collection. The first report and the report of the
-last successful update on shutdown are kept. `verify run`, `review run`, `qa` and `deliver` note which session
-called them.
+Direct Git delivery and owner merges start no collector. After a GitHub merge, Temrax can run
+`node` in the background to fetch the result (`git fetch`, up to 35 seconds), ask GitHub for
+pull request times and read the figures. `"observation": { "collectAfterDelivery": false }`
+disables only that run. `temrax observe` and `temrax ui` read session files when called.
+While the tab is connected, the live page watches for changes and rechecks its inputs every
+minute, including project settings and Git references. Temrax keeps the first report and saves
+the last successful update on shutdown. `verify run`, `review run`, `qa` and `deliver` record
+which session called them.
 
 ## Required workflow check (`temrax init --team`)
 

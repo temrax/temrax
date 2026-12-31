@@ -10,6 +10,46 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.6.4
+
+- **Checks and deliveries are faster on Windows.** Temrax starts far fewer
+  helper programs, asks Git once for what belongs to one moment and reads a
+  shared tool file once per command. In our measurement a small
+  `temrax deliver` took 20 instead of 30 seconds. Linux gains less. Head, base,
+  clean checkout and tested content are still read fresh before the decision
+  and before the merge.
+- **A follow-up review judges the corrections.** From the second round on the
+  reviewer gets the last findings, checks first whether they are cured and then
+  judges what changed. When `review.rounds` is used up, only you decide on
+  more: the agent stops, shows the findings and asks.
+- SPEC counts the numbered points of your source and tells you how many have a
+  place. DEFINE counts a promise as covered only when the check of a package
+  proves it. SHIP asks for a criterion for every statement of that check,
+  measured in the running program. Both name what changes for whom.
+- SPEC and DEFINE name the way on Git servers without pull requests. When such a
+  server uses a certificate that Git does not trust, the refusal says so and
+  names the setting that helps.
+- `temrax ui` shows the title of a delivery under its number, for a package the
+  name from your plan. Titles come from Git on your computer and are not
+  journaled. The live page also notices a switched branch in a linked worktree
+  and changes whose notification was lost.
+- After a confirmed merge `temrax deliver` names under `next` the exact commands
+  that update your main checkout and remove the worktree. It runs neither.
+- `temrax init` writes files that pass the project's own Prettier check for its
+  usual settings, proposes the build that a JavaScript monorepo needs before
+  its tests, and shows how a build comes before `node --test`.
+- Clearer answers when a test does not find a program, when a criterion name is
+  put together at run time, and when no image checker is set up for a check that
+  the agent chose itself.
+- `temrax doctor` no longer stays red because of an interrupted job whose
+  programs are provably gone. `temrax observe` and `temrax ui` no longer show an
+  old pull request in place of a decided one with the same number.
+
+Run `temrax init` once to refresh the instructions.
+
+The guarantees, non-promises, qualified environments and gaps are the same
+as in [1.6.1](#161).
+
 ## 1.6.3
 
 - `temrax init` now runs in a repository that holds only documents, such as

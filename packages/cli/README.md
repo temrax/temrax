@@ -35,8 +35,8 @@ For host prerequisites, common first-hour stops, and removal, see
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
-- `ui` shows the last complete figures in your browser. The live page updates after a commit,
-  a delivery or a collection.
+- `ui` shows the last complete figures. While connected, the live tab watches for changes
+  and rechecks inputs every minute, including project settings and Git references.
   Use `ui --file` for a snapshot.
 - `team checkout` and `team check` run the required GitHub Actions workflow configured by `teamCheck`.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
@@ -239,9 +239,9 @@ reads neither has the rule in the description of the command. A small, clear ord
 For a larger request, see
 [Plan a larger request](https://github.com/temrax/temrax/blob/main/docs/delivery/plan-a-larger-request.md).
 
-Successful setup writes one JSON result to standard output. In an interactive terminal
-it also ends with a short next step on standard error. Review the setup files before
-asking the client to deliver a change.
+Successful setup writes JSON to standard output. In an interactive terminal it prints a next
+step on standard error. Review the setup files and `notes` before delivery. In a workspace,
+add any suggested build to the test script yourself.
 
 Built-in presets configure JavaScript and TypeScript (npm, pnpm, Yarn, Bun; `node --test`, Vitest,
 Jest, Mocha, Playwright), Python (`uv`, Poetry, Hatch, Conda, pip/venv, and `unittest` in `uv` or
@@ -291,7 +291,7 @@ a command that is not on PATH.
 
 If you installed Temrax both globally and in this project, compare `temrax --version` and
 `npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
-configuration version 11 written by 1.6.3.
+configuration version 11, which 1.6.0 and newer versions write.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
@@ -348,15 +348,14 @@ and passes on its first attempt. For other plans only the first step may change 
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
-When verification stops the delivery, the answer says where, why and what to do next:
+When verification stops delivery, the answer says where, why and what to do next.
 
 - `stage` and `reason`, with `detail` for a stop before the tests ran
 - `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
   the file with their messages. A type check, a build, a format check and a lint have neither.
-- `commands`: the same for a project with its own test commands. `failed` names the tests and `reports`
-  the files with their messages. `output` names the file with what a red or blocked command printed,
-  such as the errors of the compiler.
-- `hint` or `detail.hint`: one sentence with the cure
+- `commands`: for project commands, `failed` lists tests, `reasons` gives available messages and
+  `reports` names report files. `output` names the log of a failed or blocked command.
+- `hint` or `detail.hint` tells you what to do next.
 
 A red test step runs once more. When it passes then, the delivery goes on, and the answer names the step
 and the tests that failed first in `retried`. One sentence on standard error says it too.
@@ -497,11 +496,11 @@ were for.
 
 ## `temrax image check`
 
-For test requests and QA demands, see [check a picture](https://github.com/temrax/temrax/blob/main/docs/image-checks.md). Run
-`temrax image check --from-tests` after a successful verification with image requests.
+After successful verification with [image requests](https://github.com/temrax/temrax/blob/main/docs/image-checks.md), run
+`temrax image check --from-tests`.
 
-Use this before opening a pull request when the answer depends on what someone can see. Check a
-single claim inline or put one claim per nonblank line in a UTF-8 file prefixed with `@`.
+A check the agent chooses is optional. Without a checker, inspect the picture yourself, say so
+in the change and continue. Give one claim inline or use `@file` (UTF-8, one claim per nonblank line).
 
 ```sh
 temrax image check --image small.png --expect "The order total fits on one line."
@@ -510,10 +509,10 @@ temrax image check --before old.png --image new.png --image small.png --expect @
 
 The default repository is the current directory. Fetch the trusted default branch first (reading
 from `origin/HEAD`, else `origin/main`), or pass `--repository <dir> --base <full trusted commit ID>`.
-The base must assign the `image-checker` role to an OpenAI profile (configured via
-`temrax agents apply --image on`, defaulting to `gpt-6.1-terra:max`) and release `review` and
-attachments to OpenAI. There is no author restriction. Attachment permission applies provider-wide;
-check pictures and metadata for private content before sending because Temrax cannot redact pixels.
+Only the user enables the checker, in a separate change (`temrax agents set --image on`).
+The base must assign `image-checker` to an OpenAI profile (default `gpt-6.1-terra:max`) and release
+`review` and attachments to OpenAI. Any author can run it. Attachment permission is provider-wide.
+Check pictures and metadata before sending. Temrax cannot redact pixels.
 
 Use the Responses API or pass `--route subscription-only --codex <absolute executable>` on a marked
 personal host (`--codex-home <absolute directory>` for a separate login; `--launcher` accepts only
@@ -1304,24 +1303,23 @@ a path of that pair's view since the merge base, no record of the pair could cou
 both subcommands exit 3 with `base_moved_in_view` before any job: merge the base branch first.
 `status` names the reviewed pair's base as `reviewBase`.
 
-The commands read the role's records on the pull request (verdicts for `review`, role results
-for `role`) and plan the round:
+The newest verdict for `review` or result for `role` on this pull request determines the round.
 
-- no record: round 1, which requires every changed item of the view;
-- the newest record is effective for the pull request now: no job runs, and that record answers;
-- the newest verdict asks for changes and another file of the pull request itself was corrected since
-  the reviewed head: round n + 1 as below, with the corrected files as its delta, even when
-  `review.required` does not list them;
-- the newest verdict has a changed content key or the role result is stale: round n + 1 by the same role, which requires the delta's view items and, unless it is the
-  last round under `review.shortCheck`, every changed item;
-- a change above the budget gives `rounds_exhausted` before dispatch.
+- Round 1 requires every changed item in the view. An effective record answers without a new job.
+- After a request for changes, even corrections outside `review.required` can reopen review.
+  A changed content key or stale role result starts another round with the same role.
+- A follow-up checks prior findings when available, then the corrections and what they affect.
+  Findings on untouched lines are minor unless verification, review or approval could be bypassed
+  or users' data, secrets or repository could be harmed. The view still requires all changed items
+  and the delta. Changed lists of required paths call for a full review. A final `review.shortCheck`
+  can cover just the delta.
+- Exceeding the limit gives `rounds_exhausted` before dispatch.
 
-The number on the report is the sequence for that role and operation in this pull request.
-The first assessment costs one unit of `review.rounds`. Each change to the judged entries
-costs another unit, including a return to an earlier state, and so does a round reopened by a
-correction outside them. Empty commits and dependency-only refreshes cost none. A replacement pull request keeps the history through a shared judged
-path with the same base entry under the same order. It needs its own assessment, even for
-unchanged content. The limit does not prevent that assessment.
+Rounds are numbered per role and operation in each pull request. The first assessment and each
+change to judged entries cost one unit of `review.rounds`, even a return to an earlier state.
+Corrections elsewhere that reopen review also count. Empty commits and dependency-only refreshes
+are free. A replacement pull request under the same order shares history through a judged path
+with the same base entry. Even at the limit it needs its own assessment for unchanged content.
 
 For each new or current verdict, `run` shows `roundsUsed` and `roundsLeft` in the JSON answer
 and gives both numbers in `hint`. They count the units charged to this role across linked pull
@@ -1330,15 +1328,19 @@ If changes are needed with one round left, the hint asks you to collect and prov
 before that round. Only the user decides whether to allow more.
 `status` shows the same counts without charging a planned review.
 
-After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 50 in configuration version 10 or newer, 1 to 10 in versions 5 through 9, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
-options as `status` or with none from the checkout (pass `--request-file <file>` for an extra review with the original request, and supply the same words to `temrax review run`). Read the proposed delta and confirm at the terminal. In
-team mode the acting personal account must be listed. In single-user mode type your listed
-account. An empty response cancels. A successful confirmation records one permission in
-`refs/temrax/review-rounds` in the records repository. It grants no approval of the change.
-Use `review run` with the same inputs for the additional check. The first claim spends the
-permission before dispatch, including if the job fails. A changed delta, a new history or
-a second use stays blocked. Only one exception is available across linked pull requests.
-`status` never spends it.
+At `rounds_exhausted`, stop. Show the user the last findings (`findingLines`) if available and ask.
+With their agreement, a listed approver can authorize one more review. Or the user can raise
+`review.rounds` in a separate pull request on the default branch (default 2, range 1–50 from
+configuration version 10, 1–10 in versions 5–9). Then merge the default branch into yours.
+
+For one extra round, the approver runs `temrax review authorize` with the target and role options
+of `status` or none from the checkout. Pass the same `--request-file <file>` as for `review run`, if used.
+Check the delta and confirm at the terminal. In team mode the acting account must be listed.
+In single-user mode type your listed account. An empty response cancels. Confirmation records
+one permission in `refs/temrax/review-rounds` in the records repository. It grants no approval.
+Use `review run` with the same inputs. The first claim spends the permission before dispatch,
+even if the job fails. A new delta, changed history or reuse stays blocked. Linked pull requests
+share one exception. `status` never spends it.
 
 `status` writes the plan, the role's records and the newest record's answer, and runs no job. From the
 checkout it also names the authors and refuses where `run` would refuse them or the role, in the same
@@ -1505,15 +1507,14 @@ Explicit write grants can remain after inheritance is disabled. Temrax removes b
 runs in a job directory of its own there, so one unconfirmed end blocks no other check.
 Only when a check's process end stays unconfirmed are the run's disposable
 folders kept and named in the operator steps, since removing them could race the workload.
-`doctor` never writes into the CLI's persistent job directories: on Linux and in WSL the
-supervisor inspects a disposable copy of a job directory's records; a Windows job directory is not
-inspected, because there inspection itself ends a job whose helper was lost (the helper's cleanup
-ends the job object the records name, so inspecting a copy would end it too), which is the
-recovery of the next start. The slot state of `temrax slot` is inspected on every platform: its
-record is read through the slots package's own reader (which holds the state lock for the read, as
-every reader does) and whether its holders live is asked of the supervisor's identity probe, whose
-Windows helper is built in the disposable folder; an entry with a state folder's name that is no real folder (a file, a link, a junction) is reported `state_unreadable`, never skipped; the jobs of holds are not inspected, `temrax slot
-reap` decides them. Only a step that `temrax verify` noted counts under `jobs.verify`. `doctor` never changes a host or distribution setting.
+`doctor` leaves persistent job directories untouched. On Linux and in WSL the supervisor reads
+a disposable copy of the records. On Windows `doctor` reads records without running cleanup.
+For an old verification job it can also check whether the Windows Job Object still holds processes.
+
+On every platform the slots reader locks the state for the read. The supervisor checks for live
+holders, building its Windows helper in the disposable folder. A file, link or junction in place
+of a state folder gives `state_unreadable`. Only `temrax slot reap` inspects held jobs. `jobs.verify`
+counts steps recorded by `temrax verify`. `doctor` changes no host or distribution setting.
 
 The `procedure` field reports whether the marked instructions in `AGENTS.md` are `current`,
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
@@ -1610,18 +1611,17 @@ so the disposable folder goes. The Smart App Control state is context only and n
 
 ### Unconfirmed jobs
 
-A job whose keeper was lost (`unconfirmed_after_keeper_loss`) or whose end is otherwise unknown
-(`end_unconfirmed`) blocks its job directory: a new job there is refused, and Temrax never releases
-or replaces it. Resolving it is an operator step: end every process the job may have left through
-the operating system (restart the host; for a WSL job directory `wsl --shutdown` also ends every
-Linux process), then move the job directory aside. A live job reports `job_active`. On Windows the
-supervisor's helper recovers a lost client by itself.
+A lost keeper (`unconfirmed_after_keeper_loss`) or unknown job end (`end_unconfirmed`) blocks
+reuse of that directory. Temrax never releases or replaces it. If processes may remain, end
+them before moving the directory aside. Restart the host or, for WSL, use `wsl --shutdown`
+(which ends every Linux process). A live job reports `job_active`. On Windows the supervisor's
+helper recovers a lost client itself.
 
 ### Operator steps
 
-The report's `operatorSteps` name what the operator must do, for example disabling Windows interop
-in the distribution (`[interop] enabled=false` in `/etc/wsl.conf`, then `wsl --terminate`),
-resolving an unconfirmed job, or reaping a slot state.
+`operatorSteps` lists required actions such as reaping a slot or disabling Windows interop
+(`[interop] enabled=false` in `/etc/wsl.conf`, then `wsl --terminate`). Notes about old verification
+jobs whose processes are provably gone need no action for `doctor` to pass.
 
 ## `temrax host`
 
@@ -2138,10 +2138,9 @@ a trusted executable for the reads that accept it.
 temrax ui [--file] [--no-open]
 ```
 
-Run `temrax ui` yourself in a local terminal in the project folder. Leave the terminal open.
-The browser shows the last complete figures and their collection time while Temrax collects
-new ones. After a commit, a delivery or a collection the same tab updates. You can open a snapshot from
-`<home>/.temrax/state/ui/`.
+Run `temrax ui` in the project folder and leave the local terminal open. While connected, the
+tab watches for changes and rechecks inputs every minute, including project settings and Git
+references. Open snapshots from `<home>/.temrax/state/ui/`.
 
 Start in **Overview** for the latest result and the next step. **Agents** shows who does
 each job. **Smart API Router** shows how Temrax pays for jobs, the limits and which providers
@@ -2243,9 +2242,9 @@ experimental.
 - **File mode with a snap browser.** A browser installed as a snap, such as Firefox on Ubuntu,
   may be unable to read hidden folders. When it is your default browser, the command opens a
   private copy in `~/snap/<snap>/common/temrax/`.
-- **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
-  opened it to others. The page names pull requests, models and amounts of this project. Look at it before
-  you pass it on.
+- **The file is private.** Each call restores your exclusive access to the folder. Before sharing,
+  check the page for pull request numbers, models, amounts and delivery titles. Titles can reveal
+  commit subjects or matching plan headings.
 
 The project and record options are those of `observe`. The live tab talks only to its own local
 service. Naming a GitHub repository for `observe` does not make `ui` contact GitHub. In a team
