@@ -298,8 +298,8 @@ export async function recoverCheckouts(local: LocalRepository, parent: string): 
       if (!/^(?:merge|recheck)-[A-Za-z0-9]{6}$/u.test(name)) continue;
       if (!gate && !name.startsWith('merge-')) continue;
       if (folder !== join(parent, name).split(sep).join('/')) {
-        // Windows may record the same home with another case or a short name.
-        if (process.platform !== 'win32' || !isAbsolute(folder)) continue;
+        // Git may resolve a linked home, or spell a Windows path differently.
+        if (!isAbsolute(folder)) continue;
         try {
           if (realpathSync.native(dirname(folder)) !== realpathSync.native(parent)) continue;
         } catch {

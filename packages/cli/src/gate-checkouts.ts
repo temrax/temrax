@@ -89,7 +89,9 @@ function isUnlockedCheckout(folder: string): boolean {
     const pointer = join(folder, POINTER);
     if (!lstatSync(pointer).isFile()) return false;
     const named = /^gitdir: (.+?)\r?\n?$/u.exec(readFileSync(pointer, 'utf8'));
-    if (!named || /^[\\/]{2}/u.test(named[1]!)) return false;
+    if (!named) return false;
+    // Never query a share through a pointer. For these checkouts the maker and age decide.
+    if (/^[\\/]{2}/u.test(named[1]!)) return true;
     const lock = resolve(folder, named[1]!, 'locked');
     return lstatSync(lock, { throwIfNoEntry: false }) === undefined;
   } catch {

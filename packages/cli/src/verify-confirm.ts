@@ -116,7 +116,7 @@ export async function confirm<R extends ConfirmRequest>(
         throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not removed');
     }
   } finally {
-    forgetMaker(folder);
+    if (!existsSync(folder)) forgetMaker(folder);
   }
 }
 

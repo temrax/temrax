@@ -181,6 +181,25 @@ test(
   },
 );
 
+test('recovery through a linked home removes only the abandoned entry of its real parent', async (t) => {
+  const world = records(t);
+  const home = join(world.root, 'home');
+  const alias = join(world.root, 'linked');
+  const parent = (root: string) => join(root, '.temrax', 'state', 'verify', 'confirm');
+  mkdirSync(parent(home), { recursive: true });
+  symlinkSync(home, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const folder = join(parent(home), 'merge-abc123');
+  await addCheckout(world.local, world.head, folder);
+  rmSync(folder, { recursive: true });
+  const unrelated = join(world.root, 'merge-abc123');
+  await addCheckout(world.local, world.head, unrelated);
+  rmSync(unrelated, { recursive: true });
+  await recoverCheckouts(world.local, parent(alias));
+  const list = world.git(['worktree', 'list', '--porcelain']);
+  assert.doesNotMatch(list, /confirm\/merge-abc123/u);
+  assert.equal(list.match(/\/merge-abc123$/gmu)?.length, 1);
+});
+
 test('a busy checkout still blocks delivery when Git cannot remove it', async (t) => {
   const world = records(t);
   const folder = join(world.root, 'busy');
