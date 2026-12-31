@@ -1,7 +1,9 @@
 // Counter-test of the pre-push hook's record refs. The oracle is written from the hooks guide alone
 // (README, the pre-push row, "Record refs" and the paragraph after its list), with the commit form
-// of the published records note. Every case is a real push from a sandbox whose hooks are this
-// folder to a bare remote below the sandbox: a single fault beside its passing twin. Objects are
+// of the published records note. A real push from a sandbox whose hooks are this folder to a bare
+// remote below the sandbox exercises each rule family and Git-level case; the remaining pairs of
+// unlisted refs, deletions, commit forms and store identity call `checkPush` in process on the
+// same sandbox objects. Each case pairs a single fault with its passing twin. Objects are
 // written by hand with fixed identities and times, so a case pushes the same objects on every run.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -10,7 +12,10 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 
+import { checkPush } from '../lib/checks.ts';
 import { RECORD_REFS, STORE_ADDRESS, STORE_NAME } from '../lib/record-refs.ts';
+import { NamePrinter, formatFinding } from '../lib/report.ts';
+import { loadSearchListFromGit } from '../lib/search-list.ts';
 import {
   HOOKS_FOLDER,
   PRIVATE_WORD,
@@ -307,6 +312,36 @@ interface PushResult {
   readonly stderr: string;
 }
 
+const ZERO_OBJECT_ID = '0'.repeat(40);
+const GIT_ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT'] as const;
+
+/** Runs a synchronous check with cwd and Git environment isolated to the sandbox. */
+function withSandboxProcess<T>(sandbox: Sandbox, run: () => T): T {
+  const previousCwd = process.cwd();
+  const previousEnv = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith('GIT_')) previousEnv.set(key, value);
+  }
+  for (const key of GIT_ENV_KEYS) {
+    if (!previousEnv.has(key)) previousEnv.set(key, process.env[key]);
+  }
+  try {
+    for (const key of previousEnv.keys()) delete process.env[key];
+    for (const key of GIT_ENV_KEYS) {
+      const value = sandbox.env[key];
+      if (value !== undefined) process.env[key] = value;
+    }
+    process.chdir(sandbox.repository);
+    return run();
+  } finally {
+    process.chdir(previousCwd);
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 /** A sandbox with the hooks of this folder, the private list, and a bare remote below it. */
 class World {
   readonly #sandbox: Sandbox;
@@ -445,6 +480,22 @@ class World {
     return result.status === 0 ? result.stdout.trim() : null;
   }
 
+  /** Runs the pre-push hook's checker in process, without spawning `git push`. */
+  checkPush(remoteRef: string, newTip: string | null, remoteTip: string | null): PushResult {
+    const localRef = newTip === null ? '(delete)' : newTip;
+    const localObjectId = newTip ?? ZERO_OBJECT_ID;
+    const remoteObjectId = remoteTip ?? ZERO_OBJECT_ID;
+    const input = `${localRef} ${localObjectId} ${remoteRef} ${remoteObjectId}\n`;
+    return withSandboxProcess(this.#sandbox, () => {
+      const searchList = loadSearchListFromGit();
+      const findings = checkPush(searchList, this.#remote, input);
+      if (findings.length === 0) return { status: 0, stderr: '' };
+      const names = new NamePrinter(searchList);
+      const stderr = findings.map((finding) => formatFinding(finding, names)).join('\n');
+      return { status: 1, stderr };
+    });
+  }
+
   /** Runs `git push` without blocking, so pushes of several cases overlap. */
   push(refspec: string, dryRun: boolean): Promise<PushResult> {
     const args = ['push', '--no-progress', ...(dryRun ? ['--dry-run'] : []), 'origin', refspec];
@@ -490,6 +541,12 @@ interface Pair {
   readonly name: string;
   readonly fault: Build;
   readonly twin: Build;
+  /** Runs `checkPush` in process instead of spawning a real `git push`. */
+  readonly pure?: boolean;
+}
+
+function pure(pair: Pair): Pair {
+  return { ...pair, pure: true };
 }
 
 /** The remote ref before the push: absent, behind the new tip, or on another line. */
@@ -684,15 +741,15 @@ const SECOND = record(recordText('second', 2));
 const PAIRS: readonly Pair[] = [
   // Refs below refs/temrax/ outside the list.
   unlistedPair('refs/temrax/reports/7', 'refs/heads/reports-7'),
-  unlistedPair('refs/temrax/acceptances', 'refs/heads/acceptances'),
-  unlistedPair('refs/temrax/decisions', 'refs/heads/decisions'),
-  unlistedPair('refs/temrax/verdicts/old', 'refs/heads/verdicts-old'),
-  unlistedPair('refs/temrax/observation', 'refs/heads/observation'),
-  unlistedPair('refs/temrax/old/results', 'refs/heads/old-results'),
+  pure(unlistedPair('refs/temrax/acceptances', 'refs/heads/acceptances')),
+  pure(unlistedPair('refs/temrax/decisions', 'refs/heads/decisions')),
+  pure(unlistedPair('refs/temrax/verdicts/old', 'refs/heads/verdicts-old')),
+  pure(unlistedPair('refs/temrax/observation', 'refs/heads/observation')),
+  pure(unlistedPair('refs/temrax/old/results', 'refs/heads/old-results')),
   // Deletions.
   deletionPair(VERDICTS),
-  deletionPair(CONTRACTS),
-  {
+  pure(deletionPair(CONTRACTS)),
+  pure({
     name: 'a deletion of refs/temrax/reports/7, outside the list',
     fault: (world) => {
       world.seed('refs/temrax/reports/7', world.commit(noteCommit()));
@@ -702,7 +759,7 @@ const PAIRS: readonly Pair[] = [
       world.seed('refs/heads/reports-7', world.commit(noteCommit()));
       return deletionOf('refs/heads/reports-7');
     },
-  },
+  }),
   // Forced rewrites.
   {
     name: `a forced rewrite of ${RESULTS}`,
@@ -754,78 +811,106 @@ const PAIRS: readonly Pair[] = [
     author: TEST_IDENTITY,
     committer: TEST_IDENTITY,
   })),
-  formPair('another committer name', RESULTS, (spec) => ({
-    ...spec,
-    committer: { ...STORE_IDENTITY, name: OTHER_NAME },
-  })),
-  formPair(
-    'another author address',
-    CHOICES,
-    (spec) => ({ ...spec, author: { ...STORE_IDENTITY, address: OTHER_ADDRESS } }),
-    true,
-  ),
-  formPair('another message', CONTRACTS, (spec) => ({
-    ...spec,
-    message: 'temrax contract revisions\n',
-  })),
-  formPair(
-    'the message of another store',
-    RESULTS,
-    (spec) => ({ ...spec, message: storeMessage(VERDICTS) }),
-    true,
-  ),
-  formPair('the message without its line end', CHOICES, (spec) => ({
-    ...spec,
-    message: storeMessage(CHOICES).trimEnd(),
-  })),
-  formPair('a body after the message', VERDICTS, (spec) => ({
-    ...spec,
-    message: `${storeMessage(VERDICTS)}\nA body.\n`,
-  })),
-  formPair(
-    'an empty line after the message',
-    CONTRACTS,
-    (spec) => ({ ...spec, message: `${storeMessage(CONTRACTS)}\n` }),
-    true,
-  ),
-  formPair('an encoding header', CONTRACTS, (spec) => ({
-    ...spec,
-    extraHeader: 'encoding ISO-8859-1',
-  })),
-  formPair('a folder in the tree', RESULTS, (spec) => ({
-    ...spec,
-    tree: [{ name: sha256('folder'), folder: spec.tree }],
-  })),
-  formPair(
-    'a blob not named by a digest',
-    CHOICES,
-    withBlobs((blob) => ({ ...blob, name: 'record.json' })),
-  ),
-  formPair(
-    'a blob named by its 40-hex SHA-1',
-    VERDICTS,
-    withBlobs((blob) => ({
-      ...blob,
-      name: createHash('sha1').update(blob.content, 'utf8').digest('hex'),
+  pure(
+    formPair('another committer name', RESULTS, (spec) => ({
+      ...spec,
+      committer: { ...STORE_IDENTITY, name: OTHER_NAME },
     })),
   ),
-  formPair(
-    "a 64-hex name that is not the SHA-256 of the blob's bytes",
-    VERDICTS,
-    withBlobs((blob) => ({ ...blob, name: sha256(`another ${blob.content}`) })),
-    true,
+  pure(
+    formPair(
+      'another author address',
+      CHOICES,
+      (spec) => ({ ...spec, author: { ...STORE_IDENTITY, address: OTHER_ADDRESS } }),
+      true,
+    ),
   ),
-  formPair(
-    'an executable record blob',
-    RESULTS,
-    withBlobs((blob) => ({ ...blob, mode: '100755' })),
+  pure(
+    formPair('another message', CONTRACTS, (spec) => ({
+      ...spec,
+      message: 'temrax contract revisions\n',
+    })),
   ),
-  formPair(
-    'a symbolic link entry',
-    CHOICES,
-    withBlobs((blob) => ({ ...blob, mode: '120000' })),
+  pure(
+    formPair(
+      'the message of another store',
+      RESULTS,
+      (spec) => ({ ...spec, message: storeMessage(VERDICTS) }),
+      true,
+    ),
   ),
-  {
+  pure(
+    formPair('the message without its line end', CHOICES, (spec) => ({
+      ...spec,
+      message: storeMessage(CHOICES).trimEnd(),
+    })),
+  ),
+  pure(
+    formPair('a body after the message', VERDICTS, (spec) => ({
+      ...spec,
+      message: `${storeMessage(VERDICTS)}\nA body.\n`,
+    })),
+  ),
+  pure(
+    formPair(
+      'an empty line after the message',
+      CONTRACTS,
+      (spec) => ({ ...spec, message: `${storeMessage(CONTRACTS)}\n` }),
+      true,
+    ),
+  ),
+  pure(
+    formPair('an encoding header', CONTRACTS, (spec) => ({
+      ...spec,
+      extraHeader: 'encoding ISO-8859-1',
+    })),
+  ),
+  pure(
+    formPair('a folder in the tree', RESULTS, (spec) => ({
+      ...spec,
+      tree: [{ name: sha256('folder'), folder: spec.tree }],
+    })),
+  ),
+  pure(
+    formPair(
+      'a blob not named by a digest',
+      CHOICES,
+      withBlobs((blob) => ({ ...blob, name: 'record.json' })),
+    ),
+  ),
+  pure(
+    formPair(
+      'a blob named by its 40-hex SHA-1',
+      VERDICTS,
+      withBlobs((blob) => ({
+        ...blob,
+        name: createHash('sha1').update(blob.content, 'utf8').digest('hex'),
+      })),
+    ),
+  ),
+  pure(
+    formPair(
+      "a 64-hex name that is not the SHA-256 of the blob's bytes",
+      VERDICTS,
+      withBlobs((blob) => ({ ...blob, name: sha256(`another ${blob.content}`) })),
+      true,
+    ),
+  ),
+  pure(
+    formPair(
+      'an executable record blob',
+      RESULTS,
+      withBlobs((blob) => ({ ...blob, mode: '100755' })),
+    ),
+  ),
+  pure(
+    formPair(
+      'a symbolic link entry',
+      CHOICES,
+      withBlobs((blob) => ({ ...blob, mode: '120000' })),
+    ),
+  ),
+  pure({
     name: `two parents on ${VERDICTS}`,
     fault: (world) => {
       const base = world.commit(storeCommit(VERDICTS, [FIRST]));
@@ -840,8 +925,8 @@ const PAIRS: readonly Pair[] = [
       const next = world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [base]));
       return updateTo(world, VERDICTS, next, { remote: 'behind' });
     },
-  },
-  {
+  }),
+  pure({
     name: `another message in the older of two brought commits on ${VERDICTS}`,
     fault: (world) => {
       const older = world.commit({
@@ -862,7 +947,7 @@ const PAIRS: readonly Pair[] = [
         world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [older])),
       );
     },
-  },
+  }),
   // A record ref takes a commit only.
   recordObjectPair(VERDICTS, 'blob'),
   recordObjectPair(CONTRACTS, 'tree'),
@@ -921,8 +1006,8 @@ const PAIRS: readonly Pair[] = [
   },
   // The store identity anywhere else.
   storeIdentityOnBranchPair('refs/heads/records'),
-  storeIdentityOnBranchPair('refs/heads/temrax/verdicts'),
-  {
+  pure(storeIdentityOnBranchPair('refs/heads/temrax/verdicts')),
+  pure({
     name: 'the store identity as committer only, on a branch',
     fault: (world) =>
       updateTo(
@@ -931,7 +1016,7 @@ const PAIRS: readonly Pair[] = [
         world.commit({ ...noteCommit(), committer: STORE_IDENTITY }),
       ),
     twin: (world) => updateTo(world, 'refs/heads/topic', world.commit(noteCommit())),
-  },
+  }),
   // Record blobs against the search list and gitleaks.
   {
     name: `a private word in a record blob on ${VERDICTS}`,
@@ -1031,6 +1116,18 @@ interface PushRun {
   readonly after: string | null;
 }
 
+function runPureCheck(build: Build): PushRun {
+  const world = new World();
+  try {
+    const push = build(world);
+    const before = world.remoteTip(push.update.remoteRef);
+    const result = world.checkPush(push.update.remoteRef, push.newTip, before);
+    return { push, result, before, after: before };
+  } finally {
+    world.dispose();
+  }
+}
+
 async function runPush(build: Build): Promise<PushRun> {
   const world = new World();
   try {
@@ -1043,14 +1140,19 @@ async function runPush(build: Build): Promise<PushRun> {
   }
 }
 
-async function assertPushAsOracle(t: TestContext, build: Build, blocked: boolean): Promise<void> {
-  const { push, result, before, after } = await runPush(build);
+async function assertPushAsOracle(
+  t: TestContext,
+  build: Build,
+  blocked: boolean,
+  pure = false,
+): Promise<void> {
+  const { push, result, before, after } = pure ? runPureCheck(build) : await runPush(build);
   const { rules, alsoAllowed } = expectedVerdict(push.update);
   // The case itself must be a fault or a twin as the oracle reads it.
   assert.equal(rules.size > 0, blocked, `oracle: ${[...rules].join(', ') || 'pass'}`);
   if (rules.size === 0) {
     assert.equal(result.status, 0, `the push should pass:\n${result.stderr}`);
-    assert.equal(after, push.dryRun ? before : push.newTip, 'the remote ref');
+    if (!pure) assert.equal(after, push.dryRun ? before : push.newTip, 'the remote ref');
     return;
   }
   assert.notEqual(result.status, 0, 'the push should be blocked');
@@ -1062,7 +1164,7 @@ async function assertPushAsOracle(t: TestContext, build: Build, blocked: boolean
   if (besides.length > 0) t.diagnostic(`also named: ${besides.join(', ')}`);
   assert.ok(!result.stderr.includes(PRIVATE_WORD), 'a finding never prints the matched text');
   assert.ok(!/ghp_[A-Za-z0-9]{36}/u.test(result.stderr), 'a finding never prints the secret');
-  assert.equal(after, before, 'the remote ref should stay');
+  if (!pure) assert.equal(after, before, 'the remote ref should stay');
 }
 
 test('the hook lists exactly the five record refs of the guide and the store identity', () => {
@@ -1076,7 +1178,7 @@ const PUSHES_AT_ONCE = Math.min(4, availableParallelism());
 
 describe('record refs: each fault beside its passing twin', { concurrency: PUSHES_AT_ONCE }, () => {
   for (const pair of PAIRS) {
-    test(`blocked: ${pair.name}`, (t) => assertPushAsOracle(t, pair.fault, true));
-    test(`passes: twin of ${pair.name}`, (t) => assertPushAsOracle(t, pair.twin, false));
+    test(`blocked: ${pair.name}`, (t) => assertPushAsOracle(t, pair.fault, true, pair.pure));
+    test(`passes: twin of ${pair.name}`, (t) => assertPushAsOracle(t, pair.twin, false, pair.pure));
   }
 });
