@@ -300,7 +300,7 @@ async function rebasedHeads(
     rewrites.set(end.commit, { parent: end.parents[0]!, base: written[0]!.parents[0]! });
     for (const { commit } of row.slice(0, -1)) parts.add(commit);
   }
-  return { rebased, parts, rewrites };
+  return { rebased, parts, rewrites, place };
 }
 
 const ONE_GO_MS = 60_000;
@@ -332,20 +332,30 @@ function decidedPulls(decisions: readonly StoredDecision[]): ReadonlyMap<string,
   );
 }
 
-/**
- * Where on the main line the gate's decisions first name a landing of each number. Numbers start again when
- * a project moves, so an earlier landing without a decision has its number from the place before.
- */
-function firstDecided(
+function firstPossibleLanding(
   identified: readonly ({
     readonly pullRequest: number | null | undefined;
     readonly decision: MergeDecision | undefined;
   } | null)[],
+  decisions: readonly StoredDecision[],
+  place: ReadonlyMap<string, number>,
 ): ReadonlyMap<number, number> {
   const first = new Map<number, number>();
-  for (const [index, item] of identified.entries())
-    if (item?.decision && item.pullRequest != null && !first.has(item.pullRequest))
-      first.set(item.pullRequest, index);
+  const last = new Map<number, number>();
+  for (const [index, item] of identified.entries()) {
+    if (item?.pullRequest == null) continue;
+    last.set(item.pullRequest, index);
+    if (item.decision && !first.has(item.pullRequest)) first.set(item.pullRequest, index);
+  }
+  // A later landing on a changed base may still be the pull request. If even the last one
+  // was already on main at the decision base, this clone has only the old number.
+  for (const { pullRequest, merge } of decisions) {
+    if (!merge || first.has(pullRequest)) continue;
+    const base = place.get(merge.base);
+    const latest = last.get(pullRequest);
+    if (base !== undefined && latest !== undefined && latest <= base)
+      first.set(pullRequest, base + 1);
+  }
   return first;
 }
 
@@ -376,7 +386,7 @@ export async function readMainLine(
   const decided = mergeDecisions(decisions);
   const { byHead, byTree } = decided;
   const { commits, held, whole } = await landedLine(repository, settings.main, byHead, direct);
-  const { rebased, parts, rewrites } = await rebasedHeads(repository, commits, decided);
+  const { rebased, parts, rewrites, place } = await rebasedHeads(repository, commits, decided);
   const pulls = decidedPulls(decisions);
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
@@ -413,7 +423,10 @@ export async function readMainLine(
   const identified = commits.map((item, index) =>
     parts.has(item.commit) ? null : identify(item, index),
   );
-  const first = matcher === null ? firstDecided(identified) : new Map<number, number>();
+  const first =
+    matcher === null
+      ? firstPossibleLanding(identified, decisions, place)
+      : new Map<number, number>();
   for (const [index, { commit, tree, parents, committedAt, subject }] of commits.entries()) {
     const found = identified[index];
     if (!found) continue;
