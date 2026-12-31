@@ -251,6 +251,11 @@ Poetry via `.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gr
 automatically with no flags (up to 64 commands). Swift packages can use XCTest or Swift Testing
 on Linux and XCTest on macOS.
 
+A repository that holds only documents, such as your requirements, gets the instructions and the
+three commands but no `temrax.config.json`. You can plan there. Nothing can be delivered until the
+project has a running test and you run `temrax init` again
+([When there is no code yet](https://github.com/temrax/temrax/blob/main/docs/delivery/plan-a-larger-request.md#when-there-is-no-code-yet)).
+
 Dart/Flutter and Elixir have no automatic setup preset. Setup names omitted Dart, Flutter and
 Elixir tests under `notRun` when it can configure the other suites. If nothing would run, setup
 stops. It shows a command to copy when it can, or explains what to supply. For any other stack
@@ -286,7 +291,7 @@ a command that is not on PATH.
 
 If you installed Temrax both globally and in this project, compare `temrax --version` and
 `npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
-configuration version 11 written by 1.6.2.
+configuration version 11 written by 1.6.3.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
