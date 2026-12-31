@@ -75,17 +75,28 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
 
-// Texts, pictures and settings behind a leading dot. Any other file counts as code, so a project that
-// Temrax does not know is still asked for its tests.
-const DOCUMENT =
-  /(?:^|\/)\.[^/]+$|^\.[^/]+\/.*\.(?:json|ya?ml)$|(?:^|\/)(?:authors|changelog|codeowners|contributing|copying|licen[cs]e|notice|readme)$|\.(?:adoc|csv|docx?|gif|jpe?g|md|od[pst]|pdf|png|pptx?|rst|svg|txt|webp|xlsx?)$/iu;
+// Any file that none of these names counts as code, so a project that Temrax does not know is still asked
+// for its tests. Formats that can carry a program stay out, such as HTML, MDX and office files with macros.
+const DOCUMENTS = [
+  /(?:^|\/)(?:authors|changelog|codeowners|contributing|copying|licen[cs]e|notice|readme)$/iu,
+  /\.(?:adoc|asciidoc|eml|markdown|md|rst|rtf|srt|vtt)$|(?<!(?:^|\/)cmakelists)\.txt$/iu,
+  /\.(?:csv|docx?|mpp|numbers|od[gpst]|pages|pdf|pptx?|tsv|vsdx?|xlsx?)$/iu,
+  /\.(?:avif|bmp|drawio|excalidraw|fig|gif|hei[cf]|ico|jpe?g|png|psd|sketch|svg|tiff?|webp)$/iu,
+  /\.(?:m4a|mov|mp[34]|wav|webm)$/iu,
+  // A leading dot makes no setting out of code: either nothing follows the name, or an ending for settings.
+  /(?:^|\/)\.[^/.]+$/u,
+  /(?:^\.[^/]+\/(?:.*\/)?|(?:^|\/)\.)[^/]+\.(?:ini|json[5c]?|properties|toml|ya?ml)$/iu,
+];
+
+/** Whether a file is by its name a text, an office file, a picture, a recording or a setting. */
+export const isDocument = (path: string): boolean => DOCUMENTS.some((kind) => kind.test(path));
 
 /** Whether a repository holds no code yet, only texts such as its requirements. Uncommitted files count. */
 export function holdsOnlyDocuments(host: Host, root: string): boolean {
   if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return false;
   const args = ['ls-files', '--cached', '--others', '--exclude-standard', '-z'];
   const paths = runGit(host, root, args)?.split('\0');
-  return paths?.every((path) => path === '' || DOCUMENT.test(path)) ?? false;
+  return paths?.every((path) => path === '' || isDocument(path)) ?? false;
 }
 
 /** What comes next without any code: planning now, and a first test before the first delivery. */

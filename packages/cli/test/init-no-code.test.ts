@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { isDocument } from '../src/init-advice.ts';
 import { EXIT } from '../src/outcome.ts';
 import { skillFiles } from '../src/skills.ts';
 import { git } from './support/gate-world.ts';
@@ -63,6 +64,109 @@ test('a repository with only documents gets the planning commands, and the first
   }
 });
 
+// Each kind of file in a start folder beside its nearest neighbor that can hold code.
+const KINDS: readonly (readonly [string, readonly string[], readonly string[]])[] = [
+  [
+    'texts',
+    ['REQUIREMENTS.markdown', 'a.md', 'a.txt', 'a.rst', 'a.adoc', 'a.asciidoc', 'a.rtf', 'a.eml'],
+    ['a.mdx', 'a.html', 'a.tex', 'a.org', 'a.ipynb', 'src/CMakeLists.txt', 'a.msg'],
+  ],
+  [
+    'office files',
+    [
+      'a.pdf',
+      'a.doc',
+      'a.docx',
+      'a.xls',
+      'a.xlsx',
+      'a.csv',
+      'a.tsv',
+      'a.ppt',
+      'a.pptx',
+      'a.odt',
+      'a.ods',
+    ].concat(['a.odp', 'a.odg', 'a.pages', 'a.numbers', 'a.vsd', 'a.vsdx', 'a.mpp']),
+    ['a.docm', 'a.xlsm', 'a.pptm', 'a.xml', 'a.bpmn', 'a.sql', 'a.key'],
+  ],
+  [
+    'pictures and recordings',
+    [
+      'mockup.bmp',
+      'a.png',
+      'a.jpg',
+      'a.jpeg',
+      'a.gif',
+      'a.svg',
+      'a.webp',
+      'a.avif',
+      'a.tif',
+      'a.tiff',
+    ]
+      .concat([
+        'a.heic',
+        'a.heif',
+        'a.ico',
+        'a.psd',
+        'a.sketch',
+        'a.fig',
+        'a.drawio',
+        'a.excalidraw',
+      ])
+      .concat(['a.mp3', 'a.m4a', 'a.wav', 'a.mp4', 'a.mov', 'a.webm', 'a.vtt', 'a.srt']),
+    ['a.ts', 'a.puml', 'a.zip', 'a.exe', 'a.bmp.js', 'bmp', 'a.png/main'],
+  ],
+  [
+    'names without an ending',
+    ['LICENSE', 'docs/README', 'CODEOWNERS'],
+    ['Makefile', 'Dockerfile', 'Jenkinsfile', 'bin/gear', 'LICENSE.py'],
+  ],
+  [
+    'settings with a leading dot',
+    ['.gitignore', '.editorconfig', '.prettierrc', '.nvmrc', 'docs/.gitkeep', '.gitlab-ci.yml']
+      .concat(['.pre-commit-config.yaml', '.prettierrc.json', '.markdownlint-cli2.jsonc'])
+      .concat(['.renovaterc.json5', '.taplo.toml', '.flake8.ini', 'src/.tool.properties']),
+    [
+      'src/.main.zig',
+      '.main.zig',
+      '.eslintrc.js',
+      '.prettierrc.mjs',
+      '.deploy.sh',
+      '.json.py',
+      'tool.json',
+    ],
+  ],
+  [
+    'settings in a folder with a leading dot',
+    [
+      '.github/workflows/ci.yml',
+      '.vscode/settings.json',
+      '.config/gear.toml',
+      '.github/CODEOWNERS',
+    ],
+    [
+      '.github/scripts/label.py',
+      '.husky/pre-commit',
+      '.config/build.gradle.kts',
+      'src/.github/a.yml',
+    ],
+  ],
+];
+
+test('a start folder holds texts, office files, pictures and settings, and none of them is code', async (t) => {
+  for (const [kind, documents, code] of KINDS) {
+    assert.deepEqual(
+      documents.filter((name) => !isDocument(name)),
+      [],
+      kind,
+    );
+    assert.deepEqual(code.filter(isDocument), [], kind);
+  }
+  const all = Object.fromEntries(KINDS.flatMap(([, names]) => names).map((name) => [name, '']));
+  const { exit, answer } = await project(t, all).init();
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(answer.message, FIRST);
+});
+
 test('one file that is no document keeps the refusal and writes nothing', async (t) => {
   const refused = async (p: ReturnType<typeof project>, ...options: string[]) => {
     const { exit, answer } = await p.init(...options);
@@ -71,7 +175,13 @@ test('one file that is no document keeps the refusal and writes nothing', async 
     assert.equal(existsSync(join(p.folder, 'AGENTS.md')), false);
     return answer.message as string;
   };
-  for (const name of ['src/main.zig', 'Makefile', 'docs/openapi.yaml', 'index.html'])
+  for (const name of [
+    'src/main.zig',
+    'src/.main.zig',
+    'Makefile',
+    'docs/openapi.yaml',
+    'index.html',
+  ])
     assert.ok(
       (await refused(project(t, { ...DOCUMENTS, [name]: '' }))).endsWith(NO_CODE_YET),
       name,
