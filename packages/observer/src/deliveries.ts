@@ -1,6 +1,7 @@
 // Deliveries as Git records them: a merge on the main line that a stored merge decision or its
 // subject names, with the delivery that its pull request number or the subject's first word names.
 import type { StoredDecision, StoredDirectDecision } from './decision-commits.ts';
+import { deliveryTitles } from './delivery-titles.ts';
 import {
   firstParentLog,
   GitReadFailure,
@@ -201,9 +202,11 @@ async function landedLine(
   main: string,
   byHead: Map<string, MergeDecision>,
   direct: readonly StoredDirectDecision[],
-): Promise<readonly LineCommit[]> {
+) {
   const commits = lineCommits(await firstParentLog(repository, main));
   let held = new Map(commits.map((item) => [item.commit, item]));
+  /** Whether `held` has every commit of main, not only its first parents. */
+  let whole = false;
   // A direct decision is proof only at the named project and branch, and only for
   // the actual head. Never use a tree match, a rebased copy or a PR number for it.
   const origin = direct.length ? await hostedOrigin(repository) : null;
@@ -219,8 +222,10 @@ async function landedLine(
   if (
     matches.some(({ merge }) => !held.has(merge.base)) ||
     commits.some((item) => byHead.has(item.commit) && !held.has(baseOf(item)!))
-  )
+  ) {
     held = new Map(lineCommits(await mainLog(repository, main)).map((item) => [item.commit, item]));
+    whole = true;
+  }
   if (matches.length) {
     const graph = new Map([...held].map(([id, item]) => [id, item.parents]));
     for (const decision of matches) {
@@ -243,7 +248,7 @@ async function landedLine(
     // A base that this clone does not hold leaves the first parent.
     item = held.get(baseOf(item) ?? '') ?? held.get(item.parents[0] ?? '');
   }
-  return line.reverse();
+  return { commits: line.reverse(), held, whole };
 }
 
 /** Compare only the work. A rebase can omit commits that changed no file. */
@@ -370,7 +375,7 @@ export async function readMainLine(
   const matcher = settings.idPattern === null ? null : idMatcher(settings.idPattern);
   const decided = mergeDecisions(decisions);
   const { byHead, byTree } = decided;
-  const commits = await landedLine(repository, settings.main, byHead, direct);
+  const { commits, held, whole } = await landedLine(repository, settings.main, byHead, direct);
   const { rebased, parts, rewrites } = await rebasedHeads(repository, commits, decided);
   const pulls = decidedPulls(decisions);
   const merges: DeliveryMerge[] = [];
@@ -457,6 +462,8 @@ export async function readMainLine(
   const directCommitsIndex: DirectCommitIndex = { totalUnnamed, unnamedThrough };
   return {
     merges,
+    /** The titles by landing commit. Only a page asks: it can take one more read of main. */
+    titles: () => titlesOf(repository, settings.main, merges, held, whole),
     unregistered,
     landings,
     heads,
@@ -467,6 +474,25 @@ export async function readMainLine(
     formerNames,
     directCommitsIndex,
   };
+}
+
+/** A merge commit holds its branch beside the first parents, so only then all of main is read. */
+async function titlesOf(
+  repository: string,
+  main: string,
+  merges: readonly DeliveryMerge[],
+  held: ReadonlyMap<string, LineCommit>,
+  whole: boolean,
+): Promise<ReadonlyMap<string, string>> {
+  const beside = merges.some(({ commit }) =>
+    held.get(commit)?.parents.some((parent) => !held.has(parent)),
+  );
+  if (whole || !beside) return deliveryTitles(merges, held);
+  const all = await mainLog(repository, main).then(lineCommits, (error) => {
+    if (error instanceof GitReadFailure) return [...held.values()];
+    throw error;
+  });
+  return deliveryTitles(merges, new Map(all.map((item) => [item.commit, item])));
 }
 
 // The old reader used the first word of a numbered subject. A gate decision can identify
