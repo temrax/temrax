@@ -3,7 +3,6 @@
 // named by the SHA-256 of its canonical bytes. A write adds its records in a new commit on top of the
 // previous tip and moves the ref with a compare-and-set on the old value; every record stays
 // reachable from the ref, so garbage collection never discards one.
-import { createHash } from 'node:crypto';
 import { sha256 } from './canonical.ts';
 import {
   blobBytes,
@@ -12,6 +11,7 @@ import {
   decodeText,
   gitText,
   isAncestor,
+  isContentOf,
   objectHeaders,
   objectIdPattern,
   runGit,
@@ -139,15 +139,6 @@ export async function readStoreEntries(
   return entries;
 }
 
-function verifyGitObjectHash(oid: string, type: 'commit' | 'tree', bytes: Buffer): boolean {
-  const algorithm = oid.length === 64 ? 'sha256' : 'sha1';
-  const actual = createHash(algorithm)
-    .update(`${type} ${bytes.length}\0`, 'utf8')
-    .update(bytes)
-    .digest('hex');
-  return actual === oid;
-}
-
 async function readBatchSlice(
   store: DigestStore,
   ids: readonly string[],
@@ -198,7 +189,7 @@ async function readBatchSlice(
       throw new VerifyRefusal(broken);
     const bytes = raw.subarray(offset, offset + size);
     offset += size + 1;
-    if (!verifyGitObjectHash(expected, expectedType, bytes)) throw new VerifyRefusal(broken);
+    if (!isContentOf(expected, expectedType, bytes)) throw new VerifyRefusal(broken);
     result.set(expected, bytes);
   }
   if (offset !== raw.length) throw new VerifyRefusal(broken);

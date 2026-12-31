@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { ConfigRefusal, resolveConfig, type EffectiveConfig } from '@temrax/core/config';
 import { evidenceSettings, type EvidenceSettings } from '@temrax/core/evidence';
 import { sha256 } from './canonical.ts';
-import { blobBytes, fileBlob, resolveCommit, type GitRepository } from './git.ts';
+import { topFile, type GitRepository } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** Where this installation of the verifier lives. */
@@ -71,10 +71,9 @@ export async function baseConfiguration(
   target: GitRepository,
   base: string,
 ): Promise<BaseConfiguration> {
-  if ((await resolveCommit(target, base)) !== base) throw new ConfigRefusal('unsupported_source');
-  const blob = await fileBlob(target, base, configurationFile);
-  if (blob === null) throw new ConfigRefusal('source_unavailable', 'project');
-  const bytes = await blobBytes(target, blob);
+  const bytes = await topFile(target, base, configurationFile);
+  if (bytes === 'no_commit') throw new ConfigRefusal('unsupported_source');
+  if (bytes === 'no_file') throw new ConfigRefusal('source_unavailable', 'project');
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
