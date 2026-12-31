@@ -1,7 +1,8 @@
 // V1.368 tests: actionable recovery message when GitHub direct delivery ends with update_unconfirmed.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliverProject, project } from '../src/deliver.ts';
+import { project } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { updateUnconfirmedMergeMessage } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';

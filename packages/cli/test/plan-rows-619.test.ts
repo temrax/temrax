@@ -24,7 +24,8 @@ import {
 import { branchRules, defaultBranchAnswer } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import { fetchTeam } from '../src/commands/team-git.ts';
-import { checkoutPull, deliverProject } from '../src/deliver.ts';
+import { checkoutPull } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { platformChecks } from '../src/doctor-vcs.ts';
 import { checkTipHost, githubSite, teamHostMessage } from '../src/github-site.ts';
 import type { Host } from '../src/host.ts';

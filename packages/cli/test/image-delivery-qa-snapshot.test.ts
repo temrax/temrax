@@ -1,7 +1,7 @@
 // QA IMAGE demand binding during delivery: single order snapshot and moved role-result ref rechecks.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { storeQa } from '../src/qa.ts';
 import { sha256 } from '../src/qa-order.ts';
 import { roleResult } from '../../gate/test/support/world.ts';

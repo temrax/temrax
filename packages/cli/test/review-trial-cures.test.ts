@@ -25,7 +25,7 @@ import { json, message, reasoning, response } from '../../router/test/support/op
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { run } from '../src/cli.ts';
 import { clientPlaces } from '../src/clients.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';

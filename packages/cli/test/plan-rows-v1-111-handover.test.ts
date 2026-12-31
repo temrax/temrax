@@ -6,7 +6,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { resolveConfig } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { platformChecks } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';

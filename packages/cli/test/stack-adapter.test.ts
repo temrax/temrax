@@ -26,7 +26,7 @@ import { createPrivateFolder } from '../src/places.ts';
 import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
 import { cures } from '../src/cures.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup as delivery } from './support/delivery.ts';
 import { commitAll } from './support/test-command.ts';

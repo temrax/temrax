@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { repositoryHead, sha256, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup, greenDigests } from './support/delivery.ts';
 import { gitPath } from './support/world.ts';

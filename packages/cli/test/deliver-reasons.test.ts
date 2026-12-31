@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';

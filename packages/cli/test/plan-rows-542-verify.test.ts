@@ -28,7 +28,7 @@ import { adapter } from './support/queue-world.ts';
 import { command, commandWorld, configuration, runOnce } from './support/test-command.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath, makeWorld } from './support/world.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { setup } from './support/delivery.ts';
 import {
   pythonFixture,

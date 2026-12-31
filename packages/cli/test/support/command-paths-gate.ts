@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { stackRequestDigest } from '@temrax/schema/stack-protocol';
 import { commandMember, commandTool } from '@temrax/verify';
-import { deliverProject } from '../../src/deliver.ts';
+import { deliverProject } from './deliver-command.ts';
 import { EXIT } from '../../src/outcome.ts';
 import { setup } from './delivery.ts';
 import { adapter } from './queue-world.ts';

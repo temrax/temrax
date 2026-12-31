@@ -1,6 +1,6 @@
 // Shared helpers for the protected-branch delivery and V1.111 plan-row tests.
 import { execSync } from 'node:child_process';
-import { deliverProject } from '../../src/deliver.ts';
+import { deliverProject } from './deliver-command.ts';
 import { setup } from './delivery.ts';
 import { git } from './gate-world.ts';
 import { branchRules, pullParameters } from '../../../vcs-github/test/support/world.ts';

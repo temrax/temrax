@@ -35,7 +35,7 @@ import { allGreen } from '../../verify/test/support/execution-cases.ts';
 import { inventoryAnswer, verificationWorld } from '../../verify/test/support/verification.ts';
 import { temporaryFolder, toyGroups, toyContract } from '../../verify/test/support/world.ts';
 import { failedCases } from '../src/red-steps.ts';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { setup } from './support/delivery.ts';
 import {
   pythonFixture,
