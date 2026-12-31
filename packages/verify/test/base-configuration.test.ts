@@ -48,6 +48,7 @@ test('an object that changed after a good reading is refused and never answered 
     ['git_failed', blob, objectFile('tree', '')],
     ['git_failed', tree, otherTree],
     ['unsupported_source', base, objectFile('commit', 'tree\n')],
+    ['git_failed', tree, null],
     ['source_unavailable', blob, null],
     ['unsupported_source', base, null],
   ];

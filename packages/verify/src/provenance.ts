@@ -87,7 +87,7 @@ export async function baseConfiguration(
   const bytes = await configurationBytes(target, base);
   if (bytes === 'no_object' || bytes === 'no_commit') throw new ConfigRefusal('unsupported_source');
   if (bytes === 'no_file') throw new ConfigRefusal('source_unavailable', 'project');
-  if (bytes === 'unreadable') throw new VerifyRefusal('git_failed');
+  if (typeof bytes === 'string') throw new VerifyRefusal('git_failed');
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);

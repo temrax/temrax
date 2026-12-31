@@ -263,6 +263,8 @@ for (const [where, atTop] of [
       const tree = git('rev-parse', `${commit}:${at}`);
       const restore = swapObjectFile(repository, tree, objectFile('tree', ''));
       await assert.rejects(loadConfig({ source: below }), refusedAs('unsupported_source'), at);
+      await rm(looseFile(repository, tree));
+      await assert.rejects(loadConfig({ source: below }), refusedAs('source_unavailable'), at);
       restore();
     }
     assert.equal((await loadConfig({ source: below })).router.maxBudgetUsd, 3);

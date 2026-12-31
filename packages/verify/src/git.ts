@@ -508,7 +508,8 @@ export interface CommitAndTree {
  * The commits that `HEAD` and full IDs name at one moment, by one Git start; `null` for any other
  * name and for one that is no commit. Each tree comes from the content of the very commit found, so a
  * branch that moves meanwhile never mixes two commits, and the content has to hash to the commit's ID.
- * The tree of a commit named by its ID has to be there as well; whoever asks for `HEAD` lists it.
+ * The tree of a commit named by its ID has to be there as well. For `HEAD` it is not asked for: a
+ * verification that goes on lists it next.
  */
 export async function commitsAt(
   target: GitRepository,

@@ -89,9 +89,10 @@ const configurationFile = 'temrax.config.json';
 
 /**
  * Why a commit gives no configuration: its ID names nothing here, it names no commit with that
- * content, the commit has no such regular file, or an object holds something else than its ID says.
+ * content, a tree on the way is not here (as in a clone without trees), the commit has no such
+ * regular file, or an object holds something else than its ID says.
  */
-export type NoConfiguration = 'no_object' | 'no_commit' | 'no_file' | 'unreadable';
+export type NoConfiguration = 'no_object' | 'no_commit' | 'no_tree' | 'no_file' | 'unreadable';
 
 /** The path of each of these nested folders from the top: `a`, then `a/b`. */
 const pathsOf = (folders: readonly string[]) =>
@@ -172,8 +173,9 @@ function readAnswer(
   let listed: string | null = treeNamedBy(top.bytes);
   const names = [...folders, configurationFile];
   for (const [index, path] of pathsOf(names).entries()) {
+    if (tree === null) return 'no_tree';
     if (
-      tree?.type !== 'tree' ||
+      tree.type !== 'tree' ||
       tree.object !== listed ||
       !isContentOf(tree.object, 'tree', tree.bytes)
     )
@@ -227,7 +229,7 @@ async function readBase(source: BaseSource): Promise<Buffer> {
   const question = configurationQuestion(source.commit, folders);
   const answer = await askGit(source, ['cat-file', '--batch'], question);
   const bytes = configurationAnswer(source.commit, answer, folders);
-  if (bytes === 'no_object' || bytes === 'no_file')
+  if (bytes === 'no_object' || bytes === 'no_tree' || bytes === 'no_file')
     throw new ConfigRefusal('source_unavailable', 'project');
   // Never report an object that Git cannot vouch for as an absent configuration.
   if (typeof bytes === 'string') throw new ConfigRefusal('unsupported_source');

@@ -198,6 +198,18 @@ test('V1.249: githubSite preserves all refusals and edge cases (another main, br
   restore();
   assert.equal(await pinnedGithubHost(trunk.repo), enterprise);
 
+  // 1c) A branch whose tree was never fetched, as in a clone without trees, has no word in it.
+  const partial = fixtureRepo(t, 'partial');
+  const main = partial.commitConfig('{"schemaVersion":10}\n');
+  partial.local('remote', 'add', 'origin', 'https://github.com/acme/app.git');
+  partial.local('update-ref', 'refs/remotes/origin/main', main);
+  const topic = partial.commitConfig('{"schemaVersion": 10}\n', 'other');
+  partial.local('update-ref', 'refs/remotes/origin/topic', topic);
+  const topicTree = partial.local('rev-parse', `${topic}^{tree}`);
+  rmSync(loose.looseFile(partial.repo.repository, topicTree), { force: true });
+  assert.equal((await githubSite(partial.repo)).host, publicHost);
+  assert.equal(await pinnedGithubHost(partial.repo), null);
+
   // 2) Broken / dangling origin/HEAD refuses in githubSite while pinnedGithubHost falls through.
   trunk.local('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/missing');
   await assert.rejects(githubSite(trunk.repo), {
