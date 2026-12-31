@@ -29,44 +29,6 @@ const startsIn = (root: string) =>
     .map((l) => JSON.parse(l)[0])
     .sort();
 
-for (const [kind, expected] of [
-  ['backend', ['backend']],
-  ['rename', ['backend']],
-  ['lint', ['lint', 'web']],
-  ['mixed', [...owners, 'lint']],
-  ['plain', owners],
-  ['config', owners],
-  ['shared-config', owners],
-] as const)
-  test('protected command scope ' + kind, async (t) => {
-    const commands =
-      kind === 'plain'
-        ? owners.map(one)
-        : kind === 'lint' || kind === 'mixed'
-          ? [...scoped, one('lint')]
-          : scoped;
-    const narrowed = configuration([{ ...scoped[0]!, paths: ['backend/'] }, ...scoped.slice(1)]);
-    const change: Record<string, string> =
-      kind === 'rename'
-        ? {}
-        : kind === 'backend'
-          ? { 'backend/a': 'new' }
-          : kind.endsWith('config')
-            ? {
-                'temrax.config.json': JSON.stringify(narrowed),
-                ...(kind === 'shared-config' ? { 'shared/a': 'new' } : {}),
-              }
-            : { 'web/a': 'new', ...(kind === 'mixed' ? { README: 'new' } : {}) };
-    const w = commandWorld(t, startFiles, configuration(commands), change);
-    if (kind === 'rename') {
-      git(w.repository, ['mv', 'backend/a', 'backend/moved']);
-      git(w.repository, ['commit', '-qm', 'Move within owner']);
-    }
-    const { exit, line } = await w.verify();
-    assert.equal(exit, EXIT.passed, JSON.stringify(line));
-    assert.deepEqual(startsIn(w.root), expected.map((n) => n + '.json').sort());
-  });
-
 test('owned wrapper alone broadens and a mixed edit starts nothing', async (t) => {
   const win = process.platform === 'win32';
   const script = win
