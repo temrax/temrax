@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, parse } from 'node:path';
 import { ConfigRefusal } from '@temrax/schema/config';
+import { once, type AnswerKind } from './command-memory.ts';
 
 export type ConfigSource =
   | { readonly kind: 'installation'; readonly directory: string }
@@ -83,6 +84,22 @@ function askGit(
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(input);
   });
+}
+
+function askOnce(
+  kind: AnswerKind,
+  source: BaseSource,
+  args: readonly string[],
+  input: Buffer | undefined,
+  isFound: (answer: GitAnswer) => boolean,
+): Promise<GitAnswer> {
+  const place = [source.gitExecutable, source.repository, gitEnvironment()];
+  return once(
+    kind,
+    ['config source git', ...place, args, input?.toString('latin1') ?? null],
+    () => askGit(source, args, input),
+    isFound,
+  );
 }
 
 const configurationFile = 'temrax.config.json';
@@ -201,8 +218,8 @@ function readAnswer(
 
 /**
  * The configuration's bytes from Git's answer to `configurationQuestion`, or why there are none. The
- * commit, every tree on the way and the file each have to hash to the ID that names them. Nothing is kept: every
- * reading asks Git again.
+ * commit, every tree on the way and the file each have to hash to the ID that names them. A
+ * remembered answer is checked in full again at every reading.
  */
 export function configurationAnswer(
   commit: string,
@@ -222,7 +239,13 @@ export function configurationAnswer(
 
 /** The folders that lead from the top of the repository to `source.repository`: none at the top. */
 async function foldersTo(source: BaseSource): Promise<readonly string[]> {
-  const { code, stdout } = await askGit(source, ['rev-parse', '--show-prefix']);
+  const { code, stdout } = await askOnce(
+    'live',
+    source,
+    ['rev-parse', '--show-prefix'],
+    undefined,
+    (answer) => answer.code === 0,
+  );
   // Git ends the path with a slash and the line. A name with a line break cannot be asked about.
   const path = /^((?:[^\n/]+\/)*)\n$/u.exec(stdout.toString('latin1'))?.[1];
   if (code !== 0 || path === undefined) throw new ConfigRefusal('source_unavailable', 'project');
@@ -233,7 +256,13 @@ async function foldersTo(source: BaseSource): Promise<readonly string[]> {
 async function readBase(source: BaseSource): Promise<Buffer> {
   const folders = await foldersTo(source);
   const question = configurationQuestion(source.commit, folders);
-  const answer = await askGit(source, ['cat-file', '--batch'], question);
+  const answer = await askOnce(
+    'lasting',
+    source,
+    ['cat-file', '--batch'],
+    question,
+    (found) => typeof configurationAnswer(source.commit, found, folders) !== 'string',
+  );
   const bytes = configurationAnswer(source.commit, answer, folders);
   if (bytes === 'no_object' || bytes === 'no_tree' || bytes === 'no_file')
     throw new ConfigRefusal('source_unavailable', 'project');

@@ -22,6 +22,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { once, whileChanging, type AnswerKind } from '@temrax/core';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
 import {
@@ -154,7 +155,64 @@ export function runGit(
     return Promise.reject(new TypeError('Git subcommand not allowed'));
   const env = gitEnvironment();
   if (index !== undefined) env.GIT_INDEX_FILE = index;
-  return executeGit(target, args, env, input);
+  const ask = () => executeGit(target, args, env, input);
+  return args[0] === 'update-ref' ? whileChanging(ask) : ask();
+}
+
+const succeeded = ({ code }: GitAnswer): boolean => code === 0;
+/** Git answers 1 for "no": no such setting or ref, no ancestor, no common history. */
+const decided = ({ code }: GitAnswer): boolean => code === 0 || code === 1;
+
+/** Asks Git once in a command. Every use still checks the raw answer as if it were new. */
+function askOnce(
+  kind: AnswerKind,
+  target: GitRepository,
+  args: readonly string[],
+  input: Buffer | undefined,
+  isFound: (answer: GitAnswer) => boolean,
+): Promise<GitAnswer> {
+  const { git, repository } = target;
+  const place = [git, repository, moduleStores.get(target) ?? null, gitEnvironment()];
+  const question = [...gitSettings, ...args];
+  return once(
+    kind,
+    ['verify git', ...place, question, input?.toString('latin1') ?? null],
+    () => runGit(target, args, input),
+    isFound,
+  );
+}
+
+/**
+ * An answer about objects. Behind full IDs it cannot change, so a command asks once. A name, like
+ * `HEAD`, can come to mean something else and is asked about every time.
+ */
+export function askObjects(
+  target: GitRepository,
+  objects: readonly string[],
+  args: readonly string[],
+  input?: Buffer,
+  isFound = succeeded,
+): Promise<GitAnswer> {
+  return objects.every((object) => objectIdPattern.test(object))
+    ? askOnce('lasting', target, args, input, isFound)
+    : runGit(target, args, input);
+}
+
+/**
+ * An answer about the repository itself, which holds until the command or the project changes
+ * something. Never for `HEAD`, the working tree, the index or untracked files.
+ */
+function askRepository(
+  target: GitRepository,
+  args: readonly string[],
+  isFound = succeeded,
+): Promise<GitAnswer> {
+  return askOnce('live', target, args, undefined, isFound);
+}
+
+function requiredText(answer: GitAnswer): string {
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  return decodeText(answer.stdout);
 }
 
 // The general entry point above remains allow-listed. Only the private repository
@@ -449,9 +507,7 @@ export async function gitText(
   input?: Uint8Array,
   index?: string,
 ) {
-  const answer = await runGit(target, args, input, index);
-  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
-  return decodeText(answer.stdout);
+  return requiredText(await runGit(target, args, input, index));
 }
 
 // A byte-order mark is kept, never dropped: bytes and text must stay the same record.
@@ -474,13 +530,11 @@ export async function resolveCommit(
   target: GitRepository,
   revision: string,
 ): Promise<string | null> {
-  const answer = await runGit(target, [
-    'rev-parse',
-    '--verify',
-    '--quiet',
-    '--end-of-options',
-    revision + '^{commit}',
-  ]);
+  const answer = await askObjects(
+    target,
+    [revision],
+    ['rev-parse', '--verify', '--quiet', '--end-of-options', revision + '^{commit}'],
+  );
   if (answer.code !== 0) return null;
   const commit = decodeText(answer.stdout).trim();
   if (!objectIdPattern.test(commit)) throw new VerifyRefusal('git_failed');
@@ -488,9 +542,8 @@ export async function resolveCommit(
 }
 
 export async function treeOf(target: GitRepository, commit: string): Promise<string> {
-  const tree = (
-    await gitText(target, ['rev-parse', '--verify', '--end-of-options', commit + '^{tree}'])
-  ).trim();
+  const args = ['rev-parse', '--verify', '--end-of-options', commit + '^{tree}'];
+  const tree = requiredText(await askObjects(target, [commit], args)).trim();
   if (!objectIdPattern.test(tree)) throw new VerifyRefusal('git_failed');
   return tree;
 }
@@ -561,9 +614,16 @@ export async function commitsAt(
   return found;
 }
 
+/** A fetch can deepen a shallow history, so what lies between two commits is no lasting answer. */
+const askHistory = (target: GitRepository, commits: readonly string[], args: readonly string[]) =>
+  commits.every((commit) => objectIdPattern.test(commit))
+    ? askRepository(target, args, decided)
+    : runGit(target, args);
+
 /** Whether `older` is an ancestor of (or equal to) `newer`. */
 export async function isAncestor(target: GitRepository, older: string, newer: string) {
-  const answer = await runGit(target, ['merge-base', '--is-ancestor', older, newer]);
+  const args = ['merge-base', '--is-ancestor', older, newer];
+  const answer = await askHistory(target, [older, newer], args);
   if (answer.code === 0) return true;
   if (answer.code === 1) return false;
   throw new VerifyRefusal('git_failed');
@@ -578,7 +638,7 @@ export async function mergeBase(
   one: string,
   two: string,
 ): Promise<string | null> {
-  const answer = await runGit(target, ['merge-base', one, two]);
+  const answer = await askHistory(target, [one, two], ['merge-base', one, two]);
   const text = decodeText(answer.stdout);
   if (answer.code === 1 && text === '') return null;
   const commit = text.replace(/\n$/u, '');
@@ -594,7 +654,8 @@ export interface TreeEntry {
 
 /** Every entry of the commit's tree, folders before what they hold. */
 async function treeEntries(target: GitRepository, commit: string): Promise<TreeEntry[]> {
-  const listing = await gitText(target, ['ls-tree', '-r', '-t', '-z', '--full-tree', commit]);
+  const args = ['ls-tree', '-r', '-t', '-z', '--full-tree', commit];
+  const listing = requiredText(await askObjects(target, [commit], args));
   return listing
     .split('\0')
     .filter((entry) => entry.length > 0)
@@ -1982,13 +2043,8 @@ function isInertConfigurationKey(key: string): boolean {
  * outside the inert list, sorted; an include counts as such a key.
  */
 export async function untrustedConfigurationKeys(target: GitRepository): Promise<string[]> {
-  const listing = await gitText(target, [
-    'config',
-    '--list',
-    '-z',
-    '--show-scope',
-    '--no-includes',
-  ]);
+  const args = ['config', '--list', '-z', '--show-scope', '--no-includes'];
+  const listing = requiredText(await askRepository(target, args));
   const tokens = listing.split('\0');
   const keys = new Set<string>();
   for (let index = 0; index + 1 < tokens.length; index += 2) {
@@ -2020,23 +2076,16 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
  * every worktree of one repository, as Git itself names it.
  */
 export async function commonDirectory(target: GitRepository): Promise<string> {
-  const folder = (
-    await gitText(target, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  ).replace(/\r?\n$/u, '');
+  const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
+  const folder = requiredText(await askRepository(target, args)).replace(/\r?\n$/u, '');
   if (folder.length === 0 || /[\r\n]/u.test(folder)) throw new VerifyRefusal('git_failed');
   return folder;
 }
 
 /** Every path of the commit's tree as Git lists it recursively (no folders), sorted. */
 export async function treePaths(target: GitRepository, commit: string): Promise<string[]> {
-  const listing = await gitText(target, [
-    'ls-tree',
-    '-r',
-    '-z',
-    '--full-tree',
-    '--name-only',
-    commit,
-  ]);
+  const args = ['ls-tree', '-r', '-z', '--full-tree', '--name-only', commit];
+  const listing = requiredText(await askObjects(target, [commit], args));
   return listing
     .split('\0')
     .filter((path) => path.length > 0)
@@ -2076,16 +2125,10 @@ export async function refTips(
 
 /** The paths that differ between two commits, a rename as both of its paths, sorted. */
 export async function changedPaths(target: GitRepository, from: string, to: string) {
-  const listing = await gitText(target, [
-    'diff-tree',
-    '-r',
-    '-z',
-    '--no-renames',
-    '--no-ext-diff',
-    '--name-only',
-    from,
-    to,
-  ]);
+  const options = ['-r', '-z', '--no-renames', '--no-ext-diff', '--name-only'];
+  const listing = requiredText(
+    await askObjects(target, [from, to], ['diff-tree', ...options, from, to]),
+  );
   return listing
     .split('\0')
     .filter((path) => path.length > 0)
@@ -2256,13 +2299,8 @@ export async function hasLine(
 
 /** Read a single origin as data only. The caller must confirm the host independently. */
 export async function githubRemote(target: GitRepository) {
-  const read = await runGit(target, [
-    'config',
-    '--no-includes',
-    '--null',
-    '--get-all',
-    'remote.origin.url',
-  ]);
+  const args = ['config', '--no-includes', '--null', '--get-all', 'remote.origin.url'];
+  const read = await askRepository(target, args, decided);
   if (read.code === 1) return undefined;
   if (read.code !== 0) throw new VerifyRefusal('git_failed');
   const url = decodeText(read.stdout);
@@ -2272,7 +2310,8 @@ export async function githubRemote(target: GitRepository) {
 /** Read a single checkout's branch and GitHub origin. Never return an arbitrary remote URL. */
 export async function githubCheckout(target: GitRepository, expected = 'github.com') {
   if ((await untrustedConfigurationKeys(target)).length) return null;
-  if ((await gitText(target, ['rev-parse', '--show-prefix'])).trimEnd() !== '') return null;
+  const prefix = await askRepository(target, ['rev-parse', '--show-prefix']);
+  if (requiredText(prefix).trimEnd() !== '') return null;
   const remote = await githubRemote(target);
   if (remote?.host !== expected) return null;
   const ref = await gitText(target, ['symbolic-ref', '--quiet', 'HEAD']);

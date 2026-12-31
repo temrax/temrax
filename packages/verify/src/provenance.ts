@@ -15,7 +15,7 @@ import {
 } from '@temrax/core/config';
 import { evidenceSettings, type EvidenceSettings } from '@temrax/core/evidence';
 import { sha256 } from './canonical.ts';
-import { runGit, type GitRepository } from './git.ts';
+import { askObjects, type GitRepository } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** Where this installation of the verifier lives. */
@@ -67,12 +67,21 @@ export interface BaseConfiguration {
   readonly settings: EvidenceSettings;
 }
 
-/** The bytes of `temrax.config.json` at a commit, each object on the way checked against its ID. */
+/**
+ * The bytes of `temrax.config.json` at a commit, each object on the way checked against its ID. A
+ * command asks Git once for a configuration that is there and checks the answer at every use.
+ */
 export async function configurationBytes(
   target: GitRepository,
   commit: string,
 ): Promise<Buffer | NoConfiguration> {
-  const answer = await runGit(target, ['cat-file', '--batch'], configurationQuestion(commit));
+  const answer = await askObjects(
+    target,
+    [commit],
+    ['cat-file', '--batch'],
+    configurationQuestion(commit),
+    (found) => typeof configurationAnswer(commit, found) !== 'string',
+  );
   return configurationAnswer(commit, answer);
 }
 
