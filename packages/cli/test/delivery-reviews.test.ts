@@ -37,7 +37,13 @@ const pair = {
   },
 };
 
-async function project(t: TestContext, two = false, knows = false, rounds?: number) {
+async function project(
+  t: TestContext,
+  two = false,
+  knows = false,
+  rounds?: number,
+  verdict = 'APPROVE',
+) {
   const at = await setup(t, 'pass', false, {
     files: {
       ...VERIFIED_PROJECT,
@@ -73,7 +79,7 @@ async function project(t: TestContext, two = false, knows = false, rounds?: numb
         if (withWords) assert.ok(JSON.stringify(body).includes(words));
         calls.push(body.model);
         return json(
-          response(body.model, [reasoning, message('VERDICT: APPROVE')], {
+          response(body.model, [reasoning, message('VERDICT: ' + verdict)], {
             tools: body.tools,
             effort: 'high',
           }),
@@ -114,7 +120,7 @@ async function project(t: TestContext, two = false, knows = false, rounds?: numb
       ],
       host,
     );
-    assert.equal(exit, 0, JSON.stringify(w.last()));
+    assert.equal(exit, verdict === 'APPROVE' ? 0 : EXIT.domainBlocked, JSON.stringify(w.last()));
     return w.last().status;
   }
   const delivery = deliveries(at);
@@ -204,6 +210,19 @@ test('delivery says when the reviews are used up, and only then leaves the next 
       assert.ok(answer.hint.includes(step), answer.hint);
       assert.ok(!answer.hint.includes('Only the user'), answer.hint);
     }
+    assert.deepEqual(p.calls, [API_MODEL]);
+  }
+});
+
+test('delivery on the last permitted review that asks for changes leaves the next one to the user', async (t) => {
+  for (const rounds of [1, 2]) {
+    const p = await project(t, false, false, rounds, 'REQUEST_CHANGES');
+    commit(p.work, stock, report);
+    assert.equal(await p.review(false), 'written');
+    const { answer, exit } = await p.delivery.deliver();
+    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+    assert.equal(answer.decision.reasons[0].code, 'changes_requested');
+    assert.equal(answer.hint.includes('Only the user decides on more'), rounds === 1, answer.hint);
     assert.deepEqual(p.calls, [API_MODEL]);
   }
 });

@@ -80,13 +80,14 @@ export function buildPostMergeNext(
       entry.branch === targetRef &&
       (worktreePath === null || !samePath(entry.path, worktreePath, platform)),
   );
-  const mainCheckout = mainEntry.bare ? null : mainEntry.path;
-  const updateTargetPath = targetHolder?.path ?? mainCheckout;
+  // Where no worktree holds the branch, the fetch updates it from the main checkout or the bare repository.
+  const updateTargetPath = targetHolder?.path ?? mainEntry.path;
+  const isBranchOnly = mainEntry.bare && targetHolder === undefined;
 
   const targetWord = shellWord(target);
-  const printedUpdate = updateTargetPath === null ? null : printedPath(updateTargetPath, platform);
+  const printedUpdate = printedPath(updateTargetPath, platform);
   const updateMain =
-    updateTargetPath === null || printedUpdate === null || targetWord === null
+    printedUpdate === null || targetWord === null
       ? null
       : targetHolder !== undefined
         ? `git -C ${printedUpdate} pull --ff-only origin ${targetWord}`
@@ -100,39 +101,29 @@ export function buildPostMergeNext(
       : `git -C ${printedHost} worktree remove ${printedWorktree}`;
 
   const safeTarget = target.replaceAll(/\p{Cc}/gu, '?');
-  if (worktreePath !== null && updateTargetPath !== null) {
+  if (worktreePath !== null) {
+    const subject = isBranchOnly ? 'the branch' : 'the main checkout';
     const how =
       updateMain !== null && removeWorktree !== null
-        ? `run \`${updateMain}\` to update the main checkout, and \`${removeWorktree}\` to remove the worktree.`
+        ? `run \`${updateMain}\` to update ${subject}, and \`${removeWorktree}\` to remove the worktree.`
         : updateMain !== null
-          ? `run \`${updateMain}\` to update the main checkout, and remove this worktree manually.`
+          ? `run \`${updateMain}\` to update ${subject}, and remove this worktree manually.`
           : removeWorktree !== null
-            ? `update the main checkout manually, and run \`${removeWorktree}\` to remove the worktree.`
-            : 'update the main checkout and remove this worktree manually.';
+            ? `update ${subject} manually, and run \`${removeWorktree}\` to remove the worktree.`
+            : `update ${subject} and remove this worktree manually.`;
+    const behind = isBranchOnly ? `local ${safeTarget} branch` : 'main checkout';
     return {
       updateMain,
       removeWorktree,
-      note: `Your main checkout still sits behind origin/${safeTarget} and this worktree stays on disk (Temrax changed neither): ${how}`,
+      note: `Your ${behind} still sits behind origin/${safeTarget} and this worktree stays on disk (Temrax changed neither): ${how}`,
     };
   }
-  if (worktreePath !== null) {
-    const how =
-      removeWorktree !== null ? `run \`${removeWorktree}\` to remove it.` : 'remove it manually.';
-    return {
-      updateMain: null,
-      removeWorktree,
-      note: `This worktree stays on disk (Temrax did not remove it): ${how}`,
-    };
-  }
-  if (updateTargetPath !== null) {
-    const how = updateMain !== null ? `run \`${updateMain}\` to update it.` : 'update it manually.';
-    return {
-      updateMain,
-      removeWorktree: null,
-      note: `Your local ${safeTarget} branch still sits behind origin/${safeTarget} (Temrax left it unchanged): ${how}`,
-    };
-  }
-  return null;
+  const how = updateMain !== null ? `run \`${updateMain}\` to update it.` : 'update it manually.';
+  return {
+    updateMain,
+    removeWorktree: null,
+    note: `Your local ${safeTarget} branch still sits behind origin/${safeTarget} (Temrax left it unchanged): ${how}`,
+  };
 }
 
 /** Reads this repository's worktrees and returns `{ next }` for a confirmed merge, or `{}`. */

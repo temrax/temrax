@@ -1,8 +1,10 @@
 // V1.409: Windows-valid Python venv hint, post-merge cleanup commands in `temrax deliver`,
 // and verification that the bug-report form already lists all seven diagnostic fields.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -232,7 +234,7 @@ test('V1.409(b): buildPostMergeNext handles unsafe paths, spaces, bare repos, an
     note: 'Your main checkout still sits behind origin/main and this worktree stays on disk (Temrax changed neither): update the main checkout and remove this worktree manually.',
   });
 
-  // Bare repository + linked worktree with spaces -> updateMain is null, removeWorktree is quoted.
+  // Bare repository + linked worktree with spaces, main checked out nowhere: the fetch updates its branch.
   const bare = buildPostMergeNext(
     parseWorktreeList(
       'worktree C:/work/my repo.git\0bare\0\0' +
@@ -243,13 +245,53 @@ test('V1.409(b): buildPostMergeNext handles unsafe paths, spaces, bare repos, an
     'win32',
   );
   assert.deepEqual(bare, {
-    updateMain: null,
+    updateMain: 'git -C "C:/work/my repo.git" fetch origin main:main',
     removeWorktree: 'git -C "C:/work/my repo.git" worktree remove "C:/work/wt one"',
-    note: 'This worktree stays on disk (Temrax did not remove it): run `git -C "C:/work/my repo.git" worktree remove "C:/work/wt one"` to remove it.',
+    note: 'Your local main branch still sits behind origin/main and this worktree stays on disk (Temrax changed neither): run `git -C "C:/work/my repo.git" fetch origin main:main` to update the branch, and `git -C "C:/work/my repo.git" worktree remove "C:/work/wt one"` to remove the worktree.',
+  });
+
+  // The same with a bare repository whose path no command can hold: words to do both by hand.
+  const byHand = buildPostMergeNext(
+    parseWorktreeList(
+      'worktree /tmp/my!repo.git\0bare\0\0' +
+        'worktree /tmp/wt\0HEAD 2222222\0branch refs/heads/feat\0\0',
+    ),
+    '/tmp/wt',
+    'main',
+    'linux',
+  );
+  assert.deepEqual(byHand, {
+    updateMain: null,
+    removeWorktree: null,
+    note: 'Your local main branch still sits behind origin/main and this worktree stays on disk (Temrax changed neither): update the branch and remove this worktree manually.',
   });
 
   // Empty or unparseable worktree list returns null.
   assert.equal(buildPostMergeNext(parseWorktreeList(''), '/tmp/app', 'main', 'linux'), null);
+});
+
+test('a failure to list the worktrees after the merge leaves the merged answer without commands', async (t) => {
+  const { world, service, row, hostFor } = await setup(t);
+  const spawn = childProcess.spawnSync;
+  let failed = 0;
+  t.mock.method(childProcess, 'spawnSync', ((program: string, args: string[], options: object) => {
+    if (service.advances().length === 0 || !args.includes('list') || !args.includes('worktree'))
+      return spawn(program, args, options);
+    failed++;
+    return { status: 128, stdout: '' };
+  }) as typeof spawn);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const host = hostFor([row]);
+  const exit = await deliverProject(host, await project(host, world.work, gitPath()));
+  const answer = world.last();
+  assert.equal(failed, 1);
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'merged');
+  assert.equal(answer.next, undefined, JSON.stringify(answer));
 });
 
 test('V1.409(c): bug report template already lists all seven diagnostic fields from CHANGELOG 1.6.0', () => {
