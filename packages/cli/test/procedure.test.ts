@@ -89,12 +89,18 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.ok(ship.includes(priority));
   assert.equal(
     previousProcedures.at(-1),
-    procedure.replace('`empty-order`-style name; bare `90`', 'bare value, e.g. `90`'),
+    procedure.replace('budget, raising `review.rounds`,', 'the agreed budget,'),
   );
   assert.equal(
     previousProcedures.at(-2),
     previousProcedures
       .at(-1)!
+      .replace('`empty-order`-style name; bare `90`', 'bare value, e.g. `90`'),
+  );
+  assert.equal(
+    previousProcedures.at(-3),
+    previousProcedures
+      .at(-2)!
       .replace(
         priority,
         "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
@@ -109,7 +115,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.equal(
     section('Owner decisions').trim(),
     [
-      'Ask before spending beyond the agreed budget, releasing, tagging, changing visibility or',
+      'Ask before spending beyond budget, raising `review.rounds`, releasing, tagging, changing visibility or',
       'protection stages, using an emergency path, adopting outside code or changing a licence.',
       'Ask before adding a dependency unless its licence is clearly compatible. Never bypass checks.',
     ].join(' '),

@@ -1080,10 +1080,51 @@ function occupiedRetry(withWords: boolean) {
   return `Wait for the other job to finish, then run ${reviewRunHint(withWords)} again. If it stays occupied, run temrax doctor.`;
 }
 
-/** What the caller can do when the change has used its rounds. */
+/**
+ * What the caller does when the change has used its rounds. The limit is the user's: it protects their
+ * money and stops a loop, so an agent gets no way past it that does not start with their yes.
+ */
 function moreRounds(config: EffectiveConfig, withWords: boolean): string {
+  const { rounds } = reviewSettings(config);
   const listed = mergeGovernanceSettings(config).approvers.length > 0;
-  return `This change has used the ${reviewSettings(config).rounds} reviews it may have. ${listed ? `A listed approver can allow one more at a terminal with ${reviewRunHint(withWords, 'authorize')}. ` : ''}To allow more, raise "rounds" under "review" in temrax.config.json on the default branch with a pull request of its own. Then merge that branch into this one, push and run ${reviewRunHint(withWords)} again.`;
+  const used = rounds === 1 ? 'the one review' : `all ${rounds} reviews`;
+  const run = reviewRunHint(withWords);
+  return `This change has used ${used} that review.rounds allows. Only the user decides on more: the limit protects their money and stops a loop. Stop now, and do not raise the limit or merge such a change unasked. Show the user the findings of the last review ("findingLines" of ${run}, which calls no reviewer now) and ask. If the user agrees: ${listed ? `a listed approver allows one more at a terminal with ${reviewRunHint(withWords, 'authorize')}. Or ` : ''}"rounds" under "review" in temrax.config.json goes from ${rounds} to the number the user names, on the default branch, in a pull request of its own. Then merge that branch into this one, push and run ${run} again.`;
+}
+
+/** The findings of the newest review, for the answer that sends the caller to the user with them. */
+async function lastFindings(target: PullTarget, { newest }: Planned) {
+  if (newest?.record.kind !== 'verdict') return {};
+  const kept = await localReport(
+    await commonFolder(git(target)),
+    target.number,
+    newest.digest,
+  ).catch(() => null);
+  return {
+    findings: newest.record.findings,
+    ...reportedFindings(newest.record, kept?.replace(/^- /gmu, '') ?? null),
+  };
+}
+
+/**
+ * For \`deliver\`, which asks for a review: the words for a role whose next one the limit refuses, else
+ * \`null\`. A review that cannot be read is left to \`review run\`, which says why.
+ */
+export async function usedRounds(
+  host: Host,
+  place: Pick<PullTarget, 'repository' | 'git' | 'name' | 'number' | 'adapter'>,
+  roles: readonly string[],
+): Promise<string | null> {
+  const common = commonTarget(host, parseOptions([], REVIEW_STATUS_OPTIONS));
+  for (const role of roles) {
+    try {
+      const planned = await planReview(host, placesOf(host.home), { ...common, ...place, role });
+      if (planned.plan?.status === 'blocked') return moreRounds(planned.config, !!planned.bound);
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 const NOT_REQUIRED = {
@@ -2051,7 +2092,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       status: 'blocked',
       reason: plan.reason,
       ...answerSummary(answer),
-      ...(here === null ? {} : { hint: moreRounds(config, !!request.words) }),
+      ...(here === null
+        ? {}
+        : {
+            ...(await lastFindings(target, planned)),
+            hint: moreRounds(config, !!request.words),
+          }),
     });
   }
   const given = declaredAuthors(request.authors, target, planned);

@@ -94,6 +94,7 @@ import {
   type PreparedProof,
 } from './delivery-proof.ts';
 import type { OwnedPlaces } from './verify-plan.ts';
+import { usedRounds } from './review.ts';
 import {
   branchGit,
   fetchMovedMain,
@@ -374,6 +375,8 @@ const COMMIT_ID = /^[a-f0-9]{40}$/u;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
 const PULLS_PER_PAGE = 10;
 const CLOSED_PULLS_MAX_PAGES = 10;
+/** The reasons of the gate after which the next step is a review. */
+const REVIEW_DUE = new Set(['assignment_missing', 'record_stale', 'changes_requested']);
 
 const safeBranch = (value: unknown): string | null =>
   typeof value === 'string' && isBranchName(value) ? value : null;
@@ -1835,7 +1838,29 @@ async function verifyAndDeliver(
     });
   } finally {
     if (gateAnswer) {
-      const answer = gateAnswer;
+      const { decision, outcome } = gateAnswer;
+      // A step that asks for a review is no help once the user's limit refuses it.
+      const limit =
+        outcome === 'blocked' && decision && gateCure(decision, duties)
+          ? await usedRounds(
+              host,
+              {
+                repository: repo.repository,
+                git: repo.git,
+                name,
+                number: pull.number,
+                adapter: { vcs: 'github', gh },
+              },
+              [
+                ...new Set(
+                  decision.reasons.flatMap(({ role, code }) =>
+                    role !== null && REVIEW_DUE.has(code) ? [role] : [],
+                  ),
+                ),
+              ],
+            )
+          : null;
+      const answer = limit === null ? gateAnswer : { ...gateAnswer, hint: limit };
       const result = await withGateProof(answer, finish, duties).catch(() => answer);
       host.write(JSON.stringify(result));
     }

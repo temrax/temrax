@@ -5,6 +5,7 @@ import { parseDeliveryProof, type DeliveryProof } from '@temrax/schema/governanc
 import { run } from '../src/cli.ts';
 import { criteriaStop, gateCure, proofSentence } from '../src/cures.ts';
 import type { Host } from '../src/host.ts';
+import { EXIT } from '../src/outcome.ts';
 import { json, message, reasoning, response } from '../../router/test/support/openai.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
 import { commit, deliveries, measured, stock } from './support/criteria.ts';
@@ -36,7 +37,7 @@ const pair = {
   },
 };
 
-async function project(t: TestContext, two = false, knows = false) {
+async function project(t: TestContext, two = false, knows = false, rounds?: number) {
   const at = await setup(t, 'pass', false, {
     files: {
       ...VERIFIED_PROJECT,
@@ -46,6 +47,7 @@ async function project(t: TestContext, two = false, knows = false) {
     configText: JSON.stringify({
       ...REVIEWED,
       ...(two ? pair : {}),
+      ...(rounds === undefined ? {} : { review: { ...REVIEWED.review, rounds } }),
       schemaVersion: 8,
       operation: { mode: 'single-user' },
       evidence: { verify: { effectLevel: 'required' } },
@@ -179,6 +181,31 @@ test('a missing or stale review names the file, and only the current approval co
   assert.equal(answer.proof.state, 'verified');
   assert.deepEqual(p.calls, [API_MODEL, API_MODEL]);
   assert.equal(p.delivery.calls.requests, 0);
+});
+
+test('delivery says when the reviews are used up, and only then leaves the next one to the user', async (t) => {
+  for (const rounds of [1, 2]) {
+    const p = await project(t, false, false, rounds);
+    commit(p.work, stock, report);
+    assert.equal(await p.review(false), 'written');
+    commit(p.work, 'Criterion units-after: two items must still be in stock => 2');
+    const { answer, exit } = await p.delivery.deliver();
+    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+    assert.equal(answer.decision.reasons[0].code, 'record_stale');
+    if (rounds === 1) {
+      assert.ok(
+        answer.hint.startsWith('This change has used the one review that review.rounds allows.'),
+        answer.hint,
+      );
+      assert.ok(answer.hint.includes('Only the user decides on more'), answer.hint);
+      assert.ok(answer.hint.includes('goes from 1 to the number the user names'), answer.hint);
+      assert.ok(!answer.hint.includes(step), answer.hint);
+    } else {
+      assert.ok(answer.hint.includes(step), answer.hint);
+      assert.ok(!answer.hint.includes('Only the user'), answer.hint);
+    }
+    assert.deepEqual(p.calls, [API_MODEL]);
+  }
 });
 
 test('an existing reminder includes the review before the last step and does not repeat', async (t) => {
