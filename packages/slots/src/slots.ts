@@ -243,8 +243,8 @@ const labelPattern = /^[a-z][a-z0-9_-]{0,63}$/;
 const acquisitionPattern = /^[0-9a-f]{32}$/;
 const leasePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const reportStateEveryMs = 1000;
-/** The pause between two looks at a job the supervisor sees running; a look starts no process. */
-const runningPollMs = 20;
+/** The pause between two looks at a job that is seen running or only owes its receipt. */
+const shortPollMs = 20;
 const outputStallMs = 5000;
 const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
 const sameIdentity = (a: ProcessIdentity, b: ProcessIdentity) =>
@@ -885,7 +885,9 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           nextReport = now + slots.reportIntervalMs;
           options.report?.(now - started);
         }
-        await delay(Math.min(pollMs, running ? runningPollMs : 200));
+        // An empty job owes its receipt, which its keeper publishes next.
+        const owed = state?.state === 'unconfirmed' && state.reason === 'writer-outstanding';
+        await delay(Math.min(pollMs, running || owed ? shortPollMs : 200));
       }
       saveEnd(jobDirectory(acquisition), acquisition, ticket);
       const drainUntil = Date.now() + outputStallMs;
