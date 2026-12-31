@@ -18,6 +18,7 @@ import { describeAgents } from '../src/agents/matrix.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { example, makeProject, READY, runPrinted, verifyOnly } from './support/agents-world.ts';
+import { memoryProject } from './support/agents-decisions.ts';
 import { wordsInShells } from './support/shells.ts';
 import { gitPath } from './support/world.ts';
 import { place, textOf, fileOf, apply, refused, review, second } from './support/agents-kept.ts';
@@ -77,7 +78,7 @@ test('a helper in a client is no writer, so a repeated setup brings no new provi
 });
 
 for (const policyByHand of ['other-family', 'other-model', 'any'])
-  test(`review turns off beside a review by hand (${policyByHand}), which keeps its writers, and takes the second along`, async (t) => {
+  test(`review turns off beside a review by hand (${policyByHand}), which keeps its writers, and takes the second along`, () => {
     const file = example();
     for (const [role, policy] of [
       ['by-hand', policyByHand],
@@ -86,9 +87,9 @@ for (const policyByHand of ['other-family', 'other-model', 'any'])
       file.router.assignments.push({ role, profiles: ['openai-review'] });
       file.review.familyPolicy.push({ role, policy });
     }
-    const project = makeProject(t, file);
-    await apply(project, '--setup', 'verify');
-    const { router, review: left, models, security } = fileOf(project);
+    const project = memoryProject(file);
+    project.apply('verify');
+    const { router, review: left, models, security } = project.file;
     assert.deepEqual(router.assignments, [{ role: 'by-hand', profiles: ['openai-review'] }]);
     assert.deepEqual(left, {
       familyPolicy: [{ role: 'by-hand', policy: policyByHand }],
