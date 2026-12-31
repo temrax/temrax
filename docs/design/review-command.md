@@ -65,14 +65,20 @@ absent entries). Keep earlier links when a later edit removes a path. A replacem
 its own verdict but may start at the limit for unchanged entries. A new delivery against
 the landed version starts with a different base entry.
 
-A regular follow-up takes the items of the delta paths and every changed item in the new view.
-Its prompt carries the findings of the last round, asks first whether they are cured, and has the
-reviewer judge the delta and what it touches. A finding in lines that did not change since then
-is a blocker or a major only when something could land that is not verified, reviewed or approved,
-or when the change harms the data, secrets or repository of its users. When a required list
-changed, the round judges the whole change again.
-At the limit, `review.shortCheck` narrows that scope to the delta items only when every delta
-path has an item in the view. Otherwise retain every changed item, including withheld items.
+After a request for changes, both kinds of follow-up review carry the previous round's findings
+when readable, one per line. The reviewer checks first whether they are cured. An approval or
+an unreadable report supplies no findings. Up to 1.6.4 a short check carries none either. A change to either required list calls for a full
+reassessment instead.
+
+- A regular follow-up requires the items of the delta paths and every changed item in the new
+  view. The reviewer judges the delta and what it touches. A finding in lines that did not change
+  since the last round is a blocker or a major only when something could land that is not verified,
+  reviewed or approved, or when the change harms the data, secrets or repository of its users.
+- At the limit, `review.shortCheck` narrows the required items to the delta only when every delta
+  path has an item in the view. Otherwise the regular scope retains every changed item, including
+  withheld items. In a short check, if the delta does not show a cure, the reviewer judges that
+  finding from the current view. The reviewer then judges only the delta.
+
 The plan lists its sorted scope and delta without duplicates. The first ordinary review on
 a pull request takes the full change. An effective record always answers without a job.
 

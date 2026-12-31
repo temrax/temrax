@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
+import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, FINDING } from './support/review-answers.ts';
 import { REVIEWED, reviewCheckout } from './support/review-checkout.ts';
-import { git } from './support/review-platform.ts';
+import { CONFIG, git, onPlatform } from './support/review-platform.ts';
 import { edit, setup } from './support/review-rounds.ts';
 import { MODEL } from './support/world.ts';
 
@@ -136,6 +137,60 @@ test('the next reviewer gets the findings of the last round and judges what move
   assert.doesNotMatch(sent(), /review the change again/u);
   assert.equal(p.api.requests, 2);
 });
+
+for (const previous of ['changes', 'approval', 'missing report', 'role'] as const) {
+  test(`the default second round sends the short check after ${previous}`, async (t) => {
+    const p = onPlatform(t, {
+      ...CONFIG,
+      review: {
+        familyPolicy: CONFIG.review.familyPolicy,
+        required: [{ role: 'code-review', paths: ['example.ts'] }],
+      },
+    });
+    const role = previous === 'role';
+    const invoke = () => run(p.args('run', role ? ['--operation', 'role'] : []), p.host);
+    const state = 'State: finished\n\nNothing is missing.';
+    const approved = FINDING.replace('major', 'minor').replace('REQUEST_CHANGES', 'APPROVE');
+    p.api.answer = role ? state : previous === 'approval' ? approved : FINDING;
+    assert.equal(
+      await invoke(),
+      role || previous === 'approval' ? EXIT.passed : EXIT.domainBlocked,
+    );
+    if (previous === 'missing report')
+      git(p.world.repository, ['update-ref', '-d', 'refs/temrax/reports/7']);
+    p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+    p.api.answer = role ? state : APPROVE;
+    assert.equal(await invoke(), EXIT.passed);
+    assert.equal(p.api.requests, 2);
+    const sent = p.api.body.replaceAll('\\n', '\n');
+    assert.equal(
+      sent.slice(sent.indexOf('## Review scope'), sent.indexOf('## Answer format')),
+      [
+        '## Review scope',
+        '',
+        'Role: code-review. Round 2. Head limit 2. This is a short check: review only the delta since round 1.',
+        '',
+        ...(previous === 'changes'
+          ? [
+              'Check first whether the findings below are cured. If the delta does not show a cure, judge that finding from the current view. Then judge only the delta.',
+              '',
+              'Findings of round 1:',
+              '- major | example.ts:1 | the value is wrong',
+              '',
+            ]
+          : []),
+        'Delta paths:',
+        '- example.ts',
+        '',
+        'Required items of the view:',
+        '- base:example.ts',
+        '- candidate:example.ts',
+        '',
+        '',
+      ].join('\n'),
+    );
+  });
+}
 
 test('an approval, and a report that does not match its record, name no findings to the next reviewer', async (t) => {
   const minor = FINDING.replace('major', 'minor');

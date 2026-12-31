@@ -20,8 +20,9 @@ as `not_run` until you ask for them. See [What Temrax needs and what it does](ne
 
 Always check the `outcome` field of a passing delivery:
 
-- **`merged`:** Temrax fast-forwarded the remote branch to the tested commit. The local checkout
-  and worktree stay unchanged. When available, `next.updateMain` and `next.removeWorktree` give
+- **`merged`:** Temrax fast-forwarded the remote branch to the tested commit. For a GitHub
+  delivery, Temrax may first merge `main` into your local feature branch, verify the result
+  and push that branch. When available, `next.updateMain` and `next.removeWorktree` give
   commands to update the branch and remove the worktree. Read the first sentence for **Verified**
   or **Checks passed, proof open** and any [limits on the proof](criteria.md).
 - **`enqueued`:** Temrax placed the commit into your GitHub merge queue. Your own CI tests
