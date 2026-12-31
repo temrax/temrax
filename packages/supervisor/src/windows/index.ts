@@ -19,6 +19,7 @@ import type { HelperFailureRecord } from '../helper.ts';
 import type { ArtifactRecord, PublishHost } from '../artifact.ts';
 import {
   heldDetail,
+  provisionRefusal,
   publishHost,
   publishVersion,
   readArtifactRecord,
@@ -29,6 +30,7 @@ import {
 import { checkOwnedFolder } from './folders.ts';
 import {
   checkedWindowsHelper,
+  chooseVersion,
   FIRST_START_MS,
   keeperArguments,
   provision,
@@ -203,11 +205,17 @@ function native(exe: Helper, args: string[]) {
   };
 }
 // This process's creation time, from the first helper call that answered it exactly. It cannot
-// change while this process lives; no other process's is ever kept.
+// change while this process lives; no other process's is ever kept. Asked before a reservation: a
+// version that is refused here proves the job not started, as at its registration.
 let ownCreated: string | undefined;
 function ownCreation(exe: Helper): string {
   if (ownCreated !== undefined) return ownCreated;
-  const birth = native(exe, ['birth', String(process.pid)]);
+  let birth: ReturnType<typeof native>;
+  try {
+    birth = native(exe, ['birth', String(process.pid)]);
+  } catch (error) {
+    throw provisionRefusal(error);
+  }
   if (!birth.ran || birth.status !== 0) throw birth.failure();
   if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
   return (ownCreated = birth.stdout);
@@ -572,7 +580,7 @@ async function startAttempt(
       return ticket;
     }
   }
-  const artifact = provision();
+  const artifact = chooseVersion();
   const exe = helperOfArtifact(artifact);
   if (
     !isAbsolute(command.executable) ||
@@ -589,6 +597,8 @@ async function startAttempt(
     const folder = directory(previous);
     const state = withFirstCause(folder, inspectRecorded(previous));
     if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state)) {
+      // A helper store that would refuse every job is named before the unproven earlier one.
+      if (state.state === 'unconfirmed') provision();
       const occupied: OccupiedDetail = {
         slot,
         generation: previous.generation,

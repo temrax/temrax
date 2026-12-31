@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { constants, copyFileSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { manifestDigest, provisionHelper, recordedHelper } from '../artifact.ts';
+import { manifestDigest, provisionHelper, recordedHelper, standingHelper } from '../artifact.ts';
 import type { ArtifactRecord, HelperArtifact, HelperBuilder } from '../artifact.ts';
 import { callCause, classifyHelper } from '../helper.ts';
 import {
@@ -22,7 +22,7 @@ import {
   systemRoot,
 } from './folders.ts';
 import { KEEPER_RUNTIME, KEEPER_SCRIPT } from './runtime-pin.ts';
-import { startStorageReader } from './storage-reader.ts';
+import { awaitsStorageReader, startStorageReader } from './storage-reader.ts';
 
 const PLATFORM_PACKAGE = '@temrax/keeper-win32-x64';
 const EXECUTABLE = 'python.exe';
@@ -144,6 +144,23 @@ export function provision(): HelperArtifact {
   const artifact = provisionHelper(windowsBuilder);
   startStorageReader(artifact.path, windows, currentUser(windows));
   return artifact;
+}
+
+/**
+ * The version a new job will run. One that stands is only named: its registration checks it before
+ * the reservation, and so does each of its runs. Without one, and while the command's folder reader
+ * still has to be started from it, provisioning decides.
+ */
+export function chooseVersion(): HelperArtifact {
+  systemRoot();
+  if (awaitsStorageReader()) return provision();
+  let standing: HelperArtifact | undefined;
+  try {
+    standing = standingHelper(windowsBuilder);
+  } catch {
+    // Provisioning meets the same store and gives the refusal its form.
+  }
+  return standing ?? provision();
 }
 
 /**

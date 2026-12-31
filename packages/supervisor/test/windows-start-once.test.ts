@@ -10,7 +10,8 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { disposableFolder } from '../src/disposable.ts';
 import { nativeExecution } from '../src/execution.ts';
-import { HelperFailure } from '../src/helper.ts';
+import { publishHost } from '../src/artifact.ts';
+import { HelperFailure, LaunchUnconfirmed } from '../src/helper.ts';
 import { identityProbe, provisionCurrentHelper } from '../src/host.ts';
 import { checkOwnedFolder, checkOwnedFolders, createOwnedFolder } from '../src/windows/folders.ts';
 import { cancel, inspect, recover, start, stillRunning } from '../src/windows/index.ts';
@@ -318,5 +319,137 @@ test(
     assert.throws(provisionCurrentHelper, refusedFor('invalid-helper-artifact'));
     writeFileSync(script, bytes);
     assert.deepEqual(provisionCurrentHelper(), artifact);
+  },
+);
+
+const generations = (slot: string) =>
+  readdirSync(slot).filter((name) => name.startsWith('generation-'));
+
+test(
+  'a start asks about folders at three moments and checks the helper before reservation and launch',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    await ended(await start(slot, command));
+    const other = privateTestFolder('temrax-start-once-');
+    t.after(() => rmSync(other, { recursive: true, force: true, maxRetries: 5 }));
+    const { result, started } = await counted(() => start(other, command));
+    assert.deepEqual(started, ['cscript.exe', 'cscript.exe', 'cscript.exe', 'file']);
+    await ended(result);
+  },
+);
+
+test(
+  'a helper or folder changed before a start refuses it before any reservation, until it is cured',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    await ended(await start(slot, command));
+    const version = dirname(provisionCurrentHelper().path);
+    const variant = dirname(version);
+    const script = join(version, 'keeper.py');
+    const bytes = readFileSync(script);
+    const added = join(version, 'sitecustomize.py');
+    const fresh = privateTestFolder('temrax-start-once-');
+    t.after(() => rmSync(fresh, { recursive: true, force: true, maxRetries: 5 }));
+    const changes: [string, () => void, () => void][] = [
+      [
+        'a changed script',
+        () => writeFileSync(script, Buffer.concat([bytes, Buffer.from('#')])),
+        () => writeFileSync(script, bytes),
+      ],
+      ['an added file', () => writeFileSync(added, ''), () => rmSync(added)],
+      ...[dirname(variant), variant, version, join(variant, 'refs'), fresh].map(
+        (folder): [string, () => void, () => void] => [
+          'a foreign writer of ' + folder,
+          () => icacls(folder, '/grant', '*S-1-1-0:(W)'),
+          () => icacls(folder, '/remove:g', '*S-1-1-0'),
+        ],
+      ),
+    ];
+    for (const [what, change, cure] of changes) {
+      change();
+      const { started } = await counted(() =>
+        assert.rejects(start(fresh, command), HelperFailure, what),
+      );
+      assert.deepEqual(generations(fresh), [], what);
+      assert.ok(!started.includes('file'), what);
+      cure();
+    }
+    // With everything cured the same start runs, as the first job of the directory.
+    const ticket = await start(fresh, command);
+    assert.equal(ticket.generation, 1);
+    await ended(ticket);
+  },
+);
+
+test(
+  'a helper or folder changed between the reservation and the launch is never started',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    await ended(await start(slot, command));
+    const version = dirname(provisionCurrentHelper().path);
+    const script = join(version, 'keeper.py');
+    const bytes = readFileSync(script);
+    const changes: [string, () => void, () => void][] = [
+      [
+        'a changed script',
+        () => writeFileSync(script, Buffer.concat([bytes, Buffer.from('#')])),
+        () => writeFileSync(script, bytes),
+      ],
+      [
+        'a foreign writer',
+        () => icacls(version, '/grant', '*S-1-1-0:(W)'),
+        () => icacls(version, '/remove:g', '*S-1-1-0'),
+      ],
+      ['nothing', () => {}, () => {}],
+    ];
+    for (const [what, change, cure] of changes) {
+      const fresh = privateTestFolder('temrax-start-once-');
+      t.after(() => rmSync(fresh, { recursive: true, force: true, maxRetries: 5 }));
+      const host = {
+        ...publishHost,
+        rename(from: string, to: string) {
+          publishHost.rename(from, to);
+          change();
+        },
+      };
+      const { result, started } = await counted(() =>
+        start(fresh, command, randomUUID(), host).catch((error: unknown) => error),
+      );
+      cure();
+      assert.deepEqual(generations(fresh), ['generation-1'], what);
+      if (what === 'nothing') {
+        await ended(result as Ticket);
+        continue;
+      }
+      // The reservation stands, so the refusal is an unproven launch and names its ticket.
+      assert.ok(result instanceof LaunchUnconfirmed, what);
+      assert.ok(!started.includes('file'), what);
+      assert.deepEqual(asked(started), [], what);
+      assert.deepEqual(inspect(result.cause as Ticket), {
+        state: 'unconfirmed',
+        reason: 'starting',
+      });
+    }
+  },
+);
+
+test(
+  'a refusing helper store is named before an unproven earlier job in the directory',
+  onWindows,
+  async (t) => {
+    const { slot, command } = world(t);
+    const ticket = await start(slot, command);
+    await ended(ticket);
+    rmSync(join(slot, 'generation-1', 'receipt'));
+    rmSync(join(slot, 'generation-1', 'request'));
+    await assert.rejects(start(slot, command), /^Error: occupied$/u);
+    const version = dirname(provisionCurrentHelper().path);
+    icacls(version, '/grant', '*S-1-1-0:(W)');
+    await assert.rejects(start(slot, command), HelperFailure);
+    icacls(version, '/remove:g', '*S-1-1-0');
+    assert.deepEqual(generations(slot), ['generation-1']);
   },
 );

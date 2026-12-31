@@ -252,6 +252,21 @@ function checkedStanding(builder: HelperBuilder): string | undefined {
   return variant;
 }
 
+/**
+ * The current version where its folder stands and the installed release names its one digest:
+ * chosen, not checked. Whoever uses it registers and checks it first (`useArtifact`), as each run
+ * does. `undefined` when provisioning has to decide.
+ */
+export function standingHelper(builder: HelperBuilder): HelperArtifact | undefined {
+  const [sha256, another] = builder.authorised ?? [];
+  if (sha256 === undefined || another !== undefined) return undefined;
+  const key = versionKey(builder);
+  const variant = join(helperStore(), builder.variant);
+  if (failedHere.has(join(variant, 'failed-' + key)) || !isFolder(join(variant, key)))
+    return undefined;
+  return { path: join(variant, key, builder.executable), sha256, key };
+}
+
 function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArtifact {
   const standing = checkedStanding(builder);
   const variant = standing ?? variantFolder(builder);
@@ -519,6 +534,18 @@ export function recordedArtifact(record: ArtifactRecord): string {
  * is replaced.
  */
 export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder): string {
+  checkVersionFolders(artifact, [], builder);
+  checkVersionContent(artifact, builder);
+  return artifact.path;
+}
+
+// The first half of the check: the form of the path, the authorised digest and the folders, with
+// `more` folders of the store that are asked about at the same moment.
+function checkVersionFolders(
+  artifact: ArtifactRecord,
+  more: readonly string[],
+  builder: HelperBuilder,
+): void {
   const { path, sha256 } = artifact;
   const version = dirname(path);
   const variant = dirname(version);
@@ -533,14 +560,18 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
   )
     throw new Error('artifact-unavailable');
   try {
-    const folders = [dirname(variant), variant, version] as const;
-    checkedFolders(folders, builder);
+    checkedFolders([dirname(variant), variant, version, ...more], builder);
   } catch (error) {
     // A refusal of the store's check keeps its cause; a folder that is gone or unreadable is a
     // version that is not available.
     if (error instanceof HelperFailure) throw error;
     throw new Error('artifact-unavailable');
   }
+}
+
+// The second half: the version is complete and every byte of it is the expected one.
+function checkVersionContent({ path, sha256 }: ArtifactRecord, builder: HelperBuilder): void {
+  const version = dirname(path);
   try {
     const sum = join(version, SUM);
     if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
@@ -549,7 +580,6 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
   } catch {
     throw new Error('artifact-unavailable');
   }
-  return path;
 }
 
 /**
@@ -709,9 +739,10 @@ const referenceOf = (artifact: HelperArtifact, token: string) =>
 
 /**
  * Registers the job that will reserve the generation folder `job` as a user of `artifact` (a
- * reference beside the versions, named by the job's token), then confirms that the version is
- * still the published one. Called before the reservation; pruning never removes a version a live
- * job references. A start that does not reserve removes its reference with `releaseArtifact`.
+ * reference beside the versions, named by the job's token) and checks the version as before a run:
+ * the folders before the reference is written into them, the content after it, when a pruning can
+ * no longer take the version away. Called before the reservation; pruning never removes a version a
+ * live job references. A start that does not reserve removes its reference with `releaseArtifact`.
  */
 export function useArtifact(
   artifact: HelperArtifact,
@@ -721,8 +752,11 @@ export function useArtifact(
 ): void {
   // Called before the reservation: every refusal here proves the job not started.
   const file = referenceOf(artifact, token);
+  const references = dirname(file);
   try {
-    storeFolder(dirname(file), builder);
+    const stand = isFolder(references);
+    checkVersionFolders(artifact, stand ? [references] : [], builder);
+    if (!stand) storeFolder(references, builder);
     writeFileSync(file, JSON.stringify({ key: artifact.key, job }), {
       flag: 'wx',
       flush: true,
@@ -732,7 +766,7 @@ export function useArtifact(
     throw provisionRefusal(error);
   }
   try {
-    checkedHelper(artifact, builder);
+    checkVersionContent(artifact, builder);
   } catch (error) {
     releaseArtifact(artifact, token);
     throw provisionRefusal(error);
