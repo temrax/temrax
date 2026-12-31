@@ -1397,9 +1397,11 @@ function localIndex(
   let knownUnignoredFiles: readonly string[] = [];
   return {
     async difference(forbidGit = false) {
+      const onDisk = await treeDifference(target, commit, entries, forbidGit);
+      if (onDisk === 'dirty_tree') return onDisk;
+      // Git is asked last: a file that another program makes or removes meanwhile is seen as it is now.
       answered = await listBeside(['--directory', unignored]);
-      if (answered === null && !(await isStagedTree(target, commit))) return 'dirty_tree';
-      return treeDifference(target, commit, entries, forbidGit);
+      return answered === null && !(await isStagedTree(target, commit)) ? 'dirty_tree' : onDisk;
     },
     untrackedFiles: async (folders = false) => {
       const known = folders ? answered : null;
