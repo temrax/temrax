@@ -10,7 +10,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { mock } from 'node:test';
 import { nativeExecution, type Execution } from '@temrax/supervisor/execution';
 import {
   hostSupervisor,
@@ -144,12 +143,8 @@ let chosen = false;
 export function usePlainSupervisor(): void {
   chosen = true;
   // `@temrax/slots` and the commands take the supervisor from this one object.
-  mock.method(hostSupervisor, 'start', plain.start);
-  mock.method(hostSupervisor, 'inspect', plain.inspect);
-  mock.method(hostSupervisor, 'cancel', plain.cancel);
-  mock.method(hostSupervisor, 'recover', plain.recover);
-  if ('seenRunning' in hostSupervisor)
-    mock.method(hostSupervisor as typeof plain, 'seenRunning', plain.seenRunning);
+  const { seenRunning, ...answers } = plain;
+  Object.assign(hostSupervisor, answers, 'seenRunning' in hostSupervisor ? { seenRunning } : {});
 }
 
 /** The execution of a test host: the shipped one, unless the file asked for the plain one. */
