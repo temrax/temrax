@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
+import { whileChanging } from '@temrax/core';
 import { checkoutOf, programOnPath } from '@temrax/core/project-files';
 import { installedGit } from './git-program.ts';
 
 type GitResult = Readonly<{ code: number; output: string; diagnostic: string }>;
 
 export function git(directory: string, args: string[], input?: string): Promise<GitResult> {
-  return gitProcess.run(directory, args, input);
+  const start = () => gitProcess.run(directory, args, input);
+  return args[0] === 'update-ref' ? whileChanging(start) : start();
 }
 
 /** Process seam for the bare repository. */

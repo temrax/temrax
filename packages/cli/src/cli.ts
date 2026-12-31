@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { inCommand } from '@temrax/core';
 import { withFolderChecks } from '@temrax/supervisor/host';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
@@ -335,7 +336,9 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     const stop = progress(host, name, rest);
     try {
       if (showsWork(argv)) await markCaller(host, argv);
-      return await withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
+      const dispatch = () => withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
+      // The live page serves for hours, and the project changes meanwhile: it remembers nothing.
+      return await (name === 'ui' ? dispatch() : inCommand(dispatch));
     } finally {
       stop?.();
     }

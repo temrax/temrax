@@ -20,7 +20,7 @@ import {
   type PreviousGroup,
 } from '@temrax/ci-github-actions';
 import { checkQueueBase, checkQueueMirror, queueServer } from './github-site.ts';
-import { ghCommand } from '@temrax/core';
+import { ghCommand, whileChanging } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import {
@@ -431,16 +431,16 @@ function writeStoreTips(run: Run, kept: StageOptions, answer: QueueRunAnswer): v
   }
 }
 
-/** Runs Git without user or system configuration; refuses as a seam when it fails. */
+/** Writes with Git, without user or system configuration; refuses as a seam when it fails. */
 function runGit(git: GitRepository, args: readonly string[], home: string): Promise<void> {
-  return new Promise((resolve, reject) => {
+  const start = (resolve: () => void, reject: (reason: Error) => void) =>
     execFile(
       git.git,
       ['-C', git.repository, ...args],
       { env: transportEnvironment(home), windowsHide: true, timeout: 60_000 },
       (error) => (error ? reject(new QueueRunSeamRefusal('git_failed')) : resolve()),
     );
-  });
+  return whileChanging(() => new Promise(start));
 }
 
 /** The run's own repository in `folder`: bare and empty, without templates. */

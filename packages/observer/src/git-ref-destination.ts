@@ -3,6 +3,7 @@
 // compare-and-swap on its old value. It never touches a branch, `HEAD`, the index or the working
 // tree, never runs a hook-bearing porcelain command and never talks to a remote.
 import { createHash } from 'node:crypto';
+import { whileChanging } from '@temrax/core';
 import { observationNamespace } from '@temrax/core/observation';
 import { readTeamEntry, teamAccount } from '@temrax/schema/observer-event';
 import { sha256 } from './digest.ts';
@@ -370,10 +371,10 @@ function openGitJournal(layout: StreamLayout, ref: string, team?: string): Journ
         )
       ).trim();
       if (![blob, tree, commit].every((value) => oid.test(value))) throw new GitFailure('object');
-      const update = await runGit(
-        repository,
-        ['update-ref', '--no-deref', '--stdin'],
-        parent === null ? `create ${ref} ${commit}\n` : `update ${ref} ${commit} ${parent}\n`,
+      const change =
+        parent === null ? `create ${ref} ${commit}\n` : `update ${ref} ${commit} ${parent}\n`;
+      const update = await whileChanging(() =>
+        runGit(repository, ['update-ref', '--no-deref', '--stdin'], change),
       );
       if (update.code !== 0) throw new DestinationConflict();
       expected = commit;

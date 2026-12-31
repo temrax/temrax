@@ -46,6 +46,15 @@ Core's tests run a stub stack adapter as a child process over stdio, a stub runn
 
 `@temrax/core/governance-store` defines the `GovernanceStore` and `StoredGovernanceRecord` contract shared by `@temrax/review` and `@temrax/verify`. The root entry `@temrax/core` also exports `removeEntry`, `ghCommand`, `ghEnvironment`, `classifyGhFailure` and `classifyGhResult`.
 
+## Command memory
+
+`inCommand(run)` gives one run of a command a memory of its own; `temrax` opens it around every
+command except `ui`. Within it `once(kind, key, read, isFound)` reads a question once: `lasting`
+answers name full object IDs, `live` ones are refs, settings and history between commits.
+`whileChanging(work)` and `dropLive()` end the live answers: at every write of Temrax to refs,
+settings or worktrees, at every command of the project, and right before a decision, a merge and a
+push. `HEAD`, the working tree, the index, a missing object and a failure are never remembered.
+
 ## CI seam
 
 `@temrax/core/ci` holds the provider-neutral `CiAdapter` (REQ-VCS-008; see the [design note](../design/ci-github-actions.md)): `dispatch(head, obligations)` starts one CI run for verify step IDs at a commit and returns the `ci-dispatch` record the caller keeps; `collect(dispatch, store)` observes that run once and returns `pending` (no run found yet, or not ended) or `completed` with every dispatched obligation once (`passed`, `failed`, or `blocked` with a `CiBlockedReason`) and `green` only for a run that concluded with success and whose every obligation passed with evidence; the accepted evidence is written to `store`. A refused call throws `CiRefusal` with a fixed code and stores nothing. The records are read with `parseCiRecord` from `@temrax/schema/ci`; `@temrax/ci-github-actions` implements the seam for GitHub Actions.

@@ -198,7 +198,7 @@ such as the store, its variant and its version. No answer about a folder is kept
   version only after one check: the path is a version folder's executable of the variant, the
   variant and version folders pass the ownership and redirection check, the version's `sha256`
   file names the expected digest (on Windows the pinned one), and the version's content has that
-  digest now. Windows checks all 34 files and refuses extra files. For a job recorded with the
+  digest. Windows checks all 34 files and refuses extra files, once in a command. For a job recorded with the
   previous Windows version, only its original folder and exact 40-file manifest are accepted.
   The identity probe repeats
   it before every call. A recorded failed build answers before any version of its key. A Windows

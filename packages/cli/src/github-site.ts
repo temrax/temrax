@@ -7,6 +7,7 @@ import {
   resolveConfig,
   type EffectiveConfig,
 } from '@temrax/core/config';
+import { once } from '@temrax/core';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { queueGateStage } from '@temrax/gate';
 import { isBranchName } from '@temrax/vcs-github';
@@ -75,6 +76,14 @@ function gitPlumbing(
   });
 }
 
+/** The refs that name the host. A command asks once until it or the project changes something. */
+function askRefs(repo: GitRepository, args: readonly string[]) {
+  const key = ['site refs git', repo.git, repo.repository, gitEnvironment(), gitSettings, args];
+  // `symbolic-ref` answers 1 for a ref that is not there.
+  const isFound = ({ code }: { readonly code: number }) => code === 0 || code === 1;
+  return once('live', key, () => gitPlumbing(repo, args), isFound);
+}
+
 function decodeGitText(bytes: Buffer): string {
   try {
     return utf8.decode(bytes);
@@ -97,7 +106,7 @@ function commitOf(
 
 /** Reads origin/HEAD, origin/* and refs/heads/* in one snapshot (plus symbolic-ref if origin/HEAD is absent/dangling). */
 async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
-  const answer = await gitPlumbing(repo, [
+  const answer = await askRefs(repo, [
     'for-each-ref',
     '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)',
     '--',
@@ -130,7 +139,7 @@ async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
   }
   if (originHead === null) {
     // Not listed by for-each-ref: absent, or a dangling symbolic ref whose target does not exist.
-    const symbolic = await gitPlumbing(repo, ['symbolic-ref', '--quiet', '--', ORIGIN_HEAD]);
+    const symbolic = await askRefs(repo, ['symbolic-ref', '--quiet', '--', ORIGIN_HEAD]);
     if (symbolic.code === 0)
       originHead = { commit: null, target: decodeGitText(symbolic.stdout).trim() };
     else if (symbolic.code !== 1) throw new VerifyRefusal('git_failed');

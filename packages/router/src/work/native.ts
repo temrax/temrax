@@ -1,6 +1,7 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { whileChanging } from '@temrax/core';
 import {
   nativeExecution,
   UnconfirmedEnd,
@@ -74,7 +75,11 @@ function reservedTicket(error: unknown, slot: string): Ticket | undefined {
 
 // nativeExecution returns output after the end. For live progress use the same native
 // supervisor's streaming capture directly, with a fresh slot for this one process tree.
-export async function runNativeWork(
+export function runNativeWork(...work: Parameters<typeof runWork>): Promise<WorkAttempt> {
+  return whileChanging(() => runWork(...work));
+}
+
+async function runWork(
   slot: string,
   command: ExecutionCommand & { readonly deadline: number },
   progress: (value: Progress) => void,

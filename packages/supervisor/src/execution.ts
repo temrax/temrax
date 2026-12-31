@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isPathText } from '@temrax/core';
+import { isPathText, whileChanging } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
 import { canonicalPath } from './posix/state.ts';
@@ -52,8 +52,10 @@ export function isSupervised(execution: unknown): execution is Execution {
 }
 // Used only by the shipped native and WSL implementations; not exported by the package.
 export function issueExecution(execution: Execution): Execution {
-  issued.add(execution);
-  return execution;
+  // A command of the project or a client can change the repository.
+  const issuedExecution: Execution = (command) => whileChanging(() => execution(command));
+  issued.add(issuedExecution);
+  return issuedExecution;
 }
 export class UnconfirmedEnd extends Error {
   /** The helper failure that left the end unproven, when one did; its cause unchanged. */

@@ -2,6 +2,7 @@
 // report and merges only a current, open decision of a required gate. Both `Vcs.merge` and
 // the current lock's publication take the base, head and tree the decision names.
 // `docs/design/gate-command.md` is the note.
+import { whileChanging } from '@temrax/core';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type {
   HandOver,
@@ -148,12 +149,14 @@ async function mergeDecided(
   const { subject } = answer.decision;
   try {
     if (subject.pullRequest !== step.pull.id) throw new AdapterRefusal('invalid_input');
-    const merge = await step.vcs.merge({
-      id: step.pull.id,
-      base: subject.base,
-      head: subject.head,
-      tree: subject.tree,
-    });
+    const merge = await whileChanging(() =>
+      step.vcs.merge({
+        id: step.pull.id,
+        base: subject.base,
+        head: subject.head,
+        tree: subject.tree,
+      }),
+    );
     const run = { exit: EXIT.passed, answer, report, judgements };
     return merge.outcome === 'verified'
       ? { outcome: merge.outcome, merge, ...run }

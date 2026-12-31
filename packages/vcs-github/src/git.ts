@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { once, whileChanging, type AnswerKind } from '@temrax/core';
 
 /** A local Git repository (a worktree or a Git directory) and the Git executable that reads it. */
 export interface LocalRepository {
@@ -131,6 +132,27 @@ function runGit(
   });
 }
 
+/** Adds, writes or removes a checkout, which moves refs and settings of the repository. */
+function changeCheckouts(
+  local: LocalRepository,
+  args: readonly string[],
+  extraSettings: readonly string[] = [],
+): Promise<GitAnswer> {
+  return whileChanging(() => runGit(local, args, '', environment(), extraSettings));
+}
+
+/** Asks Git once in a command. */
+function askOnce(
+  kind: AnswerKind,
+  local: LocalRepository,
+  args: readonly string[],
+  input = '',
+  isFound = (answer: GitAnswer) => answer.code === 0,
+): Promise<GitAnswer> {
+  const key = ['vcs-github git', local.git, local.repository, environment(), args, input];
+  return once(kind, key, () => runGit(local, args, input), isFound);
+}
+
 function requireIds(...ids: readonly string[]): void {
   if (!ids.every((id) => typeof id === 'string' && objectId.test(id)))
     throw new LocalGitFailure('a merge needs full commit IDs');
@@ -139,12 +161,14 @@ function requireIds(...ids: readonly string[]): void {
 /** Both objects must be commits of the repository: `merge-tree` ends a missing one with exit 1 too. */
 async function requireCommits(local: LocalRepository, ...ids: readonly string[]): Promise<void> {
   requireIds(...ids);
-  const answer = await runGit(
+  const expected = ids.map((id) => `${id} commit\n`).join('');
+  const answer = await askOnce(
+    'lasting',
     local,
     ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
     ids.map((id) => `${id}\n`).join(''),
+    ({ code, stdout }) => code === 0 && stdout === expected,
   );
-  const expected = ids.map((id) => `${id} commit\n`).join('');
   if (answer.code !== 0 || answer.stdout !== expected)
     throw new LocalGitFailure('base and head must be commits of the repository');
 }
@@ -155,14 +179,14 @@ async function requireCommits(local: LocalRepository, ...ids: readonly string[])
  */
 async function requirePlainMerge(local: LocalRepository): Promise<void> {
   // Every setting of the repository's own configuration, without those of this command line.
-  const listed = await runGit(local, ['config', '--list', '--show-scope', '--name-only']);
+  const listed = await askOnce('live', local, ['config', '--list', '--show-scope', '--name-only']);
   if (listed.code !== 0) throw new LocalGitFailure('Git could not list the configuration');
   const own = listed.stdout
     .split('\n')
     .filter((line) => line !== '' && !line.startsWith('command\t'));
   if (own.some((line) => /\tmerge\./u.test(line)))
     throw new LocalGitFailure('the repository has merge settings of its own');
-  const where = await runGit(local, ['rev-parse', '--git-path', 'info/attributes']);
+  const where = await askOnce('live', local, ['rev-parse', '--git-path', 'info/attributes']);
   if (where.code !== 0) throw new LocalGitFailure('Git could not name the attributes file');
   let size = 0;
   try {
@@ -308,7 +332,7 @@ export async function recoverCheckouts(local: LocalRepository, parent: string): 
       }
       if (lstatSync(folder, { throwIfNoEntry: false })) continue;
       // A lock taken since the listing still wins with a single --force.
-      await runGit(local, ['worktree', 'remove', '--force', folder]);
+      await changeCheckouts(local, ['worktree', 'remove', '--force', folder]);
     }
   } catch {
     // Leave uncertain entries for a later run.
@@ -328,18 +352,12 @@ export async function addCheckout(
   if (!isAbsolute(folder)) throw new LocalGitFailure('the checkout needs a full path');
   await recoverCheckouts(local, dirname(folder));
   const args = ['worktree', 'add', '--detach', '--no-checkout', '--quiet', folder, commit];
-  if ((await runGit(local, args)).code !== 0)
+  if ((await changeCheckouts(local, args)).code !== 0)
     throw new LocalGitFailure('Git could not add the checkout');
   const checkout = { ...local, repository: folder };
   const written = await symlinkSetting(checkout)
     .then((links) =>
-      runGit(
-        checkout,
-        ['reset', '--hard', '--no-recurse-submodules', '--quiet'],
-        '',
-        environment(),
-        links,
-      ),
+      changeCheckouts(checkout, ['reset', '--hard', '--no-recurse-submodules', '--quiet'], links),
     )
     .catch(() => null);
   if (written?.code === 0) return;
@@ -350,14 +368,15 @@ export async function addCheckout(
 /** Remove this checkout. A filesystem error removing its folder must still stop delivery. */
 export async function removeCheckout(local: LocalRepository, folder: string): Promise<void> {
   try {
-    if ((await runGit(local, ['worktree', 'remove', '--force', folder])).code === 0) return;
+    if ((await changeCheckouts(local, ['worktree', 'remove', '--force', folder])).code === 0)
+      return;
   } catch {
     // Still try to remove the temporary folder.
   }
   rmSync(folder, { recursive: true, force: true });
   try {
     // Other worktrees can be on disconnected drives. Only forget this one.
-    await runGit(local, ['worktree', 'remove', '--force', '--force', folder]);
+    await changeCheckouts(local, ['worktree', 'remove', '--force', '--force', folder]);
   } catch {
     // Git can clear a leftover registration later.
   }

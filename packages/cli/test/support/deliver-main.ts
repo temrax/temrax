@@ -103,6 +103,8 @@ export async function example(
   writeFileSync(join(modules, 'vitest/vitest.mjs'), launcher);
   const baseHost = hostFor([row]);
   const github = baseHost.github!(gitPath());
+  /** Sees each question to GitHub and each Git command of the delivery right before it runs. */
+  const watch: { seen(step: string): void } = { seen: () => undefined };
   const host: typeof baseHost = {
     ...baseHost,
     execution: (slot) => {
@@ -127,6 +129,7 @@ export async function example(
     },
     github: () => ({
       run: async (args, input, limit) => {
+        watch.seen('github');
         if (!args.some((arg) => arg.includes('viewerPermission')))
           return github.run(args, input, limit);
         const repository = {
@@ -150,6 +153,7 @@ export async function example(
   const run = async (push: 'allow' | 'refuse' | 'unconfirmed' = 'allow') =>
     deliverProject(host, await project(host, work, gitPath()), (repo, args) => {
       assert.equal(repo.repository, work);
+      watch.seen(args[0]!);
       if (args[0] === 'push') {
         const commit = current();
         pushes.push(commit);
@@ -169,5 +173,5 @@ export async function example(
         throw error;
       }
     });
-  return { ...fixture, run, tip, current, pushes, ref };
+  return { ...fixture, run, tip, current, pushes, ref, watch };
 }

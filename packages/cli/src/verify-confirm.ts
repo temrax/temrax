@@ -7,6 +7,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { whileChanging } from '@temrax/core';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
   checkSubmodules,
@@ -41,14 +42,14 @@ const NAMED_PATHS = 20;
 /**
  * Git in `repository` as verification runs it (no user or system configuration, hooks, replace
  * objects, grafts or transport; `@temrax/verify`'s environment and settings); the exit code and
- * output.
+ * output. It only adds, writes and removes worktrees here.
  */
 function git(
   executable: string,
   repository: string,
   args: readonly string[],
 ): Promise<{ code: number; stdout: string }> {
-  return new Promise((resolve) => {
+  const start = (resolve: (answer: { code: number; stdout: string }) => void) =>
     execFile(
       executable,
       ['-C', repository, ...gitSettings, ...args],
@@ -59,7 +60,7 @@ function git(
           stdout,
         }),
     );
-  });
+  return whileChanging(() => new Promise(start));
 }
 
 /**
