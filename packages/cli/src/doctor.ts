@@ -114,6 +114,12 @@ import {
   WSL_JOB_INSPECTOR,
 } from './job-directories.ts';
 import type { JobDirectoryReport } from './job-directories.ts';
+import {
+  defaultStaleJobProbes,
+  staleVerifyJobProof,
+  staleVerifyJobStep,
+} from './verify-stale-jobs.ts';
+import type { StaleJobProbes, StaleJobProof } from './verify-stale-jobs.ts';
 
 // A successful doctor run must not imply a check of a client with no probe.
 const { '--agy': _unprobed, ...probeOptions } = CLIENT_OPTIONS;
@@ -1286,28 +1292,65 @@ function jobsCheck(
 }
 
 // The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
-// works concerns no other checkout. One without a confirmed end blocks its checkout and is named.
+// works concerns no other checkout. One without a confirmed end blocks its checkout and is named,
+// unless its processes are provably gone (computer restarted since, or recorded processes ended
+// with no possible remaining descendants), in which case it is reported as information and passes.
 function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
   const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
     .map(({ jobDirectory, records }, index) => ({
-      ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
-      jobDirectory,
+      report: {
+        ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
+        jobDirectory,
+      },
+      records,
     }))
     // A verification that ended meanwhile removed its folder.
-    .filter(({ jobDirectory }) => existsSync(jobDirectory));
-  const left = reports.filter((report) => {
+    .filter(({ report: { jobDirectory } }) => existsSync(jobDirectory));
+  const left = reports.filter(({ report }) => {
     const { status, reason } = jobDirectoryVerdict(report);
     // One that starts at this moment is at its work, too.
     const starting = report.state === 'unconfirmed' && report.reason === 'starting';
     return status === 'blocked' && reason !== 'job_active' && !starting;
   });
-  const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
+  let probes: StaleJobProbes | undefined;
+  const blocking: JobDirectoryReport[] = [];
+  const stale: { readonly report: JobDirectoryReport; readonly proof: StaleJobProof }[] = [];
+  for (const { report, records } of left) {
+    probes ??= defaultStaleJobProbes(host.platform, identityProbe());
+    const proof = staleVerifyJobProof(
+      { jobDirectory: report.jobDirectory, records, report, platform: host.platform },
+      probes,
+    );
+    if (proof !== null) stale.push({ report, proof });
+    else blocking.push(report);
+  }
+  const staleDetail =
+    stale.length === 0
+      ? {}
+      : {
+          staleJobDirectories: stale.map(({ report, proof }) => ({
+            jobDirectory: report.jobDirectory,
+            generation: report.generation,
+            reason: report.reason,
+            since: report.since ?? null,
+            proof,
+          })),
+        };
+  for (const { report, proof } of stale) steps.push(staleVerifyJobStep(report, proof));
+  const [first] = blocking.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
   if (first !== undefined)
     return {
       ...first,
-      detail: { ...first.detail, jobDirectories: left.map(({ jobDirectory }) => jobDirectory) },
+      detail: {
+        ...first.detail,
+        jobDirectories: blocking.map(({ jobDirectory }) => jobDirectory),
+        ...staleDetail,
+      },
     };
-  return check('jobs.verify', 'passed', null, { jobDirectories: reports.length });
+  return check('jobs.verify', 'passed', null, {
+    jobDirectories: reports.length,
+    ...staleDetail,
+  });
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.
