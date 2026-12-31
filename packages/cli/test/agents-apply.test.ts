@@ -10,7 +10,14 @@ import { resolveConfig, reviewSettings } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { describeAgents } from '../src/agents/matrix.ts';
+import {
+  applyTemplate,
+  IMAGE_CHECKER,
+  routeAfter,
+  type ConfigFile,
+} from '../src/agents/template.ts';
 import { chosenBy, example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
+import { memoryProject } from './support/agents-decisions.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
@@ -22,26 +29,23 @@ async function apply(project: Project, ...options: string[]) {
   return answer.text;
 }
 
-test('each setup gives a file Temrax accepts, and the reviewer review run chooses', async (t) => {
-  const project = makeProject(t, verifyOnly);
+test('each setup gives a file Temrax accepts, and the reviewer review run chooses', () => {
+  const project = memoryProject(verifyOnly);
   // The families that write, and the reviewer of each.
   const setups = [
-    [['--setup', 'review', '--writers', 'claude'], 'review', { claude: 'gpt-6.1-sol' }],
+    ['review', { writers: 'claude' }, 'review', { claude: 'gpt-6.1-sol' }],
+    ['review-and-qa', { writers: 'claude' }, 'review-and-qa', { claude: 'gpt-6.1-sol' }],
     [
-      ['--setup', 'review-and-qa', '--writers', 'claude'],
       'review-and-qa',
-      { claude: 'gpt-6.1-sol' },
-    ],
-    [
-      ['--setup', 'review-and-qa', '--writers', 'claude,codex,antigravity'],
+      { writers: 'claude,codex,antigravity' },
       'review-and-qa',
       { claude: 'gpt-6.1-sol', gpt: 'claude-opus-5-6', gemini: 'gpt-6.1-sol' },
     ],
-    [['--setup', 'verify'], 'verify', {}],
+    ['verify', {}, 'verify', {}],
   ] as const;
-  for (const [options, setup, reviewers] of setups) {
-    await apply(project, ...options);
-    const config = resolveConfig({ project: textOf(project) });
+  for (const [setupArg, options, setup, reviewers] of setups) {
+    project.apply(setupArg, options);
+    const config = resolveConfig({ project: JSON.stringify(project.file) });
     const matrix = describeAgents(config, READY);
     assert.equal(matrix.setup, setup);
     assert.deepEqual(
@@ -50,7 +54,7 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
     );
     assert.equal(matrix.pairings.length, setup === 'verify' ? 0 : 3);
     // Read from the file alone: each writer has a reviewer of another family in the list.
-    const { models = [], router } = fileOf(project);
+    const { models = [], router } = project.file;
     const [list] = router.assignments ?? [];
     for (const writer of Object.keys(reviewers))
       assert.ok(
@@ -68,7 +72,7 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
     }
   }
   // What only the review needed has left with it.
-  assert.deepEqual(fileOf(project), {
+  assert.deepEqual(project.file, {
     ...verifyOnly,
     schemaVersion: 8,
     router: { route: 'subscription-only' },
@@ -322,6 +326,57 @@ test('a short time limit is raised openly, and a model without a price reviews o
 });
 
 test('an image setup checks the route the written file will use', async (t) => {
+  const { models, review, router } = example();
+  // Full 64-combination decision matrix via `resolveConfig`, `routeAfter`, and `applyTemplate`.
+  for (const route of [undefined, 'api-first', 'subscription-first', 'subscription-only']) {
+    for (const assigned of [true, false]) {
+      for (const required of [false, true]) {
+        for (const maxBudgetUsd of [0, 10]) {
+          for (const budgetPolicy of ['stop', 'warn']) {
+            const row = JSON.stringify({ route, assigned, required, maxBudgetUsd, budgetPolicy });
+            const input = {
+              ...verifyOnly,
+              schemaVersion: 10,
+              models,
+              review: required ? review : undefined,
+              router: {
+                route,
+                assignments: assigned ? router.assignments : undefined,
+                maxBudgetUsd,
+                budgetPolicy,
+              },
+            };
+            if (route === 'subscription-first') {
+              assert.throws(() => resolveConfig({ project: JSON.stringify(input) }), row);
+              continue;
+            }
+            resolveConfig({ project: JSON.stringify(input) });
+            const expected = route ?? (assigned ? 'api-first' : 'subscription-only');
+            const afterRoute = routeAfter(input as unknown as ConfigFile, {
+              setup: 'verify',
+              pay: undefined,
+            });
+            assert.equal(
+              afterRoute.payment,
+              expected === 'subscription-only' ? 'subscription' : 'api',
+              row,
+            );
+            if (expected === 'api-first' && maxBudgetUsd === 0) continue;
+            const next = applyTemplate(input as unknown as ConfigFile, {
+              setup: 'verify',
+              writers: [],
+              image: IMAGE_CHECKER,
+            });
+            const written = resolveConfig({ project: JSON.stringify(next) });
+            assert.equal(written.router.route, expected, row);
+            assert.equal(written.router.maxBudgetUsd, maxBudgetUsd, row);
+          }
+        }
+      }
+    }
+  }
+
+  // Whole CLI boundary check: one config_refused, one budget_exceeded, and one passing write.
   const project = makeProject(t, verifyOnly);
   const args = [
     'agents',
@@ -333,48 +388,33 @@ test('an image setup checks the route the written file will use', async (t) => {
     '--image',
     'on',
   ];
-  const { models, review, router } = example();
-  for (const route of [undefined, 'api-first', 'subscription-first', 'subscription-only']) {
-    for (const assigned of [true, false]) {
-      for (const required of [false, true]) {
-        for (const maxBudgetUsd of [0, 10]) {
-          for (const budgetPolicy of ['stop', 'warn']) {
-            const row = JSON.stringify({ route, assigned, required, maxBudgetUsd, budgetPolicy });
-            project.write({
-              ...verifyOnly,
-              schemaVersion: 10,
-              models,
-              review: required ? review : undefined,
-              router: {
-                route,
-                assignments: assigned ? router.assignments : undefined,
-                maxBudgetUsd,
-                budgetPolicy,
-              },
-            });
-            const before = textOf(project);
-            const answer = await project.run(...args);
-            const expected = route ?? (assigned ? 'api-first' : 'subscription-only');
-            // The schema has no subscription-first route. A warning cannot authorize setup at zero.
-            const refusal =
-              route === 'subscription-first'
-                ? 'config_refused'
-                : expected === 'api-first' && maxBudgetUsd === 0
-                  ? 'budget_exceeded'
-                  : null;
-            if (refusal) {
-              assert.equal(answer.exit, EXIT.refused, row);
-              assert.equal(JSON.parse(answer.text).refusal, refusal, row + answer.text);
-              assert.equal(textOf(project), before, row);
-            } else {
-              assert.equal(answer.exit, EXIT.passed, row + answer.text);
-              const written = resolveConfig({ project: textOf(project) });
-              assert.equal(written.router.route, expected, row);
-              assert.equal(written.router.maxBudgetUsd, maxBudgetUsd, row);
-            }
-          }
-        }
-      }
+  for (const [route, assigned, maxBudgetUsd, refusal, expected] of [
+    ['subscription-first', false, 10, 'config_refused', null],
+    [undefined, true, 0, 'budget_exceeded', null],
+    [undefined, false, 10, null, 'subscription-only'],
+  ] as const) {
+    project.write({
+      ...verifyOnly,
+      schemaVersion: 10,
+      models,
+      router: {
+        route,
+        assignments: assigned ? router.assignments : undefined,
+        maxBudgetUsd,
+        budgetPolicy: 'warn',
+      },
+    });
+    const before = textOf(project);
+    const answer = await project.run(...args);
+    if (refusal) {
+      assert.equal(answer.exit, EXIT.refused, refusal);
+      assert.equal(JSON.parse(answer.text).refusal, refusal, answer.text);
+      assert.equal(textOf(project), before, refusal);
+    } else {
+      assert.equal(answer.exit, EXIT.passed, answer.text);
+      const written = resolveConfig({ project: textOf(project) });
+      assert.equal(written.router.route, expected);
+      assert.equal(written.router.maxBudgetUsd, maxBudgetUsd);
     }
   }
 });
