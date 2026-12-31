@@ -5,11 +5,14 @@ import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { exercise } from './cases.ts';
-import { digest, installation, registry, version, type Installation } from './installation.ts';
+import { digest, installation, type Installation } from './installation.ts';
+import { published, registry, tagged, type Release } from './release.ts';
+import { cleanInstall, firstDay, steps, type Results } from './first-day.ts';
 import { decide, type Evidence } from './oracle.ts';
 
-function call(program: string, args: string[], timeout = 15000) {
+function call(program: string, args: string[], timeout = 15000, cwd?: string) {
   const result = spawnSync(program, args, {
+    cwd,
     encoding: 'utf8',
     timeout,
     maxBuffer: 4 * 1024 * 1024,
@@ -40,6 +43,9 @@ interface Report extends Evidence {
   build?: string;
   account?: string;
   sip?: Reading;
+  release?: Pick<Release, 'version' | 'commit' | 'keeper' | 'schemaVersion'>;
+  npm?: Reading;
+  firstDay: Results;
   installation?: Installation['packages'];
   before?: ReturnType<typeof snapshot>;
   after?: ReturnType<typeof snapshot>;
@@ -56,6 +62,7 @@ export function initial(runner: string): Report {
     arch: process.arch,
     desktop: false,
     installed: false,
+    firstDay: {},
     firstLaunch: 'not attempted',
     observations: [],
     errors: [],
@@ -78,6 +85,10 @@ export function record(report: Report) {
     errors.push('Installed keeper or its attributes changed');
   const limitations = [...report.limitations];
   if (!report.desktop) limitations.push('No GUI domain for the runner account');
+  if (report.desktop && report.installed) {
+    for (const step of steps)
+      if (report.firstDay[step] === undefined) errors.push('Missing first-day step ' + step);
+  }
   const outcome = decide({ ...report, errors });
   const missingFacts = [
     !report.os && 'macOS version',
@@ -128,6 +139,11 @@ async function measure(report: Report, checkout: string, root: string, flush: ()
     uid === 0
   )
     throw new Error('Unexpected platform or account');
+  const tag = tagged(process.env.PRODUCT_VERSION ?? '', process.arch);
+  const { version, commit, keeper, schemaVersion } = tag;
+  report.release = { version, commit, keeper, schemaVersion };
+  flush();
+  const release = await published(tag);
   // Keep npm from discovering a parent workspace even on a reused image.
   writeFileSync(join(root, 'package.json'), '{"private":true}', { flag: 'wx' });
   process.chdir(root);
@@ -145,8 +161,11 @@ async function measure(report: Report, checkout: string, root: string, flush: ()
     ],
     120000,
   );
-  if (npm.status !== 0) throw new Error('npm install failed: ' + (npm.error ?? npm.status));
-  const install = installation(root, checkout, process.arch);
+  report.npm = npm;
+  cleanInstall(npm);
+  const install = installation(root, checkout, process.arch, release);
+  const bin = join(root, 'node_modules', '.bin', 'temrax');
+  if (realpathSync.native(bin) !== install.cli) throw new Error('Redirected temrax command');
   report.installation = install.packages;
   report.installed = true;
   process.env.TEMRAX_HELPER_STORE = join(root, 'helpers');
@@ -161,10 +180,22 @@ async function measure(report: Report, checkout: string, root: string, flush: ()
   ]);
   flush();
   try {
-    if (report.desktop) await exercise(install, root, report, flush);
+    if (!report.desktop) return;
+    // Keep the independent observer's first launch ahead of any CLI helper job.
+    await exercise(install, root, report, flush);
+    firstDay(
+      root,
+      release,
+      (cwd, args) => {
+        const result = call(bin, args, 60000, cwd);
+        if (args[0] === 'doctor') report.doctor = result;
+        return result;
+      },
+      report.firstDay,
+      flush,
+    );
   } finally {
-    // Doctor can launch helpers itself. Preserve the real first launch above.
-    report.doctor = call(process.execPath, [install.cli, 'doctor'], 120000);
+    if (!report.desktop) report.doctor = call(bin, ['doctor'], 60000);
     report.after = snapshot(install.keeper);
   }
 }
@@ -191,6 +222,8 @@ if (import.meta.main) {
   const result = await run(runner, file);
   process.exitCode = result.exit;
   console.log(result.runner, result.os, result.build, result.account, result.verdict);
+  for (const step of steps)
+    console.log(step, result.firstDay[step] === undefined ? 'missing' : 'passed');
   for (const row of result.rows) console.log(row.id, row.result);
   console.log('See product.json for diagnostics and recorded observations.');
 }

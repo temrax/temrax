@@ -3,9 +3,18 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { installation, validate } from '../macos-product/installation.ts';
+import { tagged, published, registry } from '../macos-product/release.ts';
+import {
+  cleanInstall,
+  doctor,
+  firstDay,
+  initialized,
+  verified,
+  steps,
+} from '../macos-product/first-day.ts';
+import { installation } from '../macos-product/installation.ts';
 import { initial, quarantine, record, run } from '../macos-product/measure.ts';
 import {
   compare,
@@ -19,7 +28,22 @@ const text = (path: string) =>
   readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r', '');
 test('only a public manual matrix measures the product, with evidence even on failure', () => {
   const workflow = text('../../.github/workflows/macos-product.yml');
-  assert.equal(workflow.split('on:\n')[1]?.split('\n\n')[0], '  workflow_dispatch:');
+  assert.equal(
+    workflow.split('\non:\n')[1]?.split('\n\n')[0],
+    `  workflow_dispatch:
+    inputs:
+      version:
+        description: Published Temrax version (without v)
+        type: string
+        required: true
+        default: '1.6.4'`,
+  );
+  assert.match(workflow, /permissions:\n  contents: read\n\njobs:/);
+  assert.match(workflow, /persist-credentials: false\n +fetch-depth: 0/);
+  assert.match(workflow, /timeout-minutes: 9/);
+  assert.deepEqual(workflow.match(/.*inputs\.version.*/g), [
+    '          PRODUCT_VERSION: ${{ inputs.version }}',
+  ]);
   assert.deepEqual(workflow.match(/^\S.*:.*$/gm), [
     'name: Published macOS product proof',
     'on:',
@@ -55,21 +79,22 @@ test('runtime imports reach only installed exports and independent observers', (
   function follow(url: URL) {
     if (visited.has(url.href)) return;
     visited.add(url.href);
-    const body = readFileSync(url, 'utf8');
+    // The string literal is a file written inside the invented project.
+    const body = readFileSync(url, 'utf8').replace('"import { sum } from \'../sum.mjs\';"', '');
     for (const [, path] of body.matchAll(/(?:from\s+|import\s*(?:\(\s*)?)['"]([^'"]+)['"]/g)) {
       if (path!.startsWith('node:')) continue;
       assert(path!.startsWith('.'), path);
       const next = new URL(path!, url);
       assert.match(
         next.pathname,
-        /\/scripts\/(macos-product\/(measure|cases|installation|oracle)|macos-proof\/(facts|process-table|fixture))\.ts$/,
+        /\/scripts\/(macos-product\/(measure|cases|installation|oracle|release|first-day)|macos-proof\/(facts|process-table|fixture))\.ts$/,
       );
       follow(next);
     }
   }
   for (const path of ['../macos-product/measure.ts', '../macos-proof/fixture.ts'])
     follow(new URL(path, import.meta.url));
-  assert.equal(visited.size, 7);
+  assert.equal(visited.size, 9);
   const calls = text('../macos-product/cases.ts');
   for (const method of ['start', 'recover', 'inspect', 'cancel', 'reap'])
     assert(calls.includes('jobs.' + method + '('));
@@ -77,88 +102,296 @@ test('runtime imports reach only installed exports and independent observers', (
   assert.match(text('../macos-product/installation.ts'), /resolve\('@temrax\/supervisor\/posix'\)/);
 });
 
-test('accept the official trio only at canonical entries outside the checkout', () => {
-  const root = resolve('installation');
-  const repo = resolve('checkout');
-  const packages = ['temrax', '@temrax/supervisor', '@temrax/keeper-darwin-arm64'].map(
-    (name, i) => ({
+const version = '1.6.4';
+const keeper = '@temrax/keeper-darwin-arm64';
+const other = '@temrax/keeper-darwin-x64';
+const supervisor = '@temrax/supervisor';
+const router = '@temrax/router';
+const integrity = 'sha512-' + 'A'.repeat(86) + '==';
+const sha256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const manifest = (name: string) =>
+  JSON.stringify({
+    name,
+    version,
+    ...(name === supervisor
+      ? { exports: { './posix': './dist/src/posix/index.js', './host': './dist/src/host.js' } }
+      : {}),
+  });
+const release = () => {
+  const names = [keeper, other, router, supervisor, 'temrax'].sort();
+  const packages = names.map((name) => ({
+    name,
+    version,
+    integrity,
+    unpackedSize: Buffer.byteLength(manifest(name)),
+    resolved: registry + name + '/-/' + name.split('/').at(-1) + '-' + version + '.tgz',
+  }));
+  return { names, packages, version, keeper: sha256, schemaVersion: 7, commit: 'a'.repeat(40) };
+};
+
+test('only an exact tag supplies the dependency closure, platform digest and Node schema', async () => {
+  const expected = release();
+  const git = (args: string[]) => {
+    if (args[0] === 'rev-parse') {
+      assert.deepEqual(args, ['rev-parse', '--verify', 'refs/tags/v1.6.4^{commit}']);
+      return expected.commit;
+    }
+    const prefix = expected.commit + ':packages/';
+    assert(args[1]!.startsWith(prefix));
+    const path = args[1]!.slice(prefix.length);
+    if (path === 'supervisor/src/darwin/pins.ts') return "  arm64: '" + sha256 + "',";
+    if (path === 'cli/src/init.ts') return 'const configuration = {\n  schemaVersion: 7,';
+    const name = path === 'cli/package.json' ? 'temrax' : '@temrax/' + path.split('/')[0];
+    return JSON.stringify({
       name,
-      version: '0.10.6',
-      resolved:
-        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.6.tgz',
-      entry: join(
-        root,
-        'node_modules',
-        name,
-        ['dist/src/main.js', 'dist/src/posix/index.js', 'dist/keeper'][i]!,
-      ),
-    }),
+      version,
+      devDependencies: { omitted: 'workspace:0.0.0' },
+      dependencies: name === 'temrax' ? { [supervisor]: 'workspace:1.6.4' } : {},
+      optionalDependencies:
+        name === supervisor ? { [keeper]: 'workspace:1.6.4', [other]: 'workspace:1.6.4' } : {},
+    });
+  };
+  for (const input of [
+    '',
+    'latest',
+    '1.6',
+    'v1.6.4',
+    '01.6.4',
+    '1.6.4\n',
+    '1.6.4; echo x',
+    '--help',
+  ])
+    assert.throws(() => tagged(input, 'arm64', git), /exact version/);
+  assert.throws(() => tagged(version, 'x64', git), /keeper digest/);
+  const tag = tagged(version, 'arm64', git);
+  const registryAnswer = (patch: object) =>
+    published(tag, async (url) => {
+      const pkg = expected.packages.find(
+        (p) => registry + p.name.replace('/', '%2f') + '/' + version === url,
+      )!;
+      return Response.json({
+        name: pkg.name,
+        version,
+        dist: { integrity, tarball: pkg.resolved, unpackedSize: pkg.unpackedSize, ...patch },
+      });
+    });
+  assert.deepEqual(await registryAnswer({}), expected);
+  for (const change of [{ integrity: 'sha512-' }, { unpackedSize: 0 }, { tarball: 'file:cli.tgz' }])
+    await assert.rejects(registryAnswer(change));
+});
+
+test('only canonical installed entries, exact bytes and the full registry lock qualify', (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'product-install-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const expected = release();
+  const lock: Record<string, object> = { '': {} };
+  const folder = (name: string) => join(root, 'node_modules', name);
+  for (const pkg of expected.packages) {
+    const name = pkg.name;
+    lock['node_modules/' + name] = { ...pkg };
+    if (name === other) continue;
+    const dir = folder(name);
+    mkdirSync(join(dir, 'dist', 'src', 'posix'), { recursive: true });
+    if (name === 'temrax') writeFileSync(join(dir, 'dist/src/main.js'), '');
+    if (name === keeper) writeFileSync(join(dir, 'dist/keeper'), '');
+    if (name === supervisor) {
+      writeFileSync(join(dir, 'dist/src/posix/index.js'), '');
+      writeFileSync(join(dir, 'dist/src/host.js'), '');
+    }
+    writeFileSync(join(dir, 'package.json'), manifest(name));
+  }
+  const read = (arch = 'arm64') => {
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ packages: lock }));
+    return installation(root, join(root, 'checkout'), arch, expected);
+  };
+  assert.deepEqual(
+    read()
+      .packages.filter((p) => !p.installed)
+      .map((p) => p.name),
+    [other],
   );
-  const run = (items = packages) => validate(root, repo, 'arm64', items);
-  run();
-  const inside = join(repo, 'install');
-  assert.throws(() => validate(inside, repo, 'arm64', packages), {
-    message: 'checkout-based installation at ' + inside,
-  });
-  assert.throws(() => run(packages.slice(0, 2)), {
-    message: 'missing @temrax/keeper-darwin-arm64',
-  });
-  assert.throws(() => validate(root, repo, 'x64', packages), {
-    message: 'mismatched @temrax/keeper-darwin-x64',
-  });
-  for (const p of packages) {
-    const change = (v: Partial<typeof p>) =>
-      run(packages.map((item) => (item === p ? { ...p, ...v } : item)));
-    assert.throws(() => change({ version: '0.9.0' }), { message: 'mismatched ' + p.name });
-    const redirected = { message: 'checkout-based, non-registry or redirected ' + p.name };
-    assert.throws(() => change({ entry: join(repo, 'dist', 'entry') }), redirected);
-    for (const resolved of [
-      'file:../pkg',
-      'link:../pkg',
-      'https://registry.npmjs.org/x.tgz',
-      'http://127.0.0.1/a.tgz',
+  // The measurement opens this file, so the name of its package is not enough.
+  assert.equal(read().keeper, join(realpathSync.native(folder(keeper)), 'dist', 'keeper'));
+  assert.throws(() => installation(root, root, 'arm64', expected), /checkout-based/);
+  assert.throws(() => read('x64'), /installed packages/);
+  for (const pkg of expected.packages) {
+    const key = 'node_modules/' + pkg.name;
+    delete lock[key];
+    assert.throws(() => read(), /lock packages/);
+    for (const change of [
+      { version: '0.9.0' },
+      { link: true },
+      { resolved: 'file:../pkg' },
+      { integrity: 'sha512-wrong' },
+    ]) {
+      lock[key] = { ...pkg, ...change };
+      assert.throws(() => read(), /lock record/);
+    }
+    lock[key] = pkg;
+  }
+  mkdirSync(folder(other));
+  assert.throws(() => read(), /installed packages/);
+  rmSync(folder(other), { recursive: true });
+  writeFileSync(join(folder(router), 'package.json'), manifest(router).replace(version, '0.0.1'));
+  assert.throws(() => read(), /manifest/);
+  writeFileSync(join(folder(router), 'package.json'), manifest(router) + ' ');
+  assert.throws(() => read(), /size/);
+  writeFileSync(join(folder(router), 'package.json'), manifest(router));
+  expected.keeper = '0'.repeat(64);
+  assert.throws(() => read(), /Keeper differs/);
+});
+
+const reading = (answer: unknown, status = 0) => ({
+  stdout: JSON.stringify(answer),
+  stderr: '',
+  status,
+});
+const artifact = { sha256, steps: ['provision', 'desktop', 'coalition', 'job'] };
+const checks = [
+  { id: 'native.helper', status: 'passed', detail: { artifacts: [artifact] } },
+  { id: 'native.launcher', status: 'passed' },
+];
+const health = {
+  command: 'doctor',
+  exit: 0,
+  host: { platform: 'darwin', arch: 'arm64', node: process.version },
+  checks,
+};
+const config = {
+  schemaVersion: 7,
+  operation: { mode: 'single-user' },
+  evidence: { verify: { effectLevel: 'required' } },
+  mergeGovernance: { gate: { effectLevel: 'required' } },
+};
+const init = { command: 'init', exit: 0, stack: 'node', changed: ['temrax.config.json'] };
+
+function verification(red: boolean) {
+  const outcome = red ? 'failed' : 'passed';
+  const exit = red ? 1 : 0;
+  const cases = { total: 1, passed: red ? 0 : 1, failed: red ? 1 : 0, skipped: 0 };
+  const body = {
+    command: 'verify',
+    operation: 'run',
+    exit,
+    plan: { base: 'base', head: 'head' },
+    outcome,
+    verdict: outcome,
+    mode: 'required',
+    blocks: red,
+    reason: red ? 'red_evidence' : null,
+    green: red ? null : sha256,
+    obligations: [{ outcome, cases }],
+  };
+
+  return body;
+}
+test('a warning, a wrong helper, a failed launcher or the wrong default setup stops the proof', () => {
+  const npm = reading('installed');
+  cleanInstall(npm);
+  for (const change of [
+    { status: 1 },
+    { stdout: 'npm WARN old' },
+    { stderr: 'npm warn deprecated' },
+    { stderr: 'Warning: old' },
+  ])
+    assert.throws(() => cleanInstall({ ...npm, ...change }));
+  const check = (body: object) => doctor(reading(body), 'arm64', sha256);
+  check(health);
+  for (const change of [
+    { exit: 1 },
+    { command: 'init' },
+    { checks: checks.slice(1) },
+    { checks: [checks[0], { ...checks[1], status: 'blocked' }] },
+  ])
+    assert.throws(() => check({ ...health, ...change }));
+  assert.throws(() => doctor(reading(health), 'arm64', 'wrong'));
+  initialized(reading(init), config, 7);
+  assert.throws(() => initialized(reading(init), config, 10));
+  assert.throws(() => initialized(reading({ ...init, changed: [] }), config, 7));
+});
+
+test('a blocked, stale, empty or green run cannot stand for the one failed case and vice versa', () => {
+  for (const red of [false, true]) {
+    const body = verification(red);
+    const { exit, outcome } = body;
+    const cases = body.obligations[0]!.cases;
+    const check = (change: object, status = exit) =>
+      verified(reading({ ...body, ...change }, status), 'base', 'head', red);
+    check({});
+    assert.throws(() => check({}, 1 - exit));
+    for (const change of [
+      { operation: 'plan' },
+      { blocks: !red },
+      { outcome: 'blocked' },
+      { plan: { base: 'base', head: 'old' } },
+      { reason: 'no_results' },
+      { green: red ? sha256 : null },
+      { obligations: [] },
+      { obligations: [{ outcome, cases: { ...cases, skipped: 1 } }] },
     ])
-      assert.throws(() => change({ resolved }), redirected);
+      assert.throws(() => check(change));
   }
 });
 
-test('read the installed manifests and reject a linked package even with matching lock versions', (t) => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'product-install-')));
+test('one offline project and one setup commit serve three different verify heads', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'first-day-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const lock: Record<string, { version: string; resolved: string; link?: boolean }> = {};
-  const version = '0.10.6';
-  for (const [name, entry] of [
-    ['temrax', 'src/main.js'],
-    ['@temrax/supervisor', 'src/posix/index.js'],
-    ['@temrax/keeper-darwin-arm64', 'keeper'],
-  ] as const) {
-    const dir = join(root, 'node_modules', name);
-    const supervisor = name === '@temrax/supervisor';
-    mkdirSync(join(dir, 'dist', 'src', 'posix'), { recursive: true });
-    writeFileSync(join(dir, 'dist', entry), '');
-    if (supervisor) writeFileSync(join(dir, 'dist/src/host.js'), '');
-    const exports = supervisor
-      ? { './posix': './dist/src/posix/index.js', './host': './dist/src/host.js' }
-      : undefined;
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version, exports }));
-    lock['node_modules/' + name] = {
-      version,
-      resolved:
-        'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-0.10.6.tgz',
-    };
-  }
-  const read = () => {
-    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ packages: lock }));
-    return installation(root, join(root, 'checkout'), 'arm64');
+  const project = join(root, 'sum');
+  const results = {};
+  let commits = 0;
+  const versions = ['a + b', 'a - b', 'b + a'];
+  const run = (cwd: string, args: string[]) => {
+    if (args[0] === '--version') return { stdout: '1.6.4\n', status: 0, stderr: '' };
+    if (args[0] === 'doctor')
+      return reading({ ...health, host: { ...health.host, arch: process.arch } });
+    assert.equal(cwd, project);
+    if (args[0] === 'init') {
+      assert.deepEqual(args, ['init', '--repository', project, '--json']);
+      writeFileSync(join(cwd, 'temrax.config.json'), JSON.stringify(config));
+      return reading(init);
+    }
+    assert.deepEqual(args, ['verify', 'run', '--repository', project, '--base', '2']);
+    assert.equal(
+      readFileSync(join(cwd, 'sum.mjs'), 'utf8'),
+      'export const sum = (a, b) => ' + versions.shift() + ';\n',
+    );
+    const body = verification(commits === 4);
+    return reading({ ...body, plan: { base: '2', head: String(commits) } }, body.exit);
   };
-  assert.equal(read().packages.length, 3);
-  for (const [key, item] of Object.entries(lock)) {
-    item.link = true;
-    assert.throws(read, {
-      message: 'checkout-based or redirected ' + key.slice('node_modules/'.length),
-    });
-    delete item.link;
-  }
+  firstDay(
+    root,
+    release(),
+    run,
+    results,
+    () => {},
+    (cwd, args) => {
+      assert.equal(cwd, project);
+      if (args.includes('commit')) commits++;
+      return String(commits);
+    },
+  );
+  assert.deepEqual(versions, []);
+  assert.deepEqual(Object.keys(results), ['version', 'doctor', 'init', 'green', 'red', 'recovery']);
+  assert.throws(() =>
+    firstDay(
+      root,
+      release(),
+      () => ({ stdout: '1.6.3\n', status: 0, stderr: '' }),
+      {},
+      () => {},
+    ),
+  );
+  assert.throws(
+    () =>
+      firstDay(
+        root,
+        release(),
+        () => ({ stdout: '1.6.4\n', status: 0, stderr: '', error: 'spawnSync ETIMEDOUT' }),
+        {},
+        () => {},
+      ),
+    /ETIMEDOUT/,
+  );
 });
 
 const tree = ['child', 'grandchild', 'orphan', 'root'];
@@ -200,8 +433,9 @@ function column(baseline = false): Observation[] {
     ),
   ];
 }
-function good(): Evidence {
+function good(): Evidence & { firstDay: Record<string, unknown> } {
   return {
+    firstDay: Object.fromEntries(steps.map((step) => [step, 'passed'])),
     desktop: true,
     installed: true,
     firstLaunch: 'passed',
@@ -320,6 +554,10 @@ test('host limitations, absent attributes and actual launch are separate from po
     ...good(),
     assessment: { status: 0, stdout: 'accepted', stderr: '', error: undefined },
   };
+  for (const step of steps) {
+    const firstDay = { ...report.firstDay, [step]: undefined };
+    assert.equal(record({ ...report, firstDay }).verdict, 'failed');
+  }
   for (const status of [0, 3]) {
     const result = record({ ...report, assessment: { ...report.assessment, status } });
     assert.equal(result.verdict, 'passed');

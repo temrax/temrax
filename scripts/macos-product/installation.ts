@@ -1,94 +1,83 @@
 // Resolve from the fresh npm project. A missing optional package must never
 // fall back to a checkout, a global installation or the other architecture.
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { Release } from './release.ts';
 
-export const version = '0.10.6';
-export const registry = 'https://registry.npmjs.org/';
 export const digest = (file: string) =>
   createHash('sha256').update(readFileSync(file)).digest('hex');
 
-interface Package {
-  name: string;
-  version: string;
-  resolved: string;
-  entry: string;
+function size(folder: string): number {
+  return readdirSync(folder).reduce((total, name) => {
+    const path = join(folder, name);
+    const stat = lstatSync(path);
+    if (stat.isDirectory() && name !== 'node_modules') return total + size(path);
+    assert(stat.isFile(), 'Unexpected package entry ' + name);
+    return total + stat.size;
+  }, 0);
 }
 
-export function validate(root: string, checkout: string, arch: string, packages: Package[]) {
-  if (!['x64', 'arm64'].includes(arch)) throw new Error('mismatched keeper architecture: ' + arch);
+export function installation(root: string, checkout: string, arch: string, release: Release) {
+  assert(arch === 'arm64' || arch === 'x64', 'Unexpected Mac architecture');
   if (root === checkout || root.startsWith(checkout + sep))
     throw new Error('checkout-based installation at ' + root);
+  const modules = join(root, 'node_modules');
   const keeper = '@temrax/keeper-darwin-' + arch;
-  for (const [name, suffix] of [
-    ['temrax', 'dist/src/main.js'],
-    ['@temrax/supervisor', 'dist/src/posix/index.js'],
-    [keeper, 'dist/keeper'],
-  ] as const) {
-    const pkg = packages.find((p) => p.name === name);
-    if (!pkg) {
-      if (name === keeper && packages.some((p) => p.name.startsWith('@temrax/keeper-darwin-')))
-        throw new Error('mismatched ' + name);
-      throw new Error('missing ' + name);
-    }
-    if (pkg.version !== version) throw new Error('mismatched ' + name);
-    const tarball = name.split('/').at(-1) + '-' + version + '.tgz';
-    if (
-      pkg.resolved !== registry + name + '/-/' + tarball ||
-      pkg.entry !== join(root, 'node_modules', name, suffix)
-    )
-      throw new Error('checkout-based, non-registry or redirected ' + name);
-  }
-}
-
-export function installation(root: string, checkout: string, arch: string) {
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).packages;
-  const keeper = '@temrax/keeper-darwin-' + arch;
-  function inspect(name: string, suffix: string) {
-    const dir = join(root, 'node_modules', name);
-    const file = join(dir, 'package.json');
-    const entry = join(dir, suffix);
-    if (!existsSync(file) || !existsSync(entry)) {
-      if (
-        name === keeper &&
-        existsSync(
-          join(
-            root,
-            'node_modules',
-            '@temrax',
-            'keeper-darwin-' + (arch === 'arm64' ? 'x64' : 'arm64'),
-          ),
-        )
-      )
-        throw new Error('mismatched ' + name);
-      throw new Error('missing ' + name);
-    }
-    if (realpathSync.native(file) !== file || lock['node_modules/' + name]?.link)
-      throw new Error('checkout-based or redirected ' + name);
-    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(
+    Object.keys(lock).sort(),
+    ['', ...release.names.map((name) => 'node_modules/' + name)],
+    'Unexpected lock packages',
+  );
+  const wanted = release.names.filter(
+    (name) => !name.startsWith('@temrax/keeper-') || name === keeper,
+  );
+  const present = readdirSync(modules)
+    .filter((name) => !['.bin', '.package-lock.json'].includes(name))
+    .flatMap((name) =>
+      name === '@temrax'
+        ? readdirSync(join(modules, name)).map((child) => name + '/' + child)
+        : [name],
+    );
+  assert.deepEqual(present.sort(), wanted, 'Unexpected installed packages');
+  const packages = release.packages.map((expected) => {
+    const { name, version, resolved, integrity, unpackedSize } = expected;
     const record = lock['node_modules/' + name];
-    if (manifest.name !== name || record?.version !== manifest.version)
-      throw new Error('mismatched ' + name);
-    return {
-      name,
-      entry: realpathSync.native(entry),
-      version: String(manifest.version),
-      resolved: String(record.resolved),
-    };
-  }
-  const cli = inspect('temrax', 'dist/src/main.js');
-  const supervisor = inspect('@temrax/supervisor', 'dist/src/posix/index.js');
-  const helper = inspect(keeper, 'dist/keeper');
-  const packages = [cli, supervisor, helper];
-  validate(root, checkout, arch, packages);
-  const resolve = createRequire(cli.entry).resolve;
+    assert(
+      !record.link &&
+        record.version === version &&
+        record.resolved === resolved &&
+        record.integrity === integrity,
+      'Unexpected lock record for ' + name,
+    );
+    const installed = wanted.includes(name);
+    if (installed) {
+      const folder = join(modules, name);
+      const file = join(folder, 'package.json');
+      assert.equal(realpathSync.native(file), file, 'Redirected ' + name);
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      assert(
+        manifest.name === name && manifest.version === version,
+        'Unexpected manifest for ' + name,
+      );
+      assert.equal(size(folder), unpackedSize, 'Wrong unpacked size for ' + name);
+    }
+    return { ...expected, installed };
+  });
+  const cli = join(modules, 'temrax', 'dist/src/main.js');
+  const supervisor = join(modules, '@temrax/supervisor', 'dist/src/posix/index.js');
+  const helper = join(modules, keeper, 'dist/keeper');
+  for (const entry of [cli, supervisor, helper]) assert.equal(realpathSync.native(entry), entry);
+  assert.equal(digest(helper), release.keeper, 'Keeper differs from release tag');
+  const resolve = createRequire(cli).resolve;
   const posix = resolve('@temrax/supervisor/posix');
   const host = resolve('@temrax/supervisor/host');
   if (
-    posix !== supervisor.entry ||
+    posix !== supervisor ||
     host !== join(root, 'node_modules', '@temrax', 'supervisor', 'dist', 'src', 'host.js')
   )
     throw new Error('redirected @temrax/supervisor export');
@@ -99,8 +88,8 @@ export function installation(root: string, checkout: string, arch: string) {
     throw new Error('redirected ' + keeper);
   return {
     packages,
-    cli: cli.entry,
-    keeper: helper.entry,
+    cli,
+    keeper: helper,
     posix: pathToFileURL(posix).href,
     host: pathToFileURL(host).href,
   };
