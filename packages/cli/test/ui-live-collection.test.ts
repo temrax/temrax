@@ -1,6 +1,7 @@
 // Closing a page can race a collection. Use real segments, an isolated inbox and invented records.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { acquireLock, collect, readJournal } from '@temrax/observer';
@@ -29,6 +30,61 @@ test('the final read covers our own append, but a concurrent inbox entry and lat
     (await readJournal(stream.destination)).entries.map((entry) => entry.event.eventId),
     [first.eventId, next.eventId],
   );
+});
+
+test('restoring a different journal with the same segment count invalidates the read', async (t) => {
+  const root = world(t, { repository: false });
+  const stream = observation(root, { destination: 'file' });
+  const backup = observation(world(t, { repository: false }), { destination: 'file' });
+  for (const source of [stream, backup]) {
+    source.emit(intervention());
+    assert.equal((await source.collect()).appended, 1);
+  }
+  const store = { folder: stream.streamFolder(), repository: root, ref: null };
+  const read = { ...store, position: positionOf(store) };
+  const tip = join('journal', '0000000000000000.jsonl');
+  assert.equal(coversCurrentInput(read), true);
+  copyFileSync(join(backup.streamFolder(), tip), join(store.folder, tip));
+  assert.equal(coversCurrentInput(read), false);
+});
+
+test('a Git journal compares the object id even when the file metadata stays equal', (t) => {
+  const repository = world(t, { repository: false });
+  const store = { repository, folder: repository, ref: 'refs/temrax/toy/journal' };
+  mkdirSync(join(repository, 'inbox'));
+  mkdirSync(join(repository, '.git', 'refs', 'temrax', 'toy'), { recursive: true });
+  const path = join(repository, '.git', store.ref);
+  writeFileSync(path, 'a'.repeat(40) + '\n');
+  const read = { ...store, position: positionOf(store) };
+  const stat = fs.lstatSync;
+  const original = stat(path, { bigint: true });
+  t.mock.method(fs, 'lstatSync', (file: fs.PathLike, options: fs.StatOptions) =>
+    file === path ? original : stat(file, options),
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.equal(coversCurrentInput(read), true);
+  writeFileSync(path, 'b'.repeat(40) + '\n');
+  assert.equal(coversCurrentInput(read), false);
+});
+
+test('packing an unchanged journal tip keeps the read current until its object id changes', (t) => {
+  const repository = world(t, { repository: false });
+  const store = { repository, folder: repository, ref: 'refs/temrax/toy/journal' };
+  mkdirSync(join(repository, 'inbox'));
+  mkdirSync(join(repository, '.git', 'refs', 'temrax', 'toy'), { recursive: true });
+  const path = join(repository, '.git', store.ref);
+  const packed = join(repository, '.git', 'packed-refs');
+  writeFileSync(path, 'a'.repeat(40) + '\n');
+  const read = { ...store, position: positionOf(store) };
+  writeFileSync(packed, 'a'.repeat(40) + ' ' + store.ref + '\n');
+  renameSync(path, path + '.old');
+  assert.equal(coversCurrentInput(read), true);
+  writeFileSync(packed, 'b'.repeat(40) + ' ' + store.ref + '\n');
+  assert.equal(coversCurrentInput(read), false);
 });
 
 test('a second collector empties the inbox between reading the old journal and attaching the watcher', async (t) => {
