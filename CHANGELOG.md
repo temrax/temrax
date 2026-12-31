@@ -10,6 +10,29 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.6.3
+
+- `temrax init` now runs in a repository that holds only documents, such as
+  your requirements. It installs the instructions and the three commands
+  without a `temrax.config.json` and says what comes next: plan, then add a
+  small project with one running test and run `temrax init` again. Nothing
+  can be delivered before that.
+- A commit that changes only the files of SPEC and DEFINE in `docs/plan/` no
+  longer counts as begun work. Criteria named after the plan and before the
+  first code are now recorded as named before.
+- SPEC and DEFINE now tell the agent to write `Criterion none: only the plan`
+  for a pull request that holds only a plan. SPEC also names the steps before
+  the first delivery of a project without code. Run `temrax init` to refresh
+  the instructions.
+- The section in `AGENTS.md` now shows agents what the name of a criterion looks
+  like, for example `empty-order`. `temrax init` renews an unchanged section.
+- `temrax observe` and `temrax ui` no longer mix up two pull requests with the
+  same number when a project was forked or moved to a new repository. Before,
+  a delivered change could stand there as not verified, without its review.
+
+The guarantees, non-promises, qualified environments and gaps are the same
+as in [1.6.1](#161).
+
 ## 1.6.2
 
 - `temrax deliver --help` and SHIP explain how to name a criterion, with

@@ -1,6 +1,6 @@
 {
   "name": "@temrax/verify",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Verification planning, execution, reuse and record stores for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -44,9 +44,9 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.2",
-    "@temrax/schema": "workspace:1.6.2",
-    "@temrax/slots": "workspace:1.6.2",
-    "@temrax/supervisor": "workspace:1.6.2"
+    "@temrax/core": "workspace:1.6.3",
+    "@temrax/schema": "workspace:1.6.3",
+    "@temrax/slots": "workspace:1.6.3",
+    "@temrax/supervisor": "workspace:1.6.3"
   }
 }

@@ -218,10 +218,15 @@ background collection with the repository and pull request number using
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
-const spec = spec162.replace(
-  '   files. Where GitHub refuses a draft, as in a private repository of a Free or Pro account, open\n   it as a ready one and go on in the same way. Then run\n',
-  '   files. Put the line `Criterion none: only the plan` into its commit message. Where GitHub\n   refuses a draft, as in a private repository of a Free or Pro account, open it as a ready one and\n   go on in the same way. Then run\n',
-);
+const spec = spec162
+  .replace(
+    '   files. Where GitHub refuses a draft, as in a private repository of a Free or Pro account, open\n   it as a ready one and go on in the same way. Then run\n',
+    '   files. Put the line `Criterion none: only the plan` into its commit message. Where GitHub\n   refuses a draft, as in a private repository of a Free or Pro account, open it as a ready one and\n   go on in the same way. Then run\n',
+  )
+  .replace(
+    'land it like any change. Next is DEFINE for the first open\n   milestone.',
+    'land it like any change. While the default\n   branch has no `temrax.config.json`, nothing can land: settle the technology with the owner,\n   commit the smallest project with one running test to the default branch, run `temrax init` there\n   and commit its files. Then bring the branch of the plan up to date and land it. Next is DEFINE\n   for the first open milestone.',
+  );
 
 const spec120 = spec162.replace(
   '   Keep product requirements, priorities and limits. Leave out separate instructions for running\n   this session, such as who opens the pull request.\n',

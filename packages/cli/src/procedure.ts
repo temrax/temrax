@@ -300,15 +300,22 @@ const criteriaProcedure = [
   ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), targetBranchProcedure);
 
+const promptFirstProcedure = criteriaProcedure.replace(
+  "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+  "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.",
+);
+
 export const previousProcedures = [
   ...earlierProcedures,
   versionOneOne,
   sandboxProcedure,
   targetBranchProcedure,
   criteriaProcedure,
+  promptFirstProcedure,
 ];
 
-export const procedure = criteriaProcedure.replace(
-  "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
-  "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.",
+// An agent writes its first criteria before it asks for help, so the form of a name stands here.
+export const procedure = promptFirstProcedure.replace(
+  ' (bare value, e.g. `90`,',
+  ' (`empty-order`-style name; bare `90`,',
 );
