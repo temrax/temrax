@@ -42,6 +42,8 @@ export type RoundPlan =
       readonly delta: readonly string[];
       /** Whether the scope is the delta alone. */
       readonly shortCheck: boolean;
+      /** The required lists changed since the last round, so this one judges the whole change. */
+      readonly whole?: true;
     }
   | {
       readonly status: 'blocked';
@@ -103,17 +105,34 @@ export function planRound(input: RoundInput): RoundPlan {
     scope: short ? sortedUnique(deltaItems) : sortedUnique([...deltaItems, ...changed]),
     delta,
     shortCheck: short,
+    ...(full ? { whole: true as const } : {}),
   };
 }
 
 /**
+ * What a follow-up judges. The first round read the whole change. When every later one reads it all
+ * again, each finds something new in lines that nobody touched, and the rounds do not end.
+ */
+function followUp(round: number, found: readonly string[]): readonly string[] {
+  return [
+    `This is a follow-up. ${found.length > 0 ? `Check first whether the findings of round ${round - 1} below are cured. Then judge` : 'Judge'} the delta and what it touches.`,
+    'A finding in lines that did not change since that round is a blocker or a major only when something could land that is not verified, reviewed or approved, or when the change harms the data, secrets or repository of its users. Otherwise it is minor.',
+    ...(found.length > 0
+      ? ['', `Findings of round ${round - 1}:`, ...found.map((line) => `- ${line}`)]
+      : []),
+  ];
+}
+
+/**
  * The fixed English block appended to the caller's prompt, so the bound request names the round and
- * what it requires. The rendered review brief is a later step.
+ * what it requires. `found` holds the findings of the round before; without it a later round reads
+ * the whole change again. The rendered review brief is a later step.
  */
 export function scopeBlock(
   role: string,
   plan: Extract<RoundPlan, { status: 'review' }>,
   rounds: number,
+  found?: readonly string[],
 ): string {
   // The stored view may have named paths outside this round's view. Keep those out of the prompt.
   const required = new Set(plan.scope);
@@ -128,10 +147,17 @@ export function scopeBlock(
         : plan.shortCheck
           ? `This is a short check: review only the delta since round ${plan.round - 1}.`
           : `The change moved since round ${plan.round - 1}; review the change again, at least the delta.`;
+  const follows = found !== undefined && plan.round > 1 && !plan.whole && !plan.shortCheck;
   const lines = [
     '## Review scope',
     '',
-    `Role: ${role}. Round ${plan.round}. Head limit ${rounds}. ${kind}`,
+    ...(follows
+      ? [
+          `Role: ${role}. Round ${plan.round}. Head limit ${rounds}. The change moved since round ${plan.round - 1}.`,
+          '',
+          ...followUp(plan.round, found),
+        ]
+      : [`Role: ${role}. Round ${plan.round}. Head limit ${rounds}. ${kind}`]),
     ...(delta.length > 0 ? ['', 'Delta paths:', ...delta.map((path) => `- ${path}`)] : []),
     '',
     'Required items of the view:',

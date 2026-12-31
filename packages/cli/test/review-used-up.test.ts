@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
-import { FINDING } from './support/review-answers.ts';
+import { APPROVE, FINDING } from './support/review-answers.ts';
 import { REVIEWED, reviewCheckout } from './support/review-checkout.ts';
 import { edit, setup } from './support/review-rounds.ts';
 import { MODEL } from './support/world.ts';
@@ -72,4 +72,23 @@ test('a replacing pull request is told the findings of the review that used up i
     assert.equal(answer.findingLines?.length, 1, action);
   }
   assert.equal(p.api.requests, 1);
+});
+
+test('the next reviewer gets the findings of the last round and judges what moved', async (t) => {
+  const { p, invoke } = setup(t, false, 3);
+  const sent = () => p.api.body.replaceAll('\\n', '\n');
+  p.api.answer = FINDING;
+  await invoke('run', EXIT.domainBlocked);
+  assert.match(sent(), /This is the first review of the change\./u);
+  assert.doesNotMatch(sent(), /follow-up/u);
+  p.head = p.commitOn(p.head, edit(2));
+  p.api.answer = APPROVE;
+  assert.equal((await invoke('run', EXIT.passed)).status, 'written');
+  assert.match(
+    sent(),
+    /This is a follow-up\. Check first whether the findings of round 1 below are cured\. Then judge the delta and what it touches\./u,
+  );
+  assert.ok(sent().includes('Findings of round 1:\n- major | example.ts:1 | the value is wrong\n'));
+  assert.doesNotMatch(sent(), /review the change again/u);
+  assert.equal(p.api.requests, 2);
 });

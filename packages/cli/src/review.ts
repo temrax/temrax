@@ -2290,7 +2290,15 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       JSON.stringify(facts.changes.map(({ path }) => path));
   }
   const withPlans = await withQa(host, target, planned, brief, profiles[0]?.provider);
-  const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds));
+  // Only a review has findings. What was kept of the last round goes along, so that it can be checked.
+  const follows = target.operation === 'review' && plan.round > 1;
+  const before: { readonly findingLines?: ReturnType<typeof findingLines> | null } = follows
+    ? await lastFindings(target, planned)
+    : {};
+  const found = follows
+    ? (before.findingLines ?? []).map(({ line }) => line.replace(/^FINDING:\s*/u, ''))
+    : undefined;
+  const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found));
   const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
