@@ -79,7 +79,7 @@ export const windowsBuilder: HelperBuilder = {
   createFolder: createOwnedFolder,
   ownFolder,
   checkFolder: checkOwnedFolder,
-  checkVersionFolders: checkOwnedFolders,
+  checkFolders: checkOwnedFolders,
   prebuilt: true,
   files: pinned.map((file) => file.name),
   authorised: [manifestDigest(pinned)],

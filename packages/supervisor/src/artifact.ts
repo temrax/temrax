@@ -52,8 +52,8 @@ export interface HelperBuilder {
   ownFolder(folder: string): void;
   /** Refuses a folder that is redirected or that another user owns or may write. */
   checkFolder(folder: string): void;
-  /** Checks the existing store, variant and version together before running the helper. */
-  checkVersionFolders?(folders: readonly [string, string, string]): void;
+  /** `checkFolder` for several existing folders at one moment, where that starts fewer processes. */
+  checkFolders?(folders: readonly string[]): void;
   /** Builds into the empty folder `temporary` and returns the built file; throws `HelperFailure`. */
   build(temporary: string): string;
   /** Runs the built file once without effect; throws `HelperFailure` when it does not answer. */
@@ -144,6 +144,20 @@ function checkedFolder(path: string, builder: HelperBuilder): string {
   return path;
 }
 
+// Existing folders of the store that are asked about at one moment.
+function checkedFolders(folders: readonly string[], builder: HelperBuilder): void {
+  if (builder.checkFolders) builder.checkFolders(folders);
+  else for (const folder of folders) checkedFolder(folder, builder);
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** The store folder of `builder`'s platform variant, checked. */
 export function variantFolder(builder: HelperBuilder): string {
   const store = storeFolder(helperStore(), builder);
@@ -226,8 +240,21 @@ export function failedBuildFolder(builder: HelperBuilder): string {
 // The failed checks of prebuilt helpers in this process, by the place a kept failure would have.
 const failedHere = new Map<string, HelperFailure>();
 
+// Where the platform asks about several folders at once and the current version stands, its folder
+// is checked together with the store's. Everything else creates and checks them one by one.
+function checkedStanding(builder: HelperBuilder): string | undefined {
+  if (builder.checkFolders === undefined) return undefined;
+  const store = helperStore();
+  const variant = join(store, builder.variant);
+  const version = join(variant, versionKey(builder));
+  if (!isFolder(version)) return undefined;
+  builder.checkFolders([store, variant, version]);
+  return variant;
+}
+
 function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArtifact {
-  const variant = variantFolder(builder);
+  const standing = checkedStanding(builder);
+  const variant = standing ?? variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
   const failed = join(variant, 'failed-' + key);
@@ -245,7 +272,11 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
   let found = readVersion(version, key, builder);
   if (found === undefined && restoreRetired(variant, key))
     found = readVersion(version, key, builder);
-  if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
+  if (found !== undefined) {
+    // The folders and the whole content of a standing version were read for this very answer.
+    if (standing !== undefined && builder.authorised?.includes(found.sha256)) return found;
+    return { ...found, path: checkedHelper(found, builder) };
+  }
   const temporary = mkdtempSync(join(variant, BUILD_PREFIX));
   let outcome: PublishOutcome;
   try {
@@ -503,8 +534,7 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
     throw new Error('artifact-unavailable');
   try {
     const folders = [dirname(variant), variant, version] as const;
-    if (builder.checkVersionFolders) builder.checkVersionFolders(folders);
-    else for (const folder of folders) checkedFolder(folder, builder);
+    checkedFolders(folders, builder);
   } catch (error) {
     // A refusal of the store's check keeps its cause; a folder that is gone or unreadable is a
     // version that is not available.
@@ -616,12 +646,7 @@ export function recordedHelper(record: ArtifactRecord, builder: HelperBuilder): 
   }
 
   try {
-    if (existingFolders.length === 3) {
-      if (builder.checkVersionFolders) builder.checkVersionFolders(chain);
-      else for (const folder of chain) checkedFolder(folder, builder);
-    } else {
-      for (const folder of existingFolders) checkedFolder(folder, builder);
-    }
+    if (existingFolders.length > 0) checkedFolders(existingFolders, builder);
   } catch (error) {
     if (error instanceof HelperFailure) throw error;
     throw new Error('artifact-unavailable');

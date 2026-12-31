@@ -6,25 +6,25 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callCause, classifyHelper } from '../helper.ts';
+import { callCause, classifyHelper, HelperFailure } from '../helper.ts';
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
-const DIRECTORY_CHECK_DIGEST = '1f74d22d8ddf0b82a86edb5080ca6d734bd8ac7deacd18efb75bdbf87da608c0';
+const DIRECTORY_CHECK_DIGEST = '598e74bddcb12639a75203618ad1c6405efb738bf2b9e486447967feee45f4d7';
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
 const quiet = (windows: string) =>
   ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
 
 /**
  * One provisioning step. A failure keeps what Node reported and is classified as a helper failure;
- * a step that failed without a word of its own is described by `silent`, when given.
+ * a step that failed without an error output is described from its output by `describe`.
  */
 export function step(
   call: string,
   executable: string,
   args: readonly string[],
   options: ExecFileSyncOptions,
-  silent: string | null = null,
+  describe: (output: string) => string | null = () => null,
 ): string {
   const since = Date.now();
   try {
@@ -39,13 +39,12 @@ export function step(
     // The step's own message, from its error output or else its output.
     const message = callCause(call, executable, { stderr: report.stderr }).detail;
     const output = message === null ? report.stdout : report.stderr;
-    const said = callCause(call, executable, { stderr: output }).detail;
     throw classifyHelper(
       callCause(
         call,
         executable,
         { error, status: report.status, signal: report.signal, stderr: output },
-        said === null ? silent : null,
+        message === null ? describe(String(report.stdout ?? '')) : null,
       ),
       since,
     );
@@ -125,15 +124,19 @@ export function checkOwnedFolder(folder: string): void {
   checkOwnedFolders([folder]);
 }
 
-// Only the bootstrap script shares a process across the three existing folders. The command's
-// storage reader already shares its process and must answer each request independently.
-export function checkOwnedFolders(
-  folders: readonly [string] | readonly [string, string, string],
-): void {
+const refusedFolder = (folder: string) =>
+  'not owned by the user alone, or writable by others: ' + folder;
+
+/**
+ * Refuses unless every one of the existing `folders` passes `checkOwnedFolder`. For questions of
+ * one moment only: the bootstrap script answers them all in one process, and nothing is kept. The
+ * command's storage reader already shares its process and answers each request on its own.
+ */
+export function checkOwnedFolders(folders: readonly string[]): void {
   const windows = systemRoot();
-  for (const [index, path] of folders.entries()) {
-    const folder = canonicalFolder(path);
-    const detail = 'not owned by the user alone, or writable by others: ' + folder;
+  const paths = folders.map(canonicalFolder);
+  for (const [index, folder] of paths.entries()) {
+    const detail = refusedFolder(folder);
     const since = Date.now();
     const allowed = storageCheck(folder, 'check', windows);
     if (allowed === true) continue;
@@ -162,24 +165,42 @@ export function checkOwnedFolders(
     const answer = step(
       'owner-check',
       join(windows, 'System32', 'cscript.exe'),
-      [
-        '//nologo',
-        '//E:JScript',
-        directoryCheck,
-        folder,
-        currentUser(windows),
-        ...folders.slice(1).map(canonicalFolder),
-      ],
+      ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows), ...paths.slice(1)],
       quiet(windows),
-      detail,
+      (output) => {
+        const refused = paths[Number(/^refused ([1-9][0-9]*)\r\n$/.exec(output)?.[1]) - 1];
+        return refused !== undefined ? refusedFolder(refused) : output === '' ? detail : null;
+      },
     );
-    if (folders.length === 3 && answer !== 'checked 3\r\n')
+    if (answer !== `checked ${folders.length}\r\n`)
       throw classifyHelper(
         callCause('owner-check', directoryCheck, { status: 0 }, 'incomplete folder check'),
         since,
       );
     return;
   }
+}
+
+// Whether Windows gives the folders of this process to another owner, as it does when elevated.
+// Learned from the first one. It only decides what is tried first, never what passes.
+let foreignOwner = false;
+
+/**
+ * Checks a folder this process has just created, together with the folders `above` it. One that
+ * Windows gave to the administrators group is made the user's own and asked about again.
+ */
+export function checkCreatedFolder(created: string, above: readonly string[]): void {
+  const folders = [...above, created];
+  if (!foreignOwner)
+    try {
+      return checkOwnedFolders(folders);
+    } catch (error) {
+      // Only a refusal can be cured by the owner; a check that did not answer stays the failure.
+      if (!(error instanceof HelperFailure) || error.record.cause.status !== 1) throw error;
+    }
+  ownFolder(created);
+  checkOwnedFolders(folders);
+  foreignOwner = true;
 }
 
 /**

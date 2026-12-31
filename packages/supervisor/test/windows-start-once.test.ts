@@ -2,14 +2,17 @@
 // programs are counted where Node creates them; keeper, checker, folders and jobs are real.
 import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { disposableFolder } from '../src/disposable.ts';
 import { nativeExecution } from '../src/execution.ts';
 import { HelperFailure } from '../src/helper.ts';
 import { identityProbe, provisionCurrentHelper } from '../src/host.ts';
+import { checkOwnedFolder, checkOwnedFolders, createOwnedFolder } from '../src/windows/folders.ts';
 import { cancel, inspect, recover, start, stillRunning } from '../src/windows/index.ts';
 import type { Ticket } from '../src/windows/index.ts';
 import { keeperArguments } from '../src/windows/provision.ts';
@@ -219,5 +222,101 @@ test(
     const lost = await counted(() => inspect(ticket));
     assert.deepEqual(lost.result, { state: 'unconfirmed', reason: 'witness-lost' });
     assert.deepEqual(asked(lost.started), ['identity']);
+  },
+);
+
+const scripts = (started: string[]) => started.filter((name) => name === 'cscript.exe').length;
+const icacls = (folder: string, ...args: string[]) =>
+  execFileSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [folder, ...args], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+
+test(
+  'one start of the checker answers for several folders and names the one it refuses',
+  onWindows,
+  async (t) => {
+    const root = freshHelperStore(t);
+    const folders = ['first', 'zweiter ä 中', 'third', 'fourth'].map((name) => join(root, name));
+    for (const folder of folders) createOwnedFolder(folder);
+    assert.equal(scripts((await counted(() => checkOwnedFolders(folders))).started), 1);
+    for (const folder of folders) {
+      icacls(folder, '/grant', '*S-1-1-0:(W)');
+      const refused = await counted(() =>
+        assert.throws(
+          () => checkOwnedFolders(folders),
+          (error) =>
+            error instanceof HelperFailure &&
+            error.record.cause.call === 'owner-check' &&
+            error.record.cause.detail ===
+              'not owned by the user alone, or writable by others: ' + folder,
+          folder,
+        ),
+      );
+      assert.equal(scripts(refused.started), 1);
+      icacls(folder, '/remove:g', '*S-1-1-0');
+      // Nothing is kept: the same question right after the cure is asked anew and passes.
+      assert.equal(scripts((await counted(() => checkOwnedFolders(folders))).started), 1);
+    }
+  },
+);
+
+test(
+  'a new work folder is checked with the folders above it at once and refused when one of them is open',
+  onWindows,
+  async (t) => {
+    const home = freshHelperStore(t);
+    rmdirSync(disposableFolder('temrax-merge', home));
+    const { result: folder, started } = await counted(() => disposableFolder('temrax-merge', home));
+    // An elevated process also sets the owner of its new folder first.
+    assert.deepEqual(
+      started.filter((name) => name !== 'icacls.exe'),
+      ['cscript.exe'],
+    );
+    checkOwnedFolder(folder);
+    rmdirSync(folder);
+    const work = join(home, '.temrax', 'state', 'tmp');
+    for (const open of [work, dirname(work)]) {
+      icacls(open, '/grant', '*S-1-1-0:(W)');
+      assert.throws(
+        () => disposableFolder('temrax-merge', home),
+        (error) =>
+          error instanceof HelperFailure &&
+          error.record.cause.detail ===
+            'not owned by the user alone, or writable by others: ' + open,
+      );
+      assert.deepEqual(readdirSync(work), []);
+      icacls(open, '/remove:g', '*S-1-1-0');
+    }
+    rmdirSync(disposableFolder('temrax-merge', home));
+  },
+);
+
+test(
+  'a standing version is provisioned with one folder question; a changed or open one never is',
+  onWindows,
+  async (t) => {
+    const store = freshHelperStore(t);
+    const artifact = provisionCurrentHelper();
+    const again = await counted(provisionCurrentHelper);
+    assert.deepEqual(again.result, artifact);
+    assert.deepEqual(again.started, ['cscript.exe']);
+    const version = dirname(artifact.path);
+    const refusedFor = (detail: string) => (error: unknown) =>
+      error instanceof HelperFailure && error.record.cause.detail === detail;
+    for (const open of [store, dirname(version), version]) {
+      icacls(open, '/grant', '*S-1-1-0:(W)');
+      assert.throws(
+        provisionCurrentHelper,
+        refusedFor('not owned by the user alone, or writable by others: ' + open),
+      );
+      icacls(open, '/remove:g', '*S-1-1-0');
+    }
+    const script = join(version, 'keeper.py');
+    const bytes = readFileSync(script);
+    writeFileSync(script, Buffer.concat([bytes, Buffer.from('#')]));
+    assert.throws(provisionCurrentHelper, refusedFor('invalid-helper-artifact'));
+    writeFileSync(script, bytes);
+    assert.deepEqual(provisionCurrentHelper(), artifact);
   },
 );
