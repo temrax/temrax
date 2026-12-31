@@ -27,3 +27,4 @@ export {
   type GhFailure,
   type GhRunner,
 } from './gh.ts';
+export { dropLive, inCommand, once, whileChanging, type AnswerKind } from './command-memory.ts';
