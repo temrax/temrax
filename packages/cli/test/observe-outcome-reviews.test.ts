@@ -22,6 +22,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { namesProject, projectIdentity } from '../src/project-identity.ts';
 import { SESSION_CANARY } from './support/observed.ts';
+import { dataOf } from './support/page.ts';
 import {
   API_MODEL,
   git as gitIn,
@@ -34,10 +35,28 @@ import { decisionText, digest, put, sha256, typed, storeProof } from './support/
 
 const GITHUB = 'https://github.com/';
 
-/** One reviewed pull request whose own commit is on the main line, with its stored decision. */
-async function reviewed(t: TestContext, origin: string | null = `${GITHUB}${REVIEWED_IN}.git`) {
+/**
+ * One reviewed pull request whose own commit is on the main line, with its stored decision. With `moved` the
+ * project came from another place, where another pull request had the same number.
+ */
+async function reviewed(
+  t: TestContext,
+  origin: string | null = `${GITHUB}${REVIEWED_IN}.git`,
+  moved = false,
+) {
   const p = onPlatform(t);
-  const { repository, base, candidate: head } = p.world;
+  const { repository } = p.world;
+  if (moved) {
+    const topic = p.commitOn(p.tip, { 'topic.txt': 'Topic' });
+    const title = `Merge pull request #${REVIEWED} from somebody/topic`;
+    const author = ['-c', 'user.name=Somebody', '-c', 'user.email=somebody@example.invalid'];
+    const parents = ['-p', p.tip, '-p', topic];
+    p.tip = gitIn(repository, [
+      ...[...author, 'commit-tree', `${topic}^{tree}`, ...parents, '-m', title],
+    ]);
+    p.head = p.commitOn(p.tip, { 'example.ts': 'export const moved = true;\n' });
+  }
+  const { tip: base, head } = p;
   assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
   const line = p.last();
   const tree = gitIn(repository, ['rev-parse', `${head}^{tree}`]);
@@ -154,6 +173,31 @@ test('the cost of a review counts without an option, once, and never for another
   });
   assert.deepEqual([again.line.appended, again.sentence], [0, first.sentence]);
   assert.deepEqual(reportOf(again.line).deliveries[0]?.cost, delivery?.cost);
+});
+
+test('a change keeps its proof, review and cost when the history has its number from another place', async (t) => {
+  const { p, repository, collected } = await reviewed(t, undefined, true);
+  const { report, line } = await collected();
+  const [change, ...others] = report.deliveries;
+  assert.deepEqual(others, []);
+  assert.deepEqual(
+    [change?.delivery, change?.state, change?.reasons],
+    [String(REVIEWED), 'checked', []],
+  );
+  assert.deepEqual(line.proofs, { verified: 1, open: 0, earlier: 0 });
+  assert.equal(line.recordsAwaitingBinding, 0);
+  const { review } = change!.costByPart;
+  assert.deepEqual([review?.valued, review?.gaps], [1, {}]);
+
+  assert.equal(await run(['ui', '--no-open', '--repository', repository], p.world.host), 0);
+  const page = readFileSync(JSON.parse(p.world.lines.at(-1)!).page, 'utf8');
+  const [outcome, ...more] = dataOf(page).cost!.outcomes;
+  assert.deepEqual(more, []);
+  assert.deepEqual([outcome?.pullRequest, outcome?.state], [REVIEWED, 'verified']);
+  assert.deepEqual(
+    outcome?.evidence.gate.map((item) => item.decision),
+    ['merge'],
+  );
 });
 
 test('a fork that holds the same reviewed commit does not count the review', async (t) => {
