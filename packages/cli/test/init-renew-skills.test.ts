@@ -136,6 +136,18 @@ test('SPEC and DEFINE name no result for a change with only the plan, and renew 
   }
 });
 
+test('SPEC counts the numbered points of a source, and renews its 1.6.3 file', async (t) => {
+  const texts = skillFiles.filter(({ name }) => name.endsWith('/temrax-spec/SKILL.md'));
+  const old = texts[0]!.previous.at(-1)!;
+  assert.match(old, /has no `temrax\.config\.json`, nothing can land/u);
+  assert.doesNotMatch(old, /points have a place/u);
+  assert.match(texts[0]!.text, /list all numbers with a search, not from memory/u);
+  const p = project(t, { ...files, ...Object.fromEntries(texts.map(({ name }) => [name, old])) });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const { name, text } of texts)
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+});
+
 test('init refuses an untouched SHIP file in place of SPEC', async (t) => {
   const name = '.agents/skills/temrax-spec/SKILL.md';
   const p = project(t, { ...files, [name]: ship });
