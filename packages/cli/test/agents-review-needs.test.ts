@@ -314,37 +314,41 @@ test('a project that reviews within one family takes a list of another family an
   }
 });
 
-test('a vendor stands for the first of its models in the list that is written', () => {
-  const project = memoryProject(verifyOnly);
+test('a vendor stands for the first of its models in the list that is written', async (t) => {
+  const project = makeProject(t, verifyOnly);
   const listed = 'gpt-6.3-astra:high,gpt-6.1-sol:xhigh,claude-fable-5-2:high';
-  project.apply('review', { writers: 'claude,codex', reviewers: listed });
+  const setup = ['--setup', 'review', '--writers', 'claude,codex', '--reviewers', listed];
+  await written(project, 'apply', ...setup);
   const chosen = (role: string, family: string) =>
     describe(fileOf(project)).pairings.find(
       ({ agent, author }) => agent === role && author.family === family,
     )?.reviewer?.model;
-  project.review({ writtenBy: 'anthropic', by: 'openai', second: 'gpt-6.1-sol:xhigh' });
-  project.review({ writtenBy: 'openai', by: 'anthropic', second: 'openai' });
+  await written(project, 'review', ...ANTHROPIC, '--by', 'openai', '--second', 'gpt-6.1-sol:xhigh');
+  await written(project, 'review', ...OPENAI, '--by', 'anthropic', '--second', 'openai');
   assert.equal(chosen('review', 'claude'), 'gpt-6.3-astra');
   assert.equal(chosen('review', 'gpt'), 'claude-fable-5-2');
   // The lists of the second review come first for a second reviewer.
   assert.equal(chosen('second-review', 'gpt'), 'gpt-6.1-sol');
 });
 
-test('a vendor stands for its model in the own list, then the general one, then another, then the suggestion', () => {
-  const reviewerOf = (project: MemoryProject, family: string) => {
+test('a vendor stands for its model in the own list, then the general one, then another, then the suggestion', async (t) => {
+  const reviewerOf = (project: Project | MemoryProject, family: string) => {
     const { reviewer } = describe(fileOf(project)).pairings.find(
       ({ author }) => author.family === family && author.model === null,
     )!;
     return `${reviewer?.model}:${reviewer?.effort}`;
   };
+  const byAnthropic = ['--by', 'anthropic'];
+  const byFableCli = [...OPENAI, '--by', 'claude-fable-5-2:high'];
+  const google = ['--written-by', 'google'];
   const byFable = { writtenBy: 'openai', by: 'claude-fable-5-2:high' };
 
   // Opus stands in the general list and Fable in the one for work of OpenAI.
-  const both = memoryReviewed('claude,codex');
-  both.review(byFable);
-  both.review({ writtenBy: 'openai', by: 'anthropic' });
+  const both = await reviewed(t, 'claude,codex');
+  await written(both, 'review', ...byFableCli);
+  await written(both, 'review', ...OPENAI, ...byAnthropic);
   assert.equal(reviewerOf(both, 'gpt'), 'claude-fable-5-2:high');
-  both.review({ writtenBy: 'google', by: 'anthropic' });
+  await written(both, 'review', ...google, ...byAnthropic);
   assert.equal(reviewerOf(both, 'gemini'), 'claude-opus-5-6:high');
 
   // The general list names nobody of Anthropic.
