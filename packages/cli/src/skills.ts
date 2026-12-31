@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { criterionLine } from './procedure.ts';
+import { criterionLine, reviewOrder } from './procedure.ts';
 
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
 const spec162 = `# SPEC: from raw input to milestones
@@ -263,7 +263,7 @@ const define163 = define162.replace(
 );
 
 // Tests stay green when an output that others read gets a new field, so the draft has to say it.
-const define = define163
+const define164 = define163
   .replace(
     'Write the user, the result and the check into the draft. For',
     'Write the user, the result and the check into the draft, and what existing output, interface or\ndata changes for whom. For',
@@ -280,6 +280,14 @@ const define = define163
     'Account for every promise of the milestone: a package, existing behavior or the remainder with\n   its reason.',
     'Account for every promise of the milestone and every rule under "For every milestone": a package\n   whose check proves it, existing behavior or the remainder with its reason. A numbered point that\n   stands only under "Source" is not covered.',
   );
+
+const define = define164.replace(
+  'what it protects.',
+  `what it protects.
+   If the same number, list or state appears in several places (page, table, export, message,
+   API), say in one statement of \`Check\` that they agree for the same choice. Name the choice and
+   its value (such as team Blue) in that statement, including the date if it is in the past.`,
+);
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
@@ -328,7 +336,7 @@ const ship163 = ship161
   .replace('`, e.g. `Criterion empty-order:', '`, lowercase name, e.g. `Criterion empty-order:');
 
 // A proof at a helper function can hold while the running program breaks the same promise.
-const ship = [
+const ship164 = [
   [
     'Copy a message or number the user gave exactly as written.\n',
     'Copy a message or number the user gave exactly as written.\nFor a package from the plan, write one line per statement of its `Check`, refusals included, measured in\nthe running program (answer, page, log), not at a helper. To prove absence, first send it through.\n',
@@ -360,6 +368,32 @@ const ship = [
   ],
   ['<number>`.\nThen go on, whatever it answers.', '<number>`.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), ship163);
+
+// A review that starts after the tests costs a second run of them for every correction.
+const ship = [
+  [
+    'Name in the pull request which existing output, interface or data changes for whom.\n',
+    `Name in the pull request which existing output, interface or data changes for whom.
+
+${reviewOrder}
+For review, save the user's exact request outside the checkout and run
+\`temrax review run --request-file <file>\`. The reviewer's provider receives it under the same data release.
+`,
+  ],
+  [
+    ` If delivery asks for a review,
+write the user's request word for word into a file outside the checkout and pass it with
+\`temrax review run --request-file <file>\` (it goes to the reviewer's provider under the same data
+release).`,
+    '',
+  ],
+  [
+    `A package is delivered when
+its pull request is merged. Where the plan and the default branch disagree, the
+default branch is right.`,
+    'Delivery requires a merged PR.\nThe default branch overrules the plan.',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), ship164);
 
 const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
@@ -427,7 +461,7 @@ const commands = [
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
     // Upgrade fixtures read 1.6.1 from the last entry.
-    [define162, define163, define120, previousDefine, define161],
+    [define162, define163, define164, define120, previousDefine, define161],
   ],
   [
     'temrax-ship',
@@ -445,6 +479,7 @@ const commands = [
       previousShipOnMain,
       previousShipOnMainWithoutFlag,
       previousShip,
+      ship164,
       ship163,
       // Upgrade fixtures read 1.6.1 from the last two entries.
       criteriaShip,

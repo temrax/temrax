@@ -311,6 +311,16 @@ const namedCriteriaProcedure = promptFirstProcedure.replace(
   ' (`empty-order`-style name; bare `90`,',
 );
 
+// The limit of review rounds is the user's, so it stands among their decisions. Two words pay for two.
+// On Windows `python3` is often the Microsoft Store placeholder, so `py -3` and `python` stand beside it.
+const procedure164 = [
+  ['beyond the agreed budget,', 'beyond budget, raising `review.rounds`,'],
+  [
+    'Python: activate trusted external `python3 -m venv` with pytest.',
+    'Python: activate trusted external `python3`/`py -3`/`python` `-m venv` (pytest).',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), namedCriteriaProcedure);
+
 export const previousProcedures = [
   ...earlierProcedures,
   versionOneOne,
@@ -319,14 +329,25 @@ export const previousProcedures = [
   criteriaProcedure,
   promptFirstProcedure,
   namedCriteriaProcedure,
+  procedure164,
 ];
 
-// The limit of review rounds is the user's, so it stands among their decisions. Two words pay for two.
-// On Windows `python3` is often the Microsoft Store placeholder, so `py -3` and `python` stand beside it.
-export const procedure = [
-  ['beyond the agreed budget,', 'beyond budget, raising `review.rounds`,'],
-  [
-    'Python: activate trusted external `python3 -m venv` with pytest.',
-    'Python: activate trusted external `python3`/`py -3`/`python` `-m venv` (pytest).',
-  ],
-].reduce((text, [before, after]) => text.replace(before!, after!), namedCriteriaProcedure);
+export const reviewOrder =
+  'With reviews enabled (`temrax agents`), start reviews requested by `temrax review status` alongside tests and await approval before `temrax deliver`.';
+
+export const procedure = procedure164
+  .replace('Minimize changes. Run affected tests.', 'Minimize changes.')
+  .replace(
+    'Push the branch. Mark drafts ready only when affected tests pass.',
+    `Push the branch. ${reviewOrder}
+Keep \`temrax review run\` files outside the checkout. Add \`--author <family>\` if asked.
+Fix blockers and majors. Limit follow-ups to fixes.
+Run affected tests. Mark drafts ready only on success.`,
+  )
+  .replace(
+    ` Delivery checks required reviews.
+Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote, its files outside the checkout.
+Fix blockers and majors, then retry delivery. Limit follow-ups to fixes.`,
+    '',
+  );

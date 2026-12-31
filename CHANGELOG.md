@@ -15,7 +15,7 @@ enforced), the non-promises, the qualified environments and the gaps.
 - **Checks and deliveries are faster on Windows.** Temrax starts far fewer
   helper programs, asks Git once for what belongs to one moment and reads a
   shared tool file once per command. In our measurement a small
-  `temrax deliver` took 20 instead of 30 seconds. Linux gains less. Head, base,
+  `temrax deliver` took 18 instead of 26 seconds. Linux gains less. Head, base,
   clean checkout and tested content are still read fresh before the decision
   and before the merge.
 - **A follow-up review judges the corrections.** From the second round on the

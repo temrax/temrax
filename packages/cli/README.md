@@ -1321,6 +1321,13 @@ Corrections elsewhere that reopen review also count. Empty commits and dependenc
 are free. A replacement pull request under the same order shares history through a judged path
 with the same base entry. Even at the limit it needs its own assessment for unchanged content.
 
+For each new or current verdict, `run` shows `roundsUsed` and `roundsLeft` in the JSON answer
+and gives both numbers in `hint`. They count the units charged to this role across linked pull
+requests. An extra review can take `roundsUsed` above the limit, and `roundsLeft` stays at zero.
+If changes are needed with one round left, the hint asks you to collect and prove all corrections
+before that round. Only the user decides whether to allow more.
+`status` shows the same counts without charging a planned review.
+
 At `rounds_exhausted`, stop. Show the user the last findings (`findingLines`) if available and ask.
 With their agreement, a listed approver can authorize one more review. Or the user can raise
 `review.rounds` in a separate pull request on the default branch (default 2, range 1–50 from
@@ -1376,7 +1383,8 @@ a refused write or a failed report, 3 a refusal before any job (an option, the c
 authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 an unexpected
 failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `not_required`, `blocked`, `job_blocked` or
-`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
+`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), `roundsUsed`,
+`roundsLeft` and `hint` for a verdict, the verdict
 line, the number of `findings`, the `findingLines` with `severity` and text in the order of the
 answer (for an earlier review those of its report, the worst first, and null when the report is not in
 this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,

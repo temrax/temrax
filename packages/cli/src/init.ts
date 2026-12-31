@@ -44,7 +44,7 @@ import {
 import { CliRefusal, EXIT } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
-import { githubSite, publicHost, refuseTeamHost } from './github-site.ts';
+import { githubSite, initSite, publicHost, refuseTeamHost } from './github-site.ts';
 import { gitExecutable } from './settings.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
@@ -69,6 +69,7 @@ import {
   type LineEnding,
 } from './init-style.ts';
 import {
+  checkRepositoryRoot,
   diagnoseCheckoutRefusal,
   dotnetMtpHint,
   generalCommandHint,
@@ -79,14 +80,10 @@ import {
   ignoredNote,
   submoduleAdvice,
   submodulesOf,
-  isBelowRepositoryRoot,
-  isOutsideRepository,
   lowercaseFirst,
-  notARepositoryAdvice,
   personalIgnoreNote,
   planningAdvice,
   runGit,
-  subfolderAdvice,
   uncommittedPaths,
   unknownProject,
 } from './init-advice.ts';
@@ -690,13 +687,23 @@ export function setupFilesIn(
   paths: readonly string[],
   commands: readonly TestCommandConfig[],
 ): readonly string[] {
+  return setupCandidates(host, root, commands).filter(
+    (name) => name !== GITIGNORE || newToolLines(host, root, paths, textIn(root)).length > 0,
+  );
+}
+
+function setupCandidates(
+  host: Host,
+  root: string,
+  commands: readonly TestCommandConfig[],
+): readonly string[] {
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
   const names = [
     ...['temrax.config.json', agents, ...imports.map(({ name }) => name)],
     CLAUDE_SETTINGS,
     ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
     ...helpersOf(commands),
-    ...(newToolLines(host, root, paths, textIn(root)).length === 0 ? [] : [GITIGNORE]),
+    GITIGNORE,
   ];
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
@@ -1104,8 +1111,14 @@ function recognized(
   const inferred = new Set<TestsNotRun>();
   const rules = new Set(paths.filter((path) => posix.basename(path) === '.gitignore'));
   const ignored = new Map<string, boolean>();
-  const isIgnored = (path: string) => {
-    if (!ignored.has(path)) ignored.set(path, ignoredFiles(host, root, [path], rules).length > 0);
+  const isIgnored = (folder: string, name: string, candidates: () => readonly string[]) => {
+    const path = posix.join(folder, name);
+    if (!ignored.has(path)) {
+      const pending = new Set(candidates().map((file) => posix.join(folder, file)));
+      const names = [...pending].filter((file) => !ignored.has(file));
+      for (const file of names) ignored.set(file, false);
+      for (const file of ignoredFiles(host, root, names, rules)) ignored.set(file.name, true);
+    }
     return ignored.get(path)!;
   };
   const tracked = notingNotRun(findProjects(paths, readMarker), notRun, inferred).map(
@@ -1116,7 +1129,10 @@ function recognized(
         commands: (project) => {
           const answer = entry.preset.commands(
             rules.size
-              ? { ...project, ignored: (path) => isIgnored(posix.join(entry.folder, path)) }
+              ? {
+                  ...project,
+                  ignored: (path, candidates) => isIgnored(entry.folder, path, candidates),
+                }
               : project,
           );
           observed.push({ project: entry, answer });
@@ -1635,10 +1651,7 @@ export async function init(
       `pass an existing project folder to --repository and run ${temraxCommand('init')} again`,
     );
   // A folder outside Git or below the root holds another project than the repository, so check first.
-  if (arg === undefined && isOutsideRepository(host, root))
-    throw new CliRefusal('checkout_refused', notARepositoryAdvice());
-  if (arg === undefined && isBelowRepositoryRoot(host, root))
-    throw new CliRefusal('checkout_refused', subfolderAdvice());
+  const top = arg === undefined ? checkRepositoryRoot(host, root) : undefined;
   if (team) {
     // Reject operation.mode "team" on supported schema versions and validate any saved
     // configuration before discovery, GitHub reads, or any write.
@@ -1647,7 +1660,7 @@ export async function init(
   }
   const confirm = options.value('--github-host');
   if (team && confirm !== undefined) refuseTeamHost();
-  const initHost = confirm === undefined ? { team: Boolean(team) } : { confirm };
+  const initHost = initSite(Boolean(team), confirm);
   let githubHost = publicHost;
   let selected;
   try {
@@ -1699,7 +1712,9 @@ export async function init(
   let knownRepoName: string | undefined;
   let knownGh: string | undefined;
   const other =
-    !team && confirm === undefined ? await otherSetup(host, root, arg === undefined) : null;
+    !team && confirm === undefined
+      ? await otherSetup(host, root, initHost, arg === undefined)
+      : null;
   if (arg === undefined && !other) {
     if (stack === 'unknown' && !planningOnly) throw unknownProject(files.paths);
     let checkout;
@@ -1711,7 +1726,7 @@ export async function init(
       if (error instanceof CliRefusal && error.code === 'checkout_refused')
         throw new CliRefusal(
           'checkout_refused',
-          diagnoseCheckoutRefusal(host, root, error.message),
+          diagnoseCheckoutRefusal(host, root, error.message, top),
         );
       throw error;
     }
@@ -1898,10 +1913,14 @@ export async function init(
       : goSetupNotes(configured, files.paths, textIn(root)).join('\n');
   // Only the required files and skills whose contents we checked belong on the list on a rerun.
   const shared = new Set([...changed, ...needed, ...skills.files.map(({ target }) => target)]);
+  // Only an ignored .gitignore needs a second tool trial to tell whether setup owns its lines.
   const ignored = ignoredFiles(
     host,
     root,
-    setupFilesIn(host, root, files.paths, configured).filter((name) => shared.has(name)),
+    setupCandidates(host, root, configured).filter((name) => shared.has(name)),
+  ).filter(
+    ({ name }) =>
+      name !== GITIGNORE || newToolLines(host, root, files.paths, textIn(root)).length > 0,
   );
   const read = textIn(root);
   const pythonLookup = createInitPythonLookup(host, root);

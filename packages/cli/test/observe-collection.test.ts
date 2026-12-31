@@ -523,7 +523,7 @@ test('same-millisecond busy and collected observe runs write distinct reports wi
   assert.equal(collected.staleness.pendingInbox, 0);
 });
 
-test('two concurrent real temrax observe processes never exit 4 and lose no records', async (t) => {
+test('two concurrent foreground observe processes both collect without losing records', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);
   const entry = fileURLToPath(import.meta.resolve('../src/main.ts'));
@@ -568,35 +568,24 @@ test('two concurrent real temrax observe processes never exit 4 and lose no reco
     const store = join(world.root, `concurrent-store-${round}`);
     mkdirSync(store);
     const [first, second] = await Promise.all([spawnObserve(store), spawnObserve(store)]);
-    for (const outcome of [first, second]) {
-      assert.notEqual(outcome.code, EXIT.failed, `exit 4: ${outcome.stdout} ${outcome.stderr}`);
-      assert.ok(
-        outcome.code === EXIT.passed || outcome.code === EXIT.domainBlocked,
-        `unexpected exit ${outcome.code}: ${outcome.stdout} ${outcome.stderr}`,
-      );
-    }
+    for (const outcome of [first, second])
+      assert.equal(outcome.code, EXIT.passed, `${outcome.stdout} ${outcome.stderr}`);
     const firstJson = JSON.parse(first.stdout) as Record<string, any>;
     const secondJson = JSON.parse(second.stdout) as Record<string, any>;
     for (const parsed of [firstJson, secondJson]) {
-      assert.ok(
-        parsed.collect === 'collected' || parsed.collect === 'busy',
-        `unexpected collect status: ${JSON.stringify(parsed)}`,
-      );
+      assert.equal(parsed.collect, 'collected');
       assert.equal(existsSync(parsed.report as string), true);
       assert.equal(existsSync(parsed.reportJson as string), true);
       const written = reportOf(store, parsed);
       assert.equal(written.observedAt, parsed.staleness.collectedAt);
     }
     assert.notEqual(firstJson.reportJson, secondJson.reportJson);
-    assert.ok(
-      firstJson.collect === 'collected' || secondJson.collect === 'collected',
-      'at least one concurrent observe must collect',
-    );
-    // Drain any inbox records written by a busy contender after the winner read the inbox.
+    // Neither foreground collector should leave work for a third run.
     const followUp = await spawnObserve(store);
     assert.equal(followUp.code, EXIT.passed, `${followUp.stdout} ${followUp.stderr}`);
     const settled = JSON.parse(followUp.stdout) as Record<string, any>;
     assert.equal(settled.collect, 'collected');
+    assert.equal(settled.appended, 0);
     assert.equal(settled.staleness.pendingInbox, 0);
     assert.equal(settled.journalLines, referenceLine.journalLines);
     const settledReport = reportOf(store, settled);

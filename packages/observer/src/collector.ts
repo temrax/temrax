@@ -1,5 +1,5 @@
-// The collector owns the journal of one stream (record 0008 decision 2). It takes the lock without
-// waiting, ends an interrupted write, reads and validates the journal, reads the inbox, validates
+// The collector owns the journal of one stream (record 0008 decision 2). It takes the lock,
+// ends an interrupted write, reads and validates the journal, reads the inbox, validates
 // and filters every record again, leaves out what the journal already holds, writes the rest in
 // one compare-and-swap append and only then removes the inbox files it consumed. A crash at any
 // point leaves either the inbox files or the journal entries, never neither; the next run takes
@@ -37,8 +37,9 @@ import {
   streamLayout,
   type StreamLayout,
 } from './layout.ts';
-import { landingClock } from './landing-times.ts';
-import { acquireLock, LockLost } from './lock.ts';
+import type { DeliveryMerge } from './deliveries.ts';
+import { confirmedLanding, landingClock } from './landing-times.ts';
+import { acquireLock, LockLost, type LockOutcome } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import {
   markWindows,
@@ -68,6 +69,8 @@ export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
 
 export interface CollectResult {
+  /** The completed journal can supply this report without reading the destination again. */
+  readonly reused?: { readonly lines: readonly string[]; readonly journal: JournalRead };
   /** What belongs to the refused changes, as lines of a journal. The journal does not hold them. */
   readonly refusedLines?: readonly string[];
   readonly sessions?: { readonly placed: number; readonly unplaced: number };
@@ -94,6 +97,10 @@ export interface CollectResult {
 }
 
 export interface CollectOptions {
+  readonly project?: string | undefined;
+  /** Only a foreground caller waits for a live collector of this project. */
+  readonly waitMs?: number;
+  readonly requested?: DeliveryMerge | undefined;
   /** Open attempts on single-user projects, updated only on successful collection. */
   readonly attempts?: AttemptUpdate;
   /** Absolute path of the repository root that holds the namespace. */
@@ -523,7 +530,10 @@ const empty = {
   recovered: false,
 };
 
-/** Moves the stream's inbox into its journal; never waits for another collector. */
+const POLL_MS = 100;
+const MAX_WAIT_MS = 60_000;
+
+/** Moves the stream's inbox into its journal. By default a busy stream returns immediately. */
 export async function collect(options: CollectOptions): Promise<CollectResult> {
   const { settings, stream, destination } = options;
   const clock = options.clock ?? (() => new Date());
@@ -533,21 +543,34 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
     throw new TypeError('The destination belongs to another stream or namespace');
   let streamFolder: string;
   let inboxFolder: string;
-  let retired: string;
+  let locked: LockOutcome;
+  let waited = false;
+  const deadline = performance.now() + Math.min(options.waitMs ?? 0, MAX_WAIT_MS);
   try {
     ignoreAll(namespaceFolder(layout, layout.namespaceLevels, true));
-    streamFolder = namespaceFolder(layout, layout.streamLevels, true);
-    inboxFolder = namespaceFolder(layout, inboxLevels(layout), true);
-    retired = namespaceFolder(layout, [...layout.streamLevels, 'retired-locks'], true);
+    for (;;) {
+      // Check the paths and owner again after each sleep. A successor may be another project.
+      streamFolder = namespaceFolder(layout, layout.streamLevels, true);
+      inboxFolder = namespaceFolder(layout, inboxLevels(layout), true);
+      const retired = namespaceFolder(layout, [...layout.streamLevels, 'retired-locks'], true);
+      locked = acquireLock(streamFolder, {
+        retired,
+        project: options.project,
+        now: clock(),
+        ...(options.staleLockAfterMs === undefined
+          ? {}
+          : { staleAfterMs: options.staleLockAfterMs }),
+      });
+      if (locked.status !== 'busy' || !locked.sameProject) break;
+      const left = deadline - performance.now();
+      if (!(left > 0)) break;
+      waited = true;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(left, POLL_MS)));
+    }
   } catch (error) {
     if (error instanceof ObservationPathError) return { status: 'failed', ...empty };
     throw error;
   }
-  const locked = acquireLock(streamFolder, {
-    retired,
-    now: clock(),
-    ...(options.staleLockAfterMs === undefined ? {} : { staleAfterMs: options.staleLockAfterMs }),
-  });
   if (locked.status !== 'acquired')
     return { status: locked.status === 'busy' ? 'busy' : 'lock_unreadable', ...empty };
   const { lease } = locked;
@@ -557,9 +580,14 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       torn = (await destination.resume()).torn || torn;
+      const requested = waited && !recovered && !torn ? options.requested : undefined;
+      const snapshot: string[] = [];
       const journal = await readJournal(destination, {
         account: settings.privateAccount,
         seen: options.seen,
+        ...(requested && !settings.privateAccount
+          ? { onLine: (line: string) => snapshot.push(line) }
+          : {}),
       });
       invalidLines = journal.invalid;
       if (journal.outOfChain > 0)
@@ -567,6 +595,17 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       const now = clock();
       const squashes = squashMemory(streamFolder);
       const inbox = await readInbox(inboxFolder, options, journal, now.toISOString(), squashes);
+      // Reports appear after unlock. Check the actual landing and all input (including derived
+      // events) against the locked journal. A fuller reading still needs its own append.
+      const reuse =
+        requested?.pullRequest &&
+        !invalidLines &&
+        !inbox.pending &&
+        !inbox.refused &&
+        inbox.events.length === 0 &&
+        confirmedLanding(
+          journal.entries.map(({ event }) => event).filter((event) => event.stream === stream),
+        )(requested);
       const { lines, refused } = journalLines(
         journal.tip,
         inbox.events,
@@ -578,7 +617,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       lease.guard();
       try {
-        await destination.appendAll(lines);
+        if (!reuse) await destination.appendAll(lines);
       } catch (error) {
         if (error instanceof DestinationConflict) continue;
         throw error;
@@ -591,6 +630,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       removeStaleTemporaries(inboxFolder, now);
       const result: CollectResult = {
         status: 'collected',
+        ...(reuse ? { reused: { lines: snapshot, journal } } : {}),
         ...(inbox.sessions ? { sessions: inbox.sessions } : {}),
         refusedLines: journalLines(null, inbox.ofRefused, now.toISOString(), freeText).lines,
         appended: lines.length,

@@ -68,7 +68,10 @@ test('a review that was paid is answered, also when nothing can be read about th
   });
   const { exit, line } = await c.review(c.session('claude-code', MODEL));
   assert.deepEqual([exit, line.status, line.outcome], [EXIT.passed, 'written', 'approve']);
-  assert.equal(line.hint, 'Run temrax review run again for the role "beta".');
+  assert.equal(
+    line.hint,
+    'Run temrax review run again for the role "beta". 1 review round used, 1 left.',
+  );
 });
 
 test('a role that needs a first review comes after it and gets another model', async (t) => {
