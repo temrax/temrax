@@ -409,8 +409,10 @@ record, a refused configuration) starts nothing either. The approval format reta
 
 `baseConfiguration({ repository, git }, base)` reads `temrax.config.json` from the base commit
 through Git, never from the working tree, resolves it with the core loader and returns the digest of
-its bytes, the effective configuration and its evidence settings. A base that is no commit refuses
-`unsupported_source`, a base without the file `source_unavailable`.
+its bytes, the effective configuration and its evidence settings. One Git process answers for the
+commit, its tree and the file, and each has to hash to the ID that names it. Every reading asks Git
+again. A base that is no commit refuses `unsupported_source`, a base without the file
+`source_unavailable` and an object with other content `git_failed`.
 
 `checkProvenance(candidate, sources)` takes the candidate's working tree and the checkers that will
 take part (`verifier`, `adapter`, `plugin`, `git`, each a full path) and resolves every path to the

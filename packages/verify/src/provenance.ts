@@ -5,10 +5,17 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigRefusal, resolveConfig, type EffectiveConfig } from '@temrax/core/config';
+import {
+  ConfigRefusal,
+  configurationAnswer,
+  configurationQuestion,
+  resolveConfig,
+  type EffectiveConfig,
+  type NoConfiguration,
+} from '@temrax/core/config';
 import { evidenceSettings, type EvidenceSettings } from '@temrax/core/evidence';
 import { sha256 } from './canonical.ts';
-import { topFile, type GitRepository } from './git.ts';
+import { runGit, type GitRepository } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** Where this installation of the verifier lives. */
@@ -53,14 +60,20 @@ export function checkProvenance(candidate: string, sources: readonly CheckerSour
   }
 }
 
-/** The project configuration file, as the core loader names it. */
-const configurationFile = 'temrax.config.json';
-
 export interface BaseConfiguration {
   /** SHA-256 of the configuration bytes at the base. */
   readonly digest: string;
   readonly config: EffectiveConfig;
   readonly settings: EvidenceSettings;
+}
+
+/** The bytes of `temrax.config.json` at a commit, each object on the way checked against its ID. */
+export async function configurationBytes(
+  target: GitRepository,
+  commit: string,
+): Promise<Buffer | NoConfiguration> {
+  const answer = await runGit(target, ['cat-file', '--batch'], configurationQuestion(commit));
+  return configurationAnswer(commit, answer);
 }
 
 /**
@@ -71,9 +84,10 @@ export async function baseConfiguration(
   target: GitRepository,
   base: string,
 ): Promise<BaseConfiguration> {
-  const bytes = await topFile(target, base, configurationFile);
-  if (bytes === 'no_commit') throw new ConfigRefusal('unsupported_source');
+  const bytes = await configurationBytes(target, base);
+  if (bytes === 'no_object' || bytes === 'no_commit') throw new ConfigRefusal('unsupported_source');
   if (bytes === 'no_file') throw new ConfigRefusal('source_unavailable', 'project');
+  if (bytes === 'unreadable') throw new VerifyRefusal('git_failed');
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);

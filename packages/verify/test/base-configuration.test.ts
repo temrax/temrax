@@ -1,28 +1,19 @@
 // The base configuration comes from one Git start, and only from objects that hash to the IDs that
 // name them. Nothing is kept between two readings: what the repository holds now decides each time.
 import assert from 'node:assert/strict';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, rmSync } from 'node:fs';
 import test from 'node:test';
-import { deflateSync } from 'node:zlib';
 import { baseConfiguration, sha256 } from '../src/index.ts';
 import { countGitStarts, subcommands } from './support/git-starts.ts';
-import { toyFiles, toyRepository, type ToyRepository } from './support/world.ts';
+import {
+  looseFile,
+  objectFile,
+  swapObjectFile,
+} from '../../supervisor/test/support/loose-objects.ts';
+import { toyFiles, toyRepository } from './support/world.ts';
 
 const configurationFile = 'temrax.config.json';
 const refusedAs = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
-const looseFile = (toy: ToyRepository, object: string) =>
-  join(toy.repository, '.git', 'objects', object.slice(0, 2), object.slice(2));
-
-/** Puts other content behind the name of a loose object, in the form Git reads without complaint. */
-function replaceObject(toy: ToyRepository, object: string, type: string, content: Buffer): void {
-  const file = looseFile(toy, object);
-  chmodSync(file, 0o644);
-  writeFileSync(
-    file,
-    deflateSync(Buffer.concat([Buffer.from(`${type} ${content.length}\0`), content])),
-  );
-}
 
 for (const objectFormat of ['sha1', 'sha256'] as const)
   test(`the base configuration is read with one Git start, also from a pack (was 4), ${objectFormat}`, async (t) => {
@@ -45,24 +36,24 @@ test('an object that changed after a good reading is refused and never answered 
   const good = await baseConfiguration(toy, base);
   const blob = toy.run('rev-parse', `${base}:${configurationFile}`);
   const tree = toy.run('rev-parse', `${base}^{tree}`);
-  const looser = Buffer.from(toyFiles('broad')[configurationFile]!);
-  const looserTree = toyRepository(t, { [configurationFile]: looser.toString() });
-  const otherTree = readFileSync(looseFile(looserTree, looserTree.run('rev-parse', 'HEAD^{tree}')));
-  const changes: readonly (readonly [string, string, () => void])[] = [
-    ['git_failed', blob, () => replaceObject(toy, blob, 'blob', looser)],
-    ['git_failed', tree, () => writeFileSync(looseFile(toy, tree), otherTree)],
-    ['unsupported_source', base, () => replaceObject(toy, base, 'commit', Buffer.from('tree\n'))],
-    ['source_unavailable', blob, () => rmSync(looseFile(toy, blob))],
-    ['unsupported_source', base, () => rmSync(looseFile(toy, base))],
+  const other = toyRepository(t, toyFiles('broad'));
+  const otherTree = readFileSync(
+    looseFile(other.repository, other.run('rev-parse', 'HEAD^{tree}')),
+  );
+  const otherBlob = objectFile('blob', toyFiles('broad')[configurationFile]!);
+  const changes: readonly (readonly [string, string, Buffer | null])[] = [
+    ['git_failed', blob, otherBlob],
+    ['git_failed', tree, otherTree],
+    ['unsupported_source', base, objectFile('commit', 'tree\n')],
+    ['source_unavailable', blob, null],
+    ['unsupported_source', base, null],
   ];
-  for (const [code, object, change] of changes) {
-    const file = looseFile(toy, object);
-    const original = readFileSync(file);
-    chmodSync(file, 0o644);
-    change();
+  for (const [code, object, bytes] of changes) {
+    const restore = swapObjectFile(toy.repository, object, bytes ?? Buffer.alloc(0));
+    if (bytes === null) rmSync(looseFile(toy.repository, object));
     await assert.rejects(baseConfiguration(toy, base), refusedAs(code), `${code} ${object}`);
     // The valid twin: the same repository with the object put back.
-    writeFileSync(file, original);
+    restore();
     assert.deepEqual(await baseConfiguration(toy, base), good);
   }
 });

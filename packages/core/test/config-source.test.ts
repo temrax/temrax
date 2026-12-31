@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ConfigRefusal, loadConfig, type ConfigSource } from '@temrax/core/config';
+import {
+  looseFile,
+  objectFile,
+  swapObjectFile,
+} from '../../supervisor/test/support/loose-objects.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
+import { countGitStarts } from '../../verify/test/support/git-starts.ts';
 
 const gitExecutable = testGit;
 
@@ -138,3 +144,48 @@ test(
     assert.equal(reads, 0);
   },
 );
+
+test('the configuration is read with one Git start, and an object with other content is refused, not absent', async (context) => {
+  const { source } = await repositoryFixture(context);
+  const { repository, commit } = source;
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable, ['-C', repository, ...args], { encoding: 'utf8' }).trim();
+  const { result, starts } = await countGitStarts(gitExecutable, () => loadConfig({ source }));
+  assert.equal(result.router.maxBudgetUsd, 7);
+  assert.equal(starts.length, 1);
+  const blob = git('rev-parse', `${commit}:temrax.config.json`);
+  const other = objectFile('blob', '{"schemaVersion":1,"router":{"maxBudgetUsd":9}}');
+  const refusedAs = (code: string) => (error: unknown) =>
+    error instanceof ConfigRefusal && error.code === code;
+  const restore = swapObjectFile(repository, blob, other);
+  await assert.rejects(loadConfig({ source }), refusedAs('unsupported_source'));
+  await rm(looseFile(repository, blob));
+  await assert.rejects(loadConfig({ source }), refusedAs('source_unavailable'));
+  restore();
+  assert.deepEqual(await loadConfig({ source }), result);
+});
+
+test('a commit without the file, a missing commit and an object that is no commit keep their refusals', async (context) => {
+  const { source } = await repositoryFixture(context);
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable, ['-C', source.repository, ...args], { encoding: 'utf8' }).trim();
+  const [tree, file] = [`${source.commit}^{tree}`, `${source.commit}:temrax.config.json`].map(
+    (name) => git('rev-parse', name),
+  );
+  const folder = join(source.repository, 'folder');
+  await mkdir(folder);
+  for (const [change, code] of [
+    [{ commit: 'f'.repeat(40) }, 'source_unavailable'],
+    [{ repository: tmpdir() }, 'source_unavailable'],
+    [{ commit: tree! }, 'unsupported_source'],
+    [{ commit: file! }, 'unsupported_source'],
+  ] as const)
+    await assert.rejects(
+      loadConfig({ source: { ...source, ...change } }),
+      (error) => error instanceof ConfigRefusal && error.code === code,
+      JSON.stringify(change),
+    );
+  // The file in the top folder counts from every folder of the repository, as in verification.
+  const below = await loadConfig({ source: { ...source, repository: folder } });
+  assert.equal(below.router.maxBudgetUsd, 7);
+});

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,29 @@ import { processHost } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 
 const config = 'temrax.config.json';
+
+const object = (type: string, content: Buffer | string) => {
+  const bytes = Buffer.from(content);
+  const id = createHash('sha1').update(`${type} ${bytes.length}\0`).update(bytes).digest('hex');
+  return {
+    id,
+    answer: Buffer.concat([
+      Buffer.from(`${id} ${type} ${bytes.length}\n`),
+      bytes,
+      Buffer.from('\n'),
+    ]),
+  };
+};
+
+/** A commit with this configuration, or without one, and what `cat-file --batch` says to a reading of it. */
+function commitWith(line: string, text: string | null) {
+  const file = object('blob', text ?? '');
+  const entry = Buffer.concat([Buffer.from(`100644 ${config}\0`), Buffer.from(file.id, 'hex')]);
+  const tree = object('tree', text === null ? '' : entry);
+  const commit = object('commit', `tree ${tree.id}\n\n${line}\n`);
+  const last = text === null ? Buffer.from(`${commit.id}:${config} missing\n`) : file.answer;
+  return { id: commit.id, answer: Buffer.concat([commit.answer, tree.answer, last]) };
+}
 
 // The local commit and the last fetched main branch can hold different setups.
 function project(t: TestContext, branch = 'trunk') {
@@ -24,28 +48,22 @@ function project(t: TestContext, branch = 'trunk') {
     mergeGovernance: { gate: { effectLevel: 'required' } },
   });
   writeFileSync(path, initial);
-  const head = '1'.repeat(40);
-  const base = '2'.repeat(40);
   const remote = 'refs/remotes/origin/' + branch;
   const git = { main: initial, known: true, committed: true };
+  const commits = () => ({
+    head: commitWith('Local', git.committed ? initial : null),
+    base: commitWith('Fetched', git.main || null),
+  });
   const answer = (args: string[]) => {
     const last = args.at(-1)!;
+    const [head, base] = [commits().head.id, commits().base.id];
     if (args.includes('rev-parse')) {
       const ref = last.replace(/\^\{commit\}$/u, '');
       if (ref === remote || ref === base) return base;
       if (ref === 'HEAD' || ref === head) return head;
       return null;
     }
-    if (args.includes('cat-file')) {
-      if (args.includes('-t')) return 'commit';
-      return last === 'a'.repeat(40) ? git.main : initial;
-    }
-    if (args.includes('ls-tree')) {
-      if (args.includes('--name-only')) return config + '\0';
-      if (args.includes(base) ? !git.main : !git.committed) return '';
-      const blob = (args.includes(base) ? 'a' : 'b').repeat(40);
-      return `100644 blob ${blob}\t${config}\0`;
-    }
+    if (args.includes('ls-tree') && args.includes('--name-only')) return config + '\0';
     throw new Error(args.join(' '));
   };
   t.mock.method(
@@ -57,6 +75,14 @@ function project(t: TestContext, branch = 'trunk') {
       _options: unknown,
       done: (error: unknown, out: Buffer) => void,
     ) => {
+      if (args.includes('cat-file')) {
+        // Git answers once it has read which commit is asked for.
+        const end = (question: Buffer) => {
+          const id = question.toString().split('\n')[0];
+          done(null, Object.values(commits()).find((commit) => commit.id === id)!.answer);
+        };
+        return { stdin: { on: () => undefined, end } };
+      }
       const output = answer(args);
       done(output === null ? { code: 1 } : null, Buffer.from(output ?? ''));
       return {};
@@ -66,7 +92,7 @@ function project(t: TestContext, branch = 'trunk') {
     if (git.known && args.slice(-3).join(' ') === 'symbolic-ref --quiet refs/remotes/origin/HEAD')
       return { status: 0, stdout: Buffer.from(remote + '\n') };
     if (git.known && args.slice(-4).join(' ') === 'show-ref --verify --hash ' + remote)
-      return { status: 0, stdout: Buffer.from(base + '\n') };
+      return { status: 0, stdout: Buffer.from(commits().base.id + '\n') };
     if (args.join(' ') === 'check-ignore -z --stdin') return { status: 1, stdout: '' };
     return { status: 1, stdout: Buffer.alloc(0) };
   });
