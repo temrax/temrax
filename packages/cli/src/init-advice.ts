@@ -314,7 +314,7 @@ export function baseBranchMessage(
   const main = typeof mainOrCheckout === 'string' ? mainOrCheckout : 'main';
   const checkout = typeof mainOrCheckout === 'object' ? mainOrCheckout : maybeCheckout;
   if (branch === main)
-    return `Branch "${main}" does not match the current ${main} branch on origin. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
+    return `Branch "${main}" does not match the current ${main} branch on origin. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, run "git push origin ${main}", then repeat the same "${temraxCommand('init')}" command. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
   if (checkout) {
     const list = runGit(checkout.host, checkout.root, ['worktree', 'list', '--porcelain', '-z']);
     if (!list?.startsWith('worktree ') || !list.endsWith('\0\0'))

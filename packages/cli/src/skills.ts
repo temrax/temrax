@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { criterionLine, reviewOrder } from './procedure.ts';
+import { criterionLine, reviewOrder, testOrder } from './procedure.ts';
 
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
 const spec162 = `# SPEC: from raw input to milestones
@@ -378,6 +378,7 @@ const ship = [
 ${reviewOrder}
 For review, save the user's exact request outside the checkout and run
 \`temrax review run --request-file <file>\`. The reviewer's provider receives it under the same data release.
+${testOrder}
 `,
   ],
   [
@@ -388,10 +389,15 @@ release).`,
     '',
   ],
   [
-    `A package is delivered when
+    `If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
+the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
+package's own line; change other lines of the plan only for a split. A package is delivered when
 its pull request is merged. Where the plan and the default branch disagree, the
 default branch is right.`,
-    'Delivery requires a merged PR.\nThe default branch overrules the plan.',
+    `For a \`docs/plan/\` package, read its entry, milestone, "For every milestone",
+the decisions and source sections it names. In the same PR, tick this package's \`delivered\` box.
+Edit other plan lines only for splits. Delivery requires a merged PR.
+The default branch overrules the plan.`,
   ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), ship164);
 

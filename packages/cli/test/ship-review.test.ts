@@ -15,6 +15,7 @@ test('a missing required review starts alongside tests in both SHIP skills and A
       name,
     );
     assert.doesNotMatch(ship, /if delivery asks for a review/iu);
+    assert.ok(ship.includes('Run only affected tests: `temrax deliver` runs all.'), name);
     assert.ok(ship.trim().split(' ').length <= 500, name);
   }
 });

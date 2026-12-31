@@ -334,15 +334,21 @@ export const previousProcedures = [
 
 export const reviewOrder =
   'With reviews enabled (`temrax agents`), start reviews requested by `temrax review status` alongside tests and await approval before `temrax deliver`.';
+// Agents ran the whole suite, and the delivery ran it again.
+export const testOrder = 'Run only affected tests: `temrax deliver` runs all.';
 
 export const procedure = procedure164
+  .replace(
+    'Assert each value before reporting it under that name (`temrax deliver --help` shows examples). Report what the test measured, never the expected text itself.',
+    'Assert each value, then report the measurement by name, never the expected text (see `temrax deliver --help`).',
+  )
   .replace('Minimize changes. Run affected tests.', 'Minimize changes.')
   .replace(
     'Push the branch. Mark drafts ready only when affected tests pass.',
     `Push the branch. ${reviewOrder}
 Keep \`temrax review run\` files outside the checkout. Add \`--author <family>\` if asked.
 Fix blockers and majors. Limit follow-ups to fixes.
-Run affected tests. Mark drafts ready only on success.`,
+${testOrder} Mark drafts ready only on success.`,
   )
   .replace(
     ` Delivery checks required reviews.
