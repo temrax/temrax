@@ -14,7 +14,7 @@ The selected Node step's members give the complete file list. P reads Q as data.
 adapter and runner come from the verified tool checkout (claim 11).
 
 For one selected `node --test` step alongside independent fixed checks, P uses
-[`testParts`](../../scripts/ci/test-parts.ts) from the pin and reads `scripts/ci/linux-times.json`
+[`nodeTestParts`](../../packages/runner-node/src/parts.ts) from the pin and reads `scripts/ci/linux-times.json`
 from B. The [Linux planner](linux-test-parts.md) assigns 30 seconds to an unmeasured file and
 models three concurrent files. It tries up to eight parts and chooses the smallest count within
 5% of the fastest prediction. The target for the slowest part is about six minutes. If a long
