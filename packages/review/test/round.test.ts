@@ -157,6 +157,62 @@ test('the scope block names role, round, limit, delta and scope, and follows the
   assert.match(scopeBlock('r', middle, 3), /review the change again, at least the delta\./u);
 });
 
+test('a follow-up checks the findings of the last round and judges what moved', () => {
+  const plan = planRound({ newest: stale(1, ['new.ts']), view, rounds: 3, shortCheck: false });
+  assert.equal(plan.status, 'review');
+  if (plan.status !== 'review') return;
+  const scope = plan.scope.map((item) => `- ${item}`);
+  const rule =
+    'A finding in lines that did not change since that round is a blocker or a major only when something could land that is not verified, reviewed or approved, or when the change harms the data, secrets or repository of its users. Otherwise it is minor.';
+  assert.equal(
+    scopeBlock('review', plan, 3, ['major | new.ts:4 | the total ignores the tax']),
+    [
+      '## Review scope',
+      '',
+      'Role: review. Round 2. Head limit 3. The change moved since round 1.',
+      '',
+      'This is a follow-up. Check first whether the findings of round 1 below are cured. Then judge the delta and what it touches.',
+      rule,
+      '',
+      'Findings of round 1:',
+      '- major | new.ts:4 | the total ignores the tax',
+      '',
+      'Delta paths:',
+      '- new.ts',
+      '',
+      'Required items of the view:',
+      ...scope,
+      '',
+    ].join('\n'),
+  );
+  // An approval that went stale has no findings left to check.
+  const approved = scopeBlock('review', plan, 3, []);
+  assert.match(approved, /This is a follow-up\. Judge the delta and what it touches\./u);
+  assert.doesNotMatch(approved, /Findings of round/u);
+});
+
+test('the first round, and one after new required paths, judge the whole change', () => {
+  const first = planRound({ newest: null, view, rounds: 3, shortCheck: false });
+  if (first.status !== 'review') throw new Error('unreachable');
+  assert.doesNotMatch(scopeBlock('r', first, 3, ['major | new.ts:4 | x']), /follow-up/u);
+  const validity = {
+    status: 'stale',
+    delta: { paths: ['new.ts'] },
+    requiredPathsChanged: true,
+  } as const;
+  const widened = planRound({
+    newest: { ...stale(1, ['new.ts']), validity },
+    view,
+    rounds: 3,
+    shortCheck: false,
+  });
+  if (widened.status !== 'review') throw new Error('unreachable');
+  assert.equal(widened.whole, true);
+  const block = scopeBlock('r', widened, 3, ['major | new.ts:4 | x']);
+  assert.match(block, /review the change again, at least the delta\./u);
+  assert.doesNotMatch(block, /follow-up/u);
+});
+
 const work = {
   repository: 'one/project',
   role: 'reader',
