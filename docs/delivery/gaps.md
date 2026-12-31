@@ -75,7 +75,7 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   with `--request-file`—do not run on GitLab, Bitbucket, Gitea, or other non-GitHub hosts (on
   GitHub, single-user review supports `github.com` and a configured GitHub Enterprise
   `githubHost`, the latter verified against recorded answers rather than a live Enterprise server).
-  Update any GitHub merge-queue workflow to Temrax 1.6.4 before sending criteria-bound approvals,
+  Update any GitHub merge-queue workflow to Temrax 1.6.1 or newer before sending criteria-bound approvals,
   or the older workflow refuses them as `record_stale`.
 - **Test values that never reach Temrax.** For tools without a built-in report hook,
   Temrax passes the report file path in `TEMRAX_PROOF`. If a runner drops the variable or a
