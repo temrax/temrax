@@ -1,9 +1,36 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { project } from './support/init-project.ts';
 import { commitAll } from './support/test-command.ts';
+
+test('init reports a build proposal only for output ignored by Git and keeps the project scripts', async (t) => {
+  const tax = JSON.stringify({
+    name: 'tax',
+    main: 'dist/index.js',
+    scripts: { build: 'node build.cjs' },
+  });
+  const p = project(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0', tax: '*' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
+    'packages/tax/package.json': tax,
+    'packages/tax/build.cjs': "require('node:fs').mkdirSync('dist');",
+    'packages/tax/.gitignore': '/dist/\n',
+    'cart.test.ts': "import 'tax';",
+  });
+  const { exit, answer } = await p.init('--json');
+  assert.equal(exit, 0, JSON.stringify(answer));
+  assert.match((answer.notes ?? []).join('\n'), /npm run build --workspace=tax && vitest run/u);
+  assert.equal(existsSync(join(p.folder, 'packages/tax/dist')), false);
+  assert.equal(readFileSync(join(p.folder, 'packages/tax/package.json'), 'utf8'), tax);
+  assert.equal(p.commands().length, 1);
+});
 
 for (const filtered of [true, false]) {
   test(
