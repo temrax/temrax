@@ -8,7 +8,8 @@ import { defaultBranchAnswer, platform } from '../../vcs-github/test/support/wor
 import { run } from '../src/cli.ts';
 import { localMergeHint } from '../src/commands/deliver-main.ts';
 import { criteriaStop, cures } from '../src/cures.ts';
-import { deliverProject, project } from '../src/deliver.ts';
+import { project } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { staleBaseHint, updateUnconfirmedMergeMessage } from '../src/gate.ts';
 import { inspectRemoteBranches, parsePushOrigin } from '../src/git-push.ts';
 import { directCommitsSentence } from '../src/observe.ts';

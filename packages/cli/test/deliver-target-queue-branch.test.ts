@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliverProject } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath } from './support/world.ts';
 import { setup } from './support/delivery.ts';

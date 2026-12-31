@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
-import { inCommand } from '@temrax/core';
 import { reading } from '../../core/test/support/live-answers.ts';
 import { EXIT } from '../src/outcome.ts';
 import { example } from './support/deliver-main.ts';
@@ -10,7 +11,7 @@ test('a delivery looks afresh right before its merge and its push, and forgets a
   const { world, run, watch } = await example(t);
   const steps: { readonly step: string; readonly reading: number }[] = [];
   watch.seen = (step) => steps.push({ step, reading: reading() });
-  assert.equal(await inCommand(() => run()), EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(await run(), EXIT.passed, JSON.stringify(world.last()));
   const looks = ['merge', 'push'].map((change) => {
     const at = steps.findIndex(({ step }) => step === change);
     const now = steps[at]!.reading;
@@ -38,10 +39,28 @@ test('a setting that came in during the delivery stops it before the merge', asy
     if (step === 'github' && ++questions === 1)
       git(world.work, ['config', 'filter.toy.clean', 'cat']);
   };
-  await assert.rejects(
-    inCommand(() => run()),
-    { code: 'base_changed' },
-  );
+  await assert.rejects(run(), { code: 'base_changed' });
   assert.equal(current(), world.head);
   assert.deepEqual(pushes, []);
+});
+
+test('every test delivers the way the program does, as one command with a memory', () => {
+  const packages = join(import.meta.dirname, '..', '..');
+  const past = readdirSync(packages)
+    .map((name) => `${name}/test`)
+    .filter((folder) => existsSync(join(packages, folder)))
+    .flatMap((folder) =>
+      readdirSync(join(packages, folder), { recursive: true, encoding: 'utf8' }).map(
+        (file) => `${folder}/${file.replaceAll('\\', '/')}`,
+      ),
+    )
+    .filter((file) => file.endsWith('.ts'))
+    .filter((file) => file !== 'cli/test/support/deliver-command.ts')
+    .filter((file) =>
+      /import (?:\{[^}]*\bdeliverProject\b[^}]*\}|\* as \w+) from '[^']*\/src\/deliver\.ts'/u.test(
+        readFileSync(join(packages, file), 'utf8'),
+      ),
+    );
+  // They would ask Git everything anew, which no user's delivery does. `support/deliver-command.ts` does not.
+  assert.deepEqual(past, []);
 });

@@ -10,7 +10,8 @@ import {
   objectFile,
   swapObjectFile,
 } from '../../supervisor/test/support/loose-objects.ts';
-import { deliverProject, project } from '../src/deliver.ts';
+import { project } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
 import { setup } from './support/delivery.ts';
@@ -71,6 +72,14 @@ for (const moment of ['never', 'before the delivery', 'while the tests run'] as 
       assert.equal(await delivery, EXIT.domainBlocked);
       const { decision } = JSON.parse(world.world.lines.at(-1)!);
       assert.equal(decision.reasons[0].code, 'assignment_missing');
+    } else if (moment === 'while the tests run') {
+      // The command read and checked the settings before the tests. The gate reads the object anew.
+      assert.equal(await delivery, EXIT.jobBlocked);
+      const { outcome, reason, decision, merge } = JSON.parse(world.world.lines.at(-1)!);
+      assert.deepEqual(
+        [outcome, reason.code, decision, merge],
+        ['refused', 'git_failed', null, null],
+      );
     } else await assert.rejects(delivery, { code: 'git_failed', message: /Run "git fsck"/u });
     assert.deepEqual(service.advances(), []);
   });

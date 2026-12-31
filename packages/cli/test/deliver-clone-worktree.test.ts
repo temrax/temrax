@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { deliverProject, project } from '../src/deliver.ts';
+import { project } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';

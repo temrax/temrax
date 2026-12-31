@@ -25,9 +25,9 @@ import {
   baseImpactBeforeVerify,
   checkDefaultBranch,
   checkoutPull,
-  deliverProject,
   project,
 } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import type { DoctorReport } from '../src/doctor.ts';
 import { gateVerified } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';

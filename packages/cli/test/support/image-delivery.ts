@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { run } from '../../src/cli.ts';
-import { deliverProject } from '../../src/deliver.ts';
+import { deliverProject } from './deliver-command.ts';
 import { placesOf } from '../../src/places.ts';
 import { storeQa } from '../../src/qa.ts';
 import { sha256 } from '../../src/qa-order.ts';

@@ -21,7 +21,8 @@ import {
   toyRepository,
 } from '../../verify/test/support/world.ts';
 import { run } from '../src/cli.ts';
-import { deliverProject, project } from '../src/deliver.ts';
+import { project } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { type Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';

@@ -28,7 +28,8 @@ import {
 } from '../../vcs-github/test/support/settings-answers.ts';
 import { MISSING, ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
-import { checkoutPull, deliverProject } from '../src/deliver.ts';
+import { checkoutPull } from '../src/deliver.ts';
+import { deliverProject } from './support/deliver-command.ts';
 import { forgetMaker, newCheckout, removeDeadCheckouts } from '../src/gate-checkouts.ts';
 import type { Host } from '../src/host.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
