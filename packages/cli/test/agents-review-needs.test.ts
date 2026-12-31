@@ -9,10 +9,12 @@ import { resolveConfig } from '@temrax/core/config';
 import { describeAgents } from '../src/agents/matrix.ts';
 import { EXIT } from '../src/outcome.ts';
 import { makeProject, READY, verifyOnly } from './support/agents-world.ts';
+import { memoryProject, type MemoryProject } from './support/agents-decisions.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
-const fileOf = (project: Project) => JSON.parse(textOf(project));
+const fileOf = (project: Project | MemoryProject) =>
+  'file' in project ? project.file : JSON.parse(textOf(project));
 const call = (project: Project, command: string, ...options: string[]) =>
   project.run('agents', command, '--repository', project.folder, ...options);
 async function written(project: Project, command: string, ...options: string[]) {
@@ -30,7 +32,7 @@ async function refused(project: Project, command: string, ...options: string[]) 
 }
 const describe = (file: object) =>
   describeAgents(resolveConfig({ project: JSON.stringify(file) }), READY);
-const releases = (project: Project) =>
+const releases = (project: Project | MemoryProject) =>
   Object.fromEntries(
     (fileOf(project).security?.providerData ?? []).map(
       ({ provider, operations }: { provider: string; operations: string[] }) => [
@@ -45,6 +47,11 @@ const OPENAI = ['--written-by', 'openai'];
 async function reviewed(t: TestContext, writers: string, setup = 'review') {
   const project = makeProject(t, verifyOnly);
   await written(project, 'apply', '--setup', setup, '--writers', writers);
+  return project;
+}
+function memoryReviewed(writers: string, setup: 'review' | 'review-and-qa' = 'review') {
+  const project = memoryProject(verifyOnly);
+  project.apply(setup, { writers });
   return project;
 }
 
@@ -104,11 +111,14 @@ test('one model for both reviews is said for a model that only one of the two li
   );
 });
 
-test('a model with another first review shows the second one that follows from it', async (t) => {
-  const project = await reviewed(t, 'claude,codex,antigravity');
-  const second = ['--second', 'claude-opus-5-6:high,gpt-6.3-astra:high'];
-  await written(project, 'review', ...OPENAI, '--by', 'google', ...second);
-  await written(project, 'review', '--written-by', 'gpt-6.1-sol', '--by', 'anthropic');
+test('a model with another first review shows the second one that follows from it', () => {
+  const project = memoryReviewed('claude,codex,antigravity');
+  project.review({
+    writtenBy: 'openai',
+    by: 'google',
+    second: 'claude-opus-5-6:high,gpt-6.3-astra:high',
+  });
+  project.review({ writtenBy: 'gpt-6.1-sol', by: 'anthropic' });
   const rows = describe(fileOf(project))
     .pairings.filter(({ author }) => author.family === 'gpt')
     .map(({ agent, author, reviewer }) => [agent, author.model, reviewer?.model]);
@@ -119,7 +129,7 @@ test('a model with another first review shows the second one that follows from i
     ['second-review', 'gpt-6.1-sol', 'gpt-6.3-astra'],
   ]);
   // Without a difference there is no line of its own.
-  await written(project, 'review', '--written-by', 'gpt-6.1-sol', '--by', 'google');
+  project.review({ writtenBy: 'gpt-6.1-sol', by: 'google' });
   const { pairings } = describe(fileOf(project));
   assert.equal(
     pairings.filter(({ agent, author }) => agent === 'second-review' && author.model).length,
@@ -216,21 +226,21 @@ test('an author made known for a list is no writer once the review is off', asyn
   await off(former);
 });
 
-test('a review by hand with the usual name of a second one stays when the review turns off', async (t) => {
+test('a review by hand with the usual name of a second one stays when the review turns off', () => {
   for (const policy of ['other-family', 'any'])
     for (const writtenBy of [
       undefined,
       // A list for an author makes it no second review. What the policy says counts.
       [{ role: 'second-review', family: 'claude', profiles: ['openai-review'] }],
     ]) {
-      const project = await reviewed(t, 'claude');
+      const project = memoryReviewed('claude');
       const file = { ...fileOf(project), schemaVersion: 10 };
       const byHand = { role: 'second-review', policy };
       file.router.assignments.push({ role: 'second-review', profiles: ['openai-review'] });
       file.review = { ...file.review, writtenBy };
       file.review.familyPolicy.push(byHand);
       project.write(file);
-      await written(project, 'apply', '--setup', 'verify');
+      project.apply('verify');
       const { router, review, models } = fileOf(project);
       assert.deepEqual(router.assignments, [
         { role: 'second-review', profiles: ['openai-review'] },
@@ -244,13 +254,13 @@ test('a review by hand with the usual name of a second one stays when the review
     }
 });
 
-test('a list for a review by hand under the usual name brings the release that it needs', async (t) => {
-  const project = await reviewed(t, 'claude');
+test('a list for a review by hand under the usual name brings the release that it needs', () => {
+  const project = memoryReviewed('claude');
   const file = fileOf(project);
   file.router.assignments.push({ role: 'second-review', profiles: ['openai-review'] });
   file.review.familyPolicy.push({ role: 'second-review', policy: 'other-family' });
   project.write(file);
-  await written(project, 'review', ...ANTHROPIC, '--by', 'openai', '--second', 'google');
+  project.review({ writtenBy: 'anthropic', by: 'openai', second: 'google' });
   assert.deepEqual(releases(project), { openai: 'review', google: 'review' });
 });
 
@@ -322,36 +332,37 @@ test('a vendor stands for the first of its models in the list that is written', 
 });
 
 test('a vendor stands for its model in the own list, then the general one, then another, then the suggestion', async (t) => {
-  const reviewerOf = (project: Project, family: string) => {
+  const reviewerOf = (project: Project | MemoryProject, family: string) => {
     const { reviewer } = describe(fileOf(project)).pairings.find(
       ({ author }) => author.family === family && author.model === null,
     )!;
     return `${reviewer?.model}:${reviewer?.effort}`;
   };
   const byAnthropic = ['--by', 'anthropic'];
-  const byFable = [...OPENAI, '--by', 'claude-fable-5-2:high'];
+  const byFableCli = [...OPENAI, '--by', 'claude-fable-5-2:high'];
   const google = ['--written-by', 'google'];
+  const byFable = { writtenBy: 'openai', by: 'claude-fable-5-2:high' };
 
   // Opus stands in the general list and Fable in the one for work of OpenAI.
   const both = await reviewed(t, 'claude,codex');
-  await written(both, 'review', ...byFable);
+  await written(both, 'review', ...byFableCli);
   await written(both, 'review', ...OPENAI, ...byAnthropic);
   assert.equal(reviewerOf(both, 'gpt'), 'claude-fable-5-2:high');
   await written(both, 'review', ...google, ...byAnthropic);
   assert.equal(reviewerOf(both, 'gemini'), 'claude-opus-5-6:high');
 
   // The general list names nobody of Anthropic.
-  const another = await reviewed(t, 'claude');
-  await written(another, 'review', ...byFable);
-  await written(another, 'review', ...google, ...byAnthropic);
+  const another = memoryReviewed('claude');
+  another.review(byFable);
+  another.review({ writtenBy: 'google', by: 'anthropic' });
   assert.equal(reviewerOf(another, 'gemini'), 'claude-fable-5-2:high');
 
   // No list names anybody of the vendor.
-  const none = await reviewed(t, 'claude');
-  await written(none, 'review', ...OPENAI, ...byAnthropic);
+  const none = memoryReviewed('claude');
+  none.review({ writtenBy: 'openai', by: 'anthropic' });
   assert.equal(reviewerOf(none, 'gpt'), 'claude-opus-5-6:high');
-  const other = await reviewed(t, 'codex');
-  await written(other, 'review', ...ANTHROPIC, '--by', 'openai');
+  const other = memoryReviewed('codex');
+  other.review({ writtenBy: 'anthropic', by: 'openai' });
   assert.equal(reviewerOf(other, 'claude'), 'gpt-6.1-sol:xhigh');
 });
 

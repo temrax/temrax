@@ -1,25 +1,124 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { gitMarkerStore, readMarker, selectCommands } from '@temrax/verify';
+import type { TestCommandConfig } from '@temrax/schema/config';
+import { gitMarkerStore, readCommandChange, readMarker, selectCommands } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { APPROVE, CONTRACT, MARKER_REF } from './support/verify-marker.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, removeAll } from './support/world.ts';
 import { EXIT } from '../src/outcome.ts';
 import { contractHead } from '../../gate/test/support/world.ts';
 import { type Host } from '../src/host.ts';
 import { ABSENT_GREEN, APPROVER, gateWorld, git, teamGateConfig } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
-import { command, commandWorld, configuration, TOOL } from './support/test-command.ts';
+import {
+  command,
+  commandWorld,
+  configuration,
+  makeRepository,
+  TOOL,
+} from './support/test-command.ts';
 import {
   backend,
   web,
   docs,
   commands,
+  all,
   reason,
   commandFiles as files,
+  files as renameFiles,
 } from './support/command-paths.ts';
+
+const stackOf = (list: readonly TestCommandConfig[]) => ({
+  adapter: 'command' as const,
+  commands: list,
+});
+// The whole selection: what runs, and every command left out with its reason.
+const answer = (
+  list: readonly TestCommandConfig[],
+  { run, skipped }: ReturnType<typeof selectCommands>,
+  expected: readonly string[],
+  changed: readonly string[],
+) => {
+  assert.deepEqual(run.map((c) => c.name).sort(), expected, changed.join(' '));
+  assert.deepEqual(
+    skipped,
+    list.filter((c) => !expected.includes(c.name)).map(({ name }) => ({ name, reason })),
+    changed.join(' '),
+  );
+};
+
+const owned = (name: string, paths?: string[]) => command({ name, paths });
+const protectedScope = [
+  owned('backend', ['backend/', 'shared/']),
+  owned('docs', ['docs/']),
+  owned('web', ['.mvn/wrapper/', 'shared/', 'temrax.config.json', 'web/']),
+];
+const withLint = [...protectedScope, owned('lint')];
+const unscoped = all.map((name) => owned(name));
+
+test('one changed set selects the owners, or everything when a path has none', () => {
+  for (const [list, changed, expected] of [
+    [commands, ['shared/a'], ['backend', 'web']],
+    [commands, ['WEB/a'], all],
+    [commands, ['web-old/a'], all],
+    [commands, ['README', 'web/a'], all],
+    [protectedScope, ['backend/a'], ['backend']],
+    [withLint, ['web/a'], ['lint', 'web']],
+    [withLint, ['README', 'web/a'], ['backend', 'docs', 'lint', 'web']],
+    [unscoped, ['web/a'], all],
+    [protectedScope, ['temrax.config.json'], all],
+    [protectedScope, ['shared/a', 'temrax.config.json'], all],
+  ] as const)
+    answer(list, selectCommands(stackOf(list), changed), expected, changed);
+});
+
+test('a config file without owner beside a shared path selects everything', () => {
+  const changed = ['shared/a', 'temrax.config.json'];
+  answer(commands, selectCommands(stackOf(commands), changed), all, changed);
+});
+
+test('a rename selects by both of its paths', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-rename-')));
+  t.after(() => removeAll(root));
+  const repository = makeRepository(root, renameFiles);
+  const base = git(repository, ['rev-parse', 'HEAD']);
+  const move = (from: string, to: string) => git(repository, ['mv', from, to]);
+  for (const [list, rename, changed, expected] of [
+    [commands, () => move('backend/a', 'outside'), ['backend/a', 'outside'], all],
+    [
+      commands,
+      () => {
+        mkdirSync(join(repository, 'web'), { recursive: true });
+        move('outside-file', 'web/moved-in');
+      },
+      ['outside-file', 'web/moved-in'],
+      all,
+    ],
+    [
+      protectedScope,
+      () => move('backend/a', 'backend/moved'),
+      ['backend/a', 'backend/moved'],
+      ['backend'],
+    ],
+  ] as const) {
+    git(repository, ['switch', '--quiet', '--detach', base]);
+    rename();
+    git(repository, ['commit', '-qm', 'Rename']);
+    const head = git(repository, ['rev-parse', 'HEAD']);
+    const change = await readCommandChange(
+      { repository, git: gitPath() },
+      base,
+      head,
+      stackOf(list),
+    );
+    assert.deepEqual(change.changed, changed, changed.join(' '));
+    assert.equal(change.recovered, false);
+    answer(list, change.commands, expected, changed);
+  }
+});
 
 test('an unscoped check cannot hide an unowned file or a wrapper', () => {
   const stack = {
