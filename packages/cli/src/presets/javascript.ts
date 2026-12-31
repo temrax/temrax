@@ -8,6 +8,7 @@ import { commandWords } from '../commands/command-line.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import { isNodeTestFile } from './account-coverage.ts';
 import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
+import { workspaceBuildNotes } from './javascript-build.ts';
 import { isWorkspaceRootEchoPlaceholder } from './javascript-dispatch.ts';
 import {
   GENERIC_EXAMPLE,
@@ -2256,11 +2257,12 @@ export function commands(project: PresetProject): PresetAnswer {
 }
 
 function planCommands(
-  { paths, read }: PresetProject,
+  project: PresetProject,
   { root, memberFolders, sources }: ReturnType<typeof workspaceIn>,
   depth = 0,
   cwdPrefix = '',
 ): PresetAnswer {
+  const { paths, read } = project;
   const has = (path: string) => paths.includes(path);
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
   if (depth === 0 && has('rush.json') && !has('package.json')) {
@@ -3407,6 +3409,7 @@ function planCommands(
   }
 
   const result: PresetCommand[] = [];
+  const notes = new Set<string>();
   const environment: string[] = [];
   const usedNames = new Set<string>();
   const seenKeys = new Set<string>();
@@ -3434,6 +3437,29 @@ function planCommands(
     );
     if (typeof command === 'string') return command;
     result.push(command);
+    if (members.length && project.ignored) {
+      const selected = new Set([target.scope]);
+      if (target.scope === '.') {
+        for (const folder of memberFolders) {
+          if (
+            !excludedMembers.has(folder) &&
+            (executedRootMembers.has(folder) || allCoveredBy.has(target.runner))
+          )
+            selected.add(folder);
+        }
+      }
+      for (const note of workspaceBuildNotes({
+        project,
+        root,
+        memberMap,
+        selected,
+        pm,
+        target,
+        command,
+        cwdPrefix,
+      }))
+        notes.add(note);
+    }
     if (command.reports === 'stdout' && !environment.includes('PLAYWRIGHT_BROWSERS_PATH')) {
       environment.push('PLAYWRIGHT_BROWSERS_PATH');
     }
@@ -3521,8 +3547,7 @@ function planCommands(
     if (!isRealTestScript(rawTestScript)) {
       if (depth === 0 && nested.length > 0) {
         return planNestedSubprojects(
-          paths,
-          read,
+          project,
           nested,
           mainTestFiles,
           nestedDirs,
@@ -3668,7 +3693,9 @@ function planCommands(
   return {
     commands: result,
     environment,
+    ...(notes.size ? { notes: [...notes] } : {}),
     keepAdapter:
+      !notes.size &&
       (pm === 'npm' || pm === 'pnpm') &&
       !disablePnpmVersionManage &&
       fitsLegacy &&
@@ -4270,8 +4297,7 @@ function findMainJsTestFile(
 }
 
 function planNestedSubprojects(
-  paths: readonly string[],
-  read: PresetProject['read'],
+  parent: PresetProject,
   nested: readonly NestedProject[],
   mainTestFiles: number,
   nestedDirs: ReadonlySet<string>,
@@ -4279,6 +4305,7 @@ function planNestedSubprojects(
   notRun: NotRun[],
   cwdPrefix = '',
 ): PresetAnswer {
+  const { paths, read } = parent;
   interface AdoptedCommand {
     readonly command: PresetCommand;
     readonly folder: string;
@@ -4305,7 +4332,11 @@ function planNestedSubprojects(
       .filter((path) => path.startsWith(prefix))
       .map((path) => path.slice(prefix.length));
     const subRead: PresetProject['read'] = (path) => read(`${entry.folder}/${path}`);
-    const project = { paths: subPaths, read: subRead };
+    const project = {
+      paths: subPaths,
+      read: subRead,
+      ...(parent.ignored && { ignored: (path: string) => parent.ignored!(prefix + path) }),
+    };
     const workspace = workspaceIn(project);
     let testFiles = entry.testFiles;
     if (typeof workspace.memberFolders !== 'string') {
