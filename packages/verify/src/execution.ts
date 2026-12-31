@@ -11,12 +11,15 @@ import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
   createReadStream,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -80,7 +83,6 @@ import {
   containingSubmodule,
   openedName,
   resolveCommit,
-  trackedEntries,
   type CheckoutIndex,
   type GitRepository,
   type TrackedEntry,
@@ -309,14 +311,49 @@ const sortedEntries = (values: Readonly<Record<string, string>>) =>
     .sort()
     .map((name) => [name, sha256(values[name]!)]);
 
-function fileDigest(path: string): string {
-  if (!lstatSync(path).isFile()) throw new TypeError('A tool file must be a regular file');
-  return sha256(readFileSync(path));
+// A runtime among the tools can have a hundred megabytes, so its bytes pass through one small
+// buffer. Every use fills and empties it within one synchronous call.
+const toolBytes = Buffer.allocUnsafe(256 * 1024);
+
+/** The SHA-256 of a regular file's bytes. The caller has checked what kind of file it is. */
+type BytesDigest = (path: string) => string;
+
+const readBytes: BytesDigest = (path) => {
+  const hash = createHash('sha256');
+  const file = openSync(path, 'r');
+  try {
+    for (let read = readSync(file, toolBytes); read > 0; read = readSync(file, toolBytes))
+      hash.update(toolBytes.subarray(0, read));
+  } finally {
+    closeSync(file);
+  }
+  return hash.digest('hex');
+};
+
+/**
+ * Reads the bytes of each file only at its first use. It knows bytes and never whether a path is a
+ * regular file or a link: every use checks that itself. For one synchronous call only, since a
+ * later change of a file it has read would stay unseen.
+ */
+function readBytesOnce(): BytesDigest {
+  const digests = new Map<string, string>();
+  return (path) => {
+    const known = digests.get(path);
+    if (known !== undefined) return known;
+    const digest = readBytes(path);
+    digests.set(path, digest);
+    return digest;
+  };
 }
 
-function executableDigest(path: string, allowSymlink: boolean): string {
+function fileDigest(path: string, bytesDigest: BytesDigest): string {
+  if (!lstatSync(path).isFile()) throw new TypeError('A tool file must be a regular file');
+  return bytesDigest(path);
+}
+
+function executableDigest(path: string, allowSymlink: boolean, bytesDigest: BytesDigest): string {
   const status = lstatSync(path);
-  if (status.isFile()) return sha256(readFileSync(path));
+  if (status.isFile()) return bytesDigest(path);
   if (allowSymlink && status.isSymbolicLink()) {
     const link = readlinkSync(path);
     let real: string;
@@ -332,7 +369,7 @@ function executableDigest(path: string, allowSymlink: boolean): string {
         kind: 'symlink',
         link,
         real,
-        target: sha256(readFileSync(real)),
+        target: bytesDigest(real),
       }),
     );
   }
@@ -343,24 +380,24 @@ function executableDigest(path: string, allowSymlink: boolean): string {
   );
 }
 
-function toolDigest(tool: ToolCommand, allowSymlink = false): string {
+function toolDigest(tool: ToolCommand, allowSymlink = false, bytesDigest = readBytes): string {
   if (!isAbsolute(tool.executable)) throw new TypeError('A tool executable must be absolute');
   const seen = new Set<string>();
   const argFiles = tool.args
     .filter((arg) => isAbsolute(arg))
     .map((arg) => {
       seen.add(arg);
-      return [arg, fileDigest(arg)] as const;
+      return [arg, fileDigest(arg, bytesDigest)] as const;
     });
   const extraFiles = [...new Set(tool.files ?? [])].sort().flatMap((path) => {
     if (!isAbsolute(path)) throw new TypeError('A tool file must be absolute');
-    const digest = fileDigest(path);
+    const digest = fileDigest(path, bytesDigest);
     return seen.has(path) ? [] : ([[path, digest]] as const);
   });
   const files = [...argFiles, ...extraFiles];
   return sha256(
     canonicalJson({
-      executable: executableDigest(tool.executable, allowSymlink),
+      executable: executableDigest(tool.executable, allowSymlink, bytesDigest),
       args: [...tool.args],
       files,
     }),
@@ -371,18 +408,19 @@ function toolDigest(tool: ToolCommand, allowSymlink = false): string {
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
  * every tool with the digest of its executable (regular file, or for Python a verified symlink
  * with its link and resolved target bytes), of each absolute file among its arguments and of any
- * bound auxiliary files, read now. The digest must match the binding both before and
- * after every dispatch, including the final command.
+ * bound auxiliary files, read now: the bytes of a file that several tools share only once. The
+ * digest must match the binding both before and after every dispatch, including the final command.
  */
 export function environmentProfileDigest(
   environment: Readonly<Record<string, string>>,
   tools: ReadonlyMap<string, ToolCommand>,
 ): string {
+  const bytesDigest = readBytesOnce();
   const toolDigests = [...tools.keys()]
     .sort()
     .map((name) => [
       name,
-      toolDigest(tools.get(name)!, name === 'python' || name.startsWith('python:')),
+      toolDigest(tools.get(name)!, name === 'python' || name.startsWith('python:'), bytesDigest),
     ]);
   return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
 }
@@ -1781,7 +1819,6 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
       reason: start === 'profile_changed' ? 'profile_mismatch' : 'tree_changed',
     };
 
-  context.tracked = await trackedEntries(checkout, binding.head);
   context.linkTexts = canonicalJson(linkTexts(checkout.repository, context.tracked));
   // Reuse only under a covering tier-3 grant (REQ-STACK-003) and a journal folder read exactly.
   if (casePlan === null && input.reuse !== undefined && records !== null) {
@@ -1925,12 +1962,13 @@ async function boundState(
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
   if (at === 'start') {
-    const entries = await cleanEntries(checkout, binding.head);
-    if (!entries) return 'tree_changed';
+    const clean = await cleanEntries(checkout, binding.head);
+    if (!clean) return 'tree_changed';
+    context.tracked = clean.tracked;
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
     context.baseline = new Map(
-      entries.map((entry) => [entry, ignoreFileDigest(checkout.repository, entry)]),
+      clean.untracked.map((entry) => [entry, ignoreFileDigest(checkout.repository, entry)]),
     );
     return null;
   }
@@ -2702,9 +2740,9 @@ export async function currentReceipts(
     environmentProfileDigest(input.environment, input.tools) !== binding.profile
   )
     return false;
-  const entries = await cleanEntries(checkout, binding.head);
-  if (!entries) return false;
-  const tracked = await trackedEntries(checkout, binding.head);
+  const clean = await cleanEntries(checkout, binding.head);
+  if (!clean) return false;
+  const { untracked: entries, tracked } = clean;
   const environment = sha256(canonicalJson(sortedEntries(input.environment)));
   const policy = canonicalJson(host.policy());
   const series = commandSeries(input);

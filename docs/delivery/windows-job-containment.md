@@ -30,8 +30,9 @@ Record normal completion only after the job's completion port delivers
 `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and the output reader observes EOF. A missing notification,
 read failure or outstanding writer leaves completion unconfirmed. Persist a non-EOF read error before the helper exits. Persist the receipt atomically.
 
-**Helper loss.** Verify helper death by PID and birth time. A recorded root must also be
-gone. The keeper owns the only lasting job handle. Its death closes that handle and
+**Helper loss.** Verify helper death by PID and birth time. The process that started the helper
+holds its handle and may use it to see that the helper still runs, never that it ended. A recorded
+root must also be gone. The keeper owns the only lasting job handle. Its death closes that handle and
 triggers kill-on-close. Cleanup checks the fixed job name. In normal use the name is
 already gone (`ERROR_FILE_NOT_FOUND`). If a handle still exists, cleanup must reopen
 the job, terminate remaining members and confirm zero. Other errors leave the end

@@ -243,6 +243,8 @@ const labelPattern = /^[a-z][a-z0-9_-]{0,63}$/;
 const acquisitionPattern = /^[0-9a-f]{32}$/;
 const leasePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const reportStateEveryMs = 1000;
+/** The pause between two looks at a job that is seen running or only owes its receipt. */
+const shortPollMs = 20;
 const outputStallMs = 5000;
 const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
 const sameIdentity = (a: ProcessIdentity, b: ProcessIdentity) =>
@@ -857,12 +859,18 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           terminal = settled.state;
           break;
         }
-        const state = stop ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
-        if (isTerminal(state)) {
+        // While the supervisor sees the job plainly running, there is nothing to inspect yet.
+        const running = !stop && supervisor.seenRunning?.(ticket) === true;
+        const state = running
+          ? undefined
+          : stop
+            ? supervisor.cancel(ticket)
+            : supervisor.inspect(ticket);
+        if (state !== undefined && isTerminal(state)) {
           terminal = state;
           break;
         }
-        if (state.state === 'unconfirmed') {
+        if (state?.state === 'unconfirmed') {
           // A helper failure behind an unproven state ends the wait at once, with its cause.
           if (state.helper !== undefined)
             return { outcome: 'unconfirmed', reason: state.reason, helper: state.helper };
@@ -877,7 +885,9 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           nextReport = now + slots.reportIntervalMs;
           options.report?.(now - started);
         }
-        await delay(Math.min(pollMs, 200));
+        // An empty job owes its receipt, which its keeper publishes next.
+        const owed = state?.state === 'unconfirmed' && state.reason === 'writer-outstanding';
+        await delay(Math.min(pollMs, running || owed ? shortPollMs : 200));
       }
       saveEnd(jobDirectory(acquisition), acquisition, ticket);
       const drainUntil = Date.now() + outputStallMs;

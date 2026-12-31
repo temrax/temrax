@@ -17,12 +17,10 @@ import { planBinding } from './binding.ts';
 import { recordDigest } from './canonical.ts';
 import { commandPlanMatches, readCommandChange, requiresAllCommands } from './command-selection.ts';
 import {
-  checkSubmodules,
+  compareCheckout,
   hasLine,
   isAncestor,
-  workingTreeDifference,
-  resolveCommit,
-  treeOf,
+  commitsAt,
   untrustedConfigurationKeys,
   type GitRepository,
 } from './git.ts';
@@ -122,13 +120,12 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   // The repository's own configuration is read before any other Git call can act on it.
   const keys = await untrustedConfigurationKeys(candidate);
   if (keys.length > 0) return { outcome: 'refused', reason: 'unsafe_git_configuration', keys };
-  const head = await resolveCommit(candidate, 'HEAD');
-  const base = await resolveCommit(candidate, input.base);
-  if (head === null || base !== input.base) return { outcome: 'refused', reason: 'unbound_plan' };
-  const modules = await checkSubmodules(candidate, head, base);
-  if (modules.issue)
-    return { outcome: 'refused', reason: 'unsupported_submodule', ...modules.issue };
-  const difference = await workingTreeDifference(candidate, head);
+  const { base } = input;
+  const [checkedOut, known] = await commitsAt(candidate, ['HEAD', base]);
+  if (!checkedOut || known?.commit !== base) return { outcome: 'refused', reason: 'unbound_plan' };
+  const { commit: head, tree } = checkedOut;
+  const { issue, difference } = await compareCheckout(candidate, head, base);
+  if (issue) return { outcome: 'refused', reason: 'unsupported_submodule', ...issue };
   if (difference !== null) return { outcome: 'refused', reason: difference };
   if (!(await isAncestor(candidate, base, head)))
     return { outcome: 'refused', reason: 'base_not_ancestor' };
@@ -165,7 +162,7 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
     return { outcome: 'refused', reason: 'selection_unknown' };
   const binding = planBinding({
     head,
-    tree: await treeOf(candidate, head),
+    tree,
     base,
     contract: input.contract,
     profile: input.profile,

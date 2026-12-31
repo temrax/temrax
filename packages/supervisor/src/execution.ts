@@ -184,6 +184,8 @@ export function executionWith(
     start(slot: string, command: windows.Command): Promise<Ticket>;
     inspect(ticket: Ticket): State;
     cancel(ticket: Ticket): State;
+    /** Whether an inspection could not tell more yet; without it every round inspects. */
+    seenRunning?(ticket: Ticket): boolean;
   },
   slot: string,
   environment: Readonly<Record<string, string>> = {},
@@ -334,10 +336,12 @@ export function executionWith(
         for (;;) {
           aborted ||= command.signal?.aborted === true;
           expired ||= command.deadline !== undefined && Date.now() >= command.deadline;
-          state =
-            startFailed || aborted || expired || overflow
-              ? supervisor.cancel(ticket)
-              : supervisor.inspect(ticket);
+          const stop = startFailed || aborted || expired || overflow;
+          if (!stop && supervisor.seenRunning?.(ticket) === true) {
+            await delay(20);
+            continue;
+          }
+          state = stop ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
           if (ending.has(state.state)) break;
           // A helper failure behind an unproven state ends the wait at once, with its cause.
           const cause = helperOfState(state);

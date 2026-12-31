@@ -113,6 +113,38 @@ export async function approvalStoreOrigin(store: ApprovalStore): Promise<string 
   return tip === null ? null : readStoreOrigin(store, tip, broken);
 }
 
+/** Shows the bytes of each of these records that one tip of the store holds, checked against its digest. */
+async function visitRecords(
+  store: ApprovalStore,
+  digests: Iterable<string>,
+  visit: (digest: string, bytes: Buffer) => void,
+): Promise<void> {
+  const named = [...new Set(digests)].filter(isDigestName);
+  if (named.length === 0) return;
+  await checkStoreRef(store, broken);
+  const tip = await readStoreTip(store, broken);
+  if (tip === null) return;
+  const entries = await readStoreEntries(store, tip, broken);
+  const held = named.filter((digest) => entries.has(digest));
+  await forEachStoreBlob(store, held, entries, (digest, bytes) => {
+    if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+    visit(digest, bytes);
+  });
+}
+
+/**
+ * A blob under its own digest that is not the canonical text of a record of the kind was not written
+ * by this store.
+ */
+function storedRecord<K extends VerifyRecordKind>(bytes: Buffer, kind: K): VerifyRecords[K] {
+  try {
+    return readCanonicalRecord(decodeText(bytes), kind);
+  } catch (error) {
+    if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+    throw error;
+  }
+}
+
 /**
  * Reads stored records of one kind by their digests, all from one tip of the store. The store does
  * not hold a digest that the answer leaves out. A blob whose bytes do not hash to its name, or that
@@ -124,25 +156,41 @@ export async function readStoredRecords<K extends VerifyRecordKind>(
   kind: K,
 ): Promise<ReadonlyMap<string, VerifyRecords[K]>> {
   const records = new Map<string, VerifyRecords[K]>();
-  const named = [...new Set(digests)].filter(isDigestName);
-  if (named.length === 0) return records;
-  await checkStoreRef(store, broken);
-  const tip = await readStoreTip(store, broken);
-  if (tip === null) return records;
-  const entries = await readStoreEntries(store, tip, broken);
-  const held = named.filter((digest) => entries.has(digest));
-  await forEachStoreBlob(store, held, entries, (digest, bytes) => {
-    if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
-    // A blob under its own digest that is not the canonical text of a record of the kind was not
-    // written by this store.
-    try {
-      records.set(digest, readCanonicalRecord(decodeText(bytes), kind));
-    } catch (error) {
-      if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
-      throw error;
-    }
+  await visitRecords(store, digests, (digest, bytes) => {
+    records.set(digest, storedRecord(bytes, kind));
   });
   return records;
+}
+
+interface WantedRecord {
+  readonly digest: string;
+  readonly kind: VerifyRecordKind;
+}
+type RecordOf<W> = W extends { readonly kind: infer K extends VerifyRecordKind }
+  ? VerifyRecords[K]
+  : never;
+
+/**
+ * Reads records of several kinds together, all from one tip of the store and each as
+ * `readStoredRecords` reads it; `null` for one that the store does not hold or nobody wants.
+ */
+export async function readRecordSet<const W extends Readonly<Record<string, WantedRecord | null>>>(
+  store: ApprovalStore,
+  wanted: W,
+): Promise<{ readonly [N in keyof W]: RecordOf<W[N]> | null }> {
+  const names = Object.entries(wanted);
+  const found = new Map<string, VerifyRecords[VerifyRecordKind]>();
+  await visitRecords(
+    store,
+    names.flatMap(([, record]) => (record === null ? [] : [record.digest])),
+    (digest, bytes) => {
+      for (const [name, record] of names)
+        if (record?.digest === digest) found.set(name, storedRecord(bytes, record.kind));
+    },
+  );
+  return Object.fromEntries(names.map(([name]) => [name, found.get(name) ?? null])) as {
+    readonly [N in keyof W]: RecordOf<W[N]> | null;
+  };
 }
 
 /** The stored record a digest names, read as `readStoredRecords` reads; `null` when there is none. */

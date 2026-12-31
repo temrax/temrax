@@ -187,7 +187,9 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
         (result === '' || item.state === result) &&
         roleHas(item, 'implementer', implementer) &&
         roleHas(item, 'review', reviewer) &&
-        (item.id.toLowerCase().includes(words) || String(item.pullRequest).includes(words)),
+        (item.id.toLowerCase().includes(words) ||
+          String(item.pullRequest).includes(words) ||
+          item.title?.toLowerCase().includes(words)),
     ),
     // Unassigned work has no result, setup of an outcome or number.
     unbound: [result, implementer, reviewer, words].every((value) => value === '')
