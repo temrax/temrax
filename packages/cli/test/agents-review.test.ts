@@ -13,10 +13,12 @@ import { EXIT } from '../src/outcome.ts';
 import { describeAgents } from '../src/agents/matrix.ts';
 import type { Author, Setup } from '../src/agents/matrix.ts';
 import { makeProject, READY, verifyOnly } from './support/agents-world.ts';
+import { memoryProject, type MemoryProject } from './support/agents-decisions.ts';
 
 type Project = ReturnType<typeof makeProject>;
 const textOf = ({ folder }: Project) => readFileSync(join(folder, 'temrax.config.json'), 'utf8');
-const fileOf = (project: Project) => JSON.parse(textOf(project));
+const fileOf = (project: Project | MemoryProject) =>
+  'file' in project ? project.file : JSON.parse(textOf(project));
 const write = (project: Project, command: string, ...options: string[]) =>
   project.run('agents', command, '--repository', project.folder, ...options);
 async function written(project: Project, command: string, ...options: string[]) {
@@ -37,10 +39,15 @@ async function reviewed(t: TestContext) {
   await written(project, 'apply', '--setup', 'review', '--writers', 'claude,codex,antigravity');
   return project;
 }
+function memoryReviewed() {
+  const project = memoryProject(verifyOnly);
+  project.apply('review', { writers: 'claude,codex,antigravity' });
+  return project;
+}
 
 /** Who may review this work, in the order in which `review run` tries them. */
 function reviewersOf(
-  project: Project,
+  project: Project | MemoryProject,
   authors: readonly (readonly [family: string, model: string, kind?: DeclaredAuthor['kind']])[],
   first: string | null = null,
 ) {
@@ -53,7 +60,9 @@ function reviewersOf(
         entries: authors.map(([family, model, kind = 'author']) => ({ kind, family, model })),
       },
     }),
-    resolveConfig({ project: textOf(project) }),
+    resolveConfig({
+      project: 'file' in project ? JSON.stringify(project.file) : textOf(project),
+    }),
   );
   return answer.status === 'assigned'
     ? answer.eligible.map(({ profile: { model, effort } }) => `${model}:${effort}`)
@@ -369,41 +378,29 @@ test('a setup keeps the reviewers of an author with all they need, and no review
   assert.deepEqual(providers(), []);
 });
 
-test('review turns off with everything that the reviewers of single authors brought', async (t) => {
-  const project = makeProject(t, verifyOnly);
-  const on = ['--setup', 'review', '--writers'];
-  const off = async () => {
-    await written(project, 'apply', '--setup', 'verify');
+test('review turns off with everything that the reviewers of single authors brought', () => {
+  const project = memoryProject(verifyOnly);
+  const off = () => {
+    project.apply('verify');
     const { schemaVersion: _, router, ...rest } = fileOf(project);
     const { schemaVersion: __, ...before } = verifyOnly;
     assert.deepEqual([router, rest], [{ route: 'subscription-only' }, before]);
   };
-  await written(project, 'apply', ...on, 'claude');
-  await written(
-    project,
-    'review',
-    '--written-by',
-    'anthropic',
-    '--by',
-    'openai',
-    '--second',
-    'google',
+  project.apply('review', { writers: 'claude' });
+  project.review({ writtenBy: 'anthropic', by: 'openai', second: 'google' });
+  off();
+  project.apply('review', { writers: 'claude,codex,antigravity' });
+  project.review(
+    { writtenBy: 'anthropic', by: ASTRA, second: `${OPUS},${CARBON}` },
+    { writtenBy: 'gpt-6.1-sol', by: FABLE },
   );
-  await off();
-  await written(project, 'apply', ...on, 'claude,codex,antigravity');
-  await written(
-    project,
-    'review',
-    ...['--written-by', 'anthropic', '--by', ASTRA, '--second', `${OPUS},${CARBON}`],
-    ...['--written-by', 'gpt-6.1-sol', '--by', FABLE],
-  );
-  await off();
+  off();
 
   // A list that is replaced leaves no profile behind. It would look like that of a writer.
-  await written(project, 'apply', ...on, 'claude');
+  project.apply('review', { writers: 'claude' });
   const { models } = fileOf(project);
-  await written(project, 'review', '--written-by', 'anthropic', '--by', 'google');
-  await written(project, 'review', '--written-by', 'anthropic', '--by', 'openai');
+  project.review({ writtenBy: 'anthropic', by: 'google' });
+  project.review({ writtenBy: 'anthropic', by: 'openai' });
   assert.deepEqual(fileOf(project).models, models);
 });
 
@@ -491,9 +488,9 @@ test('what cannot be a reviewer or an author is refused, and the file stays', as
   }
 });
 
-test('a list of its own is checked like every other, and its dead end names the way out', async (t) => {
-  const project = await reviewed(t);
-  await written(project, 'review', '--written-by', 'openai', '--by', 'google');
+test('a list of its own is checked like every other, and its dead end names the way out', () => {
+  const project = memoryReviewed();
+  project.review({ writtenBy: 'openai', by: 'google' });
   const file = fileOf(project);
   const describe = (value: object, computer = READY) =>
     describeAgents(resolveConfig({ project: JSON.stringify(value) }), computer);

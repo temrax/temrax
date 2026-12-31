@@ -13,6 +13,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
+import { decideProject } from './support/setup-decision.ts';
 import {
   command,
   commandWorld,
@@ -387,7 +388,7 @@ test('pytest default naming collects only test_*.py and *_test.py and evaluates 
 
 test('testpaths, addopts deselections, examples/-only tests, and ignored folders behave accurately', async (t) => {
   // Minor 4: testpaths leaving out a folder with tests + addopts = -m "not slow" both named under notRun.
-  const filtered = project(t, {
+  const filtered = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "filtered"\n[tool.pytest.ini_options]\ntestpaths = ["tests/unit"]\naddopts = "-m \'not slow\' --ignore=tests/unit/quarantine"\n',
     'uv.lock': 'version = 1\n',
@@ -421,7 +422,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(soloExRes.answer.refusal, 'stack_unknown');
   assert.match(String(soloExRes.answer.message), /examples\/test_demo\.py/u);
 
-  const mixedExamples = project(t, {
+  const mixedExamples = decideProject(t, {
     'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'web/test/sum.test.js': '',
     'api/pyproject.toml': '[project]\nname = "api"\n',
@@ -449,7 +450,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
 
   // Codex 2 Major 2: testpaths glob patterns (e.g. pkg/*/tests, pkg/**/tests) match their suites,
   // still flag files outside the glob, and never claim exclusion on indeterminate pattern syntax.
-  const globTestpaths = project(t, {
+  const globTestpaths = decideProject(t, {
     'pytest.ini': '[pytest]\ntestpaths = pkg/*/tests\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
@@ -467,7 +468,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
     JSON.stringify(globRes.answer.notRun),
   );
 
-  const globOnlySuite = project(t, {
+  const globOnlySuite = decideProject(t, {
     'pytest.ini': '[pytest]\ntestpaths = pkg/*/tests\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
@@ -478,7 +479,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(globOnlyRes.answer.notRun, undefined);
 
   // Redundant current-directory segments inside testpaths globs (e.g. pkg/*/./tests) must match.
-  const dottedGlobSuite = project(t, {
+  const dottedGlobSuite = decideProject(t, {
     'pytest.ini': '[pytest]\ntestpaths = pkg/*/./tests\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
@@ -488,7 +489,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.deepEqual(dottedGlobSuite.stack().commands, [UV_COMMAND]);
   assert.equal(dottedGlobRes.answer.notRun, undefined);
 
-  const doubleStarTestpaths = project(t, {
+  const doubleStarTestpaths = decideProject(t, {
     'pytest.ini': '[pytest]\ntestpaths = pkg/**/tests\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'pkg/tests/test_root.py': 'def test_root():\n    assert True\n',
@@ -498,7 +499,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(doubleStarRes.exit, EXIT.passed, JSON.stringify(doubleStarRes.answer));
   assert.equal(doubleStarRes.answer.notRun, undefined);
 
-  const indeterminateTestpaths = project(t, {
+  const indeterminateTestpaths = decideProject(t, {
     'pytest.ini': '[pytest]\ntestpaths = pkg/{a,b}/tests\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'pkg/a/tests/test_x.py': 'def test_x():\n    assert True\n',
@@ -510,7 +511,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
 
   // Codex 2 Major 1 (both directions with Python preset): helper files under tests/ never tip
   // Rule 1, while custom python_files tests are counted accurately by the preset.
-  const helperNotCounted = project(t, {
+  const helperNotCounted = decideProject(t, {
     'pytest.ini': '[pytest]\n',
     'tests/test_x.py': 'def test_x():\n    assert True\n',
     'tests/helpers.py': 'import unittest.mock\n',
@@ -522,7 +523,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(helperRes.exit, EXIT.refused, JSON.stringify(helperRes.answer));
   assert.equal(helperRes.answer.refusal, 'stack_unsupported');
 
-  const customPythonFilesTie = project(t, {
+  const customPythonFilesTie = decideProject(t, {
     'pytest.ini': '[pytest]\npython_files = check_*.py\n',
     'check_a.py': 'def test_a():\n    assert True\n',
     'check_b.py': 'def test_b():\n    assert True\n',
@@ -534,7 +535,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(customTieRes.exit, EXIT.passed, JSON.stringify(customTieRes.answer));
   assert.equal(customTieRes.answer.notRun?.length, 1);
 
-  const customPythonFilesLoses = project(t, {
+  const customPythonFilesLoses = decideProject(t, {
     'pytest.ini': '[pytest]\npython_files = check_*.py\n',
     'check_a.py': 'def test_a():\n    assert True\n',
     'side/Gemfile': 'gem "minitest"\n',
@@ -546,7 +547,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(customLosesRes.answer.refusal, 'stack_unsupported');
 
   // Nested Python command counts from its own cwd's pytest.ini (custom python_files and testpaths).
-  const nestedCustomTie = project(t, {
+  const nestedCustomTie = decideProject(t, {
     'pytest.ini': '[pytest]\n',
     'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'sub/pytest.ini': '[pytest]\npython_files = check_*.py\n',
@@ -561,7 +562,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   assert.equal(nestedCustomTie.stack().commands?.[0]?.cwd, 'sub');
   assert.equal(nestedTieRes.answer.notRun?.length, 1);
 
-  const nestedTestpathsLoses = project(t, {
+  const nestedTestpathsLoses = decideProject(t, {
     'pytest.ini': '[pytest]\n',
     'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'sub/pytest.ini': '[pytest]\ntestpaths = tests\n',
@@ -577,7 +578,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
 
   // Known zero in a nested selection (all tests excluded via addopts --ignore) must stay 0 in
   // Rule 1 instead of falling back to the generic tracked-file count.
-  const nestedZeroSelected = project(t, {
+  const nestedZeroSelected = decideProject(t, {
     'pytest.ini': '[pytest]\n',
     'sub/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'sub/pytest.ini': '[pytest]\naddopts = --ignore=tests --ignore=other\n',
@@ -666,14 +667,17 @@ test('mixed repositories report non-collected Python suites under notRun and set
   assert.deepEqual(world.stack().environment, UV_ENV);
 
   // A Ruby repository is not mistaken for Python.
-  const ruby = project(t, { Gemfile: 'source "https://rubygems.org"\n', 'spec/app_spec.rb': '' });
+  const ruby = decideProject(t, {
+    Gemfile: 'source "https://rubygems.org"\n',
+    'spec/app_spec.rb': '',
+  });
   const refused = await ruby.init();
   assert.equal(refused.exit, EXIT.refused);
   assert.match(refused.answer.message, /Ruby/u);
   assert.doesNotMatch(refused.answer.message, /Python/u);
 
   // Competing lockfiles in mixed repo still refuse cleanly naming api when api holds more test files.
-  const competing = project(t, {
+  const competing = decideProject(t, {
     'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'web/test/sum.test.js': '',
     'api/pyproject.toml': '[project]\nname = "api"\n',
@@ -750,7 +754,7 @@ test('mixed repositories report non-collected Python suites under notRun and set
       'api/packages/billing/pyproject.toml',
     ],
   ] as const) {
-    const partialWorld = project(t, {
+    const partialWorld = decideProject(t, {
       'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
       'web/test/sum.test.js': '',
       ...apiFiles,
@@ -767,7 +771,7 @@ test('mixed repositories report non-collected Python suites under notRun and set
 test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfile suites get --ignore or their own cwd command', async (t) => {
   // VoiceStudio / hermes-agent / langflow shape: nested lockfile or pytest table with 0 test files
   // is ignored completely (Rule 4 — no refusal, no noisy notRun, no --ignore).
-  const emptyNested = project(t, {
+  const emptyNested = decideProject(t, {
     'pyproject.toml': '[project]\nname = "root"\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'tests/test_root.py': 'def test_root():\n    assert True\n',
@@ -784,7 +788,7 @@ test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfi
 
   // ragflow shape: root tests + nested sdk/python/uv.lock WITH tests -> root uv command excludes
   // sdk/python via --ignore=sdk/python and names sdk/python/uv.lock under notRun.
-  const ragflow = project(t, {
+  const ragflow = decideProject(t, {
     'pyproject.toml': '[project]\nname = "ragflow"\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'test/test_core.py': 'def test_core():\n    assert True\n',
@@ -808,7 +812,7 @@ test('V1.114 C3: empty nested lockfiles/pytest tables are ignored, nested lockfi
 
   // deepseek-harness shape: root has no Python tests, ONLY nested python/sdk/uv.lock has tests ->
   // configures uv directly with cwd: "python/sdk".
-  const nestedOnly = project(t, {
+  const nestedOnly = decideProject(t, {
     'pyproject.toml': '[project]\nname = "root"\n',
     'python/sdk/uv.lock': 'version = 1\n',
     'python/sdk/tests/test_sdk.py': 'def test_sdk():\n    assert True\n',
@@ -1328,7 +1332,7 @@ test('V1.192: Conda environment.yml projects use command stack with CONDA_PREFIX
 
 test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names excluded suites in notRun', async (t) => {
   // Class 1 (langchain-style): Makefile TEST_FILE ?= tests/unit_tests/ beside integration_tests and benchmarks.
-  const langchainStyle = project(t, {
+  const langchainStyle = decideProject(t, {
     'libs/core/pyproject.toml':
       '[project]\nname = "core"\n[dependency-groups]\ntest = ["pytest==9.0.0"]\n',
     'libs/core/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
@@ -1376,7 +1380,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
   );
 
   // Nested lockfile under a root pyproject.toml with no root tests uses the exact same suite split.
-  const rootWithNestedMake = project(t, {
+  const rootWithNestedMake = decideProject(t, {
     'pyproject.toml': '[project]\nname = "mono"\n',
     'packages/svc/pyproject.toml':
       '[project]\nname = "svc"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
@@ -1399,7 +1403,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
   );
 
   // Class 2 (langflow-style): Makefile unit_tests with path, --ignore, -m, continuations, and optional vars.
-  const langflowStyle = project(t, {
+  const langflowStyle = decideProject(t, {
     'pyproject.toml': [
       '[project]',
       'name = "flow"',
@@ -1466,7 +1470,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
   );
 
   // Class 3 (transformers-style): --doctest-glob='**/*.md' without testpaths + Makefile `./tests/`.
-  const transformersStyle = project(t, {
+  const transformersStyle = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "models"\n[tool.pytest.ini_options]\naddopts = "--doctest-glob=\'**/*.md\'"\n',
     Makefile: 'test:\n\tpython -m pytest -p random_order -n auto ./tests/\n',
@@ -1499,7 +1503,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
   );
 
   // tox.ini, noxfile.py, and workflow -m / path narrowing.
-  const toxFiltered = project(t, {
+  const toxFiltered = decideProject(t, {
     'pyproject.toml': '[project]\nname = "tox-m"\n',
     'tox.ini': '[testenv]\ncommands = pytest -m "not slow"\n',
     'tests/test_fast.py': 'def test_fast():\n    assert True\n',
@@ -1516,7 +1520,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
     ),
   );
 
-  const noxNarrowed = project(t, {
+  const noxNarrowed = decideProject(t, {
     'pyproject.toml': '[project]\nname = "nox-unit"\n',
     'noxfile.py': 'def tests(session):\n    session.run("pytest", "tests/unit")\n',
     'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
@@ -1532,7 +1536,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
     ),
   );
 
-  const workflowFiltered = project(t, {
+  const workflowFiltered = decideProject(t, {
     'pyproject.toml': '[project]\nname = "wf-m"\n',
     '.github/workflows/test.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest -m "not live"\n',
     'tests/test_core.py': 'def test_core():\n    assert True\n',
@@ -1544,7 +1548,7 @@ test('V1.148: narrows Makefile, tox, nox and workflow suite splits and names exc
 
 test('V1.148: refuses separated suites without a plain narrow command and prints the project line', async (t) => {
   // Class 4 (dify/api-style): unit_tests beside integration_tests and e2e_tests with no build command.
-  const folderSplitOnly = project(t, {
+  const folderSplitOnly = decideProject(t, {
     'pyproject.toml': '[project]\nname = "api"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
@@ -1562,7 +1566,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   );
 
   // Rule 1 counterpart (dify layout): larger JS suite + clean agent keeps going and names api in notRun.
-  const difyMixed = project(t, {
+  const difyMixed = decideProject(t, {
     'web/package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'web/test/a.test.js': '',
     'web/test/b.test.js': '',
@@ -1588,7 +1592,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   );
 
   // Class 5 (ragflow-style): playwright/integration/benchmark/testcases with workflow non-unit pytest line.
-  const ragflowStyle = project(t, {
+  const ragflowStyle = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "rag"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n[tool.pytest.ini_options]\ntestpaths = ["test"]\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
@@ -1616,7 +1620,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   assert.doesNotMatch(String(rfRes.answer.message), /2>&1/u);
 
   // Class 6 (hermes-agent-style): workflow -> justfile -> scripts/run_tests.sh + tests/e2e + dynamic live workflow.
-  const hermesStyle = project(t, {
+  const hermesStyle = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "agent"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
@@ -1636,7 +1640,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   assert.match(String(heRes.answer.message), /--ignore=tests\/e2e/u);
 
   // Refusal twins: dynamic Makefile target variable & multi-command/glob Makefile target.
-  const dynamicMake = project(t, {
+  const dynamicMake = decideProject(t, {
     'pyproject.toml': '[project]\nname = "dyn"\n',
     Makefile: 'TEST_FILE = $(shell find tests -name "test_*.py")\ntest:\n\tpytest $(TEST_FILE)\n',
     'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
@@ -1646,7 +1650,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   assert.equal(dynRes.exit, EXIT.refused, JSON.stringify(dynRes.answer));
   assert.match(String(dynRes.answer.message), /Makefile/u);
 
-  const multiCmdMake = project(t, {
+  const multiCmdMake = decideProject(t, {
     'pyproject.toml': '[project]\nname = "multi"\n',
     Makefile: [
       'test:',
@@ -1663,7 +1667,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
 
   // Isolated refusal cases so each split branch is proven on its own:
   // (a) unit_tests beside integration_tests only (no e2e folder)
-  const unitAndIntegrationOnly = project(t, {
+  const unitAndIntegrationOnly = decideProject(t, {
     'pyproject.toml': '[project]\nname = "ui"\n',
     'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
     'tests/integration_tests/test_i.py': 'def test_i():\n    assert True\n',
@@ -1673,7 +1677,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   assert.match(String(uiRes.answer.message), /tests\/integration_tests/u);
 
   // (b) e2e folder alone beside normal tests (no unit/integration folder, no custom runner)
-  const e2eAlone = project(t, {
+  const e2eAlone = decideProject(t, {
     'pyproject.toml': '[project]\nname = "e2e"\n',
     'tests/app/test_a.py': 'def test_a():\n    assert True\n',
     'tests/e2e/test_e.py': 'def test_e():\n    assert True\n',
@@ -1683,7 +1687,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   assert.match(String(e2eRes.answer.message), /tests\/e2e/u);
 
   // (c) single Makefile pytest command with a glob path (never narrowed or treated as bare)
-  const globMake = project(t, {
+  const globMake = decideProject(t, {
     'pyproject.toml': '[project]\nname = "glob"\n',
     Makefile: 'test:\n\tpytest test*\n',
     'tests/test_a.py': 'def test_a():\n    assert True\n',
@@ -1693,7 +1697,7 @@ test('V1.148: refuses separated suites without a plain narrow command and prints
   assert.match(String(globMakeRes.answer.message), /Makefile/u);
 
   // (d) single Makefile pytest command pointing at a non-unit integration folder (never auto-narrowed)
-  const nonUnitTarget = project(t, {
+  const nonUnitTarget = decideProject(t, {
     'pyproject.toml': '[project]\nname = "nonunit"\n',
     Makefile: 'test:\n\tpytest tests/integration_tests\n',
     'tests/unit_tests/test_u.py': 'def test_u():\n    assert True\n',
@@ -1825,7 +1829,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
       '      - run: pytest tests/unit',
     ].join('\n'),
   ]) {
-    const wfDir = project(t, {
+    const wfDir = decideProject(t, {
       ...twoSuites,
       '.github/workflows/test.yml': wfYaml,
     });
@@ -1846,7 +1850,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
   }
 
   // Root-relative control (no working-directory) selects root tests/unit and leaves out service/tests/unit.
-  const wfRoot = project(t, {
+  const wfRoot = decideProject(t, {
     ...twoSuites,
     '.github/workflows/test.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest tests/unit\n',
   });
@@ -1863,7 +1867,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
     '[testenv]\nchangedir = service\ncommands = pytest tests/unit\n',
     '[testenv]\ncommands = pytest tests/unit\nchange_dir = service\n',
   ]) {
-    const toxDir = project(t, {
+    const toxDir = decideProject(t, {
       ...twoSuites,
       'tox.ini': toxIni,
     });
@@ -1884,7 +1888,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
     'test:\n\tcd tests && pytest unit\n',
     'test:\n\t(cd tests && pytest unit)\n',
   ]) {
-    const makeCd = project(t, {
+    const makeCd = decideProject(t, {
       'pyproject.toml': '[project]\nname = "cd-make"\n',
       Makefile: makeBody,
       'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
@@ -1904,7 +1908,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
   }
 
   // noxfile.py `session.chdir("service")` selects service/tests/unit.
-  const noxChdir = project(t, {
+  const noxChdir = decideProject(t, {
     ...twoSuites,
     'noxfile.py':
       'def tests(session):\n    session.chdir("service")\n    session.run("pytest", "tests/unit")\n',
@@ -1914,7 +1918,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
   assert.ok(noxChdir.stack().commands![0]!.args!.includes('service/tests/unit'));
 
   // Refusal twins: dynamic working-directory, dynamic cd, and workdir with its own pytest.ini refuse with the project line.
-  const dynamicWf = project(t, {
+  const dynamicWf = decideProject(t, {
     ...twoSuites,
     '.github/workflows/test.yml':
       'jobs:\n  test:\n    steps:\n      - working-directory: ${{ matrix.dir }}\n        run: pytest tests/unit\n',
@@ -1923,7 +1927,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
   assert.equal(dynWfRes.exit, EXIT.refused, JSON.stringify(dynWfRes.answer));
   assert.match(String(dynWfRes.answer.message), /pytest tests\/unit/u);
 
-  const dynamicCdMake = project(t, {
+  const dynamicCdMake = decideProject(t, {
     'pyproject.toml': '[project]\nname = "dyn-cd"\n',
     Makefile: 'test:\n\tcd $$SUB && pytest unit\n',
     'tests/unit/test_u.py': 'def test_u():\n    assert True\n',
@@ -1933,7 +1937,7 @@ test('V1.148: respects working-directory, tox changedir, nox chdir, and shell cd
   assert.equal(dynCdRes.exit, EXIT.refused, JSON.stringify(dynCdRes.answer));
   assert.match(String(dynCdRes.answer.message), /Makefile/u);
 
-  const nestedCfgWorkdir = project(t, {
+  const nestedCfgWorkdir = decideProject(t, {
     ...twoSuites,
     'service/pytest.ini': '[pytest]\naddopts = -k fast\n',
     '.github/workflows/test.yml':
@@ -1964,7 +1968,7 @@ test('V1.148: a project in a folder hears the Makefile and the workflows of the 
       `      - run: ${call}`,
     ].join('\n');
   const answer = async (files: Readonly<Record<string, string | undefined>>) => {
-    const made = project(t, { ...service, ...files });
+    const made = decideProject(t, { ...service, ...files });
     const { exit, answer: said } = await made.init();
     const args = exit === EXIT.passed ? made.stack().commands![0]!.args! : [];
     const paths = args.slice(args.indexOf('pytest') + 1, args.indexOf('-o'));
@@ -2041,7 +2045,7 @@ test('V1.148: a runner script counts for the folder it runs in, and tox argument
     'othersvc/scripts/run_tests.sh': 'pytest "$1"\n',
   };
   const say = async (steps: string) => {
-    const made = project(t, {
+    const made = decideProject(t, {
       ...service,
       '.github/workflows/ci.yml': `jobs:\n  test:\n    steps:\n      - run: ${steps}\n`,
     });
@@ -2067,7 +2071,7 @@ test('V1.148: a runner script counts for the folder it runs in, and tox argument
     'tests/slow/test_b.py': 'def test_b():\n    pass\n',
   };
   const planned = async (call: string) => {
-    const made = project(t, { ...files, 'tox.ini': `[testenv]\ncommands = ${call}\n` });
+    const made = decideProject(t, { ...files, 'tox.ini': `[testenv]\ncommands = ${call}\n` });
     if ((await made.init()).exit !== EXIT.passed) return 'refused';
     const args = made.stack().commands![0]!.args!;
     return args.slice(args.indexOf('pytest') + 1, args.indexOf('-o')).join(' ');
@@ -2110,7 +2114,7 @@ test('V1.148: the example in a refusal works as it is printed', async (t) => {
 test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI unittest suites, and isolates compatibility suites', async (t) => {
   // 1. Synapse shape: poetry.lock mentions pytest only in [package.extras] of a transitive package,
   // with zero [[package]] name = "pytest" entries -> refused; valid twin with locked pytest passes.
-  const synapseLike = project(t, {
+  const synapseLike = decideProject(t, {
     'pyproject.toml': '[tool.poetry]\nname = "homeserver"\n',
     'poetry.lock': [
       '[[package]]',
@@ -2127,7 +2131,7 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
   assert.equal(synRes.exit, EXIT.refused, JSON.stringify(synRes.answer));
   assert.match(String(synRes.answer.message), /without pytest declared/u);
 
-  const lockedPytest = project(t, {
+  const lockedPytest = decideProject(t, {
     'pyproject.toml': '[tool.poetry]\nname = "homeserver"\n',
     'poetry.lock': [
       '[[package]]',
@@ -2146,7 +2150,7 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
 
   // 2. Apache AGE drivers/python shape: pip + unittest.TestCase reading CLI args in __main__
   // without pytest declared -> refused; plain unittest.TestCase twin still sets up pytest.
-  const cliUnittest = project(t, {
+  const cliUnittest = decideProject(t, {
     'requirements.txt': 'psycopg==3.2.0\n',
     'test_age_py.py': [
       'import argparse',
@@ -2166,7 +2170,7 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
   assert.equal(cliRes.exit, EXIT.refused, JSON.stringify(cliRes.answer));
   assert.match(String(cliRes.answer.message), /__main__/u);
 
-  const plainUnittest = project(t, {
+  const plainUnittest = decideProject(t, {
     'requirements.txt': 'requests==2.32.0\n',
     'tests/test_plain.py': [
       'import unittest',
@@ -2182,7 +2186,7 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
 
   // 3. Myduckserver shape: root requirements.txt without pytest + only compatibility/ tests ->
   // refused rather than emitting bare root pytest; explicit bare pytest workflow twin passes.
-  const compatOnly = project(t, {
+  const compatOnly = decideProject(t, {
     'requirements.txt': 'sqlglot==30.0.0\n',
     'compatibility/flightsql/python/flightsql_test.py':
       'import unittest\nclass TestFlight(unittest.TestCase):\n    def test_conn(self):\n        pass\n',
@@ -2192,7 +2196,7 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
   assert.match(String(compatRes.answer.message), /compatibility/u);
   assert.doesNotMatch(String(compatRes.answer.message), /--ignore=compatibility/u);
 
-  const compatConfirmed = project(t, {
+  const compatConfirmed = decideProject(t, {
     'requirements.txt': 'pytest==8.3.0\n',
     'compatibility/flightsql/python/flightsql_test.py': 'def test_conn():\n    assert True\n',
     '.github/workflows/ci.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest\n',
@@ -2204,7 +2208,7 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
 test('Python preset refuses unittest-only pip suites when dev/test requirements omit pytest', async (t) => {
   // swiftGuard shape: src/swiftguard declares explicit requirements-dev.txt / requirements-test.txt
   // without pytest, and all tests use stdlib unittest.
-  const swiftGuard = project(t, {
+  const swiftGuard = decideProject(t, {
     'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
     'requirements.txt': 'PySide6>=6.12\n',
     'requirements-dev.txt': '-r requirements.txt\n-r requirements-test.txt\nmypy>=2.4,<3\n',
@@ -2218,7 +2222,7 @@ test('Python preset refuses unittest-only pip suites when dev/test requirements 
   assert.match(String(sgRes.answer.message), /without pytest declared/u);
 
   // Valid twin A: when requirements-test.txt declares pytest, setup succeeds normally.
-  const withPytest = project(t, {
+  const withPytest = decideProject(t, {
     'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
     'requirements.txt': 'PySide6>=6.12\n',
     'requirements-test.txt': 'pytest>=8.3,<9\ncoverage>=7.13,<8\n',
@@ -2230,7 +2234,7 @@ test('Python preset refuses unittest-only pip suites when dev/test requirements 
 
   // Valid twin B: a pip unittest suite with only runtime requirements.txt (no test/dev requirements
   // file) keeps running through pytest with the unittest setup note.
-  const runtimeOnly = project(t, {
+  const runtimeOnly = decideProject(t, {
     'requirements.txt': 'requests>=2.32\n',
     'tests/test_mail.py':
       'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
@@ -2239,7 +2243,7 @@ test('Python preset refuses unittest-only pip suites when dev/test requirements 
   assert.equal(runtimeRes.exit, EXIT.passed, JSON.stringify(runtimeRes.answer));
 
   // Valid twin C: requirements-test.txt including a nested requirements file that declares pytest passes.
-  const includedPytest = project(t, {
+  const includedPytest = decideProject(t, {
     'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
     'requirements-test.txt': '-r ci/helpers.txt\n',
     'ci/helpers.txt': 'pytest>=8.3\n',
@@ -2253,7 +2257,7 @@ test('Python preset refuses unittest-only pip suites when dev/test requirements 
 test('Python preset ignores separate subpackages under example/ when root pytest has no testpaths', async (t) => {
   // synthetic-data-generator shape: root pyproject.toml has no testpaths, while example/ holds
   // separate installable extension packages with their own pyproject.toml and tests/test_*.py.
-  const sdg = project(t, {
+  const sdg = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "sdgx"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
     'tests/test_core.py': 'def test_ok():\n    assert True\n',
@@ -2278,7 +2282,7 @@ test('Python preset ignores separate subpackages under example/ when root pytest
   );
 
   // Valid twin A: when root pyproject.toml already restricts testpaths = ["tests"], bare stack: "python" stays.
-  const withTestpaths = project(t, {
+  const withTestpaths = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "sdgx"\n[project.optional-dependencies]\ntest = ["pytest"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
     'tests/test_core.py': 'def test_ok():\n    assert True\n',
@@ -2290,7 +2294,7 @@ test('Python preset ignores separate subpackages under example/ when root pytest
   assert.equal(tpRes.answer.stack, 'python', JSON.stringify(tpRes.answer));
 
   // Valid twin B: plain example tests without their own pyproject.toml/setup.py keep bare stack: "python".
-  const plainExamples = project(t, {
+  const plainExamples = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "pyparsing"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
     'tests/test_core.py': 'def test_ok():\n    assert True\n',
@@ -2301,7 +2305,7 @@ test('Python preset ignores separate subpackages under example/ when root pytest
   assert.equal(exRes.answer.stack, 'python', JSON.stringify(exRes.answer));
 
   // Valid twin C: a tool-only pyproject.toml (e.g. [tool.ruff] only) under examples/ is not a package.
-  const linterOnlyExample = project(t, {
+  const linterOnlyExample = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "alpha"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
     'tests/test_core.py': 'def test_ok():\n    assert True\n',
@@ -2313,7 +2317,7 @@ test('Python preset ignores separate subpackages under example/ when root pytest
   assert.equal(lintExRes.answer.stack, 'python', JSON.stringify(lintExRes.answer));
 
   // Valid twin D: when root testpaths expressly selects examples/, do not inject --ignore=examples.
-  const explicitExamples = project(t, {
+  const explicitExamples = decideProject(t, {
     'pyproject.toml':
       '[project]\nname = "alpha"\n[project.optional-dependencies]\ntest = ["pytest"]\n' +
       '[tool.pytest.ini_options]\ntestpaths = ["tests", "examples"]\n',

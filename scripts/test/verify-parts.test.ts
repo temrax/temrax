@@ -12,7 +12,10 @@ test('the installed runner follows the Linux balance, including unmeasured files
   const files = Array.from({ length: 48 }, (_, i) => 'test/' + i + '.test.mjs');
   const times = Object.fromEntries(files.slice(0, 40).map((file, i) => [file, 1400 * i]));
   const measured = nodeTestParts(files, JSON.stringify(times));
-  assert.deepEqual(measured.lists, testParts('linux', files, times));
+  // The installed runner stays at eight parts, CI may use more.
+  const most = 8;
+  assert.deepEqual(measured.lists, testParts('linux', files, times, undefined, undefined, most));
+  assert.ok(testParts('linux', files, times).length > most);
   assert.equal(nodeTestParts(['new'], JSON.stringify(times)).slowestMs, UNKNOWN_MS);
   for (const text of [undefined, '{', '{}'])
     assert.deepEqual(nodeTestParts(files, text).lists, [files]);

@@ -18,6 +18,7 @@ import { describeAgents } from '../src/agents/matrix.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { example, makeProject, READY, runPrinted, verifyOnly } from './support/agents-world.ts';
+import { memoryProject } from './support/agents-decisions.ts';
 import { wordsInShells } from './support/shells.ts';
 import { gitPath } from './support/world.ts';
 import { place, textOf, fileOf, apply, refused, review, second } from './support/agents-kept.ts';
@@ -86,9 +87,12 @@ for (const policyByHand of ['other-family', 'other-model', 'any'])
       file.router.assignments.push({ role, profiles: ['openai-review'] });
       file.review.familyPolicy.push({ role, policy });
     }
-    const project = makeProject(t, file);
-    await apply(project, '--setup', 'verify');
-    const { router, review: left, models, security } = fileOf(project);
+    // One row runs the whole command, which could refuse a setup that the decision accepts.
+    const decided = memoryProject(file);
+    const whole = policyByHand === 'any' ? makeProject(t, file) : null;
+    if (whole) await apply(whole, '--setup', 'verify');
+    else decided.apply('verify');
+    const { router, review: left, models, security } = whole ? fileOf(whole) : decided.file;
     assert.deepEqual(router.assignments, [{ role: 'by-hand', profiles: ['openai-review'] }]);
     assert.deepEqual(left, {
       familyPolicy: [{ role: 'by-hand', policy: policyByHand }],
