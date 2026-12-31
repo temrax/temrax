@@ -2,20 +2,18 @@
 // (README, the pre-push row, "Record refs" and the paragraph after its list), with the commit form
 // of the published records note. A real push from a sandbox whose hooks are this folder to a bare
 // remote below the sandbox exercises each rule family and Git-level case; the remaining pairs of
-// unlisted refs, deletions, commit forms and store identity call `checkPush` in process on the
-// same sandbox objects. Each case pairs a single fault with its passing twin. Objects are
+// unlisted refs, deletions, commit forms and store identity call `checkPush` via a small pool of
+// worker processes on the same sandbox objects. Each case pairs a single fault with its passing twin. Objects are
 // written by hand with fixed identities and times, so a case pushes the same objects on every run.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
-import { describe, test, type TestContext } from 'node:test';
+import { after, describe, test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
-import { checkPush } from '../lib/checks.ts';
 import { RECORD_REFS, STORE_ADDRESS, STORE_NAME } from '../lib/record-refs.ts';
-import { NamePrinter, formatFinding } from '../lib/report.ts';
-import { loadSearchListFromGit } from '../lib/search-list.ts';
 import {
   HOOKS_FOLDER,
   PRIVATE_WORD,
@@ -314,25 +312,49 @@ interface PushResult {
 
 const ZERO_OBJECT_ID = '0'.repeat(40);
 const GIT_ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT'] as const;
+const LIB_URLS = [
+  pathToFileURL(path.resolve(import.meta.dirname, '../lib/checks.ts')).href,
+  pathToFileURL(path.resolve(import.meta.dirname, '../lib/report.ts')).href,
+  pathToFileURL(path.resolve(import.meta.dirname, '../lib/search-list.ts')).href,
+] as const;
 
-/** Runs a synchronous check with cwd and Git environment isolated to the sandbox. */
-function withSandboxProcess<T>(sandbox: Sandbox, run: () => T): T {
+const PURE_WORKER_SOURCE = `
+import readline from 'node:readline';
+const [checksUrl, reportUrl, listUrl] = process.argv.slice(1);
+const { checkPush } = await import(checksUrl);
+const { NamePrinter, formatFinding } = await import(reportUrl);
+const { loadSearchListFromGit } = await import(listUrl);
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line) continue;
+  const req = JSON.parse(line);
   const previousCwd = process.cwd();
-  const previousEnv = new Map<string, string | undefined>();
+  const previousEnv = new Map();
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith('GIT_')) previousEnv.set(key, value);
   }
-  for (const key of GIT_ENV_KEYS) {
+  for (const key of Object.keys(req.env)) {
     if (!previousEnv.has(key)) previousEnv.set(key, process.env[key]);
   }
   try {
     for (const key of previousEnv.keys()) delete process.env[key];
-    for (const key of GIT_ENV_KEYS) {
-      const value = sandbox.env[key];
+    for (const [key, value] of Object.entries(req.env)) {
       if (value !== undefined) process.env[key] = value;
     }
-    process.chdir(sandbox.repository);
-    return run();
+    process.chdir(req.repo);
+    const searchList = loadSearchListFromGit();
+    const findings = checkPush(searchList, req.remote, req.input);
+    const stderr =
+      findings.length === 0
+        ? ''
+        : findings.map((finding) => formatFinding(finding, new NamePrinter(searchList))).join('\\n');
+    process.stdout.write(
+      JSON.stringify({ id: req.id, status: findings.length === 0 ? 0 : 1, stderr }) + '\\n',
+    );
+  } catch (error) {
+    process.stdout.write(
+      JSON.stringify({ id: req.id, status: 2, stderr: String(error) }) + '\\n',
+    );
   } finally {
     process.chdir(previousCwd);
     for (const [key, value] of previousEnv) {
@@ -341,6 +363,94 @@ function withSandboxProcess<T>(sandbox: Sandbox, run: () => T): T {
     }
   }
 }
+`;
+
+interface PureWorkerSlot {
+  readonly child: ChildProcessWithoutNullStreams;
+  readonly pending: Map<number, { resolve: (r: PushResult) => void; reject: (e: Error) => void }>;
+  buffer: string;
+}
+
+/** Small persistent pool so in-process `checkPush` runs asynchronously without blocking pushes. */
+class PureCheckPool {
+  readonly #size: number;
+  readonly #slots: PureWorkerSlot[] = [];
+  #nextId = 1;
+  #cursor = 0;
+
+  constructor(size: number) {
+    this.#size = size;
+  }
+
+  #createSlot(): PureWorkerSlot {
+    const child = spawn(
+      process.execPath,
+      ['--input-type=module', '-e', PURE_WORKER_SOURCE, ...LIB_URLS],
+      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    );
+    const slot: PureWorkerSlot = { child, pending: new Map(), buffer: '' };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      slot.buffer += chunk;
+      let newline: number;
+      while ((newline = slot.buffer.indexOf('\n')) >= 0) {
+        const line = slot.buffer.slice(0, newline);
+        slot.buffer = slot.buffer.slice(newline + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line) as { id: number; status: number; stderr: string };
+        const waiter = slot.pending.get(msg.id);
+        if (waiter) {
+          slot.pending.delete(msg.id);
+          waiter.resolve({ status: msg.status, stderr: msg.stderr });
+        }
+      }
+    });
+    child.stderr.resume();
+    const failAll = (reason: string): void => {
+      for (const waiter of slot.pending.values()) waiter.reject(new Error(reason));
+      slot.pending.clear();
+    };
+    child.on('error', (error) => failAll(`checkPush worker failed: ${error.message}`));
+    child.on('close', (code) => failAll(`checkPush worker exited (${code ?? 'signal'})`));
+    return slot;
+  }
+
+  #pickSlot(): PureWorkerSlot {
+    if (this.#slots.length < this.#size) {
+      const slot = this.#createSlot();
+      this.#slots.push(slot);
+      return slot;
+    }
+    let best = this.#slots[this.#cursor % this.#slots.length]!;
+    this.#cursor += 1;
+    for (const slot of this.#slots) {
+      if (slot.pending.size < best.pending.size) best = slot;
+    }
+    return best;
+  }
+
+  run(
+    repo: string,
+    remote: string,
+    input: string,
+    env: Record<string, string>,
+  ): Promise<PushResult> {
+    const slot = this.#pickSlot();
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      slot.pending.set(id, { resolve, reject });
+      slot.child.stdin.write(`${JSON.stringify({ id, repo, remote, input, env })}\n`);
+    });
+  }
+
+  close(): void {
+    for (const slot of this.#slots) slot.child.stdin.end();
+    this.#slots.length = 0;
+  }
+}
+
+const PURE_CHECKS_AT_ONCE = Math.min(4, availableParallelism());
+const purePool = new PureCheckPool(PURE_CHECKS_AT_ONCE);
 
 /** A sandbox with the hooks of this folder, the private list, and a bare remote below it. */
 class World {
@@ -480,20 +590,22 @@ class World {
     return result.status === 0 ? result.stdout.trim() : null;
   }
 
-  /** Runs the pre-push hook's checker in process, without spawning `git push`. */
-  checkPush(remoteRef: string, newTip: string | null, remoteTip: string | null): PushResult {
+  /** Runs the pre-push hook's checker in a pooled worker, without spawning `git push`. */
+  checkPush(
+    remoteRef: string,
+    newTip: string | null,
+    remoteTip: string | null,
+  ): Promise<PushResult> {
     const localRef = newTip === null ? '(delete)' : newTip;
     const localObjectId = newTip ?? ZERO_OBJECT_ID;
     const remoteObjectId = remoteTip ?? ZERO_OBJECT_ID;
     const input = `${localRef} ${localObjectId} ${remoteRef} ${remoteObjectId}\n`;
-    return withSandboxProcess(this.#sandbox, () => {
-      const searchList = loadSearchListFromGit();
-      const findings = checkPush(searchList, this.#remote, input);
-      if (findings.length === 0) return { status: 0, stderr: '' };
-      const names = new NamePrinter(searchList);
-      const stderr = findings.map((finding) => formatFinding(finding, names)).join('\n');
-      return { status: 1, stderr };
-    });
+    const env: Record<string, string> = {};
+    for (const key of GIT_ENV_KEYS) {
+      const value = this.#sandbox.env[key];
+      if (value !== undefined) env[key] = value;
+    }
+    return purePool.run(this.#sandbox.repository, this.#remote, input, env);
   }
 
   /** Runs `git push` without blocking, so pushes of several cases overlap. */
@@ -1116,12 +1228,12 @@ interface PushRun {
   readonly after: string | null;
 }
 
-function runPureCheck(build: Build): PushRun {
+async function runPureCheck(build: Build): Promise<PushRun> {
   const world = new World();
   try {
     const push = build(world);
     const before = world.remoteTip(push.update.remoteRef);
-    const result = world.checkPush(push.update.remoteRef, push.newTip, before);
+    const result = await world.checkPush(push.update.remoteRef, push.newTip, before);
     return { push, result, before, after: before };
   } finally {
     world.dispose();
@@ -1146,7 +1258,7 @@ async function assertPushAsOracle(
   blocked: boolean,
   pure = false,
 ): Promise<void> {
-  const { push, result, before, after } = pure ? runPureCheck(build) : await runPush(build);
+  const { push, result, before, after } = pure ? await runPureCheck(build) : await runPush(build);
   const { rules, alsoAllowed } = expectedVerdict(push.update);
   // The case itself must be a fault or a twin as the oracle reads it.
   assert.equal(rules.size > 0, blocked, `oracle: ${[...rules].join(', ') || 'pass'}`);
@@ -1177,6 +1289,7 @@ test('the hook lists exactly the five record refs of the guide and the store ide
 const PUSHES_AT_ONCE = Math.min(4, availableParallelism());
 
 describe('record refs: each fault beside its passing twin', { concurrency: PUSHES_AT_ONCE }, () => {
+  after(() => purePool.close());
   for (const pair of PAIRS) {
     test(`blocked: ${pair.name}`, (t) => assertPushAsOracle(t, pair.fault, true, pair.pure));
     test(`passes: twin of ${pair.name}`, (t) => assertPushAsOracle(t, pair.twin, false, pair.pure));
