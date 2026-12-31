@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { criterionLine } from './procedure.ts';
+import { criterionLine, reviewOrder } from './procedure.ts';
 
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
 const spec162 = `# SPEC: from raw input to milestones
@@ -344,15 +344,30 @@ const ship = [
   ['even when it is quiet. Read the outcome:', 'even when quiet.'],
   [
     'never the expected text itself.\n',
-    'never the expected text itself.\nName in the pull request which existing output, interface or data changes for whom.\n',
+    `never the expected text itself.
+Name in the pull request which existing output, interface or data changes for whom.
+
+${reviewOrder}
+For review, save the user's exact request outside the checkout and run
+\`temrax review run --request-file <file>\`. The reviewer's provider receives it under the same data release.
+`,
+  ],
+  [
+    ` If delivery asks for a review,
+write the user's request word for word into a file outside the checkout and pass it with
+\`temrax review run --request-file <file>\` (it goes to the reviewer's provider under the same data
+release).`,
+    '',
   ],
   [
     ' It notes whose work this is, so that its cost has\na name. Without a local copy use `npx temrax`.',
     ' Without a local copy\nuse `npx temrax`.',
   ],
   [
-    'disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
-    'disagree, the\ndefault branch is right.',
+    `A package is delivered when
+its pull request is merged. Where the plan and the default branch disagree about what is delivered or
+how the product behaves today, the default branch is right.`,
+    'Delivery requires a merged PR.\nThe default branch overrules the plan.',
   ],
   [
     'finish the\nbackground collection with the repository and pull request number using',

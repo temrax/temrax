@@ -305,6 +305,12 @@ const promptFirstProcedure = criteriaProcedure.replace(
   "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.",
 );
 
+// An agent writes its first criteria before it asks for help, so the form of a name stands here.
+const procedure163 = promptFirstProcedure.replace(
+  ' (bare value, e.g. `90`,',
+  ' (`empty-order`-style name; bare `90`,',
+);
+
 export const previousProcedures = [
   ...earlierProcedures,
   versionOneOne,
@@ -312,10 +318,25 @@ export const previousProcedures = [
   targetBranchProcedure,
   criteriaProcedure,
   promptFirstProcedure,
+  procedure163,
 ];
 
-// An agent writes its first criteria before it asks for help, so the form of a name stands here.
-export const procedure = promptFirstProcedure.replace(
-  ' (bare value, e.g. `90`,',
-  ' (`empty-order`-style name; bare `90`,',
-);
+export const reviewOrder =
+  'With reviews enabled (`temrax agents`), start reviews requested by `temrax review status` alongside tests and await approval before `temrax deliver`.';
+
+export const procedure = procedure163
+  .replace('Minimize changes. Run affected tests.', 'Minimize changes.')
+  .replace(
+    'Push the branch. Mark drafts ready only when affected tests pass.',
+    `Push the branch. ${reviewOrder}
+Keep \`temrax review run\` files outside the checkout. Add \`--author <family>\` if asked.
+Fix blockers and majors. Limit follow-ups to fixes.
+Run affected tests. Mark drafts ready only on success.`,
+  )
+  .replace(
+    ` Delivery checks required reviews.
+Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote, its files outside the checkout.
+Fix blockers and majors, then retry delivery. Limit follow-ups to fixes.`,
+    '',
+  );
