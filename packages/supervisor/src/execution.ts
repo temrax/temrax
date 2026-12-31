@@ -185,7 +185,7 @@ export function executionWith(
     inspect(ticket: Ticket): State;
     cancel(ticket: Ticket): State;
     /** Whether an inspection could not tell more yet; without it every round inspects. */
-    stillRunning?(ticket: Ticket): boolean;
+    seenRunning?(ticket: Ticket): boolean;
   },
   slot: string,
   environment: Readonly<Record<string, string>> = {},
@@ -337,7 +337,7 @@ export function executionWith(
           aborted ||= command.signal?.aborted === true;
           expired ||= command.deadline !== undefined && Date.now() >= command.deadline;
           const stop = startFailed || aborted || expired || overflow;
-          if (!stop && supervisor.stillRunning?.(ticket) === true) {
+          if (!stop && supervisor.seenRunning?.(ticket) === true) {
             await delay(20);
             continue;
           }

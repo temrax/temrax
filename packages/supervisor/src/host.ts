@@ -80,7 +80,7 @@ export interface HostSupervisor {
    * Whether a job this process started plainly still runs, so that an inspection could not tell
    * more yet. Only for a wait between inspections: `false` says nothing about the job.
    */
-  stillRunning?(ticket: Ticket): boolean;
+  seenRunning?(ticket: Ticket): boolean;
   /** The latest ticket of a job directory, or `undefined` when it holds none. */
   recover(jobDirectory: string): Ticket | undefined;
 }
@@ -333,7 +333,7 @@ export const hostSupervisor: HostSupervisor =
         },
         inspect: windows.inspect,
         cancel: windows.cancel,
-        stillRunning: windows.stillRunning,
+        seenRunning: windows.seenRunning,
         recover: windows.recover,
       }
     : {

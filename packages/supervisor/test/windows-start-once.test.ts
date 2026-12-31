@@ -15,7 +15,7 @@ import { publishHost } from '../src/artifact.ts';
 import { HelperFailure, LaunchUnconfirmed } from '../src/helper.ts';
 import { identityProbe, provisionCurrentHelper } from '../src/host.ts';
 import { checkOwnedFolder, checkOwnedFolders, createOwnedFolder } from '../src/windows/folders.ts';
-import { cancel, inspect, recover, start, stillRunning } from '../src/windows/index.ts';
+import { cancel, inspect, recover, start, seenRunning } from '../src/windows/index.ts';
 import type { Ticket } from '../src/windows/index.ts';
 import { keeperArguments } from '../src/windows/provision.ts';
 import { injected, refusedSync } from './support/inject.ts';
@@ -163,7 +163,7 @@ test(
     const alive = await counted(() => inspect(ticket));
     assert.equal(alive.result.state, 'running');
     assert.deepEqual(asked(alive.started), []);
-    assert.equal(stillRunning(ticket), true);
+    assert.equal(seenRunning(ticket), true);
     process.kill(keeper);
     const until = Date.now() + 60_000;
     let after = await counted(() => inspect(ticket));
@@ -174,7 +174,7 @@ test(
     assert.equal(after.result.state, 'crash-cleanup');
     // Its end first, then the empty job, then the end of its root: each by the helper itself.
     assert.deepEqual(asked(after.started), ['identity', 'cleanup', 'identity']);
-    assert.equal(stillRunning(ticket), false);
+    assert.equal(seenRunning(ticket), false);
   },
 );
 
@@ -207,7 +207,7 @@ test(
     const { slot, command } = world(t);
     const ticket = await start(slot, command);
     await ended(ticket);
-    while (stillRunning(ticket)) await delay(20);
+    while (seenRunning(ticket)) await delay(20);
     const intact = await counted(() => inspect(ticket));
     assert.equal(intact.result.state, 'confirmed-end');
     assert.deepEqual(asked(intact.started), []);

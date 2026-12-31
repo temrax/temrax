@@ -448,7 +448,7 @@ export const inspect = reap;
  * about an end, so an inspection could not answer more. A wait asks this between inspections. It
  * is no answer about the job: after `false`, also for a job of another process, `inspect` decides.
  */
-export function stillRunning(ticket: Ticket): boolean {
+export function seenRunning(ticket: Ticket): boolean {
   return (
     runsHere(ticket) &&
     !['receipt', 'empty', 'read-error'].some((name) => existsSync(join(directory(ticket), name)))

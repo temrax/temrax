@@ -860,7 +860,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           break;
         }
         // While the supervisor sees the job plainly running, there is nothing to inspect yet.
-        const running = !stop && supervisor.stillRunning?.(ticket) === true;
+        const running = !stop && supervisor.seenRunning?.(ticket) === true;
         const state = running
           ? undefined
           : stop
