@@ -1,10 +1,12 @@
 // The answers once the reviews of a change are used up: in the state with the last verdict still asking
 // for changes, with a call that names the pull request by options, and in a replacing pull request.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVE, FINDING } from './support/review-answers.ts';
 import { REVIEWED, reviewCheckout } from './support/review-checkout.ts';
+import { git } from './support/review-platform.ts';
 import { edit, setup } from './support/review-rounds.ts';
 import { MODEL } from './support/world.ts';
 
@@ -91,4 +93,40 @@ test('the next reviewer gets the findings of the last round and judges what move
   assert.ok(sent().includes('Findings of round 1:\n- major | example.ts:1 | the value is wrong\n'));
   assert.doesNotMatch(sent(), /review the change again/u);
   assert.equal(p.api.requests, 2);
+});
+
+test('an approval, and a report that does not match its record, name no findings to the next reviewer', async (t) => {
+  const minor = FINDING.replace('major', 'minor');
+  const cases = [
+    { what: 'approved', answer: minor.replace('REQUEST_CHANGES', 'APPROVE'), change: null },
+    { what: 'other severity', answer: FINDING, change: ['major | example', 'minor | example'] },
+  ] as const;
+  for (const { what, answer, change } of cases) {
+    const { p, invoke } = setup(t, false, 3);
+    const read = (...args: string[]) => git(p.world.repository, args);
+    p.api.answer = answer;
+    await invoke('run', change === null ? EXIT.passed : EXIT.domainBlocked);
+    if (change !== null) {
+      const reports = 'refs/temrax/reports/7';
+      const name = read('ls-tree', '--name-only', reports);
+      const kept = read('show', `${reports}:${name}`);
+      assert.ok(kept.includes(change[0]), kept);
+      const blob = read(
+        'hash-object',
+        '-w',
+        p.world.file('other-report.md', kept.replaceAll(change[0], change[1])),
+      );
+      const tree = execFileSync('git', ['-C', p.world.repository, 'mktree'], {
+        input: `100644 blob ${blob}\t${name}\n`,
+        encoding: 'utf8',
+      }).trim();
+      read('update-ref', reports, tree);
+    }
+    p.head = p.commitOn(p.head, edit(2));
+    p.api.answer = APPROVE;
+    assert.equal((await invoke('run', EXIT.passed)).record.round, 2, what);
+    const sent = p.api.body.replaceAll('\\n', '\n');
+    assert.match(sent, /This is a follow-up\. Judge the delta and what it touches\./u, what);
+    assert.doesNotMatch(sent, /Findings of round 1|the value is wrong/u, what);
+  }
 });

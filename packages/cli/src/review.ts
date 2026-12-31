@@ -73,6 +73,7 @@ import type {
   Validity,
 } from '@temrax/review';
 import {
+  countFindings,
   findingLines,
   readPersonalHost,
   refusedResult,
@@ -1395,9 +1396,11 @@ function reportBody(
 /** The findings of a verdict from its answer or its report, `null` when that does not have them. */
 function reportedFindings(record: Recorded, text: string | null) {
   if (record.kind !== 'verdict') return {};
-  const { blocker, major, minor } = record.findings;
-  const found = text === null ? null : findingLines(text);
-  return { findingLines: found?.length === blocker + major + minor ? found : null };
+  const found = countFindings(text);
+  const matches = (['blocker', 'major', 'minor'] as const).every(
+    (severity) => found[severity] === record.findings[severity],
+  );
+  return { findingLines: text !== null && matches ? findingLines(text) : null };
 }
 
 function ineligible(): never {
@@ -2290,11 +2293,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       JSON.stringify(facts.changes.map(({ path }) => path));
   }
   const withPlans = await withQa(host, target, planned, brief, profiles[0]?.provider);
-  // Only a review has findings. What was kept of the last round goes along, so that it can be checked.
+  // Only a review has findings. What was kept of the last round goes along, so that it can be checked;
+  // the findings of an approval need no cure.
   const follows = target.operation === 'review' && plan.round > 1;
-  const before: { readonly findingLines?: ReturnType<typeof findingLines> | null } = follows
-    ? await lastFindings(target, planned)
-    : {};
+  const last = planned.counted ?? planned.newest;
+  const before: { readonly findingLines?: ReturnType<typeof findingLines> | null } =
+    follows && last && asksForChanges(last.record, config)
+      ? await lastFindings(target, planned)
+      : {};
   const found = follows
     ? (before.findingLines ?? []).map(({ line }) => line.replace(/^FINDING:\s*/u, ''))
     : undefined;
