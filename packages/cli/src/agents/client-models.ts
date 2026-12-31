@@ -8,13 +8,14 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { checkProvenance } from '@temrax/verify';
 import { clientPlaces } from '../clients.ts';
 import type { ReviewClient } from '../clients.ts';
 import { installedProgram } from '../deliver.ts';
 import type { Host } from '../host.ts';
 import { realHome } from '../places.ts';
+import { clientLocation } from './computer.ts';
 import {
   CLIENT_MODEL_SOURCES,
   deleteModelSnapshot,
@@ -1436,17 +1437,35 @@ function formatFailureStep(status: ClientLookupFailureReason, detail: string | u
   return 'did not answer the question for its models';
 }
 
+/** Shared with the live page. Only print installer defaults, never a path from the host. */
+function describeMissingExecutable(
+  host: Pick<Host, 'home' | 'platform' | 'environment' | 'programFolders'>,
+  source: ClientModelSource,
+): string {
+  const label = CLIENT_LABELS[source];
+  const program = CLIENT_PROGRAMS[source];
+  const location = clientLocation(host, program);
+  if (!location) return `${label} is not installed.`;
+  const folders = clientPlaces({ home: '~', platform: host.platform }, program).map((file) =>
+    dirname(file).replaceAll('\\', '/'),
+  );
+  const found = `${label} found ${location}.`;
+  if (!folders.length)
+    return `${found} Temrax has no trusted installation folder for ${label} on this system. Enter a custom model name in Agents.`;
+  return (
+    `${found} Temrax only asks clients in known installation folders outside the project. ` +
+    `Install ${label} in ${folders.join(' or ')} and try again.`
+  );
+}
+
 function describeClientFailure(
   home: string,
   source: ClientModelSource,
-  executable: string | null,
+  executable: string,
   status: ClientLookupFailureReason,
   detail: string | undefined,
   knownVersion: string | null = null,
 ): string {
-  if (executable === null || status === 'not_installed') {
-    return `${CLIENT_LABELS[source]} is not installed.`;
-  }
   const program = buildProgramDescriptor(home, source, executable, knownVersion);
   return `${program.label} (${program.path}) ${formatFailureStep(status, detail)}.`;
 }
@@ -1466,7 +1485,7 @@ export async function lookupClientModels(
   if (executable === null) {
     return {
       status: 'not_installed',
-      detail: describeClientFailure(host.home, source, null, 'not_installed', undefined),
+      detail: describeMissingExecutable(host, source),
     };
   }
   const runner = options.runner ?? defaultClientLookupRunner;

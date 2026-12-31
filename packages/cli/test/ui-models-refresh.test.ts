@@ -561,7 +561,7 @@ test('P90: Look up again renders Model lists heading, every per-source status li
     { source: 'codex', label: 'Codex', status: 'not_signed_in', count: null, fetchedAt: null },
     {
       source: 'antigravity',
-      label: 'Antigravity',
+      label: 'Antigravity is not installed.',
       status: 'not_installed',
       count: null,
       fetchedAt: null,
@@ -615,7 +615,7 @@ test('P90: Look up again renders Model lists heading, every per-source status li
     'Anthropic API · The saved list is still current.',
     'Google API · No key is set. Add one in Smart API Router, then look up again.',
     'Codex · Sign in to this client, then look up again.',
-    'Antigravity · Temrax could not find this client. Check the installation.',
+    'Antigravity is not installed.',
     'Google API · The vendor refused the key. Check the key in your shell or run temrax keys set google. The previous list is still available.',
     'Claude Code · The lookup took too long. Try again.',
     'Codex · Only part of the list arrived. Try again.',

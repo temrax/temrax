@@ -74,9 +74,14 @@ export interface Computer {
   readonly checkedWith?: Readonly<Record<string, string>>;
 }
 
-// Beside the search path: the places where Temrax itself starts a client from.
-const isInstalled = (host: Host, program: Program): boolean =>
-  onPath(host, program) || installedProgram(clientPlaces(host, program)) !== undefined;
+/** Discovery is for display only. A program on PATH can belong to the project. */
+export function clientLocation(
+  host: Pick<Host, 'home' | 'platform' | 'environment' | 'programFolders'>,
+  program: Program,
+) {
+  if (onPath(host, program)) return 'on PATH';
+  return installedProgram(clientPlaces(host, program)) ? 'in a known installation folder' : null;
+}
 
 /** The facts for the key names a configuration allows. */
 export async function readComputer(host: Host, keyNames: readonly string[]): Promise<Computer> {
@@ -90,9 +95,9 @@ export async function readComputer(host: Host, keyNames: readonly string[]): Pro
     environment.read(name)?.trim() ? 'set' : keyFile ? 'unknown' : 'not_set';
   return {
     clients: {
-      claude: isInstalled(host, 'claude'),
-      codex: isInstalled(host, 'codex'),
-      agy: isInstalled(host, 'agy'),
+      claude: clientLocation(host, 'claude') !== null,
+      codex: clientLocation(host, 'codex') !== null,
+      agy: clientLocation(host, 'agy') !== null,
     },
     subscriptions: mark.state === 'marked' ? mark.record.subscription : [],
     ci: mark.state === 'ci',

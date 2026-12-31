@@ -3138,7 +3138,6 @@ const AG_MODEL_STATUS_LINES = {
   fresh: 'The saved list is still current.',
   no_key: 'No key is set. Add one in Smart API Router, then look up again.',
   not_signed_in: 'Sign in to this client, then look up again.',
-  not_installed: 'Temrax could not find this client. Check the installation.',
   timeout: 'The lookup took too long. Try again.',
   partial_page: 'Only part of the list arrived. Try again.',
   malformed: 'Temrax could not read the reply. Check for a client update.',
@@ -3158,6 +3157,7 @@ function agModelRefreshLine(entry) {
     typeof entry?.fetchedAt === 'string' &&
     entry.fetchedAt.length > 0;
   const suffix = retained ? ' The previous list is still available.' : '';
+  if (status === 'not_installed') return [label + suffix];
   if (status === 'refused') {
     return [
       `${label} · The vendor refused the key. Check the key in your shell or run `,

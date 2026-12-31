@@ -112,7 +112,7 @@ export async function handleModelsRefreshAction(
   try {
     const config = await keyConfig(target.repository);
     namesOf(config);
-    const { lists, status } = await lookUpModels(
+    const { lists, status, details } = await lookUpModels(
       target.host,
       target.repository,
       config,
@@ -126,8 +126,11 @@ export async function handleModelsRefreshAction(
       const state = status.get(source) ?? (list ? 'fresh' : 'unavailable');
       return {
         source,
-        // Never serialize client executable paths into the live browser page.
-        label: sourceLabel(source, list, false),
+        // Only the pre-launch installation notice is path-safe. Other details name executables.
+        label:
+          state === 'not_installed'
+            ? (details.get(source) ?? sourceLabel(source, list, false))
+            : sourceLabel(source, list, false),
         status: state,
         count: list ? list.names.length : null,
         fetchedAt: list?.fetchedAt ?? null,

@@ -31,7 +31,7 @@ import {
 } from './replace-config.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE, remainingSides } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
+import { skippedClientHint, standardPlan } from './standard.ts';
 import { VENDOR_MODEL_SOURCES } from './model-store.ts';
 import type { ModelSourceKey } from './model-store.ts';
 import {
@@ -403,6 +403,7 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
 export interface Selection {
   readonly lists: Lists;
   readonly unchecked: boolean;
+  readonly standard?: boolean;
   readonly messages: Set<string>;
 }
 
@@ -497,7 +498,9 @@ export function checkChoice(
   }
   if (!list)
     selection?.messages.add(
-      `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,
+      selection.standard
+        ? `${label} found. No local model list yet. Model names are not checked. Run temrax agents models --refresh.`
+        : `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,
     );
   const confirmed = offered ? list?.efforts[model] : null;
   const efforts = confirmed ?? effortsOf(provider, model, client ? 'subscription' : payment);
@@ -1234,7 +1237,6 @@ export async function executeSetAgents(
     return { config, file };
   });
 
-  let effectiveEdits = parsed.edits;
   let template: Parameters<typeof standardPlan>[0] | undefined;
   const extraNotices: Notice[] = [];
   if (parsed.standard) {
@@ -1250,16 +1252,16 @@ export async function executeSetAgents(
       existingAgents: file.agents ?? [],
       routedRoles: (file.router?.assignments ?? []).map(({ role }) => role),
     };
-    effectiveEdits = standardClientEdits(template);
   }
 
   const needed = new Set<ModelSourceKey>();
-  for (const edit of effectiveEdits) {
+  for (const edit of parsed.edits) {
     for (const spec of edit.models)
       needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
   }
   if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
-  const { lists, details } = policy.localModelsOnly
+  const localOnly = parsed.standard || policy.localModelsOnly;
+  const { lists, details } = localOnly
     ? { lists: localLists(host), details: new Map<ModelSourceKey, string>() }
     : await lookUpModels(
         host,
@@ -1271,8 +1273,10 @@ export async function executeSetAgents(
   const selection: Selection = {
     lists,
     unchecked: parsed.unchecked,
+    standard: parsed.standard,
     messages: new Set(details.values()),
   };
+  let effectiveEdits = parsed.edits;
   if (template) {
     const plan = standardPlan({ ...template, lists });
     effectiveEdits = plan.edits;
