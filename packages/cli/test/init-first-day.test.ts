@@ -154,7 +154,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
   assert.equal(await p.init(), EXIT.passed);
   // Digests of the unmodified 1.6.1 procedure and complete skill files, with LF endings.
   const digest = (text: string) => createHash('sha256').update(text).digest('hex');
-  const published = previousProcedures.at(-2)!;
+  const published = previousProcedures.at(-3)!;
   assert.equal(
     digest(published),
     'd6d5334706bb575a690406f84f2b3c16a05f69fbde128001d54ecb6be6100a01',
@@ -192,7 +192,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 12);
+  assert.equal(previousProcedures.length, 13);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);

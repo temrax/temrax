@@ -150,7 +150,9 @@ test('SPEC counts the numbered points of a source, and renews its 1.6.3 file', a
 
 test('SHIP proves every statement of a check in the running program, and renews its 1.6.3 file', async (t) => {
   const texts = skillFiles.filter(({ name }) => name.endsWith('/temrax-ship/SKILL.md'));
-  const old = texts[0]!.previous.find((text) => text.includes('lowercase name, e.g.'))!;
+  const old = texts[0]!.previous.find(
+    (text) => text.includes('lowercase name, e.g.') && !text.includes('not at a helper'),
+  )!;
   assert.doesNotMatch(old, /not at a helper/u);
   assert.match(texts[0]!.text, /one line per statement of its `Check`, refusals included/u);
   assert.match(texts[0]!.text, /To prove absence, first send it through\./u);
