@@ -160,6 +160,23 @@ test('SHIP proves every statement of a check in the running program, and renews 
     assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
 });
 
+test('DEFINE and SHIP ask what changes for those who use it today, and DEFINE renews its 1.6.3 file', async (t) => {
+  const named = (command: string) =>
+    skillFiles.filter(({ name }) => name.endsWith(`/${command}/SKILL.md`));
+  const texts = named('temrax-define');
+  const old = texts[0]!.previous.find((text) => text.includes('with the line `Criterion none'))!;
+  assert.doesNotMatch(old, /data changes for whom/u);
+  for (const { text } of [...texts, ...named('temrax-ship')])
+    assert.match(
+      text.replaceAll('\n', ' '),
+      /existing output, interface or data changes for whom\./u,
+    );
+  const p = project(t, { ...files, ...Object.fromEntries(texts.map(({ name }) => [name, old])) });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const { name, text } of texts)
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+});
+
 test('init refuses an untouched SHIP file in place of SPEC', async (t) => {
   const name = '.agents/skills/temrax-spec/SKILL.md';
   const p = project(t, { ...files, [name]: ship });
