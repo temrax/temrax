@@ -20,10 +20,10 @@ as `not_run` until you ask for them. See [What Temrax needs and what it does](ne
 
 Always check the `outcome` field of a passing delivery:
 
-- **`merged`:** Temrax fast-forwarded `main` to the tested commit. Read the leading proof sentence
-  to see whether the change is **Verified** (any dropped criterion, changed expected value,
-  mandatory check without test cases, or file-line proof stands in the same sentence) or **Checks
-  passed, proof open**—see [Criteria and Verified](criteria.md).
+- **`merged`:** Temrax fast-forwarded the remote branch to the tested commit. The local checkout
+  and worktree stay unchanged. When available, `next.updateMain` and `next.removeWorktree` give
+  commands to update the branch and remove the worktree. Read the first sentence for **Verified**
+  or **Checks passed, proof open** and any [limits on the proof](criteria.md).
 - **`enqueued`:** Temrax placed the commit into your GitHub merge queue. Your own CI tests
   the combined merge group before GitHub merges it; see [Temrax with your merge queue](your-merge-queue.md).
 - **`verified` (hand-over — nothing merged yet):** Local checks passed. If the project
@@ -72,10 +72,10 @@ matching local run when files, inputs, tools, and policy are unchanged.
 Pair each `--test-command` with its own `--test-reports`, and add `--test-folder` for a command
 below the repository root ([Project test commands](../design/test-commands.md#setup)).
 
-If a build or `pretest` now precedes `node --test <files>`, the message shows a `test:temrax` entry
-for `scripts` in `package.json` and a setup command. The default branch decides how a change is
-tested. Land `test:temrax` there first with the tests it runs today, `temrax-report.xml` in
-`.gitignore` and the setup command's result. Then use the entry with the build in your branch.
+If a build or `pretest` precedes `node --test <files>`, look for a suggested `test:temrax` script
+and setup command. On the default branch, add the script to `package.json` for its existing tests
+and `temrax-report.xml` to `.gitignore`. Run the setup command and land those changes first.
+Then use the script with the build on your branch.
 
 | Words in the message                                                                  | Next step                                                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -95,16 +95,17 @@ preset your CI runs.
 
 ## When `npx temrax deliver` stops
 
-- **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. `deliver` retries a
-  failed test step once and reports a pass on retry under `retried`. Fix the failure, commit,
-  push and run `npx temrax deliver` again.
-  If a test already fails on the default branch, you can split `evidence.stack.commands` by
-  area there. Set `paths` for each command so changes to the affected area still run its tests.
-  A change outside all listed paths runs all commands. Alternatively, mark just the broken
-  test as skipped on the default branch. A skipped test cannot prove a criterion.
-- **`red_evidence` (“The build stopped before the tests ran”):** Read the last lines in the hint or
-  the log named in `output` (under `<home>/.temrax/state/verify/results/`). If a test command needs
-  a non-secret variable from your shell, list its name under `evidence.stack.environment` in
+- **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, see
+  the report in `failures[].details` or read `commands[].reasons` when available.
+  Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
+  `npx temrax deliver`. If a test already fails on the default branch, split
+  `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
+  command. Or skip the broken test there. A skipped test cannot prove a criterion.
+- **`red_evidence` (build stopped):** Read the hint or the log named in `output` under
+  `<home>/.temrax/state/verify/results/`.
+- **Missing program or variable in a test or build:** Tests inherit a fixed set of shell
+  variables including `PATH`. For project commands, list non-secret names under
+  `evidence.stack.environment` or name the program in `evidence.stack.commands[].tool` in
   `temrax.config.json` on the default branch.
 - **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
   the same checkout to see why it exited or timed out.
@@ -123,28 +124,27 @@ preset your CI runs.
   keeping required tools outside `node_modules` / `npx` caches. On Linux/macOS, mark tracked
   wrappers executable (`git update-index --chmod=+x gradlew`); on Windows, keep `mvnw.cmd` and
   `gradlew.bat` lowercase in Git.
-- **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (one-time stops per branch):**
-  Temrax stops at most twice per branch on this computer—once for unnamed results before tests, and
-  once for unreadable, missing, or hardcoded literal expected values (`The test writes the expected text itself for: <names>.`). Follow `next`: assert the result first, report the measured value
-  with your tool's line (`Vitest 3.2+`, `Go 1.25+`, `pytest` parameter + `junit_family = xunit1`,
-  `fs` import for JS `TEMRAX_PROOF`; see [Criteria and Verified](criteria.md)), push, and run
-  `temrax deliver` again.
-- **`result_differs`:** `The tests are green, but a reported value differs from the expected one: ... Nothing was merged.`
-  Fix the code, test, or expected value (if the same number was formatted differently, report it as
-  written in the criterion).
-- **`assignment_missing`:** Follow `hint` to get the required QA plan or review, then run
-  `temrax deliver` again. If the hint calls for `temrax review run --request-file <file>`, put the
-  user's exact words in a UTF-8 file outside the checkout (1–65536 bytes, no secrets). On
-  `history_incomplete`, run `git fetch --unshallow` first.
+- **`criteria_missing`, `proof_missing`, or `criteria_unreadable`:** Temrax stops at most twice
+  per branch on this computer, once for unnamed results and once for missing, unreadable or
+  hardcoded values. Write each criterion name in full, literally, in only one test. Assert the
+  result and report the measured value as shown in `next` (Vitest 3.2+, Go 1.25+, pytest parameter
+  and `junit_family = xunit1`, JS `fs` import for `TEMRAX_PROOF`). See [Criteria and Verified](criteria.md).
+  Push and rerun `temrax deliver`.
+- **`result_differs`:** A reported value differs from the expected one. Fix the code, test or
+  expectation. Report numbers in the format used in the criterion.
+- **`assignment_missing` or `record_stale`:** Follow `hint` to get or renew the review or QA plan.
+  At the review limit, stop. Show the user the last findings if available and wait for their consent.
+  For `temrax review run --request-file <file>`, put the user's exact words in a UTF-8 file outside
+  the checkout (1–65536 bytes, no secrets). On `history_incomplete`, run `git fetch --unshallow`
+  first. Then run `temrax deliver` again.
+  Changing a criterion can invalidate a review. If the queue runs an older Temrax version,
+  update its workflow to match yours and resubmit.
 - On **`merge_conflict`**, commit local edits, run `git fetch origin`, then merge the default
   branch into yours (for example `git merge origin/main`). Resolve the conflicts and run
   `git add -- <file>` for each resolved file. Run `git commit`, `git push` and `temrax deliver`
   again.
 - **`base_changed`, `verify_stale`, or `stale_base`:** Run `git fetch origin`, merge the default
   branch (for example `git merge origin/main`), push, and run delivery again.
-- **`record_stale`:** Changing a criterion can invalidate a review. Follow `hint` to renew the
-  required review or QA plan, then run `temrax deliver` again. If the merge queue uses an older
-  version of Temrax than you do locally, update the workflow to match and submit again.
 - **`merge_refused` with `merge.refused` set to `update_unconfirmed` on GitHub.** GitHub did
   not confirm the merge. The target branch may have moved. Check whether the pull request
   merged. Only if it is still open, run `git fetch origin`, merge the target into your branch
