@@ -85,7 +85,8 @@ export async function baseConfiguration(
   base: string,
 ): Promise<BaseConfiguration> {
   const bytes = await configurationBytes(target, base);
-  if (bytes === 'no_object' || bytes === 'no_commit') throw new ConfigRefusal('unsupported_source');
+  if (bytes === 'no_object' || bytes === 'no_commit' || bytes === 'changed_commit')
+    throw new ConfigRefusal('unsupported_source');
   if (bytes === 'no_file') throw new ConfigRefusal('source_unavailable', 'project');
   if (typeof bytes === 'string') throw new VerifyRefusal('git_failed');
   let text: string;

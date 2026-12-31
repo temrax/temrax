@@ -172,7 +172,7 @@ function createConfigReader(repo: GitRepository) {
       const bytes = await configurationBytes(repo, commit);
       if (bytes === 'no_file') {
         outcome = { kind: 'absent' };
-      } else if (bytes === 'unreadable') {
+      } else if (bytes === 'unreadable' || bytes === 'changed_commit') {
         outcome = { kind: 'damaged' };
       } else if (typeof bytes === 'string') {
         throw new VerifyRefusal('git_failed');

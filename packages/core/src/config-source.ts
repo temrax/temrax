@@ -88,11 +88,13 @@ function askGit(
 const configurationFile = 'temrax.config.json';
 
 /**
- * Why a commit gives no configuration: its ID names nothing here, it names no commit with that
- * content, a tree on the way is not here (as in a clone without trees), the commit has no such
- * regular file, or an object holds something else than its ID says.
+ * Why a commit gives no configuration: its ID names nothing here, it names no commit, the object
+ * there holds something else than the ID says, a tree on the way is not here (as in a clone without
+ * trees), the commit has no such regular file, or a tree or the file holds something else than its
+ * ID says.
  */
-export type NoConfiguration = 'no_object' | 'no_commit' | 'no_tree' | 'no_file' | 'unreadable';
+export type NoConfiguration =
+  'no_object' | 'no_commit' | 'changed_commit' | 'no_tree' | 'no_file' | 'unreadable';
 
 /** The path of each of these nested folders from the top: `a`, then `a/b`. */
 const pathsOf = (folders: readonly string[]) =>
@@ -167,8 +169,9 @@ function readAnswer(
 ): Buffer | NoConfiguration {
   const { found: top, end: treeStart } = batchAnswer(output, 0, commit);
   if (top === null) return 'no_object';
-  if (top.type !== 'commit' || top.object !== commit || !isContentOf(commit, 'commit', top.bytes))
-    return 'no_commit';
+  if (top.object !== commit) return 'no_commit';
+  if (!isContentOf(commit, top.type, top.bytes)) return 'changed_commit';
+  if (top.type !== 'commit') return 'no_commit';
   let { found: tree, end } = batchAnswer(output, treeStart, `${commit}^{tree}`);
   let listed: string | null = treeNamedBy(top.bytes);
   const names = [...folders, configurationFile];

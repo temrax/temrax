@@ -186,17 +186,20 @@ test('V1.249: githubSite preserves all refusals and edge cases (another main, br
   });
   assert.ok(trunkSite.calls.length <= 5, `got ${trunkSite.calls.length}`);
 
-  // 1b) Its settings hold other content than their ID says: no answer, and never the public host.
+  // 1b) Its settings or its commit hold other content than their ID says: no answer, and never the
+  // public host.
   const settings = trunk.local('rev-parse', `${trunkHead}:temrax.config.json`);
-  const restore = loose.swapObjectFile(
-    trunk.repo.repository,
-    settings,
-    loose.objectFile('blob', '{}'),
-  );
-  await assert.rejects(githubSite(trunk.repo), { code: 'github_host_unavailable' });
-  await assert.rejects(pinnedGithubHost(trunk.repo), { code: 'git_failed' });
-  restore();
-  assert.equal(await pinnedGithubHost(trunk.repo), enterprise);
+  const commitText = trunk.local('cat-file', 'commit', trunkHead);
+  for (const [object, bytes] of [
+    [settings, loose.objectFile('blob', '{}')],
+    [trunkHead, loose.objectFile('commit', commitText + '\n\nchanged\n')],
+  ] as const) {
+    const restore = loose.swapObjectFile(trunk.repo.repository, object, bytes);
+    await assert.rejects(githubSite(trunk.repo), { code: 'github_host_unavailable' });
+    await assert.rejects(pinnedGithubHost(trunk.repo), { code: 'git_failed' });
+    restore();
+    assert.equal(await pinnedGithubHost(trunk.repo), enterprise);
+  }
 
   // 1c) A branch whose tree was never fetched, as in a clone without trees, has no word in it.
   const partial = fixtureRepo(t, 'partial');
