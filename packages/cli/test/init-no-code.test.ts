@@ -1,6 +1,6 @@
 // A new project often starts with nothing but a text of requirements. Planning needs no test, a delivery does.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -165,6 +165,31 @@ test('a start folder holds texts, office files, pictures and settings, and none 
   const { exit, answer } = await project(t, all).init();
   assert.equal(exit, EXIT.passed, JSON.stringify(answer));
   assert.equal(answer.message, FIRST);
+});
+
+test('a script behind a leading dot is code, and a setting there is none', async (t) => {
+  // Committed with the documents, then as a file that Git does not track yet.
+  for (const isCommitted of [true, false]) {
+    const init = async (name: string, text: string) => {
+      const p = project(t, isCommitted ? { ...TEXT, [name]: text } : TEXT);
+      if (!isCommitted) writeFileSync(join(p.folder, name), text);
+      const { exit, answer } = await p.init();
+      assert.equal(existsSync(join(p.folder, 'AGENTS.md')), exit === EXIT.passed, name);
+      return exit === EXIT.passed ? answer.message : answer.refusal;
+    };
+    assert.equal(await init('.build', '#!/bin/sh\nexit 0\n'), 'stack_unknown');
+    assert.equal(await init('.editorconfig', 'root = true\n'), FIRST);
+    assert.equal(await init('.gitattributes', '# !\n'), FIRST);
+    // Setup never opens a file that may hold secrets, so it cannot tell.
+    assert.equal(await init('.env', 'LIMIT=3\n'), 'stack_unknown');
+  }
+  // What is no ordinary file here cannot be read either, such as a module or a file that is gone.
+  const module = project(t, TEXT);
+  const head = git(module.folder, ['rev-parse', 'HEAD']);
+  git(module.folder, ['update-index', '--add', '--cacheinfo', `160000,${head},.engine`]);
+  assert.equal((await module.init()).answer.refusal, 'stack_unknown');
+  mkdirSync(join(module.folder, '.engine'));
+  assert.equal((await module.init()).answer.refusal, 'stack_unknown');
 });
 
 test('one file that is no document keeps the refusal and writes nothing', async (t) => {
