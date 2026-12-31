@@ -72,6 +72,11 @@ matching local run when files, inputs, tools, and policy are unchanged.
 Pair each `--test-command` with its own `--test-reports`, and add `--test-folder` for a command
 below the repository root ([Project test commands](../design/test-commands.md#setup)).
 
+If a build or `pretest` now precedes `node --test <files>`, the message shows a `test:temrax` entry
+for `scripts` in `package.json` and a setup command. The default branch decides how a change is
+tested. Land `test:temrax` there first with the tests it runs today, `temrax-report.xml` in
+`.gitignore` and the setup command's result. Then use the entry with the build in your branch.
+
 | Words in the message                                                                  | Next step                                                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test` is a launcher of your own / is not a recognized test runner                    | Follow `package.json` to the underlying runner and keep your project's test paths and preparation steps. Plain-text or TAP runners (such as AVA or tap) need a JUnit XML reporter, adapter, or wrapper writing into `{reports}`. |
