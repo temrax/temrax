@@ -113,10 +113,25 @@ function runStreamReaderInProcess(command: Parameters<Execution>[0]): ReturnType
         confirmedEnd: true,
       });
     };
+    // A started program stops at its exit. This one runs on, so from then on it starts no Git, and
+    // what it still does with the bytes that it has already read cannot fail the test.
     const trackedSpawn = (...spawnArgs: Parameters<typeof spawn>) => {
+      if (settled) throw new Error('the reader has ended');
       const child = spawn(...spawnArgs);
       children.add(child);
       child.once('close', () => children.delete(child));
+      const { stdout } = child;
+      if (stdout) {
+        const on = stdout.on.bind(stdout);
+        stdout.on = (event: string | symbol, listener: (...values: any[]) => void) =>
+          on(event, (...values: unknown[]) => {
+            try {
+              listener(...values);
+            } catch (error) {
+              if (!settled) throw error;
+            }
+          });
+      }
       return child;
     };
     const req = (specifier: string): unknown => {

@@ -1034,7 +1034,8 @@ test(
     const waiter = new LocalContender(fx, slots, oracle, 'waiter', loadRequest(1));
     await waiter.queued();
     await doomed.kill();
-    await sleep(WAIT_WATCH_MS);
+    // Longer than the usual watch, so a waiter that takes the slot only after a while shows as well.
+    await sleep(2500);
     waiter.assertWaiting();
     await compareStatus(slots, oracle, 1);
     const expectedReaped = oracle.reapCalled();
