@@ -65,7 +65,6 @@ test('one changed set selects the owners, or everything when a path has none', (
     [commands, ['WEB/a'], all],
     [commands, ['web-old/a'], all],
     [commands, ['README', 'web/a'], all],
-    [commands, ['shared/a', 'temrax.config.json'], all],
     [protectedScope, ['backend/a'], ['backend']],
     [withLint, ['web/a'], ['lint', 'web']],
     [withLint, ['README', 'web/a'], ['backend', 'docs', 'lint', 'web']],
@@ -74,6 +73,11 @@ test('one changed set selects the owners, or everything when a path has none', (
     [protectedScope, ['shared/a', 'temrax.config.json'], all],
   ] as const)
     answer(list, selectCommands(stackOf(list), changed), expected, changed);
+});
+
+test('a config file without owner beside a shared path selects everything', () => {
+  const changed = ['shared/a', 'temrax.config.json'];
+  answer(commands, selectCommands(stackOf(commands), changed), all, changed);
 });
 
 test('a rename selects by both of its paths', async (t) => {
