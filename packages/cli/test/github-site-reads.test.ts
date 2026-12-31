@@ -8,6 +8,7 @@ import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { resolveCommit } from '@temrax/verify';
 import { githubSite, pinnedGithubHost, publicHost, teamHostMessage } from '../src/github-site.ts';
+import * as loose from '../../supervisor/test/support/loose-objects.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
@@ -94,7 +95,7 @@ test('V1.249: githubSite reads refs and configuration once per call, without cac
   const f = fixtureRepo(t);
   f.local('remote', 'add', 'origin', 'https://github.com/acme/app.git');
 
-  // 1) No origin/HEAD, config absent: <= 4 Git starts (for-each-ref, symbolic-ref, ls-tree, config).
+  // 1) No origin/HEAD, config absent: <= 4 Git starts (for-each-ref, symbolic-ref, cat-file, config).
   const noConfig = await countGitStarts(() => githubSite(f.repo));
   assert.deepEqual(noConfig.result, { host: publicHost, name: 'acme/app', hostBranch: undefined });
   assert.ok(
@@ -102,7 +103,7 @@ test('V1.249: githubSite reads refs and configuration once per call, without cac
     `expected <= 4 Git starts without origin/HEAD & config, got ${noConfig.calls.length}: ${noConfig.calls.map((c) => c.subcommand).join(', ')}`,
   );
 
-  // 2) No origin/HEAD, config present on main: <= 5 Git starts (adds 1 cat-file blob; never re-reads refs or config).
+  // 2) No origin/HEAD, config present on main: the same <= 4 Git starts (never re-reads refs or config).
   f.commitConfig(JSON.stringify({ schemaVersion: 10 }, null, 2) + '\n');
   const withConfig = await countGitStarts(() => githubSite(f.repo));
   assert.deepEqual(withConfig.result, {
@@ -111,10 +112,10 @@ test('V1.249: githubSite reads refs and configuration once per call, without cac
     hostBranch: undefined,
   });
   assert.ok(
-    withConfig.calls.length <= 5,
-    `expected <= 5 Git starts without origin/HEAD with config, got ${withConfig.calls.length}: ${withConfig.calls.map((c) => c.subcommand).join(', ')}`,
+    withConfig.calls.length <= 4,
+    `expected <= 4 Git starts without origin/HEAD with config, got ${withConfig.calls.length}: ${withConfig.calls.map((c) => c.subcommand).join(', ')}`,
   );
-  assert.equal(withConfig.calls.filter((c) => c.subcommand === 'ls-tree').length, 1);
+  assert.equal(withConfig.calls.filter((c) => c.subcommand === 'cat-file').length, 1);
   assert.equal(withConfig.calls.filter((c) => c.subcommand === 'for-each-ref').length, 1);
 
   // 3) pinnedGithubHost without origin/HEAD: <= 4 Git starts (no remote config read).
@@ -135,8 +136,8 @@ test('V1.249: githubSite reads refs and configuration once per call, without cac
     hostBranch: 'main',
   });
   assert.ok(
-    movedToEnterprise.calls.length <= 5,
-    `expected <= 5 Git starts on moved ref, got ${movedToEnterprise.calls.length}: ${movedToEnterprise.calls.map((c) => c.subcommand).join(', ')}`,
+    movedToEnterprise.calls.length <= 4,
+    `expected <= 4 Git starts on moved ref, got ${movedToEnterprise.calls.length}: ${movedToEnterprise.calls.map((c) => c.subcommand).join(', ')}`,
   );
   assert.equal(await pinnedGithubHost(f.repo), enterprise);
 
@@ -184,6 +185,33 @@ test('V1.249: githubSite preserves all refusals and edge cases (another main, br
     hostBranch: 'trunk',
   });
   assert.ok(trunkSite.calls.length <= 5, `got ${trunkSite.calls.length}`);
+
+  // 1b) Its settings or its commit hold other content than their ID says: no answer, and never the
+  // public host.
+  const settings = trunk.local('rev-parse', `${trunkHead}:temrax.config.json`);
+  const commitText = trunk.local('cat-file', 'commit', trunkHead);
+  for (const [object, bytes] of [
+    [settings, loose.objectFile('blob', '{}')],
+    [trunkHead, loose.objectFile('commit', commitText + '\n\nchanged\n')],
+  ] as const) {
+    const restore = loose.swapObjectFile(trunk.repo.repository, object, bytes);
+    await assert.rejects(githubSite(trunk.repo), { code: 'github_host_unavailable' });
+    await assert.rejects(pinnedGithubHost(trunk.repo), { code: 'git_failed' });
+    restore();
+    assert.equal(await pinnedGithubHost(trunk.repo), enterprise);
+  }
+
+  // 1c) A branch whose tree was never fetched, as in a clone without trees, has no word in it.
+  const partial = fixtureRepo(t, 'partial');
+  const main = partial.commitConfig('{"schemaVersion":10}\n');
+  partial.local('remote', 'add', 'origin', 'https://github.com/acme/app.git');
+  partial.local('update-ref', 'refs/remotes/origin/main', main);
+  const topic = partial.commitConfig('{"schemaVersion": 10}\n', 'other');
+  partial.local('update-ref', 'refs/remotes/origin/topic', topic);
+  const topicTree = partial.local('rev-parse', `${topic}^{tree}`);
+  rmSync(loose.looseFile(partial.repo.repository, topicTree), { force: true });
+  assert.equal((await githubSite(partial.repo)).host, publicHost);
+  assert.equal(await pinnedGithubHost(partial.repo), null);
 
   // 2) Broken / dangling origin/HEAD refuses in githubSite while pinnedGithubHost falls through.
   trunk.local('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/missing');

@@ -2428,6 +2428,8 @@ export interface JournalView {
   /** Reads these lines without validating one twice. */
   readonly readEntry?: EntryReader;
   readonly deliveries: Project['deliveries'];
+  /** The titles of the landed commits, read from Git when a page asks for them. */
+  readonly titles?: Project['merges']['titles'];
   /** The stored gate decisions of this computer. */
   readonly decisions: Project['decisions'];
   /** The changes that did not land because their last delivery was refused. */
@@ -2666,6 +2668,7 @@ function viewOf(
     lines,
     readEntry,
     deliveries,
+    titles: project.merges.titles,
     decisions,
     runs,
     config,

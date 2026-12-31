@@ -181,6 +181,7 @@ when the command ends. A new start clears files left by stopped commands.
 it. Set `TEMRAX_UI=file` in your user environment to keep using files. Agents, CI, SSH and
 sessions without a terminal or a usable browser get the file and a reason. File mode opens no port.
 The file contains its own styles, fonts and data. Its content policy forbids every network request.
+Its data includes the title of each delivery, read from its commit subjects.
 
 On macOS the keeper uses a local socket in a folder that only the user can read. For resources
 that need Docker, Docker publishes the database on `127.0.0.1`.

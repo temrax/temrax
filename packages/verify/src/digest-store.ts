@@ -3,9 +3,9 @@
 // named by the SHA-256 of its canonical bytes. A write adds its records in a new commit on top of the
 // previous tip and moves the ref with a compare-and-set on the old value; every record stays
 // reachable from the ref, so garbage collection never discards one.
-import { createHash } from 'node:crypto';
 import { sha256 } from './canonical.ts';
 import {
+  absentRef,
   blobBytes,
   blobContents,
   commitContents,
@@ -15,6 +15,7 @@ import {
   objectHeaders,
   objectIdPattern,
   runGit,
+  verifyGitObjectHash,
   type GitRepository,
 } from './git.ts';
 import { VerifyRefusal, type VerifyRefusalCode } from './refusal.ts';
@@ -51,11 +52,15 @@ export function isDigestName(digest: string): boolean {
   return digestName.test(digest);
 }
 
-// `check-ref-format` reads nothing but the name: a store's ref, once found well formed, is not
-// checked again for the same store with the same repository, Git executable and ref.
+// No rule of `check-ref-format` forbids a lowercase letter, a digit or a hyphen anywhere in a name.
+const plainRef = /^refs(?:\/[a-z0-9-]+)+$/u;
+
+// `check-ref-format` reads nothing but the name: any other ref of a store, once found well formed, is
+// not checked again for the same store with the same repository, Git executable and ref.
 const wellFormed = new WeakMap<DigestStore, string>();
 
 export async function checkStoreRef(store: DigestStore, broken: BrokenStore): Promise<void> {
+  if (plainRef.test(store.ref)) return;
   const checked = [store.repository, store.git, store.ref].join('\0');
   if (wellFormed.get(store) !== checked) {
     const answer = await runGit(store, ['check-ref-format', store.ref]);
@@ -137,15 +142,6 @@ export async function readStoreEntries(
   }
   entryBlobSizes.set(entries, sizes);
   return entries;
-}
-
-function verifyGitObjectHash(oid: string, type: 'commit' | 'tree', bytes: Buffer): boolean {
-  const algorithm = oid.length === 64 ? 'sha256' : 'sha1';
-  const actual = createHash(algorithm)
-    .update(`${type} ${bytes.length}\0`, 'utf8')
-    .update(bytes)
-    .digest('hex');
-  return actual === oid;
 }
 
 async function readBatchSlice(
@@ -823,13 +819,6 @@ export async function readStoreBlobs(
   );
 }
 
-async function zeroId(store: DigestStore): Promise<string> {
-  const format = (await gitText(store, ['rev-parse', '--show-object-format'])).trim();
-  if (format === 'sha1') return '0'.repeat(40);
-  if (format === 'sha256') return '0'.repeat(64);
-  throw new VerifyRefusal('git_failed');
-}
-
 async function writeBlob(store: DigestStore, text: string): Promise<string> {
   const blob = (
     await gitText(
@@ -892,7 +881,7 @@ export async function addToStore(store: DigestStore, write: StoreWrite): Promise
       '--no-deref',
       store.ref,
       commit,
-      tip ?? (await zeroId(store)),
+      tip ?? absentRef(commit),
     ]);
     if (moved.code === 0) return;
     // Another writer moved the ref first: read its tip again and add to it.

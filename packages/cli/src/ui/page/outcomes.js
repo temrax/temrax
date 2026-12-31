@@ -267,6 +267,7 @@ const COLUMNS = [
         'div',
         { class: 'ui-outcome' },
         button,
+        item.title ? h('span', { class: 'ui-title' }, item.title) : null,
         nameOf(item) === item.id || item.id === String(item.pullRequest)
           ? null
           : h('span', { class: 'ui-own-id' }, item.id),
@@ -334,6 +335,7 @@ function outcomeRow(area, columns, item, index, linked) {
   const below = h('tr', { class: 'ui-below', role: 'row', id }, inner);
   const open = (wanted) => {
     if (wanted && inner.childElementCount === 0) {
+      if (item.title) inner.append(h('p', { class: 'ui-title' }, item.title));
       if (item.landingNote) inner.append(muted(item.landingNote));
       inner.append(...area.inside(item).filter(Boolean), linksOf(item, area));
     }

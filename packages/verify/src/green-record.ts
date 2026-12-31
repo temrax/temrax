@@ -8,7 +8,7 @@ import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify'
 import { approvalAccountAllowed } from './approval.ts';
 import { baseConfiguration } from './provenance.ts';
 import { commandPlanMatches, readCommandChange, requiresAllCommands } from './command-selection.ts';
-import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
+import { readRecordSet, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, readCanonicalRecord } from './canonical.ts';
 import {
   completeReceipt,
@@ -176,10 +176,12 @@ export async function checkGreenRecord(
   if (green === null) return invalid('green_missing');
   const { binding } = green;
   const full = green.approval === green.scaffold;
-  const approval = full ? null : await readApproval(input.store, green.approval);
-  const scaffold = await readStoredRecord(input.store, green.scaffold, 'plan-scaffold');
-  const plan = await readStoredRecord(input.store, binding.basePlan, 'base-plan');
-  const contract = await readStoredRecord(input.store, binding.contract, 'contract-head');
+  const { approval, scaffold, plan, contract } = await readRecordSet(input.store, {
+    approval: full ? null : { digest: green.approval, kind: 'plan-approval' },
+    scaffold: { digest: green.scaffold, kind: 'plan-scaffold' },
+    plan: { digest: binding.basePlan, kind: 'base-plan' },
+    contract: { digest: binding.contract, kind: 'contract-head' },
+  });
   const bound = canonicalJson(binding);
   if (
     scaffold === null ||

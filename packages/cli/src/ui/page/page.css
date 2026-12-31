@@ -442,6 +442,12 @@
   min-width: 4.75rem;
   font-size: 0.9375rem;
 }
+.tx .ui-title {
+  max-width: 24rem;
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .tx .ui-own-id {
   min-width: 5rem;
   color: var(--temrax-muted);

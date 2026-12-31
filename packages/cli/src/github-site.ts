@@ -11,8 +11,7 @@ import { evidenceSettings } from '@temrax/core/evidence';
 import { queueGateStage } from '@temrax/gate';
 import { isBranchName } from '@temrax/vcs-github';
 import {
-  baseConfiguration,
-  fileBlob,
+  configurationBytes,
   gitEnvironment,
   githubRemote,
   gitSettings,
@@ -22,6 +21,7 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import { baseCure } from './cures.ts';
+import { gitCure, isGitFailure } from './git-version.ts';
 import { CliRefusal } from './outcome.ts';
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -30,7 +30,6 @@ const HEADS_PREFIX = 'refs/heads/';
 const ORIGIN_HEAD = 'refs/remotes/origin/HEAD';
 const ORIGIN_MAIN = 'refs/remotes/origin/main';
 const LOCAL_MAIN = 'refs/heads/main';
-const CONFIG_FILE = 'temrax.config.json';
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 interface SiteRefs {
@@ -43,12 +42,12 @@ interface SiteRefs {
 type ConfigRead =
   | { readonly kind: 'absent' }
   | { readonly kind: 'ok'; readonly config: EffectiveConfig }
+  | { readonly kind: 'damaged' }
   | { readonly kind: 'error'; readonly error: unknown };
 
 function gitPlumbing(
   repo: GitRepository,
   args: readonly string[],
-  input?: Buffer,
 ): Promise<{ readonly code: number; readonly stdout: Buffer }> {
   if (!isAbsolute(repo.git) || !isAbsolute(repo.repository))
     return Promise.reject(new VerifyRefusal('unresolvable_source'));
@@ -72,34 +71,8 @@ function gitPlumbing(
       },
     );
     child.stdin?.on('error', () => undefined);
-    if (input !== undefined) child.stdin?.end(input);
-    else child.stdin?.end();
+    child.stdin?.end();
   });
-}
-
-/**
- * Reads a Git object's real type and bytes in one `cat-file --batch` call.
- * Returns `null` when the object is missing or not a blob (matching `fileBlob(...) === null`).
- */
-async function readBlobOrAbsent(repo: GitRepository, object: string): Promise<Buffer | null> {
-  if (!OBJECT_ID.test(object)) throw new VerifyRefusal('git_failed');
-  const answer = await gitPlumbing(
-    repo,
-    ['cat-file', '--batch'],
-    Buffer.from(object + '\n', 'utf8'),
-  );
-  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
-  const output = answer.stdout;
-  const lineEnd = output.indexOf(0x0a);
-  if (lineEnd < 0) throw new VerifyRefusal('git_failed');
-  const header = decodeGitText(output.subarray(0, lineEnd));
-  if (header === `${object} missing` && output.length === lineEnd + 1) return null;
-  const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
-  if (!match || match[1] !== object) throw new VerifyRefusal('git_failed');
-  const start = lineEnd + 1;
-  const end = start + Number(match[3]);
-  if (output.length !== end + 1 || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
-  return match[2] === 'blob' ? output.subarray(start, end) : null;
 }
 
 function decodeGitText(bytes: Buffer): string {
@@ -185,8 +158,8 @@ function validOriginHead(
 }
 
 /**
- * Per-call configuration reader: reads each commit's `temrax.config.json` at most once (mode-checked
- * regular blob via `ls-tree` + `cat-file --batch`), keeping nothing between top-level calls.
+ * Per-call configuration reader: reads each commit's `temrax.config.json` at most once, as every
+ * other reader does, keeping nothing between top-level calls.
  */
 function createConfigReader(repo: GitRepository) {
   const cache = new Map<string, ConfigRead>();
@@ -196,39 +169,23 @@ function createConfigReader(repo: GitRepository) {
     let outcome: ConfigRead;
     try {
       if (!OBJECT_ID.test(commit)) throw new ConfigRefusal('unsupported_source');
-      const listed = await gitPlumbing(repo, [
-        'ls-tree',
-        '-z',
-        '--full-tree',
-        commit,
-        '--',
-        CONFIG_FILE,
-      ]);
-      if (listed.code !== 0) throw new VerifyRefusal('git_failed');
-      const entries = decodeGitText(listed.stdout)
-        .split('\0')
-        .filter((entry) => entry.length > 0);
-      const match =
-        entries.length === 1
-          ? /^100(?:644|755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t(.*)$/su.exec(entries[0]!)
-          : null;
-      if (!match || match[2] !== CONFIG_FILE) {
+      const bytes = await configurationBytes(repo, commit);
+      if (bytes === 'no_file') {
         outcome = { kind: 'absent' };
+      } else if (bytes === 'unreadable' || bytes === 'changed_commit') {
+        outcome = { kind: 'damaged' };
+      } else if (typeof bytes === 'string') {
+        throw new VerifyRefusal('git_failed');
       } else {
-        const bytes = await readBlobOrAbsent(repo, match[1]!);
-        if (bytes === null) {
-          outcome = { kind: 'absent' };
-        } else {
-          let text: string;
-          try {
-            text = utf8.decode(bytes);
-          } catch {
-            throw new ConfigRefusal('invalid_document', 'project');
-          }
-          const config = resolveConfig({ project: text });
-          evidenceSettings(config);
-          outcome = { kind: 'ok', config };
+        let text: string;
+        try {
+          text = utf8.decode(bytes);
+        } catch {
+          throw new ConfigRefusal('invalid_document', 'project');
         }
+        const config = resolveConfig({ project: text });
+        evidenceSettings(config);
+        outcome = { kind: 'ok', config };
       }
     } catch (error) {
       outcome = { kind: 'error', error };
@@ -239,6 +196,8 @@ function createConfigReader(repo: GitRepository) {
 }
 
 function rawPinnedHostFrom(read: ConfigRead): string | null {
+  // An object with other content than its ID says is no configuration without a host.
+  if (read.kind === 'damaged') throw new VerifyRefusal('git_failed');
   if (read.kind !== 'ok') return null;
   const { config } = read;
   if (fromVersion10(config) && config.githubHost !== undefined && config.githubHost !== publicHost)
@@ -248,6 +207,7 @@ function rawPinnedHostFrom(read: ConfigRead): string | null {
 
 function hostFrom(read: ConfigRead): string | undefined {
   if (read.kind === 'absent') return undefined;
+  if (read.kind === 'damaged') throw new VerifyRefusal('git_failed');
   if (read.kind === 'error') throw read.error;
   return configuredHost(read.config);
 }
@@ -292,8 +252,7 @@ export function singleUserOnly(
 }
 
 async function hostAt(repo: GitRepository, commit: string) {
-  if (!(await fileBlob(repo, commit, CONFIG_FILE))) return undefined;
-  return configuredHost((await baseConfiguration(repo, commit)).config);
+  return hostFrom(await createConfigReader(repo)(commit));
 }
 
 async function findPinnedInSnapshot(
@@ -331,13 +290,18 @@ async function findPinnedInSnapshot(
  * checkout). Never reads HEAD or the working tree.
  */
 export async function pinnedGithubHost(repo: GitRepository): Promise<string | null> {
+  let refs: SiteRefs;
   try {
-    const refs = await readSiteRefs(repo);
-    const readConfig = createConfigReader(repo);
-    return (await findPinnedInSnapshot(refs, readConfig))?.host ?? null;
+    refs = await readSiteRefs(repo);
   } catch {
     // Non-Git or unreadable repositories have no Enterprise pin.
     return null;
+  }
+  try {
+    return (await findPinnedInSnapshot(refs, createConfigReader(repo)))?.host ?? null;
+  } catch (error) {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    throw error;
   }
 }
 
@@ -406,6 +370,7 @@ export async function checkTipHost(repo: GitRepository, tip: string, expected: s
   try {
     pinned = (await hostAt(repo, tip)) ?? publicHost;
   } catch (error) {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     if (error instanceof ConfigRefusal) {
       const message = baseCure('configuration_refused', { code: error.code });
       if (message) throw new CliRefusal('base_changed', message);
