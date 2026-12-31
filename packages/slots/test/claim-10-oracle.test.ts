@@ -38,8 +38,8 @@ const entryUrl = new URL('../src/index.ts', import.meta.url).href;
  * events (no release lies between the call and its admission), not by its latency.
  */
 const ANSWER_MS = 60_000;
-/** Least time a contender that must wait is watched after it joined the queue. */
-const WAIT_WATCH_MS = 1500;
+/** Least time a contender that must wait is watched after it joined the queue (4 default poll cycles). */
+const WAIT_WATCH_MS = 1000;
 /** Clock rounding allowance for deadline comparisons. */
 const CLOCK_SLACK_MS = 5;
 const label = 'oracle';
@@ -1016,9 +1016,12 @@ test(
     const oracle = new Oracle(2);
     const slots = openSlots({ stateRoot: fx.stateRoot, settings });
     const shortSlots = openSlots({ stateRoot: fx.stateRoot, settings: short });
-    const [doomed, living] = await Promise.all([
+    const [doomed, living, ghost, blocker, keeper] = await Promise.all([
       HolderProcess.start(fx, 'doomed', oracle, settings),
       HolderProcess.start(fx, 'living', oracle, settings),
+      HolderProcess.start(fx, 'ghost', oracle, settings),
+      HolderProcess.start(fx, 'blocker', oracle, settings),
+      HolderProcess.start(fx, 'keeper', oracle, settings),
     ]);
     doomed.acquire('hold', loadRequest(1));
     const doomedHold = await doomed.acquired('hold');
@@ -1031,6 +1034,7 @@ test(
     const waiter = new LocalContender(fx, slots, oracle, 'waiter', loadRequest(1));
     await waiter.queued();
     await doomed.kill();
+    // Longer than the usual watch, so a waiter that takes the slot only after a while shows as well.
     await sleep(2500);
     waiter.assertWaiting();
     await compareStatus(slots, oracle, 1);
@@ -1056,7 +1060,6 @@ test(
     await waiter.release();
 
     // A waiting contender dies: reap drops it.
-    const ghost = await HolderProcess.start(fx, 'ghost', oracle, settings);
     ghost.acquire('wait', loadRequest(2));
     await ghost.queued('wait');
     await ghost.stillWaiting('wait', WAIT_WATCH_MS);
@@ -1072,7 +1075,6 @@ test(
     await compareStatus(slots, oracle, 0);
 
     // A waiting contender dies: a later contender that fits is no longer blocked, without reap.
-    const blocker = await HolderProcess.start(fx, 'blocker', oracle, settings);
     blocker.acquire('wait', loadRequest(2));
     await blocker.queued('wait');
     const later = new LocalContender(fx, slots, oracle, 'later', loadRequest(1));
@@ -1098,7 +1100,6 @@ test(
     await compareStatus(slots, oracle, 0);
 
     // A dead window holder keeps the window until reap.
-    const keeper = await HolderProcess.start(fx, 'keeper', oracle, settings);
     keeper.acquire('window', windowRequest);
     const keeperHold = await keeper.acquired('window');
     const loadWaiter = new LocalContender(fx, slots, oracle, 'load-waiter', loadRequest(2));

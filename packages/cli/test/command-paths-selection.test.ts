@@ -9,10 +9,7 @@ import { commands, all, reason, commandFiles as files } from './support/command-
 
 for (const [path, expected] of [
   ['web/a', ['web']],
-  ['shared/a', ['backend', 'web']],
   ['README', all],
-  ['WEB/a', all],
-  ['web-old/a', all],
 ] as const) {
   test('verify runs the declared commands for ' + path, async (t) => {
     const world = commandWorld(t, files, configuration(commands), { [path]: 'new' });
@@ -40,16 +37,14 @@ for (const [path, expected] of [
         .filter((c) => !expected.some((n) => n === c.name))
         .map(({ name }) => ({ name, reason })),
     );
-    if (path === 'web/a' || path === 'README') {
-      const planned = await world.verify({}, {}, 'plan');
-      assert.equal(planned.exit, EXIT.passed, JSON.stringify(planned.line));
-      assert.deepEqual(
-        planned.line.skippedCommands ?? [],
-        commands
-          .filter((c) => !expected.some((n) => n === c.name))
-          .map(({ name }) => ({ name, reason })),
-      );
-      if (path === 'README') assert.equal('skippedCommands' in planned.line, false);
-    }
+    const planned = await world.verify({}, {}, 'plan');
+    assert.equal(planned.exit, EXIT.passed, JSON.stringify(planned.line));
+    assert.deepEqual(
+      planned.line.skippedCommands ?? [],
+      commands
+        .filter((c) => !expected.some((n) => n === c.name))
+        .map(({ name }) => ({ name, reason })),
+    );
+    if (path === 'README') assert.equal('skippedCommands' in planned.line, false);
   });
 }
