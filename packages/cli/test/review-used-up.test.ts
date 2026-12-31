@@ -38,21 +38,48 @@ test('run and status count finished reviews and warn only before the last correc
 });
 
 test('an approval counts linked reviews without asking for corrections or charging a replay', async (t) => {
-  const { p, invoke, state } = setup(t, false, 3);
+  const { p, invoke, state } = setup(t);
+  state.number = 13;
   p.api.answer = FINDING;
   await invoke('run', EXIT.domainBlocked);
-  state.number = 8;
+  state.number = 14;
   p.head = p.commitOn(p.head, edit(2));
   const pending = await invoke('status', EXIT.passed);
-  assert.deepEqual([pending.roundsUsed, pending.roundsLeft], [1, 2]);
+  assert.deepEqual([pending.roundsUsed, pending.roundsLeft], [1, 1]);
+  const link = ' (1 in pull request #13 for the same change).';
+  assert.equal(pending.hint, '1 review round used, 1 left' + link);
   p.api.answer = APPROVE;
   for (const action of ['run', 'run', 'status'] as const) {
     const answer = await invoke(action, EXIT.passed);
     assert.equal(answer.record.round, 1);
-    assert.deepEqual([answer.roundsUsed, answer.roundsLeft], [2, 1]);
-    assert.equal(answer.hint, '2 review rounds used, 1 left.');
+    assert.deepEqual([answer.roundsUsed, answer.roundsLeft], [2, 0]);
+    assert.equal(answer.hint, '2 review rounds used, 0 left' + link);
   }
   assert.equal(p.api.requests, 2);
+});
+
+test('a replacement names each pull request that used rounds, once per pull request', async (t) => {
+  const { p, invoke, state } = setup(t, false, 4);
+  p.api.answer = APPROVE;
+  await invoke('run', EXIT.passed);
+  p.head = p.commitOn(p.head, edit(2));
+  await invoke('run', EXIT.passed);
+  state.number = 8;
+  p.head = p.commitOn(p.head, edit(3));
+  await invoke('run', EXIT.passed);
+  state.number = 9;
+  p.head = p.commitOn(p.head, edit(4));
+  const links = ' (2 in pull request #7 and 1 in pull request #8 for the same change).';
+  assert.equal((await invoke('status', EXIT.passed)).hint, '3 review rounds used, 1 left' + links);
+  assert.equal((await invoke('run', EXIT.passed)).hint, '4 review rounds used, 0 left' + links);
+});
+
+test('without linked rounds the hint stays unchanged', async (t) => {
+  const { p, invoke } = setup(t);
+  p.api.answer = APPROVE;
+  assert.equal('hint' in (await invoke('status', EXIT.passed)), false);
+  for (const action of ['run', 'status'] as const)
+    assert.equal((await invoke(action, EXIT.passed)).hint, '1 review round used, 1 left.');
 });
 
 test('the last permitted review that asks for changes already leaves the next one to the user', async (t) => {
@@ -113,6 +140,16 @@ test('a replacing pull request is told the findings of the review that used up i
   for (const action of ['run', 'status'] as const) {
     const answer = await invoke(action, action === 'run' ? EXIT.domainBlocked : EXIT.passed);
     assert.ok(answer.hint.includes(USER), answer.hint);
+    assert.ok(
+      answer.hint.endsWith(
+        '1 review round used, 0 left (1 in pull request #7 for the same change).',
+      ),
+    );
+    if (action === 'run') {
+      assert.equal(answer.reason.code, 'rounds_exhausted');
+      assert.equal('roundsUsed' in answer, false);
+      assert.equal('roundsLeft' in answer, false);
+    }
     assert.deepEqual(answer.findings, ONE, action);
     assert.equal(answer.findingLines?.length, 1, action);
   }

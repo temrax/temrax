@@ -1,6 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { roundUsage, type RoundWork } from '@temrax/review';
 import { roundSummary } from '../src/review.ts';
+
+test('only the pull request that first used a round gets credit for it in the hint', () => {
+  const work = (pullRequest: number, candidate: string): RoundWork => ({
+    repository: 'example/project',
+    role: 'code-review',
+    operation: 'review',
+    pullRequest,
+    order: 'order',
+    judged: [{ path: 'a', base: 'old', candidate }],
+  });
+  const history = [
+    { ...work(11, 'landed'), digest: 'a', landed: true },
+    { ...work(12, 'first'), digest: 'b' },
+    { ...work(13, 'first'), digest: 'c' },
+    { ...work(13, 'second'), digest: 'd' },
+  ];
+  for (const [length, hint] of [
+    [1, '0 review rounds used, 2 left.'],
+    [3, '1 review round used, 1 left (1 in pull request #12 for the same change).'],
+    [
+      4,
+      '2 review rounds used, 0 left (1 in pull request #12 and 1 in pull request #13 for the same change).',
+    ],
+  ] as const) {
+    const { used, linkedRounds } = roundUsage(work(14, 'next'), history.slice(0, length));
+    assert.deepEqual(roundSummary(used, 2, false, undefined, linkedRounds), {
+      roundsUsed: used,
+      roundsLeft: 2 - used,
+      hint,
+    });
+  }
+});
 
 test('only a change request with one round left adds the last-round instruction', () => {
   const hint = 'Correct the findings.';

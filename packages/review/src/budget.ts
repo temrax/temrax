@@ -106,11 +106,16 @@ export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBud
 export function roundUsage(work: RoundWork, records: readonly Past[]) {
   const { entries: history, links } = linked(work, records);
   const entries = chargeable(work, history);
+  const linkedRounds = new Map<number, number>();
   let used = 0;
   let units = 1;
   let inputsChanged = false;
   let delta: string[] = [];
   for (const [i, item] of entries.entries()) {
+    // Unchanged replacements share a unit. Attribute it only to the pull that opened it.
+    const pull = item.pullRequest;
+    if (units !== used && pull !== work.pullRequest)
+      linkedRounds.set(pull, (linkedRounds.get(pull) ?? 0) + 1);
     used = units;
     const next = entries[i + 1];
     const after = next ?? work;
@@ -131,5 +136,5 @@ export function roundUsage(work: RoundWork, records: readonly Past[]) {
     ...(inputsChanged ? { inputsChanged: true as const } : {}),
     history: history.map((item) => item.digest),
   };
-  return { used, budget };
+  return { used, budget, linkedRounds };
 }
