@@ -8,10 +8,10 @@
 // packages/cli/README.md. No expectation was taken from the implementation. For merges, Git's own
 // `merge-tree --write-tree` and its object listing are the independent second oracle.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { untrackedEntries } from '../src/git.ts';
-import { workPair } from '../../supervisor/test/support/work-root.ts';
+import { syntheticHome, useTemp, workPair } from '../../supervisor/test/support/work-root.ts';
 import test, { type TestContext } from 'node:test';
 import {
   parseVerifyRecord,
@@ -505,13 +505,23 @@ test('a predicted merge needs private scratch space and never writes to the targ
   assert.equal(toy.run('count-objects'), before);
 });
 
-test('an untracked listing uses a private index and leaves the repository index untouched', async (t) => {
+/** The listing of one untracked file, and a check that the repository's own index is as it was. */
+function untrackedListing(t: TestContext, indexVersion: number) {
   const toy = toyRepository(t);
+  toy.run('update-index', '--index-version', String(indexVersion));
   const head = toy.run('rev-parse', 'HEAD');
   writeFileSync(join(toy.repository, 'extra.txt'), 'not tracked');
   const index = join(toy.repository, '.git', 'index');
   const before = readFileSync(index);
-  const list = () => untrackedEntries(targetOf(toy), head);
+  return {
+    list: () => untrackedEntries(targetOf(toy), head),
+    untouched: () => assert.deepEqual(readFileSync(index), before),
+  };
+}
+
+test('an untracked listing uses a private index and leaves the repository index untouched', async (t) => {
+  // An index of version 4 does not answer for itself.
+  const { list, untouched } = untrackedListing(t, 4);
   await workPair(
     t,
     async () => {
@@ -521,7 +531,17 @@ test('an untracked listing uses a private index and leaves the repository index 
       await assert.rejects(list());
     },
   );
-  assert.deepEqual(readFileSync(index), before);
+  untouched();
+});
+
+test('an untracked listing beside an ordinary index needs no work folder and leaves it untouched', async (t) => {
+  const { list, untouched } = untrackedListing(t, 2);
+  const { root, temp } = syntheticHome(t);
+  useTemp(t, temp);
+  assert.deepEqual(await list(), ['extra.txt']);
+  assert.equal(existsSync(root), false);
+  assert.equal(existsSync(temp), false);
+  untouched();
 });
 
 test('claim 2: a diverged pull request merges as Git merges it, base and head the parents', async (t) => {
