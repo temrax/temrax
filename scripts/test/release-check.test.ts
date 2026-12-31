@@ -703,6 +703,14 @@ test('only a spent patch whose deployment never ran can precede a new version', 
   jobs.find((job) => job.name === 'publish')!.conclusion = 'failure';
   assert.throws(() => inspect('v1.2.4'), /publication may have started/);
   failed.run_attempt = 2;
+  assert.throws(() => inspect('v1.2.4'), /publication may have started/);
+  jobs.find((job) => job.name === 'publish')!.conclusion = 'skipped';
+  const again = jobs.map((job) => ({ ...job, run_attempt: 2 }));
+  records.set('actions/runs/14/attempts/2/jobs', list('jobs', again));
+  assert.equal(inspect('v1.2.4'), '1.2.2');
+  again.find((job) => job.name === 'publish')!.conclusion = 'failure';
+  assert.throws(() => inspect('v1.2.4'), /publication may have started/);
+  failed.run_attempt = 3;
   assert.throws(() => inspect('v1.2.4'), /unresolved prior release/);
 });
 
@@ -741,7 +749,7 @@ test('a patch binds the pure PR and actual audit, uses one tag and never reads a
     refs: () => {},
     now,
     npm: async (url: string) => Response.json(npmRecord(indexOf(url), false)),
-    version: async () => '1.2.3',
+    version: async () => ({ version: '1.2.3', parent: 'd'.repeat(40) }),
   };
   const inputs = {
     set: set.map((p) => ({ ...p, manifest: { ...p.manifest, version: '1.2.3' } })),
@@ -783,7 +791,11 @@ test('a patch binds the pure PR and actual audit, uses one tag and never reads a
     const command = parseCheck([action, ...direct, '14']);
     for (const version of [null, '1.2.4']) {
       await assert.rejects(
-        observe(command, inputs, { ...reads, npm: no, version: async () => version }),
+        observe(command, inputs, {
+          ...reads,
+          npm: no,
+          version: async () => (version ? { version, parent: 'd'.repeat(40) } : null),
+        }),
         /pure patch/,
       );
     }
@@ -801,7 +813,7 @@ test('a patch binds the pure PR and actual audit, uses one tag and never reads a
   await wrongPatch('waiting');
   assert.equal((await read('waiting')).status, 'WAITING');
   final.run.run_attempt = 2;
-  await assert.rejects(read('waiting'), /a patch cannot repeat/);
+  await assert.rejects(read('waiting'), /attempts\/2/);
   final.run.run_attempt = 1;
   const registry = published(pair);
   assert.equal((await read('verify')).status, 'VERIFIED');
@@ -1260,6 +1272,114 @@ function repeated(
   };
 }
 
+function suiteRetry() {
+  const pair = examples();
+  const { final, records, api } = pair;
+  const direct = ['42', sha, 'v1.2.3', '14'];
+  const history = 'actions/workflows/release.yml/runs?event=push';
+  final.run.head_branch = 'v1.2.3';
+  final.file.workflow_run.head_branch = 'v1.2.3';
+  for (const job of final.jobs) job.head_branch = 'v1.2.3';
+  records.set(history, list('workflow_runs', [final.run, preceding]));
+  records.set(history + '&branch=v1.2.3', list('workflow_runs', [final.run]));
+  records.set('actions/workflows/release-candidate.yml/runs?event=push', list('workflow_runs', []));
+  const repeat = repeated('waiting', 1, suiteSteps.length - 1, pair);
+  const { original, first, second } = repeat;
+  original.conclusion = 'failure';
+  first[1]!.conclusion = 'failure';
+  first[1]!.steps.at(-1)!.conclusion = 'failure';
+  function read(operation = 'waiting') {
+    return observe(
+      parseCheck([operation, ...direct]),
+      { set, notes: '' },
+      {
+        api,
+        refs: () => {},
+        archive: () => assert.fail('no second download'),
+        now,
+        version: async () => ({ version: '1.2.3', parent: 'd'.repeat(40) }),
+      },
+    );
+  }
+  function finish() {
+    published(pair);
+    records.set('actions/runs/14/attempts/1/jobs', list('jobs', first));
+    const publish = second[5]!;
+    Object.assign(publish, success);
+    records.set(
+      'actions/runs/14/attempts/2/jobs',
+      list('jobs', [...second, { ...publish, id: 707, name: 'registry' }]),
+    );
+  }
+  return { ...repeat, read, finish };
+}
+
+test('waiting and verification record the one repeated packed test of the same build', async () => {
+  const { read, finish, sample } = suiteRetry();
+  const waiting = await read();
+  assert.equal(waiting.status, 'WAITING');
+  assert.ok('deployment' in waiting);
+  assert.deepEqual(waiting.deployment, {
+    run: sample.run.html_url,
+    attempt: 2,
+    completed: '2030-01-01T00:04:00Z',
+    recovered: 'suite (26, part 1 of 4)',
+  });
+  finish();
+  const verified = await read('verify');
+  assert.equal(verified.status, 'VERIFIED');
+  assert.ok('deployment' in verified);
+  assert.deepEqual(verified.deployment, waiting.deployment);
+});
+
+test('a repeat cannot replace a build, a manifest check, another failure or a publication', async () => {
+  for (const edit of [
+    (x) => {
+      x.sample.run.run_attempt = 3;
+    },
+    (x) => {
+      x.first[5]!.steps = trace(['Publish']);
+    },
+    (x) => {
+      x.first[5]!.conclusion = 'failure';
+    },
+    (x) => {
+      x.first[2]!.conclusion = 'failure';
+    },
+    (x) => {
+      x.first[1]!.steps[7]!.conclusion = 'failure';
+    },
+    (x) => {
+      x.first[1]!.steps.at(-1)!.conclusion = 'cancelled';
+    },
+    (x) => {
+      x.second[1]!.conclusion = 'failure';
+    },
+    (x) => {
+      x.second[1]!.steps[7]!.conclusion = 'skipped';
+    },
+    (x) => {
+      x.second[0]!.completed_at = '2030-01-01T00:01:00Z';
+    },
+    (x) => {
+      x.sample.file.id++;
+    },
+    (x) => {
+      x.sample.file.digest = 'sha256:' + '1'.repeat(64);
+    },
+    (x) => {
+      x.first[1]!.conclusion = 'success';
+      x.first[3]!.conclusion = 'failure';
+    },
+  ] satisfies ((x: ReturnType<typeof suiteRetry>) => void)[]) {
+    const x = suiteRetry();
+    edit(x);
+    await assert.rejects(x.read());
+    x.finish();
+    await assert.rejects(x.read('verify'));
+  }
+});
+
 test('only the enumerated setup positions can interrupt a proof before any product work', () => {
   for (const [index, labels, allowed] of [
     [1, suiteSteps, [0, 1, 3, 4]],
@@ -1561,6 +1681,86 @@ test('only the two known npm placeholders can accompany the first keeper version
         /unexpected first publication/,
       );
   }
+});
+
+test('only a complete Windows plan on the exact parent can replace version CI', async () => {
+  const { api, records } = examples();
+  const command = parseCheck(['inspect', '42', sha, 'v1.2.3']);
+  const { cut: patch } = command;
+  const parent = 'd'.repeat(40);
+  const runs = 'actions/workflows/ci.yml/runs?';
+  const main = runs + 'branch=main&head_sha=';
+  const group = runs + 'event=merge_group&head_sha=' + parent;
+  const daily = (api(main + sha) as { workflow_runs: Record<string, unknown>[] }).workflow_runs[0]!;
+  const run = {
+    ...daily,
+    event: 'merge_group',
+    head_sha: parent,
+    head_branch: 'gh-readonly-queue/main/pr-41-' + 'b'.repeat(40),
+  };
+  const jobs = [
+    'plan',
+    'ci-gate',
+    'windows-proof',
+    ...Array.from({ length: 48 }, (_, i) => 'windows-test (part ' + (i + 1) + ' of 48)'),
+  ].map((name) => ({ ...success, name, run_id: 80, run_attempt: 1, head_sha: parent }));
+  const path = 'actions/runs/80/attempts/1/jobs';
+  records.set(group, list('workflow_runs', [run]));
+  records.set(path, list('jobs', jobs));
+  records.set(main + sha, list('workflow_runs', []));
+  records.set('actions/workflows/release.yml/runs?event=push', list('workflow_runs', [preceding]));
+  records.set('actions/workflows/release-candidate.yml/runs?event=push', list('workflow_runs', []));
+  const inspect = (pure: boolean) =>
+    observe(
+      command,
+      {
+        set: set.map((p) => ({ ...p, manifest: { ...p.manifest, version: '1.2.3' } })),
+        notes: '',
+      },
+      {
+        api,
+        archive: () => assert.fail('unexpected archive'),
+        refs: () => {},
+        now,
+        npm: async (url) => Response.json(npmRecord(indexOf(url), false)),
+        version: async () => (pure ? { parent, version: '1.2.3' } : null),
+      },
+    );
+  const result = await inspect(true);
+  assert.equal(result.status, 'INSPECTED');
+  assert.deepEqual(result.ci, { commit: parent, run: 80, event: 'merge_group', attempt: 1 });
+  await assert.rejects(inspect(false), /successful full/);
+  assert.throws(() => checkLanding(api, patch), /successful full/);
+  for (const change of [
+    { head_sha: sha },
+    { head_branch: 'main' },
+    { event: 'pull_request' },
+    { conclusion: 'failure' },
+    { head_repository: { id: 99 } },
+  ]) {
+    records.set(group, list('workflow_runs', [{ ...run, ...change }]));
+    assert.throws(() => checkLanding(api, patch, parent), /successful full/);
+  }
+  records.set(group, list('workflow_runs', [run]));
+  for (const bad of [
+    jobs.slice(0, -1),
+    jobs.slice(0, 3),
+    jobs.filter((j) => j.name !== 'windows-proof'),
+    jobs.map((j) => ({ ...j, run_attempt: 2 })),
+  ]) {
+    records.set(path, list('jobs', bad));
+    assert.throws(() => checkLanding(api, patch, parent), /successful full/);
+  }
+  records.set(main + parent, list('workflow_runs', [{ ...daily, id: 81, head_sha: parent }]));
+  const small = jobs.slice(0, 3).concat({ ...jobs[3]!, name: 'windows-test (part 1 of 1)' });
+  records.set(
+    'actions/runs/81/attempts/1/jobs',
+    list(
+      'jobs',
+      small.map((j) => ({ ...j, run_id: 81 })),
+    ),
+  );
+  assert.equal(checkLanding(api, patch, parent).event, 'workflow_dispatch');
 });
 
 test('a release needs the full Windows matrix on the commit being released', () => {

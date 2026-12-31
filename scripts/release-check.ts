@@ -171,7 +171,7 @@ interface Reads {
   archive: typeof download;
   refs: typeof remote;
   npm?: (url: string) => Promise<Response>;
-  version?: (sha: string) => Promise<string | null>;
+  version?: typeof mergedVersion;
   now: () => number;
 }
 
@@ -213,24 +213,23 @@ export async function observe(
 ) {
   const { api, now } = reads;
   const started = new Date(now()).toISOString();
+  reads.refs(cut);
+  const patch = !cut.candidate && !opensMinor(cut);
+  const change = patch ? await reads.version?.(cut.sha) : undefined;
+  const pure = change?.version === cut.final.slice(1);
+  const ci = checkLanding(api, cut, pure ? change.parent : undefined);
   const summary = {
     ...cut,
+    ci,
     started,
     packages: inputs.set.length,
     authority: 'shared login, owner alone approves deployment',
   };
   const stage = operation === 'verify' ? 'published' : 'waiting';
-  reads.refs(cut);
-  checkLanding(api, cut);
   const access = protections(api);
   const previous = checkHistory(api, cut);
   assert(older(previous, cut.final.slice(1)), 'release must advance the version');
-  if (!cut.candidate && !opensMinor(cut)) {
-    assert(
-      (await reads.version?.(cut.sha)) === cut.final.slice(1),
-      'expected a pure patch version PR on the published line',
-    );
-  }
+  if (patch) assert(pure, 'expected a pure patch version PR on the published line');
   if (operation === 'verify' || operation === 'waiting') {
     const deployment = deploymentResult(api, cut, stage, now());
     checkDeployment(api, cut, stage, access);
@@ -332,14 +331,15 @@ export async function observe(
   };
 }
 
-async function mergedVersion(sha: string) {
-  const base = git('rev-parse', sha + '^');
+export async function mergedVersion(sha: string) {
+  const base = git('--no-replace-objects', 'show', '-s', '--format=%P', sha);
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  return versionDiff(
+  const version = await versionDiff(
     async (args) => decoder.decode(execFileSync('git', ['--no-replace-objects', ...args])),
     base,
     sha,
   );
+  return version ? { version, parent: base } : null;
 }
 
 if (import.meta.main) {
