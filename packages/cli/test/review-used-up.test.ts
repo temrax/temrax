@@ -1,14 +1,16 @@
 // What the caller learns about the reviews left for a change, including on a replacing pull request.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { usedRounds } from '../src/review.ts';
 import { APPROVE, FINDING } from './support/review-answers.ts';
 import { REVIEWED, reviewCheckout } from './support/review-checkout.ts';
-import { CONFIG, git, onPlatform } from './support/review-platform.ts';
+import { API_MODEL, CONFIG, git, NAME, onPlatform } from './support/review-platform.ts';
 import { edit, setup } from './support/review-rounds.ts';
-import { MODEL } from './support/world.ts';
+import { gitPath, MODEL } from './support/world.ts';
 
 const USER = 'Only the user decides on more';
 const ONE = { blocker: 0, major: 1, minor: 0 };
@@ -38,20 +40,102 @@ test('run and status count finished reviews and warn only before the last correc
 });
 
 test('an approval counts linked reviews without asking for corrections or charging a replay', async (t) => {
-  const { p, invoke, state } = setup(t, false, 3);
+  const { p, invoke, state } = setup(t);
+  state.number = 13;
   p.api.answer = FINDING;
   await invoke('run', EXIT.domainBlocked);
-  state.number = 8;
+  state.number = 14;
   p.head = p.commitOn(p.head, edit(2));
   const pending = await invoke('status', EXIT.passed);
-  assert.deepEqual([pending.roundsUsed, pending.roundsLeft], [1, 2]);
+  assert.deepEqual([pending.roundsUsed, pending.roundsLeft], [1, 1]);
+  const link = ' (1 in pull request #13 for the same change).';
+  assert.equal(pending.hint, '1 review round used, 1 left' + link);
   p.api.answer = APPROVE;
   for (const action of ['run', 'run', 'status'] as const) {
     const answer = await invoke(action, EXIT.passed);
     assert.equal(answer.record.round, 1);
-    assert.deepEqual([answer.roundsUsed, answer.roundsLeft], [2, 1]);
-    assert.equal(answer.hint, '2 review rounds used, 1 left.');
+    assert.deepEqual([answer.roundsUsed, answer.roundsLeft], [2, 0]);
+    assert.equal(answer.hint, '2 review rounds used, 0 left' + link);
   }
+  assert.equal(p.api.requests, 2);
+});
+
+test('a replacement names each pull request that used rounds, once per pull request', async (t) => {
+  const { p, invoke, state } = setup(t, false, 4);
+  p.api.answer = APPROVE;
+  await invoke('run', EXIT.passed);
+  p.head = p.commitOn(p.head, edit(2));
+  await invoke('run', EXIT.passed);
+  state.number = 8;
+  p.head = p.commitOn(p.head, edit(3));
+  await invoke('run', EXIT.passed);
+  state.number = 9;
+  p.head = p.commitOn(p.head, edit(4));
+  const links = ' (2 in pull request #7 and 1 in pull request #8 for the same change).';
+  assert.equal((await invoke('status', EXIT.passed)).hint, '3 review rounds used, 1 left' + links);
+  assert.equal((await invoke('run', EXIT.passed)).hint, '4 review rounds used, 0 left' + links);
+});
+
+test('a used-up role names the rounds of the replaced pull request too, without new fields', async (t) => {
+  const { p, invoke, state } = setup(t);
+  state.role = true;
+  p.api.answer = 'State: finished\n\nNothing is missing.';
+  for (const change of [2, 3]) {
+    await invoke('run', EXIT.passed);
+    p.head = p.commitOn(p.head, edit(change));
+  }
+  const own = await invoke('run', EXIT.domainBlocked);
+  assert.doesNotMatch(own.hint, /pull request #/u);
+  state.number = 8;
+  const link = '2 review rounds used, 0 left (2 in pull request #7 for the same change).';
+  for (const action of ['run', 'status'] as const) {
+    const answer = await invoke(action, action === 'run' ? EXIT.domainBlocked : EXIT.passed);
+    assert.ok(answer.hint.endsWith(link), answer.hint);
+    assert.equal('roundsUsed' in answer, false);
+  }
+});
+
+test('without linked rounds the hint stays unchanged', async (t) => {
+  const { p, invoke } = setup(t);
+  p.api.answer = APPROVE;
+  assert.equal('hint' in (await invoke('status', EXIT.passed)), false);
+  for (const action of ['run', 'status'] as const)
+    assert.equal((await invoke(action, EXIT.passed)).hint, '1 review round used, 1 left.');
+});
+
+test('delivery names the linked rounds for a current verdict and a blocked replacement', async (t) => {
+  const { p, invoke, state, host } = setup(t);
+  const deliveryHint = () =>
+    usedRounds(
+      host,
+      {
+        repository: p.world.repository,
+        git: gitPath(),
+        name: NAME,
+        number: state.number,
+        adapter: { vcs: 'github', gh: join(p.world.root, 'gh-stand-in') },
+      },
+      ['code-review'],
+    );
+  p.api.answer = FINDING;
+  await invoke('run', EXIT.domainBlocked);
+  state.number = 8;
+  p.head = p.commitOn(p.head, edit(2));
+  await invoke('run', EXIT.domainBlocked);
+  const current = await deliveryHint();
+  state.number = 9;
+  p.head = p.commitOn(p.head, edit(3));
+  const blocked = await deliveryHint();
+  assert.ok(
+    current?.endsWith('2 review rounds used, 0 left (1 in pull request #7 for the same change).'),
+    current ?? 'no hint',
+  );
+  assert.ok(
+    blocked?.endsWith(
+      '2 review rounds used, 0 left (1 in pull request #7 and 1 in pull request #8 for the same change).',
+    ),
+    blocked ?? 'no hint',
+  );
   assert.equal(p.api.requests, 2);
 });
 
@@ -113,6 +197,16 @@ test('a replacing pull request is told the findings of the review that used up i
   for (const action of ['run', 'status'] as const) {
     const answer = await invoke(action, action === 'run' ? EXIT.domainBlocked : EXIT.passed);
     assert.ok(answer.hint.includes(USER), answer.hint);
+    assert.ok(
+      answer.hint.endsWith(
+        '1 review round used, 0 left (1 in pull request #7 for the same change).',
+      ),
+    );
+    if (action === 'run') {
+      assert.equal(answer.reason.code, 'rounds_exhausted');
+      assert.equal('roundsUsed' in answer, false);
+      assert.equal('roundsLeft' in answer, false);
+    }
     assert.deepEqual(answer.findings, ONE, action);
     assert.equal(answer.findingLines?.length, 1, action);
   }

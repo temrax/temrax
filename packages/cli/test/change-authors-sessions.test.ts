@@ -31,6 +31,7 @@ test('the correction round remembers the authors of the first round', async (t) 
   c.api.answer = 'FINDING: major | example.ts:1 | wrong\nVERDICT: REQUEST_CHANGES';
   const first = await c.review(null, 'run', '--author', 'claude');
   assert.equal(first.exit, EXIT.domainBlocked, JSON.stringify(first.line));
+  const codex = c.session('codex', API_MODEL);
   c.push({ 'example.ts': 'export const example = 8;\n' });
   const { exit, line } = await c.review(null, 'run', '--author', 'gpt');
   assert.deepEqual([exit, line.reason.code], [EXIT.refused, 'no_eligible_profile']);
@@ -39,9 +40,12 @@ test('the correction round remembers the authors of the first round', async (t) 
     ['gpt', 'claude'],
   );
   // What the sessions say forgets it just as little.
-  const marked = await c.review(c.session('codex', API_MODEL));
+  const marked = await c.review(codex);
   assert.deepEqual([marked.exit, marked.line.reason.code], [EXIT.refused, 'no_eligible_profile']);
   assert.equal(marked.line.authors.from, 'sessions');
+  const status = await c.review(codex, 'status');
+  assert.equal(status.exit, EXIT.refused);
+  assert.equal(status.line.hint, line.hint);
 });
 
 test('in the single-family mode the model decides', async (t) => {

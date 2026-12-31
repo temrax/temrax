@@ -716,6 +716,7 @@ interface Planned {
   readonly units?: number;
   /** Completed reviews only, even when the plan proposes another one. */
   readonly roundsUsed?: number;
+  readonly linkedRounds?: ReadonlyMap<number, number>;
   /** The newest review that counted, which a replaced pull request may hold. */
   readonly counted?: StoredGovernanceRecord<Kind> | null;
   /** The record's release, a view or the changes could not be read. */
@@ -951,7 +952,13 @@ async function planReview(
       const own = rows.findLast((row) => row.pullRequest === target.number);
       const usage = own && roundUsage(own, rows);
       const units = usage?.budget.units ?? newest!.record.binding.assignment.round;
-      return { ...current, units, roundsUsed: usage?.used ?? units, counted };
+      return {
+        ...current,
+        units,
+        roundsUsed: usage?.used ?? units,
+        linkedRounds: usage?.linkedRounds,
+        counted,
+      };
     } catch {
       // A history that cannot be read lifts no limit: the record's own round still counts.
       const units = newest!.record.binding.assignment.round;
@@ -960,8 +967,8 @@ async function planReview(
   }
   const { rows, counted } = await charged();
   const next = await budgetedPlan(repository, config, input, work, rows, { imports, rules });
-  const { used, budget } = roundUsage(work, rows);
-  return { ...result, ...next, units: budget.units, roundsUsed: used, counted };
+  const { used, budget, linkedRounds } = roundUsage(work, rows);
+  return { ...result, ...next, units: budget.units, roundsUsed: used, linkedRounds, counted };
 }
 
 /** The review a call is about, or `null` when the changed files need none. */
@@ -1042,8 +1049,13 @@ async function chooseReview(
   return chosen;
 }
 
-const NO_REVIEWER =
-  'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
+function reviewerHint({ skipped }: Blocked['reason']['detail']): string {
+  return Array.isArray(skipped) &&
+    skipped.length > 0 &&
+    skipped.every((entry) => entry?.cause === 'family_shared')
+    ? 'Every model that may review wrote in this change, or one of its family did. Add a reviewer of a provider that did not, on the page Agents of "temrax ui" or with "temrax agents set". It takes effect once it is on the default branch. Only the user decides whether a family may review its own work. If a session under "authors" wrote nothing, name the writers with --author <family>.'
+    : 'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
+}
 
 /** What to do when a job ended before its first call, `null` when only the message can say it. */
 function jobCure(
@@ -1170,6 +1182,12 @@ function moreRounds(config: EffectiveConfig, ways: Ways, uncorrected: boolean): 
   return `This change has used ${used} that review.rounds allows. Only the user decides on more: the limit protects their money and stops a loop. Stop now, and do not raise the limit or merge such a change unasked. Show the user the findings of the last review ("findingLines" of ${ways.findings}) and ask. If the user agrees: ${listed ? approver : ''}"rounds" under "review" in temrax.config.json goes from ${rounds} to the number the user names, on the default branch, in a pull request of its own. Then merge that branch into this one, ${uncorrected ? 'correct the findings, commit, ' : ''}push and run ${ways.run}.`;
 }
 
+// A refusal and a delivery have no round summary of their own.
+function withLinkedRounds({ roundsUsed, config, linkedRounds }: Planned, hint: string) {
+  if (!linkedRounds?.size || roundsUsed === undefined) return hint;
+  return roundSummary(roundsUsed, reviewSettings(config).rounds, false, hint, linkedRounds).hint;
+}
+
 /** The findings of the newest review that counted, to show to the user. */
 async function lastFindings(target: PullTarget, { newest, counted }: Planned) {
   const stored = counted ?? newest;
@@ -1200,11 +1218,12 @@ export async function usedRounds(
       const planned = await planReview(host, placesOf(host.home), { ...common, ...place, role });
       if (!isUsedUp(planned)) continue;
       const ways = hereWays(!!planned.bound);
-      return moreRounds(
+      const hint = moreRounds(
         planned.config,
         { ...ways, findings: 'temrax review run, which calls no reviewer now' },
         planned.plan?.status === 'current',
       );
+      return withLinkedRounds(planned, hint);
     } catch {
       continue;
     }
@@ -1307,11 +1326,13 @@ const authorship = ({ from, authors, planning = 0 }: Declared) => ({
 });
 
 /** The answer when no model may review. A call without options learns what to do. */
-const notAssigned = (reason: Blocked['reason'], known: Declared, isShort = true) => ({
+export const notAssigned = (reason: Blocked['reason'], known: Declared, isShort = true) => ({
   status: 'blocked',
   reason,
   authors: authorship(known),
-  ...(isShort && reason.code === 'no_eligible_profile' ? { hint: NO_REVIEWER } : {}),
+  ...(isShort && reason.code === 'no_eligible_profile'
+    ? { hint: reviewerHint(reason.detail) }
+    : {}),
 });
 
 // The answer of a stored record under the base configuration.
@@ -1330,10 +1351,22 @@ function roundCounts(roundsUsed: number, rounds: number) {
   return { roundsUsed, roundsLeft: Math.max(0, rounds - roundsUsed) };
 }
 
-export function roundSummary(roundsUsed: number, rounds: number, changes: boolean, step?: string) {
+function linkedRoundNote(linked?: ReadonlyMap<number, number>) {
+  if (!linked?.size) return '';
+  const parts = Array.from(linked, ([pull, count]) => `${count} in pull request #${pull}`);
+  return ` (${new Intl.ListFormat('en').format(parts)} for the same change)`;
+}
+
+export function roundSummary(
+  roundsUsed: number,
+  rounds: number,
+  changes: boolean,
+  step?: string,
+  linkedRounds?: ReadonlyMap<number, number>,
+) {
   const counts = roundCounts(roundsUsed, rounds);
   const noun = roundsUsed === 1 ? 'round' : 'rounds';
-  const summary = `${roundsUsed} review ${noun} used, ${counts.roundsLeft} left.`;
+  const summary = `${roundsUsed} review ${noun} used, ${counts.roundsLeft} left${linkedRoundNote(linkedRounds)}.`;
   const last =
     changes && counts.roundsLeft === 1
       ? 'Collect and prove all corrections before the one remaining round, because only the user can allow more rounds after that.'
@@ -1626,13 +1659,17 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const rounds = reviewSettings(config).rounds;
   const progress =
     target.operation !== 'review' || planned.roundsUsed === undefined
-      ? {}
-      : plan?.status === 'current'
+      ? // A role names no counts of its own, only what another pull request used of its limit.
+        spent === null
+        ? {}
+        : { hint: withLinkedRounds(planned, spent) }
+      : plan?.status === 'current' || planned.linkedRounds?.size
         ? roundSummary(
             planned.roundsUsed,
             rounds,
-            asksForChanges(newest!.record, config),
+            plan?.status === 'current' && asksForChanges(newest!.record, config),
             hint ?? undefined,
+            planned.linkedRounds,
           )
         : roundCounts(planned.roundsUsed, rounds);
   host.write(
@@ -2182,6 +2219,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       here === null ? namedWays(host, options, !!request.words) : hereWays(!!request.words),
       uncorrected,
     );
+  const exhaustedHint = () => withLinkedRounds(planned, spent(false));
   const next = (answer: DomainAnswer, open: string | null = null) => {
     const hint = here === null ? '' : nextStep(chosen, answer, open, !!request.words);
     const advice =
@@ -2193,7 +2231,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const progress = (answer: DomainAnswer, hint: string) => {
     if (target.operation !== 'review') return hint ? { hint } : {};
     const used = plan?.status === 'current' ? planned.roundsUsed! : planned.units!;
-    return roundSummary(used, review.rounds, answer.reasons.includes('changes_required'), hint);
+    return roundSummary(
+      used,
+      review.rounds,
+      answer.reasons.includes('changes_required'),
+      hint,
+      planned.linkedRounds,
+    );
   };
   const head: ResultHead = {
     job: randomUUID(),
@@ -2226,7 +2270,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       reason: plan.reason,
       ...answerSummary(answer),
       ...(await lastFindings(target, planned)),
-      hint: spent(false),
+      hint: exhaustedHint(),
     });
   }
   const given = declaredAuthors(request.authors, target, planned);
@@ -2359,7 +2403,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       reason: planned.exception.reason,
       ...answerSummary(answer),
       ...(await lastFindings(target, planned)),
-      hint: spent(false),
+      hint: exhaustedHint(),
     });
   }
   const job = await runBoundJob(host, places, client, config, {
