@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -106,14 +106,74 @@ function stagePackages(stage) {
       );
   }
 }
-function packWorkspace(stage) {
-  for (const folder of folders) {
-    const args = ['pack', '--pack-destination', '../../../consumer'];
-    execFileSync(windows ? 'cmd.exe' : 'pnpm', windows ? ['/d', '/c', 'pnpm.cmd', ...args] : args, {
-      cwd: join(stage, 'packages', folder),
-      stdio: 'inherit',
-    });
+function stopProcessTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (windows) {
+      spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else {
+      process.kill(-child.pid, 'SIGKILL');
+    }
+  } catch {
+    // Process already exited.
   }
+}
+async function packWorkspace(stage) {
+  const pending = [...folders];
+  const running = new Set();
+  let firstError = null;
+  const packOne = (folder) =>
+    new Promise((resolve, reject) => {
+      const args = ['pack', '--pack-destination', '../../../consumer'];
+      const child = spawn(
+        windows ? 'cmd.exe' : 'pnpm',
+        windows ? ['/d', '/c', 'pnpm.cmd', ...args] : args,
+        { cwd: join(stage, 'packages', folder), stdio: 'inherit', detached: !windows },
+      );
+      running.add(child);
+      let settled = false;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        running.delete(child);
+        if (err) reject(err);
+        else resolve();
+      };
+      child.once('error', (err) =>
+        finish(new Error(`Packing package ${folder} failed: ${err.message}`)),
+      );
+      child.once('close', (code, signal) => {
+        if (code === 0 && !signal) finish(null);
+        else
+          finish(
+            new Error(
+              `Packing package ${folder} failed (${signal ? `signal ${signal}` : `exit ${code}`})`,
+            ),
+          );
+      });
+    });
+  const abortRunning = () => {
+    for (const child of running) stopProcessTree(child);
+  };
+  const worker = async () => {
+    while (!firstError && pending.length > 0) {
+      const folder = pending.shift();
+      try {
+        await packOne(folder);
+      } catch (err) {
+        if (!firstError) {
+          firstError = err;
+          abortRunning();
+        }
+      }
+    }
+  };
+  const workers = Array.from({ length: Math.min(4, folders.length) }, () => worker());
+  await Promise.allSettled(workers);
+  if (firstError) throw firstError;
 }
 function installTarballs(consumer) {
   writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
@@ -233,14 +293,14 @@ function runReplay(consumer) {
   });
   assert.equal(JSON.parse(protocol).observed.outcome, 'merged');
 }
-test('an offline consumer runs the packed CLI and replays through both packed bench dependencies', (t) => {
+test('an offline consumer runs the packed CLI and replays through both packed bench dependencies', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'temrax-consumer-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const stage = join(scratch, 'workspace');
   const consumer = join(scratch, 'consumer');
   mkdirSync(consumer);
   stagePackages(stage);
-  packWorkspace(stage);
+  await packWorkspace(stage);
   installTarballs(consumer);
   checkConsumerTypes(consumer, verifyInstalledEntries(stage, consumer));
   runReplay(consumer);
