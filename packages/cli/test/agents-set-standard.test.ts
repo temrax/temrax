@@ -75,7 +75,10 @@ test('a skipped standard cell calls for a refresh, never an add command the clie
   const notice = lines.join('\n');
   assert.match(notice, /Skipped architect in Codex.*gpt-6\.3-astra:xhigh/u);
   assert.match(notice, /Update Codex.*temrax agents models --refresh/u);
-  assert.doesNotMatch(notice, /temrax agents set --agent|--unchecked/u);
+  assert.doesNotMatch(
+    notice,
+    /temrax agents set --agent|--unchecked|not installed|No local model list/u,
+  );
   const installed = () => fileOf(project).agents.map((entry: { agent: string }) => entry.agent);
   assert(!installed().includes('architect'));
   assert(installed().includes('implementer'));
@@ -121,8 +124,29 @@ test('temrax agents set --standard writes exact client cells for all 8 installed
       continue;
     }
 
+    const labels = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
+    const clients = (['claude', 'codex', 'agy'] as const)
+      .map((program) => `${labels[program]} ${programs.includes(program) ? 'found' : 'not found'}`)
+      .join(', ');
+    assert.equal(
+      await run(['agents', '--repository', project.folder, '--git', gitPath()], host),
+      EXIT.passed,
+    );
+    assert.ok(
+      lines.join('\n').includes(`Clients: ${clients}. Whether you are signed in is not checked.`),
+    );
+    lines.length = 0;
     const exit = await setAgents(args, host);
     assert.equal(exit, EXIT.passed, lines.join('\n'));
+    const output = lines.join('\n');
+    assert.doesNotMatch(output, /is not installed/u);
+    assert.deepEqual(
+      output.split('\n').filter((line) => line.includes('No local model list')),
+      programs.map(
+        (program) =>
+          `  ${labels[program]} found. No local model list yet. Model names are not checked. Run temrax agents models --refresh.`,
+      ),
+    );
     const after = textOf(project);
     const resolved = resolveConfig({ project: after });
     const raw = fileOf(project);
