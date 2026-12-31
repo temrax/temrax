@@ -82,7 +82,8 @@ It must work on the desk's tablet. Sign-in is through the school account.
 
 Pass the request text or file path to `/temrax-spec`. The agent saves pasted input verbatim in
 `docs/plan/SOURCE.md`, writes `docs/plan/PLAN.md`, opens the `PLAN` pull request, and stops for your
-yes:
+yes. Its commit message says `Criterion none: only the plan`, because a plan has no result that a
+test could report:
 
 ```markdown
 # Plan: The gear desk lends and takes back equipment without the paper book
@@ -156,8 +157,10 @@ First: M1.1 and M1.2 at the same time. Then M1.3. Then M1.4 and M1.5 at the same
 ```
 
 `/temrax-define M1.1` opens the draft pull request with observable acceptance (the refusal and its
-valid counterpart). `/temrax-ship M1.1` builds and verifies the package, ticks `- [x] delivered` in
-`docs/plan/M1.md` in the same pull request, and runs `npx temrax deliver`.
+valid counterpart). The package list may be committed on that branch first:
+[a plan is no begun work](criteria.md#from-request-to-verified). `/temrax-ship M1.1` builds and
+verifies the package, ticks `- [x] delivered` in `docs/plan/M1.md` in the same pull request, and runs
+`npx temrax deliver`.
 
 ## What not to put in a public repository
 
