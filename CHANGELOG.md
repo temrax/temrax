@@ -24,6 +24,8 @@ enforced), the non-promises, the qualified environments and the gaps.
   for a pull request that holds only a plan. SPEC also names the steps before
   the first delivery of a project without code. Run `temrax init` to refresh
   the instructions.
+- The section in `AGENTS.md` now shows agents what the name of a criterion looks
+  like, for example `empty-order`. `temrax init` renews an unchanged section.
 - `temrax observe` and `temrax ui` no longer mix up two pull requests with the
   same number when a project was forked or moved to a new repository. Before,
   a delivered change could stand there as not verified, without its review.
