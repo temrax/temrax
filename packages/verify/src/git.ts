@@ -24,7 +24,13 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
-import { checkoutDifference, gitBlobDigest, type TreeDifference } from './checkout.ts';
+import {
+  checkoutDifference,
+  fileBlobDigest,
+  gitBlobDigest,
+  type TreeDifference,
+} from './checkout.ts';
+import { indexBytes, isPlainIndex, stagedTree, untrackedBeside } from './checkout-index.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 export { gitBlobDigest };
@@ -750,8 +756,8 @@ async function treeDifference(
 ): Promise<TreeDifference> {
   let difference: TreeDifference = null;
   let dirty = false;
-  // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
-  // dropped: a path with a line feed, carriage return or dot segment cannot be checked safely.
+  // A path with a dot segment names another file here than in Git. One with a line feed or a carriage
+  // return cannot be told to every command of Git, so it is refused as well.
   for (const entry of entries) {
     if (
       /[\n\r]/u.test(entry.path) ||
@@ -851,21 +857,20 @@ async function treeDifference(
   );
   if (dirty) return 'dirty_tree';
   const files = fileSlots.filter((entry): entry is TreeEntry => entry !== undefined);
-  if (files.length > 0) {
-    const hashed = (
-      await gitText(
-        target,
-        ['hash-object', '--no-filters', '--stdin-paths'],
-        // `./` first: Git would unquote a line that starts with a quote.
-        Buffer.from(files.map((file) => './' + file.path).join('\n') + '\n', 'utf8'),
-      )
-    )
-      .split('\n')
-      .filter((line) => line.length > 0);
-    if (hashed.length !== files.length) return 'dirty_tree';
-    const changed = files.filter((file, index) => file.object !== hashed[index]);
-    if (changed.length) difference = await convertedFiles(target, commit, changed);
-  }
+  const hashed: (string | null)[] = new Array(files.length).fill(null);
+  await runBounded(
+    files,
+    TREE_WALK_CONCURRENCY,
+    async (file, index) => {
+      const path = join(target.repository, ...file.path.split('/'));
+      hashed[index] = await fileBlobDigest(path, file.object.length);
+      if (hashed[index] === null) dirty = true;
+    },
+    () => dirty,
+  );
+  if (dirty) return 'dirty_tree';
+  const changed = files.filter((file, index) => file.object !== hashed[index]);
+  if (changed.length) difference = await convertedFiles(target, commit, changed);
   return (await checkDirectoryEntries(target, entries, forbidGit)) ? difference : 'dirty_tree';
 }
 
@@ -995,12 +1000,8 @@ export async function isTreeIntact(target: GitRepository, commit: string) {
   }
 }
 
-async function localDifference(
-  target: GitRepository,
-  commit: string,
-  entries: TreeEntry[],
-  forbidGit = false,
-): Promise<TreeDifference> {
+/** Whether the checkout's own index holds the commit's tree, as Git compares the two. */
+async function isStagedTree(target: GitRepository, commit: string): Promise<boolean> {
   const staged = await runGit(target, [
     'diff-index',
     '--cached',
@@ -1008,9 +1009,8 @@ async function localDifference(
     '--quiet',
     commit,
   ]);
-  if (staged.code === 1) return 'dirty_tree';
-  if (staged.code !== 0) throw new VerifyRefusal('git_failed');
-  return treeDifference(target, commit, entries, forbidGit);
+  if (staged.code > 1) throw new VerifyRefusal('git_failed');
+  return staged.code === 0;
 }
 
 // Refuse entries whose full path approaches Git's 4096-byte PATH_MAX: `ls-files` may omit paths
@@ -1130,11 +1130,12 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
 }
 
 /**
- * The untracked listings of one moment of a check, against one fresh index read from the commit's
- * tree in a temporary folder of its own (the repository's own index and exclude files are not read,
- * as in `isWorkingTreeClean`). Git reads the tree into it once, at the first listing; `ls-files`
- * never writes an index, so every listing reads the working tree anew against exactly the commit's
- * tree, as one against an index read right before it would.
+ * The untracked listings of one moment of a check. Every listing reads the working tree anew against
+ * exactly the commit's tree; the repository's own exclude files are not read. One start of `ls-files`
+ * names the untracked files and the entries of the checkout's own index. When these are the commit's
+ * tree to the byte, the listing is what one against a fresh index of the commit says, since nothing but
+ * the index tells the two calls apart. Otherwise the listing is made again against such a fresh index,
+ * which Git reads once from the commit's tree into a temporary folder.
  */
 export interface CommitIndex {
   /**
@@ -1160,6 +1161,10 @@ export interface CommitIndex {
 // One checkout can have multiple Git indexes. Keep each ignore decision local to
 // the owning commit, then name the entries relative to the top checkout.
 export interface CheckoutIndex extends CommitIndex {
+  /**
+   * How the checkout's own index and the files of the commit on the disk differ from the commit. The
+   * untracked names that came with this answer serve the next `untrackedFiles(true)`, once.
+   */
   difference(): Promise<TreeDifference>;
   /** The entries of the commit's tree that this index compares with the disk. */
   trackedEntries(): Promise<readonly TrackedEntry[]>;
@@ -1171,10 +1176,12 @@ export function commitIndex(
   commit: string,
   listed?: TreeEntry[],
 ): CheckoutIndex {
-  const parts = [{ prefix: '', index: localIndex(target, commit) }];
+  // The top checkout first, then its submodules.
+  const parts: { readonly prefix: string; readonly index: LocalIndex }[] = [];
   let closed = false;
   const scan = async () => {
     const tree = listed ?? (await treeEntries(target, commit));
+    parts.push({ prefix: '', index: localIndex(target, commit, tree) });
     const { issue } = await compareModules(target, commit, tree, undefined, {
       include(index, name) {
         parts.push({ prefix: name + '/', index });
@@ -1196,8 +1203,8 @@ export function commitIndex(
   };
   return {
     async difference() {
-      const { tree, issue } = await inspect();
-      return issue ? 'dirty_tree' : localDifference(target, commit, tree);
+      const { issue } = await inspect();
+      return issue ? 'dirty_tree' : parts[0]!.index.difference();
     },
     trackedEntries: async () => (await inspect()).tree,
     untrackedFiles: (folders) => list((index) => index.untrackedFiles(folders)),
@@ -1262,48 +1269,84 @@ export async function compareCheckout(target: GitRepository, head: string, base:
   }
 }
 
-function localIndex(target: GitRepository, commit: string): CommitIndex {
-  let folder: Promise<string> | null = null;
+interface LocalIndex extends CommitIndex {
+  /** The part of `CheckoutIndex.difference` that this one checkout answers, without its submodules. */
+  difference(forbidGit?: boolean): Promise<TreeDifference>;
+}
+
+const splitNames = (names: Buffer) =>
+  decodeText(names)
+    .split('\0')
+    .filter((path) => path.length > 0);
+
+const unignored = '--exclude-per-directory=.gitignore';
+
+/** The index of one checkout; `entries` is the tree of `commit` as Git has just listed it. */
+function localIndex(
+  target: GitRepository,
+  commit: string,
+  entries: readonly TreeEntry[],
+): LocalIndex {
+  let folder: string | null = null;
+  let fresh: Promise<string> | null = null;
+  let staged: Buffer | null = null;
+  // Kept undecoded: a name that is not UTF-8 refuses the listing, not the comparison before it.
+  let answered: Buffer | null = null;
   let closed = false;
-  const indexFile = async () => {
+  const ownFolder = () => {
     if (closed) throw new Error('The commit index is closed');
-    const pending = (folder ??= (async () => {
-      const created = disposableFolder('temrax-verify-index');
-      try {
-        await gitText(target, ['read-tree', commit], undefined, join(created, 'index'));
-      } catch (error) {
-        await rm(created, { recursive: true, force: true });
-        throw error;
-      }
-      return created;
-    })());
-    return join(await pending, 'index');
+    return (folder ??= disposableFolder('temrax-verify-index'));
   };
-  const others = async (options: readonly string[]) =>
-    (
-      await gitText(
-        target,
-        ['ls-files', '--others', ...options, '-z'],
-        undefined,
-        await indexFile(),
-      )
-    )
-      .split('\0')
-      .filter((path) => path.length > 0);
+  const freshIndex = () =>
+    (fresh ??= (async () => {
+      const file = join(ownFolder(), 'index');
+      await gitText(target, ['read-tree', commit], undefined, file);
+      return file;
+    })());
+  // `null` unless this very answer shows that the checkout's own index holds the commit's tree.
+  const listBeside = async (options: readonly string[]): Promise<Buffer | null> => {
+    if (closed) throw new Error('The commit index is closed');
+    const bytes = await indexBytes(target.repository, moduleStores.get(target));
+    if (bytes === null || !isPlainIndex(bytes, commit.length / 2)) return null;
+    const answer = await runGit(target, [
+      'ls-files',
+      '--stage',
+      '--others',
+      '-t',
+      ...options,
+      '-z',
+    ]);
+    if (answer.code !== 0) return null;
+    return untrackedBeside(answer.stdout, (staged ??= stagedTree(entries)));
+  };
+  const others = async (options: readonly string[]) => {
+    // Once a listing needed the fresh index, the others of this moment use it as well.
+    const names = fresh === null ? await listBeside(options) : null;
+    if (names !== null) return splitNames(names);
+    const index = await freshIndex();
+    const args = ['ls-files', '--others', ...options, '-z'];
+    return (await gitText(target, args, undefined, index)).split('\0').filter(Boolean);
+  };
   const ignoredPaths = async (paths: readonly string[]): Promise<ReadonlySet<string>> => {
     if (paths.length === 0) return new Set();
-    const index = await indexFile();
-    const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
-    const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
-    return ignoredByCommit(target, `${index}-empty`, committed, paths);
+    const files = entries.filter(({ mode }) => mode !== '040000').map(({ path }) => path);
+    const committed = new Set(files.filter(isIgnoreFile));
+    return ignoredByCommit(target, join(ownFolder(), 'empty'), committed, paths);
   };
   let knownUnignoredFiles: readonly string[] = [];
   return {
+    async difference(forbidGit = false) {
+      answered = await listBeside(['--directory', unignored]);
+      if (answered === null && !(await isStagedTree(target, commit))) return 'dirty_tree';
+      return treeDifference(target, commit, entries, forbidGit);
+    },
     untrackedFiles: async (folders = false) => {
-      const raw = await others([
-        ...(folders ? ['--directory'] : []),
-        '--exclude-per-directory=.gitignore',
-      ]);
+      const known = folders ? answered : null;
+      if (folders) answered = null;
+      const raw =
+        known === null
+          ? await others([...(folders ? ['--directory'] : []), unignored])
+          : splitNames(known);
       if (!folders) {
         knownUnignoredFiles = raw;
         return raw;
@@ -1313,9 +1356,7 @@ function localIndex(target: GitRepository, commit: string): CommitIndex {
           entry.endsWith('/') && !knownUnignoredFiles.some((file) => file.startsWith(entry)),
       );
       if (candidates.length === 0) return raw;
-      const nonEmpty = new Set(
-        await others(['--directory', '--no-empty-directory', '--exclude-per-directory=.gitignore']),
-      );
+      const nonEmpty = new Set(await others(['--directory', '--no-empty-directory', unignored]));
       const contents = new Map<string, readonly string[]>();
       for (const entry of candidates) {
         const own = nonEmpty.has(entry) ? null : await contentsOf(target, entry);
@@ -1334,8 +1375,9 @@ function localIndex(target: GitRepository, commit: string): CommitIndex {
     },
     async close() {
       closed = true;
-      const created = await folder?.catch(() => null);
-      if (created) await rm(created, { recursive: true, force: true });
+      // Git may still be writing there.
+      await fresh?.catch(() => null);
+      if (folder !== null) await rm(folder, { recursive: true, force: true });
     },
   };
 }
@@ -1383,7 +1425,7 @@ export interface SubmodulePin {
 type ModuleIssue = { submodules: string[]; hint: string };
 type ModuleCheck = { pins: SubmodulePin[]; issue: ModuleIssue | null };
 type ModuleCopy = { output?: string; copy?: string | undefined; readOnly?: boolean };
-type ModuleWalk = ModuleCopy & { include?: (index: CommitIndex, name: string) => void };
+type ModuleWalk = ModuleCopy & { include?: (index: LocalIndex, name: string) => void };
 
 const unsafePart = /^(?:\.|\.\.|\.git|)$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|[\x00-\x1f]/iu;
 
@@ -1739,12 +1781,12 @@ async function compareModules(
         }
         for (const { checkout, isCopy } of checks) {
           const changed = 'Commit or set aside local changes in this submodule.';
-          if (await localDifference(checkout, object, entries, isCopy)) return fail(changed);
-          const index = localIndex(checkout, object);
+          const index = localIndex(checkout, object, entries);
           // The source is checked too on admission, while step checkpoints inspect the active copy.
           const keep = include && checkout === checks.at(-1)!.checkout;
           if (keep) include(index, name);
           try {
+            if (await index.difference(isCopy)) return fail(changed);
             if ((await index.untrackedFiles(true)).length) return fail(changed);
           } finally {
             if (!keep) await index.close();

@@ -1,7 +1,7 @@
 // Compare only files whose bytes differ from the blob. Git, in a private repository,
 // applies its check-in rules, including text=auto and binary detection.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import type { GitRepository, TreeEntry } from './git.ts';
@@ -17,11 +17,42 @@ type Plumbing = (
 
 /** Git's own blob digest (SHA-1 for 40-char OIDs, SHA-256 for 64-char OIDs), computed in-process. */
 export function gitBlobDigest(bytes: Buffer, length: number): string {
+  return blobHash(bytes.length, length).update(bytes).digest('hex');
+}
+
+/** The hash of a blob of `size` bytes, before the first of them; `length` is that of its ID. */
+function blobHash(size: number, length: number) {
   if (length !== 40 && length !== 64) throw new VerifyRefusal('git_failed');
-  return createHash(length === 64 ? 'sha256' : 'sha1')
-    .update('blob ' + bytes.length + '\0')
-    .update(bytes)
-    .digest('hex');
+  return createHash(length === 64 ? 'sha256' : 'sha1').update('blob ' + size + '\0');
+}
+
+const READ_BYTES = 64 * 1024;
+
+/**
+ * Git's blob digest of the raw bytes of a file, as `git hash-object --no-filters` says it, read through
+ * one small buffer however large the file is. `null` for a file that is gone, cannot be read, is no
+ * regular file or has another size at its end than at its beginning.
+ */
+export async function fileBlobDigest(path: string, length: number): Promise<string | null> {
+  try {
+    await using file = await open(path, 'r');
+    const status = await file.stat();
+    if (!status.isFile()) return null;
+    const hash = blobHash(status.size, length);
+    // One byte more than the file has: a read into no space at all would look like its end.
+    const buffer = Buffer.allocUnsafe(Math.min(status.size + 1, READ_BYTES));
+    let size = 0;
+    for (;;) {
+      const { bytesRead } = await file.read(buffer, 0, buffer.length);
+      if (bytesRead === 0) break;
+      size += bytesRead;
+      if (size > status.size) return null;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    return size === status.size ? hash.digest('hex') : null;
+  } catch {
+    return null;
+  }
 }
 
 // Classify a refusal only after Git has found a different blob.
