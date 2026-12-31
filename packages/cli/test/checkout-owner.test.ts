@@ -28,7 +28,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { executionDefaults, slotStateLocation } from '@temrax/core/execution';
 import { slotJobRoot, type Slots } from '@temrax/slots';
-import { HelperFailure, provisionCurrentHelper, withFolderChecks } from '@temrax/supervisor/host';
+import {
+  HelperFailure,
+  identityProbe,
+  provisionCurrentHelper,
+  withFolderChecks,
+} from '@temrax/supervisor/host';
 import { cancel, inspect, start } from '@temrax/supervisor/posix';
 import { notedSlots, ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
@@ -438,6 +443,7 @@ test(
     const { root, checkout, folders, own } = world(t);
     const path = checkout('project');
     // The job outlives its keeper as an orphan. The test ends it itself.
+    const probe = identityProbe();
     const { listing, orphan } = await own(path, async (jobs) => {
       const slot = join(jobs, 'listing');
       mkdirSync(slot, { recursive: true });
@@ -461,12 +467,14 @@ test(
         assert.ok(Date.now() < end, 'the job did not begin its work');
       }
       assert.ok('root' in running && running.root);
-      const { pid } = running.root;
-      t.after(() => process.kill(pid, 'SIGKILL'));
+      const orphan = running.root;
+      t.after(() => {
+        if (probe.state(orphan) === 'living') process.kill(orphan.pid, 'SIGKILL');
+      });
       const keeper = readFileSync(join(slot, 'generation-1', 'keeper'), 'utf8').split('\n');
       process.kill(Number(keeper[1]), 'SIGKILL');
       await until('unconfirmed');
-      return { listing: slot, orphan: pid };
+      return { listing: slot, orphan };
     });
     const refused = () => assert.fail('started beside the orphan');
     const named = {
@@ -474,7 +482,7 @@ test(
       message: new RegExp(basename(dirname(listing)), 'u'),
     };
     await assert.rejects(own(path, refused), named);
-    assert.equal(process.kill(orphan, 0), true);
+    assert.equal(probe.state(orphan), 'living');
     // It is found again after a move, and by a new checkout at the old place.
     const moved = join(root, 'moved');
     renameSync(path, moved);

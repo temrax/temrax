@@ -197,7 +197,7 @@ test('readView waits for live Git slot holder and succeeds; returns scrubbed slo
   runGit('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'c2');
   const candidate = runGit('rev-parse', 'HEAD');
 
-  // 1. Live holder in places.gitJobDirectory releases after ~1.2 s; readView waits & succeeds!
+  // Release the live holder only once readView has actually encountered it.
   const started = join(root, 'git-holder-started');
   const release = join(root, 'git-holder-release');
   const holder = nativeExecution(places.gitJobDirectory)({
@@ -218,14 +218,14 @@ test('readView waits for live Git slot holder and succeeds; returns scrubbed slo
   const waitUntil = Date.now() + 15_000;
   while (!existsSync(started) && Date.now() < waitUntil) await delay(25);
   assert.equal(existsSync(started), true);
-  const timer = setTimeout(() => writeFileSync(release, 'go'), 1200);
-  t.after(() => clearTimeout(timer));
 
   const stderrLines: string[] = [];
   const waitingHost = {
     ...host,
     output: (_channel: 'stdout' | 'stderr', bytes: Uint8Array) => {
-      stderrLines.push(new TextDecoder().decode(bytes));
+      const line = new TextDecoder().decode(bytes);
+      stderrLines.push(line);
+      if (line.includes('Waiting for job directory')) writeFileSync(release, 'go');
     },
   };
   const viewResult = await readView(

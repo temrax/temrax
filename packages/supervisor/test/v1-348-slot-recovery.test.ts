@@ -593,15 +593,17 @@ test('live-holder wait-and-retry succeeds without cancelling the running job (cr
   while (!existsSync(startedFile) && Date.now() < waitStarted) await delay(25);
   assert.equal(existsSync(startedFile), true);
 
-  // Release Job 1 after 1.2 s so Job 2 definitely collides, waits, and then succeeds.
-  const timer = setTimeout(() => writeFileSync(releaseFile, 'go'), 1200);
-  t.after(() => clearTimeout(timer));
-
+  // Job 1 must still occupy the slot when Job 2 tries to start.
   const notices: string[] = [];
   const job2 = nativeExecution(
     slot,
     {},
-    { onWait: (m) => notices.push(m) },
+    {
+      onWait(message) {
+        notices.push(message);
+        if (message.includes('Waiting for job directory')) writeFileSync(releaseFile, 'go');
+      },
+    },
   )({
     executable: process.execPath,
     cwd: root,

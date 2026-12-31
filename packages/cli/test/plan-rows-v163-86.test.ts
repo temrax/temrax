@@ -45,6 +45,7 @@ import {
 import { checkFailure } from '../src/review.ts';
 import { readSessionModels } from '../src/session-models.ts';
 import { example } from './support/agents-world.ts';
+import { absentPid } from './support/helper-process.ts';
 import { REVIEWED, reviewCheckout } from './support/review-checkout.ts';
 import { CONFIG, NAME, OPENAI_KEY } from './support/review-platform.ts';
 import { makeHost } from './support/world.ts';
@@ -102,18 +103,7 @@ test('L2: live owner lock survives stale mtime without losing a replacement; dea
   assert.equal(readFileSync(keyFile, 'utf8'), 'TEMRAX_OPENAI_API_KEY=existing\n');
 
   // A lock belonging to a dead PID (and stale draft) is safely recovered by the next writer.
-  let deadPid = 999_999_999;
-  for (const candidate of [999_999_999, 4_000_000, 2_000_000]) {
-    try {
-      process.kill(candidate, 0);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-        deadPid = candidate;
-        break;
-      }
-    }
-  }
-  writeFileSync(lock, JSON.stringify({ pid: deadPid, token: 'dead-owner-token' }) + '\n');
+  writeFileSync(lock, JSON.stringify({ pid: absentPid(), token: 'dead-owner-token' }) + '\n');
   assert.equal(await changeKeyFile(host, 'TEMRAX_GOOGLE_API_KEY', TOY_KEY, 2000), true);
   assert.equal(existsSync(lock), false);
   assert.equal(existsSync(draft), false);

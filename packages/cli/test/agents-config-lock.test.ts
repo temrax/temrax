@@ -26,6 +26,7 @@ import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { placesOf, realHome } from '../src/places.ts';
 import { handleAgentSaveAction } from '../src/ui/save-action.ts';
 import { makeProject, verifyOnly } from './support/agents-world.ts';
+import { absentPid } from './support/helper-process.ts';
 import { gitPath } from './support/world.ts';
 
 const git = gitPath();
@@ -85,7 +86,7 @@ function spawnLockHolder(
   folder: string,
   readyFile: string,
   stopFile: string,
-): Promise<{ readonly pid: number; readonly release: () => Promise<number> }> {
+): Promise<{ readonly release: () => Promise<number> }> {
   const lockModule = new URL('../../observer/src/lock.ts', import.meta.url).href;
   const script = `
     import { existsSync, writeFileSync } from 'node:fs';
@@ -112,7 +113,6 @@ function spawnLockHolder(
       if (existsSync(readyFile)) {
         clearInterval(poll);
         doneReady({
-          pid: child.pid!,
           release: () => {
             writeFileSync(stopFile, 'stop', 'utf8');
             return done;
@@ -312,7 +312,7 @@ test('live lock contention refuses with busy ("Try again") without writing, and 
   mkdirSync(deadLock, { recursive: true });
   writeFileSync(
     join(deadLock, 'owner.json'),
-    `${JSON.stringify({ pid: holder.pid, startedAt: new Date().toISOString(), token: 'a'.repeat(32) })}\n`,
+    `${JSON.stringify({ pid: absentPid(), startedAt: new Date().toISOString(), token: 'a'.repeat(32) })}\n`,
     'utf8',
   );
   const res = await handleAgentSaveAction(

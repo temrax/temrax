@@ -1253,8 +1253,10 @@ temrax review run --repository <bare repository> --pull-request <n>
              and the client options of `route`
 ```
 
-For one user, `temrax deliver` checks required reviews. Use `temrax review run` only if delivery asks
-for it: with `assignment_missing`, `record_stale` or `changes_requested`. Then retry delivery.
+For one user, `temrax deliver` checks required reviews. `temrax review status` says whether this change
+needs one. Start it with `temrax review run` beside the tests and wait for the approval before delivery.
+If delivery still answers `assignment_missing`, `record_stale` or `changes_requested`, run the review and
+retry delivery.
 
 **Without an option that names a pull request** `status`, `run` and `authorize` take everything from the
 checkout in the current folder, as `temrax deliver` and `temrax qa` do:
