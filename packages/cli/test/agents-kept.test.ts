@@ -78,7 +78,7 @@ test('a helper in a client is no writer, so a repeated setup brings no new provi
 });
 
 for (const policyByHand of ['other-family', 'other-model', 'any'])
-  test(`review turns off beside a review by hand (${policyByHand}), which keeps its writers, and takes the second along`, () => {
+  test(`review turns off beside a review by hand (${policyByHand}), which keeps its writers, and takes the second along`, async (t) => {
     const file = example();
     for (const [role, policy] of [
       ['by-hand', policyByHand],
@@ -87,9 +87,12 @@ for (const policyByHand of ['other-family', 'other-model', 'any'])
       file.router.assignments.push({ role, profiles: ['openai-review'] });
       file.review.familyPolicy.push({ role, policy });
     }
-    const project = memoryProject(file);
-    project.apply('verify');
-    const { router, review: left, models, security } = project.file;
+    // One row runs the whole command, which could refuse a setup that the decision accepts.
+    const decided = memoryProject(file);
+    const whole = policyByHand === 'any' ? makeProject(t, file) : null;
+    if (whole) await apply(whole, '--setup', 'verify');
+    else decided.apply('verify');
+    const { router, review: left, models, security } = whole ? fileOf(whole) : decided.file;
     assert.deepEqual(router.assignments, [{ role: 'by-hand', profiles: ['openai-review'] }]);
     assert.deepEqual(left, {
       familyPolicy: [{ role: 'by-hand', policy: policyByHand }],

@@ -213,6 +213,7 @@ test('an author made known for a list is no writer once the review is off', asyn
   const off = async (project: Project) => {
     await written(project, 'apply', '--setup', 'verify');
     assert.deepEqual([fileOf(project).models, releases(project)], [undefined, {}]);
+    assert.deepEqual(fileOf(project).router, { route: 'subscription-only' });
     const { refusal } = await refused(project, 'apply', '--setup', 'review');
     assert.equal(refusal, 'missing_option');
   };

@@ -654,7 +654,7 @@ test('mixed repositories report non-collected Python suites under notRun and set
     'api/tests/test_api.py': 'def test_ok():\n    assert True\n',
     'docs/pyproject.toml': '[project]\nname = "ignored"\n',
   };
-  const world = decideProject(t, mixedUv);
+  const world = project(t, mixedUv);
   const { exit, answer } = await world.init();
   assert.equal(exit, EXIT.passed, JSON.stringify(answer));
   assert.deepEqual(

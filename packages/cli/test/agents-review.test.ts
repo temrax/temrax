@@ -350,16 +350,18 @@ test('a vendor stands for the agent it reviews with, and a ring is one command',
   assert.deepEqual(reviewersOf(project, [['claude', 'claude-opus-5-5']]), ['gemini-4-neon:high']);
 });
 
-test('a setup keeps the reviewers of an author with all they need, and no review takes them along', () => {
-  const project = memoryReviewed();
-  project.review(
-    { writtenBy: 'claude-haiku-5-5', by: ASTRA },
-    { writtenBy: 'openai', by: 'anthropic' },
-    { writtenBy: 'google', by: 'openai' },
+test('a setup keeps the reviewers of an author with all they need, and no review takes them along', async (t) => {
+  const project = await reviewed(t);
+  await written(
+    project,
+    'review',
+    ...['--written-by', 'claude-haiku-5-5', '--by', ASTRA],
+    ...['--written-by', 'openai', '--by', 'anthropic'],
+    ...['--written-by', 'google', '--by', 'openai'],
   );
   const { writtenBy } = fileOf(project).review;
   // Neither the present reviewers nor Google as a writer are in the new setup.
-  project.apply('review', { writers: 'claude', reviewers: ASTRA });
+  await written(project, 'apply', '--setup', 'review', '--writers', 'claude', '--reviewers', ASTRA);
   assert.deepEqual(fileOf(project).review.writtenBy, writtenBy);
   assert.deepEqual(reviewersOf(project, [['claude', 'claude-opus-5-6']]), [ASTRA]);
   assert.deepEqual(reviewersOf(project, [['claude', 'claude-haiku-5-5']]), [ASTRA]);
@@ -371,7 +373,7 @@ test('a setup keeps the reviewers of an author with all they need, and no review
     );
   assert.deepEqual(new Set(providers()), new Set(['openai', 'anthropic']));
 
-  project.apply('verify');
+  await written(project, 'apply', '--setup', 'verify');
   assert.equal(fileOf(project).review, undefined);
   assert.deepEqual(providers(), []);
 });

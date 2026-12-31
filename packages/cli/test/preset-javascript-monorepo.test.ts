@@ -47,7 +47,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.equal(skippedRes.answer.notRun, undefined);
 
   // 1b. A .github helper package WITH test files is named under notRun (never silently dropped).
-  const githubWithTests = decideProject(t, {
+  const githubWithTests = project(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -75,7 +75,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
 
   // 2. Side nested project with <= test files than main part does NOT stop init and is named in notRun
   //    with folder, file, true reason, and fitting --test-command ... --test-folder line (not Jest).
-  const sideSmaller = decideProject(t, {
+  const sideSmaller = project(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -1220,7 +1220,9 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     ],
     ['testMatch in playwright.config.ts', "export default { testMatch: '**/*.spec.ts' };\n"],
   ] as const) {
-    const dynPw = decideProject(t, {
+    // The first row runs the whole command: only it shows what the written file passes on.
+    const decide = label.startsWith('process.env') ? project : decideProject;
+    const dynPw = decide(t, {
       'package.json': JSON.stringify({
         scripts: { test: 'playwright test' },
         devDependencies: { '@playwright/test': '1.66.1' },

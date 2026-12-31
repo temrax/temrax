@@ -1126,7 +1126,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.match(fzfWorld.shown.join('\n'), /Ruby tests in "\." do not run: "Gemfile"/u);
 
   // Kept root Node adapter (2 tests) + smaller refused Ruby side folder (1 test) -> keeps Node adapter & names Ruby in notRun.
-  const keptNodeWorld = decideProject(t, {
+  const keptNodeWorld = project(t, {
     'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
     'test/one.test.js': '',
     'test/two.test.js': '',
@@ -1255,7 +1255,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   // V1.114 N3 (FradSer/dotclaude shape): Python test folders without a project manifest are counted
   // under Rule 1 — refusing largest-first when they outnumber configured tests, or listed in notRun
   // when a larger main suite dominates.
-  const dotclaude = decideProject(t, {
+  const dotclaude = project(t, {
     'git/requirements.txt': 'pytest==9.0.0\n',
     'git/tests/test_git.py': 'def test_git():\n    assert True\n',
     'plugin-a/tests/test_a1.py': 'def test_a1():\n    assert True\n',

@@ -68,6 +68,7 @@ test('supported npm, pnpm and Python projects keep their exact version 7 configu
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.passed, `${label}: ${JSON.stringify(answer)}`);
     assert.equal(answer.stack, expectedStack, label);
+    assert.equal(answer.commands, undefined, label);
     assert.equal(world.read(), expectedConfig, label);
   }
 

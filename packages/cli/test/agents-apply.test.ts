@@ -17,7 +17,6 @@ import {
   type ConfigFile,
 } from '../src/agents/template.ts';
 import { chosenBy, example, makeProject, READY, verifyOnly } from './support/agents-world.ts';
-import { memoryProject } from './support/agents-decisions.ts';
 import { gitPath, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
@@ -29,23 +28,26 @@ async function apply(project: Project, ...options: string[]) {
   return answer.text;
 }
 
-test('each setup gives a file Temrax accepts, and the reviewer review run chooses', () => {
-  const project = memoryProject(verifyOnly);
+test('each setup gives a file Temrax accepts, and the reviewer review run chooses', async (t) => {
+  const project = makeProject(t, verifyOnly);
   // The families that write, and the reviewer of each.
   const setups = [
-    ['review', { writers: 'claude' }, 'review', { claude: 'gpt-6.1-sol' }],
-    ['review-and-qa', { writers: 'claude' }, 'review-and-qa', { claude: 'gpt-6.1-sol' }],
+    [['--setup', 'review', '--writers', 'claude'], 'review', { claude: 'gpt-6.1-sol' }],
     [
+      ['--setup', 'review-and-qa', '--writers', 'claude'],
       'review-and-qa',
-      { writers: 'claude,codex,antigravity' },
+      { claude: 'gpt-6.1-sol' },
+    ],
+    [
+      ['--setup', 'review-and-qa', '--writers', 'claude,codex,antigravity'],
       'review-and-qa',
       { claude: 'gpt-6.1-sol', gpt: 'claude-opus-5-6', gemini: 'gpt-6.1-sol' },
     ],
-    ['verify', {}, 'verify', {}],
+    [['--setup', 'verify'], 'verify', {}],
   ] as const;
-  for (const [setupArg, options, setup, reviewers] of setups) {
-    project.apply(setupArg, options);
-    const config = resolveConfig({ project: JSON.stringify(project.file) });
+  for (const [options, setup, reviewers] of setups) {
+    await apply(project, ...options);
+    const config = resolveConfig({ project: textOf(project) });
     const matrix = describeAgents(config, READY);
     assert.equal(matrix.setup, setup);
     assert.deepEqual(
@@ -54,7 +56,7 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
     );
     assert.equal(matrix.pairings.length, setup === 'verify' ? 0 : 3);
     // Read from the file alone: each writer has a reviewer of another family in the list.
-    const { models = [], router } = project.file;
+    const { models = [], router } = fileOf(project);
     const [list] = router.assignments ?? [];
     for (const writer of Object.keys(reviewers))
       assert.ok(
@@ -72,7 +74,7 @@ test('each setup gives a file Temrax accepts, and the reviewer review run choose
     }
   }
   // What only the review needed has left with it.
-  assert.deepEqual(project.file, {
+  assert.deepEqual(fileOf(project), {
     ...verifyOnly,
     schemaVersion: 8,
     router: { route: 'subscription-only' },
@@ -392,9 +394,11 @@ test('an image setup checks the route the written file will use', async (t) => {
   for (const [route, assigned, required, maxBudgetUsd, budgetPolicy, refusal, expected] of [
     ['subscription-first', false, false, 10, 'warn', 'config_refused', null],
     [undefined, true, false, 0, 'warn', 'budget_exceeded', null],
+    [undefined, true, true, 0, 'warn', 'budget_exceeded', null],
     [undefined, false, true, 0, 'stop', null, 'subscription-only'],
     ['subscription-only', true, false, 0, 'stop', null, 'subscription-only'],
     [undefined, true, false, 10, 'stop', null, 'api-first'],
+    ['api-first', false, false, 10, 'warn', null, 'api-first'],
   ] as const) {
     project.write({
       ...verifyOnly,
