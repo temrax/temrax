@@ -7,7 +7,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { admitPlan } from '../src/index.ts';
 import { commitsAt, resolveCommit, treeOf } from '../src/git.ts';
-import { objectFile, swapObjectFile } from '../../supervisor/test/support/loose-objects.ts';
+import {
+  looseFile,
+  objectFile,
+  swapObjectFile,
+} from '../../supervisor/test/support/loose-objects.ts';
 import { toyWorld } from './support/approved.ts';
 import { countGitStarts, subcommands } from './support/git-starts.ts';
 import { toyRepository } from './support/world.ts';
@@ -33,11 +37,13 @@ for (const objectFormat of ['sha1', 'sha256'] as const)
     const { result, starts } = await countGitStarts(toy.git, () => commitsAt(toy, names));
     assert.deepEqual(subcommands(starts), ['cat-file']);
     for (const [index, name] of names.entries()) {
-      const commit = await resolveCommit(toy, name);
+      const found = await resolveCommit(toy, name);
+      // Git follows a tag to its commit. Its ID is still not the ID of a commit.
+      const commit = name === 'HEAD' || found === name ? found : null;
       const expected = commit === null ? null : { commit, tree: await treeOf(toy, commit) };
       assert.deepEqual(result[index], expected, name);
     }
-    assert.deepEqual(result.map(Boolean), [true, true, true, true, true, false, false, false]);
+    assert.deepEqual(result.map(Boolean), [true, true, true, true, false, false, false, false]);
   });
 
 test('any other name is no answer and never reaches Git', async (t) => {
@@ -71,6 +77,22 @@ test('a moved branch, a missing object and an object with other content are seen
   assert.equal(await resolveCommit(toy, first), null);
   restore();
   assert.deepEqual(await commitsAt(toy, [first]), before);
+});
+
+test('a commit named by its ID needs its tree with the content that the ID names', async (t) => {
+  const toy = toyRepository(t, { 'toy.txt': 'one\n' });
+  const first = toy.run('rev-parse', 'HEAD');
+  const tree = await treeOf(toy, first);
+  toy.commit({ 'toy.txt': 'two\n' });
+  const asked = () => commitsAt(toy, ['HEAD', first]);
+  const intact = await asked();
+  assert.deepEqual(intact[1], { commit: first, tree });
+  const restore = swapObjectFile(toy.repository, tree, objectFile('tree', ''));
+  await assert.rejects(asked(), { code: 'git_failed' });
+  rmSync(looseFile(toy.repository, tree));
+  await assert.rejects(asked(), { code: 'git_failed' });
+  restore();
+  assert.deepEqual(await asked(), intact);
 });
 
 test('a folder without a repository and a branch without a commit name nothing', async (t) => {

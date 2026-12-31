@@ -33,7 +33,6 @@ export async function surfaceImages(
   commit: string,
   surfaces: readonly Pick<Surface, 'id' | 'baseline'>[],
 ): Promise<SurfaceImage[]> {
-  if (surfaces.length === 0) return [];
   const entries = await trackedEntries(git, commit);
   return surfaces
     .map((surface) => ({ id: surface.id, image: imageOf(entries, surface.baseline) }))

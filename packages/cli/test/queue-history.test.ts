@@ -82,10 +82,9 @@ export {
 export { judgeServerVerify, QueueRunSeamRefusal, recordTipsOf } from '@temrax/gate';
 export * from '@temrax/verify';
 export const actionsApi = () => platform(workflow, required);
-export async function fileBlob(_git: unknown, revision: string, path: string) {
+export async function configurationBytes(_git: unknown, revision: string) {
   assert.equal(revision, base);
-  assert.equal(path, 'temrax.config.json');
-  return null;
+  return 'no_file';
 }
 export function resolveCommit(_git: unknown, revision: string) {
   assert.equal(revision, base + '^1');

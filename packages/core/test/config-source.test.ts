@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -191,6 +191,37 @@ test('a commit without the file, a missing commit and an object that is no commi
     (error) => error instanceof ConfigRefusal && error.code === 'source_unavailable',
   );
 });
+
+test(
+  'a folder whose name is no text of one encoding is read byte for byte',
+  // Windows and macOS keep names as text.
+  { skip: process.platform !== 'linux' },
+  async (context) => {
+    const { source } = await repositoryFixture(context);
+    const { repository } = source;
+    const git = (...args: string[]) =>
+      execFileSync(gitExecutable, ['-C', repository, ...args], { encoding: 'utf8' }).trim();
+    const named = Buffer.from([0x61, 0xff]);
+    const at = (name: Buffer) => Buffer.concat([Buffer.from(repository + '/'), name]);
+    for (const [name, budget] of [
+      [named, 3],
+      [Buffer.from('a\ufffd'), 4],
+    ] as const) {
+      await mkdir(at(name));
+      await writeFile(
+        Buffer.concat([at(name), Buffer.from('/temrax.config.json')]),
+        `{"schemaVersion":1,"router":{"maxBudgetUsd":${budget}}}`,
+      );
+    }
+    git('add', '-A');
+    const identity = ['-c', 'user.name=Toy Author', '-c', 'user.email=toy@example.invalid'];
+    git(...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy folders');
+    const link = join(repository, 'link');
+    await symlink(at(named), link);
+    const below = { ...source, repository: link, commit: git('rev-parse', 'HEAD') };
+    assert.equal((await loadConfig({ source: below })).router.maxBudgetUsd, 3);
+  },
+);
 
 for (const [where, atTop] of [
   ['only there', false],

@@ -42,6 +42,7 @@ interface SiteRefs {
 type ConfigRead =
   | { readonly kind: 'absent' }
   | { readonly kind: 'ok'; readonly config: EffectiveConfig }
+  | { readonly kind: 'damaged' }
   | { readonly kind: 'error'; readonly error: unknown };
 
 function gitPlumbing(
@@ -171,6 +172,8 @@ function createConfigReader(repo: GitRepository) {
       const bytes = await configurationBytes(repo, commit);
       if (bytes === 'no_file') {
         outcome = { kind: 'absent' };
+      } else if (bytes === 'unreadable') {
+        outcome = { kind: 'damaged' };
       } else if (typeof bytes === 'string') {
         throw new VerifyRefusal('git_failed');
       } else {
@@ -193,6 +196,8 @@ function createConfigReader(repo: GitRepository) {
 }
 
 function rawPinnedHostFrom(read: ConfigRead): string | null {
+  // An object with other content than its ID says is no configuration without a host.
+  if (read.kind === 'damaged') throw new VerifyRefusal('git_failed');
   if (read.kind !== 'ok') return null;
   const { config } = read;
   if (fromVersion10(config) && config.githubHost !== undefined && config.githubHost !== publicHost)
@@ -202,6 +207,7 @@ function rawPinnedHostFrom(read: ConfigRead): string | null {
 
 function hostFrom(read: ConfigRead): string | undefined {
   if (read.kind === 'absent') return undefined;
+  if (read.kind === 'damaged') throw new VerifyRefusal('git_failed');
   if (read.kind === 'error') throw read.error;
   return configuredHost(read.config);
 }
@@ -284,13 +290,18 @@ async function findPinnedInSnapshot(
  * checkout). Never reads HEAD or the working tree.
  */
 export async function pinnedGithubHost(repo: GitRepository): Promise<string | null> {
+  let refs: SiteRefs;
   try {
-    const refs = await readSiteRefs(repo);
-    const readConfig = createConfigReader(repo);
-    return (await findPinnedInSnapshot(refs, readConfig))?.host ?? null;
+    refs = await readSiteRefs(repo);
   } catch {
     // Non-Git or unreadable repositories have no Enterprise pin.
     return null;
+  }
+  try {
+    return (await findPinnedInSnapshot(refs, createConfigReader(repo)))?.host ?? null;
+  } catch (error) {
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    throw error;
   }
 }
 

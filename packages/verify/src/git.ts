@@ -506,15 +506,18 @@ export interface CommitAndTree {
 
 /**
  * The commits that `HEAD` and full IDs name at one moment, by one Git start; `null` for any other
- * name and for one without a commit. Each tree comes from the content of the very commit found, so a
+ * name and for one that is no commit. Each tree comes from the content of the very commit found, so a
  * branch that moves meanwhile never mixes two commits, and the content has to hash to the commit's ID.
+ * The tree of a commit named by its ID has to be there as well; whoever asks for `HEAD` lists it.
  */
 export async function commitsAt(
   target: GitRepository,
   revisions: readonly string[],
 ): Promise<readonly (CommitAndTree | null)[]> {
   const isAsked = (revision: string) => revision === 'HEAD' || objectIdPattern.test(revision);
-  const names = revisions.filter(isAsked).map((revision) => revision + '^{commit}');
+  const names = revisions
+    .filter(isAsked)
+    .flatMap((name) => [`${name}^{commit}`, ...(name === 'HEAD' ? [] : [`${name}^{tree}`])]);
   if (names.length === 0) return revisions.map(() => null);
   const answer = await runGit(
     target,
@@ -528,14 +531,22 @@ export async function commitsAt(
   const found = revisions.map((revision) => {
     if (!isAsked(revision)) return null;
     const entry = batchEntry(answer.stdout, start);
-    start = entry.end;
+    const top = revision === 'HEAD' ? null : batchEntry(answer.stdout, entry.end);
+    start = top?.end ?? entry.end;
     if (entry.header === `${revision}^{commit} missing`) return null;
-    const tree = /^tree ([0-9a-f]+)\n/u.exec(entry.bytes?.toString('latin1') ?? '')?.[1];
+    // Git writes the ID of a tree in lowercase and takes it in either case.
+    const named = /^tree ([0-9a-f]+)\n/iu.exec(entry.bytes?.toString('latin1') ?? '')?.[1];
+    const tree = named?.toLowerCase();
     if (
       entry.type !== 'commit' ||
       tree?.length !== entry.object.length ||
       !verifyGitObjectHash(entry.object, 'commit', entry.bytes)
     )
+      throw new VerifyRefusal('git_failed');
+    if (top === null) return { commit: entry.object, tree };
+    // A tag leads to a commit of another ID.
+    if (entry.object !== revision) return null;
+    if (top.type !== 'tree' || top.object !== tree || !verifyGitObjectHash(tree, 'tree', top.bytes))
       throw new VerifyRefusal('git_failed');
     return { commit: entry.object, tree };
   });

@@ -1,9 +1,11 @@
 // The base configuration comes from one Git start, and only from objects that hash to the IDs that
 // name them. Nothing is kept between two readings: what the repository holds now decides each time.
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import test from 'node:test';
-import { baseConfiguration, sha256 } from '../src/index.ts';
+import { baseConfiguration, commitsAt, sha256 } from '../src/index.ts';
 import { countGitStarts, subcommands } from './support/git-starts.ts';
 import {
   looseFile,
@@ -43,6 +45,7 @@ test('an object that changed after a good reading is refused and never answered 
   const otherBlob = objectFile('blob', toyFiles('broad')[configurationFile]!);
   const changes: readonly (readonly [string, string, Buffer | null])[] = [
     ['git_failed', blob, otherBlob],
+    ['git_failed', blob, objectFile('tree', '')],
     ['git_failed', tree, otherTree],
     ['unsupported_source', base, objectFile('commit', 'tree\n')],
     ['source_unavailable', blob, null],
@@ -56,6 +59,31 @@ test('an object that changed after a good reading is refused and never answered 
     restore();
     assert.deepEqual(await baseConfiguration(toy, base), good);
   }
+});
+
+test('a file entry that leads to an object of another kind is no configuration', async (t) => {
+  const toy = toyRepository(t, toyFiles('block'));
+  toy.run('tag', '-a', 'toy', '-m', 'Toy');
+  // Git refuses to write such a tree itself, so its bytes are built here.
+  const tag = Buffer.from(toy.run('rev-parse', 'toy'), 'hex');
+  const bytes = Buffer.concat([Buffer.from(`100644 ${configurationFile}\0`), tag]);
+  const id = createHash('sha1').update(`tree ${bytes.length}\0`).update(bytes).digest('hex');
+  mkdirSync(dirname(looseFile(toy.repository, id)), { recursive: true });
+  writeFileSync(looseFile(toy.repository, id), objectFile('tree', bytes));
+  const base = toy.run('commit-tree', '--no-gpg-sign', id, '-m', 'Toy');
+  await assert.rejects(baseConfiguration(toy, base), refusedAs('source_unavailable'));
+});
+
+test('a commit that names its tree in uppercase is read as Git reads it', async (t) => {
+  const files = toyFiles('block');
+  const toy = toyRepository(t, files);
+  const base = toy.run('rev-parse', 'HEAD');
+  const tree = toy.run('rev-parse', 'HEAD^{tree}');
+  const text = toy.run('cat-file', 'commit', base).replace(tree, tree.toUpperCase()) + '\n';
+  const other = toy.feed(text, 'hash-object', '-t', 'commit', '-w', '--stdin');
+  assert.equal(toy.run('rev-parse', `${other}^{tree}`), tree);
+  assert.equal((await baseConfiguration(toy, other)).digest, sha256(files[configurationFile]!));
+  assert.deepEqual(await commitsAt(toy, [other]), [{ commit: other, tree }]);
 });
 
 test('only a regular file in the top folder of a commit is a configuration', async (t) => {

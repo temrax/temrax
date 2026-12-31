@@ -99,7 +99,8 @@ const pathsOf = (folders: readonly string[]) =>
 
 /**
  * What `cat-file --batch` is asked to read the configuration at a commit: the commit, its tree, each
- * of the nested `folders` that lead to the file, and the file.
+ * of the nested `folders` that lead to the file, and the file. Git's paths are bytes in no certain
+ * encoding, so each character of a folder's name stands for one byte.
  */
 export const configurationQuestion = (commit: string, folders: readonly string[] = []): Buffer =>
   Buffer.from(
@@ -108,13 +109,13 @@ export const configurationQuestion = (commit: string, folders: readonly string[]
       `${commit}^{tree}`,
       ...pathsOf([...folders, configurationFile]).map((path) => `${commit}:${path}`),
     ].join('\n') + '\n',
-    'utf8',
+    'latin1',
   );
 
 class UnreadableAnswer extends Error {}
 
 /** Whether these are the bytes the ID names. Git gives out the bytes of an object without this check. */
-function isContentOf(object: string, type: 'blob' | 'commit' | 'tree', bytes: Buffer): boolean {
+function isContentOf(object: string, type: string, bytes: Buffer): boolean {
   const hash = createHash(object.length === 64 ? 'sha256' : 'sha1');
   return hash.update(`${type} ${bytes.length}\0`).update(bytes).digest('hex') === object;
 }
@@ -123,7 +124,7 @@ function isContentOf(object: string, type: 'blob' | 'commit' | 'tree', bytes: Bu
 function batchAnswer(output: Buffer, start: number, name: string) {
   const lineEnd = output.indexOf(0x0a, start);
   if (lineEnd < 0) throw new UnreadableAnswer();
-  const header = output.toString('utf8', start, lineEnd);
+  const header = output.toString('latin1', start, lineEnd);
   if (header === `${name} missing`) return { found: null, end: lineEnd + 1 };
   const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
   const bytesEnd = lineEnd + 1 + Number(match?.[3]);
@@ -137,7 +138,7 @@ const fileMode = 0o100000;
 
 /** The object of the one entry `name` of that kind in the bytes of a tree, or `null`. */
 function entryIn(tree: Buffer, idBytes: number, name: string, kind: number): string | null {
-  const wanted = Buffer.from(name, 'utf8');
+  const wanted = Buffer.from(name, 'latin1');
   const entries: (string | null)[] = [];
   for (let start = 0; start < tree.length;) {
     const space = tree.indexOf(0x20, start);
@@ -154,6 +155,10 @@ function entryIn(tree: Buffer, idBytes: number, name: string, kind: number): str
   return entries.length === 1 ? entries[0]! : null;
 }
 
+/** The tree that a commit's content names. Git takes its ID in either case and writes it in lowercase. */
+const treeNamedBy = (commit: Buffer): string | null =>
+  /^tree ([0-9a-f]+)\n/iu.exec(commit.toString('latin1'))?.[1]!.toLowerCase() ?? null;
+
 function readAnswer(
   commit: string,
   folders: readonly string[],
@@ -164,8 +169,7 @@ function readAnswer(
   if (top.type !== 'commit' || top.object !== commit || !isContentOf(commit, 'commit', top.bytes))
     return 'no_commit';
   let { found: tree, end } = batchAnswer(output, treeStart, `${commit}^{tree}`);
-  let listed: string | null =
-    /^tree ([0-9a-f]+)\n/u.exec(top.bytes.toString('latin1'))?.[1] ?? null;
+  let listed: string | null = treeNamedBy(top.bytes);
   const names = [...folders, configurationFile];
   for (const [index, path] of pathsOf(names).entries()) {
     if (
@@ -180,11 +184,11 @@ function readAnswer(
     ({ found: tree, end } = batchAnswer(output, end, `${commit}:${path}`));
   }
   const file = tree;
+  if (end !== output.length) return 'unreadable';
   // A forged tree can point a file entry at a tag or at an object that is not there.
-  if (file === null || (file.object === listed && file.type !== 'blob')) return 'no_file';
-  if (file.object !== listed || !isContentOf(listed, 'blob', file.bytes) || end !== output.length)
-    return 'unreadable';
-  return file.bytes;
+  if (file === null) return 'no_file';
+  if (file.object !== listed || !isContentOf(listed, file.type, file.bytes)) return 'unreadable';
+  return file.type === 'blob' ? file.bytes : 'no_file';
 }
 
 /**
@@ -212,7 +216,7 @@ export function configurationAnswer(
 async function foldersTo(source: BaseSource): Promise<readonly string[]> {
   const { code, stdout } = await askGit(source, ['rev-parse', '--show-prefix']);
   // Git ends the path with a slash and the line. A name with a line break cannot be asked about.
-  const path = /^((?:[^\n/]+\/)*)\n$/u.exec(stdout.toString('utf8'))?.[1];
+  const path = /^((?:[^\n/]+\/)*)\n$/u.exec(stdout.toString('latin1'))?.[1];
   if (code !== 0 || path === undefined) throw new ConfigRefusal('source_unavailable', 'project');
   return path.split('/').slice(0, -1);
 }

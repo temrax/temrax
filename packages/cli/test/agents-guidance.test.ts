@@ -83,9 +83,10 @@ function project(t: TestContext, branch = 'trunk') {
         };
         return { stdin: { on: () => undefined, end } };
       }
-      const output = answer(args);
+      // The project stands at the top of its repository.
+      const output = args.at(-1) === '--show-prefix' ? '\n' : answer(args);
       done(output === null ? { code: 1 } : null, Buffer.from(output ?? ''));
-      return {};
+      return { stdin: { on: () => undefined, end: () => undefined } };
     },
   );
   t.mock.method(childProcess, 'spawnSync', (_file: string, args: string[]) => {
