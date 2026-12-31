@@ -21,8 +21,7 @@ import {
   hasLine,
   isAncestor,
   workingTreeDifference,
-  resolveCommit,
-  treeOf,
+  commitsAt,
   untrustedConfigurationKeys,
   type GitRepository,
 } from './git.ts';
@@ -122,9 +121,10 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   // The repository's own configuration is read before any other Git call can act on it.
   const keys = await untrustedConfigurationKeys(candidate);
   if (keys.length > 0) return { outcome: 'refused', reason: 'unsafe_git_configuration', keys };
-  const head = await resolveCommit(candidate, 'HEAD');
-  const base = await resolveCommit(candidate, input.base);
-  if (head === null || base !== input.base) return { outcome: 'refused', reason: 'unbound_plan' };
+  const { base } = input;
+  const [checkedOut, known] = await commitsAt(candidate, ['HEAD', base]);
+  if (!checkedOut || known?.commit !== base) return { outcome: 'refused', reason: 'unbound_plan' };
+  const { commit: head, tree } = checkedOut;
   const modules = await checkSubmodules(candidate, head, base);
   if (modules.issue)
     return { outcome: 'refused', reason: 'unsupported_submodule', ...modules.issue };
@@ -165,7 +165,7 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
     return { outcome: 'refused', reason: 'selection_unknown' };
   const binding = planBinding({
     head,
-    tree: await treeOf(candidate, head),
+    tree,
     base,
     contract: input.contract,
     profile: input.profile,

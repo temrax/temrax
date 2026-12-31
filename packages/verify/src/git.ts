@@ -489,6 +489,60 @@ export async function treeOf(target: GitRepository, commit: string): Promise<str
   return tree;
 }
 
+export function verifyGitObjectHash(oid: string, type: 'commit' | 'tree', bytes: Buffer): boolean {
+  const algorithm = oid.length === 64 ? 'sha256' : 'sha1';
+  const actual = createHash(algorithm)
+    .update(`${type} ${bytes.length}\0`, 'utf8')
+    .update(bytes)
+    .digest('hex');
+  return actual === oid;
+}
+
+/** A commit and the tree that its content names. */
+export interface CommitAndTree {
+  readonly commit: string;
+  readonly tree: string;
+}
+
+/**
+ * The commits that `HEAD` and full IDs name at one moment, by one Git start; `null` for any other
+ * name and for one without a commit. Each tree comes from the content of the very commit found, so a
+ * branch that moves meanwhile never mixes two commits, and the content has to hash to the commit's ID.
+ */
+export async function commitsAt(
+  target: GitRepository,
+  revisions: readonly string[],
+): Promise<readonly (CommitAndTree | null)[]> {
+  const isAsked = (revision: string) => revision === 'HEAD' || objectIdPattern.test(revision);
+  const names = revisions.filter(isAsked).map((revision) => revision + '^{commit}');
+  if (names.length === 0) return revisions.map(() => null);
+  const answer = await runGit(
+    target,
+    ['cat-file', '--batch'],
+    Buffer.from(names.join('\n') + '\n', 'utf8'),
+  );
+  // Without a single answer Git could not open the repository, which then has no such commit.
+  if (answer.code !== 0 && answer.stdout.length === 0) return revisions.map(() => null);
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  let start = 0;
+  const found = revisions.map((revision) => {
+    if (!isAsked(revision)) return null;
+    const entry = batchEntry(answer.stdout, start);
+    start = entry.end;
+    if (entry.header === `${revision}^{commit} missing`) return null;
+    const tree = /^tree ([0-9a-f]+)\n/u.exec(entry.bytes?.toString('latin1') ?? '')?.[1];
+    if (
+      entry.type !== 'commit' ||
+      tree?.length !== entry.object.length ||
+      !verifyGitObjectHash(entry.object, 'commit', entry.bytes)
+    )
+      throw new VerifyRefusal('git_failed');
+    return { commit: entry.object, tree };
+  });
+  if (start !== answer.stdout.length) throw new VerifyRefusal('git_failed');
+  return found;
+}
+
 /** Whether `older` is an ancestor of (or equal to) `newer`. */
 export async function isAncestor(target: GitRepository, older: string, newer: string) {
   const answer = await runGit(target, ['merge-base', '--is-ancestor', older, newer]);
@@ -2063,6 +2117,19 @@ export function commitContents(
   return typedContents(target, commits, 'commit');
 }
 
+/** One answer of `cat-file --batch`: its header, and the object with its bytes where it names one. */
+function batchEntry(output: Buffer, start: number) {
+  const lineEnd = output.indexOf(0x0a, start);
+  if (lineEnd < 0) throw new VerifyRefusal('git_failed');
+  const header = decodeText(output.subarray(start, lineEnd));
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
+  if (!match) return { header, type: null, end: lineEnd + 1 };
+  const end = lineEnd + 1 + Number(match[3]);
+  if (end >= output.length || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
+  const bytes = output.subarray(lineEnd + 1, end);
+  return { header, object: match[1]!, type: match[2]!, bytes, end: end + 1 };
+}
+
 async function typedContents(
   target: GitRepository,
   objects: readonly string[],
@@ -2081,15 +2148,10 @@ async function typedContents(
   const output = answer.stdout;
   let start = 0;
   for (const object of asked) {
-    const lineEnd = output.indexOf(0x0a, start);
-    if (lineEnd < 0) throw new VerifyRefusal('git_failed');
-    const header = decodeText(output.subarray(start, lineEnd));
-    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
-    if (!match || match[1] !== object || match[2] !== type) throw new VerifyRefusal('git_failed');
-    const end = lineEnd + 1 + Number(match[3]);
-    if (end >= output.length || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
-    contents.set(object, output.subarray(lineEnd + 1, end));
-    start = end + 1;
+    const entry = batchEntry(output, start);
+    if (entry.type !== type || entry.object !== object) throw new VerifyRefusal('git_failed');
+    contents.set(object, entry.bytes);
+    start = entry.end;
   }
   if (start !== output.length) throw new VerifyRefusal('git_failed');
   return contents;

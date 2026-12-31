@@ -116,6 +116,7 @@ export {
   workingTreeDifference,
   mergeBase,
   refTips,
+  commitsAt,
   resolveCommit,
   reportsName,
   reportsFixedValue,
