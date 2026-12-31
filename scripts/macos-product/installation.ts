@@ -89,7 +89,7 @@ export function installation(root: string, checkout: string, arch: string, relea
   return {
     packages,
     cli,
-    keeper,
+    keeper: helper,
     posix: pathToFileURL(posix).href,
     host: pathToFileURL(host).href,
   };

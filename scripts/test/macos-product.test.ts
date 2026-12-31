@@ -210,6 +210,8 @@ test('only canonical installed entries, exact bytes and the full registry lock q
       .map((p) => p.name),
     [other],
   );
+  // The measurement opens this file, so the name of its package is not enough.
+  assert.equal(read().keeper, join(realpathSync.native(folder(keeper)), 'dist', 'keeper'));
   assert.throws(() => installation(root, root, 'arm64', expected), /checkout-based/);
   assert.throws(() => read('x64'), /installed packages/);
   for (const pkg of expected.packages) {
