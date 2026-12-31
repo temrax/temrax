@@ -293,9 +293,26 @@ export function failedCases(runner: string | null, report: Uint8Array): readonly
   return reportedFailures(runner, report).failed;
 }
 
+/**
+ * Node's JUnit report counts a test that fails after its subtests passed, but does not name it. Reporting a
+ * measured value as a subtest leads there, so the answer says at least what failed and in which file.
+ */
+export function unnamedParent(
+  runner: string | null,
+  report: Uint8Array,
+  members: readonly string[],
+): readonly string[] {
+  if (runner !== 'node') return [];
+  const count = /<!-- fail (\d+) -->(?![\s\S]*<!-- fail )/u.exec(
+    new TextDecoder().decode(report),
+  )?.[1];
+  if (!Number(count)) return [];
+  return ['a test with subtests' + (members.length === 1 ? ` in ${members[0]}` : '')];
+}
+
 /** What the stored report of one attempt says. */
 async function redStep(
-  { label, runner }: StepBody,
+  { label, runner, members }: StepBody,
   attempt: Attempt | undefined,
   evidence: string,
 ): Promise<RedStep> {
@@ -308,10 +325,11 @@ async function redStep(
     const report = digest === null ? null : await store.get(digest);
     if (digest === null || report === null) return none;
     const result = reportedFailures(runner, report);
+    const failed = result.failed.length ? result.failed : unnamedParent(runner, report, members);
     return {
       step: label,
       ...result,
-      failed: shown(result.failed),
+      failed: shown(failed),
       details: join(evidence, digest.slice(0, 2), digest),
     };
   } catch {

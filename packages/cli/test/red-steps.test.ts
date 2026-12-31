@@ -1,6 +1,7 @@
 // What the answer names of a red step in a project of one language: its failed tests, or for a step
 // without tests the step alone. Every package is invented, and nothing is installed or fetched.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
@@ -11,7 +12,7 @@ import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/ve
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
-import { failedCases, unmatchedPytestCase } from '../src/red-steps.ts';
+import { failedCases, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
@@ -100,6 +101,35 @@ test('a failed test is named as its tool shows it, and a report of another form 
   );
   assert.deepEqual(failedCases('node', suites), ['all > sums > adds']);
   assert.deepEqual(failedCases('playwright', Buffer.from('{"suites":[]}')), []);
+});
+
+test('a test that fails after its reported value is not left without a name', (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-parent-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const report = (body: string) => {
+    const file = join(root, 'stock.test.mjs');
+    writeFileSync(
+      file,
+      "import test from 'node:test';\ntest('stock', async (t) => {" + body + '});\n',
+    );
+    // Node refuses a test run inside a test unless the variable of the outer run is gone.
+    const { NODE_TEST_CONTEXT: _outer, ...env } = process.env;
+    return spawnSync(process.execPath, ['--test', '--test-reporter=junit', file], { env }).stdout;
+  };
+  const value = "await t.test('units-after=2', () => {});";
+  const late = report(value + "throw Error('stock mismatch');");
+  assert.deepEqual(failedCases('node', late), []);
+  assert.deepEqual(unnamedParent('node', late, ['test/stock.test.mjs']), [
+    'a test with subtests in test/stock.test.mjs',
+  ]);
+  assert.deepEqual(unnamedParent('node', late, ['a.test.mjs', 'b.test.mjs']), [
+    'a test with subtests',
+  ]);
+  assert.deepEqual(unnamedParent('pytest', late, ['a.py']), []);
+  assert.deepEqual(unnamedParent('node', report(value), ['test/stock.test.mjs']), []);
+  assert.deepEqual(failedCases('node', report("throw Error('stock mismatch');" + value)), [
+    'stock',
+  ]);
 });
 
 test('a red type check is named alone, with the way to its message', async (t) => {
