@@ -38,8 +38,7 @@ import {
   recordDigest,
   usesRepositoryHead,
   planChange,
-  resolveCommit,
-  treeOf,
+  commitsAt,
   treePaths,
   untrustedConfigurationKeys,
   VerifyRefusal,
@@ -357,10 +356,11 @@ export async function readBase(candidate: GitRepository, base: string): Promise<
   // The repository's own Git configuration is read before any other Git call can act on it.
   const keys = await untrustedConfigurationKeys(candidate);
   if (keys.length > 0) throw new PlanStopped('unsafe_git_configuration', { keys });
-  if ((await resolveCommit(candidate, base)) !== base) throw new PlanStopped('base_unresolved');
   try {
     return await baseConfiguration(candidate, base);
   } catch (error) {
+    if (error instanceof ConfigRefusal && error.code === 'unsupported_source')
+      throw new PlanStopped('base_unresolved');
     // A failed call of Git says nothing about the configuration.
     if (!isRefusal(error) || isGitFailure(error)) throw error;
     throw new PlanStopped('configuration_refused', {
@@ -544,9 +544,10 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const { candidate, base, host } = input;
   const configuration = input.configuration ?? (await checkedBase(candidate, base));
   await checkBoundContract(candidate, configuration, input.contract);
-  const head = await resolveCommit(candidate, input.head ?? 'HEAD');
-  if (head === null || (input.head !== undefined && head !== input.head))
+  const [found] = await commitsAt(candidate, [input.head ?? 'HEAD']);
+  if (!found || (input.head !== undefined && found.commit !== input.head))
     throw new PlanStopped('head_unresolved');
+  const { commit: head, tree } = found;
   const { pins, issue } = await checkSubmodules(candidate, head, base, { copy: input.checkout });
   if (issue) throw new PlanStopped('unsupported_submodule', issue);
   const prepared = input.profile.commandChange;
@@ -571,7 +572,6 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     );
   const settings = configuration.settings;
   const checks = [...(settings.stack.checks ?? [])];
-  const tree = await treeOf(candidate, head);
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
   // Only a manual trial or proposed rules can run against the exact event commit itself.

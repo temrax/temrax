@@ -11,7 +11,7 @@ import {
   checkSubmodules,
   gitText,
   isAncestor,
-  resolveCommit,
+  commitsAt,
   treeOf,
   untrustedConfigurationKeys,
   type GitRepository,
@@ -119,16 +119,18 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
   const { green, plan } = checked;
   const { binding } = green;
-  if (
-    (await resolveCommit(repository, binding.head)) !== binding.head ||
-    (await treeOf(repository, binding.head)) !== binding.tree
-  )
+  const [verified, candidate, base] = await commitsAt(repository, [
+    binding.head,
+    input.candidate,
+    input.base,
+  ]);
+  if (verified?.commit !== binding.head || verified.tree !== binding.tree)
     return stale('unbound_record');
 
   // The merge commit: the green head's tree with the paths the base moved by taken from the base.
   if (
-    (await resolveCommit(repository, input.candidate)) !== input.candidate ||
-    (await resolveCommit(repository, input.base)) !== input.base ||
+    candidate?.commit !== input.candidate ||
+    base?.commit !== input.base ||
     input.candidate.length !== binding.head.length
   )
     return stale('unbound_candidate');
@@ -136,7 +138,7 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   if (issue) return stale('tree_mismatch', issue.submodules);
   // An equivalent commit can supply the reviewed tree. With a moved base the
   // other parent must still supply it, and every change to that tree is checked below.
-  if ((await treeOf(repository, input.candidate)) !== binding.tree) {
+  if (candidate.tree !== binding.tree) {
     const parents = (
       await gitText(repository, [
         'rev-list',
@@ -157,8 +159,11 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     )
       return stale('head_not_merged');
   }
-  if (!(await isAncestor(repository, binding.base, input.base))) return stale('base_not_ancestor');
-  const moved = await changedPaths(repository, binding.base, input.base);
+  // The base is a commit of this repository, so it descends from itself without a difference.
+  const isBaseMoved = binding.base !== input.base;
+  if (isBaseMoved && !(await isAncestor(repository, binding.base, input.base)))
+    return stale('base_not_ancestor');
+  const moved = isBaseMoved ? await changedPaths(repository, binding.base, input.base) : [];
   const own = new Set(plan.changed);
   const overlap = moved.filter((path) => own.has(path));
   if (overlap.length > 0) return stale('moved_own_path', overlap);
