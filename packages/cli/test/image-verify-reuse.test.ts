@@ -30,6 +30,8 @@ for (const [assigned, attachments, code] of [
     const result = await check();
     assert.equal(result.exit, 3);
     assert.equal(result.line.refusal, code);
+    // A test asked for this check, so it is part of the delivery.
+    assert.doesNotMatch(String(result.line.message), /Nothing here requires/u);
     assert.equal(calls.length, 0);
   });
 

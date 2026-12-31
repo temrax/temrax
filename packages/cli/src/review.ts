@@ -141,6 +141,8 @@ import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import { changeAuthors, namedAuthors } from './change-authors.ts';
+import { printedPath } from './printed-path.ts';
+import { shellWord } from './shell-word.ts';
 import { clientsFor, findClient, missingClient } from './clients.ts';
 import { baseCure, NEWER_RECORD } from './cures.ts';
 import { checkoutPull, project } from './deliver.ts';
@@ -708,6 +710,10 @@ interface Planned {
   readonly newest: StoredGovernanceRecord<Kind> | null;
   readonly read: JobView;
   readonly plan: RoundPlan | null;
+  /** The reviews the change is charged, the one the plan is about included. */
+  readonly units?: number;
+  /** The newest review that counted, which a replaced pull request may hold. */
+  readonly counted?: StoredGovernanceRecord<Kind> | null;
   /** The record's release, a view or the changes could not be read. */
   readonly cause: string | null;
 }
@@ -725,8 +731,8 @@ async function planReview(
   request?: Pick<RunRequest, 'override' | 'confinement' | 'words'>,
   historyCache?: HistoryCache,
 ): Promise<Planned> {
-  const current = await readPull(host, target);
-  const { vcs, pull } = current;
+  const pulled = await readPull(host, target);
+  const { vcs, pull } = pulled;
   const config = await baseConfig(target, pull.base, request?.override, host);
   checkCi(target.ci, config);
   if (request) {
@@ -877,8 +883,13 @@ async function planReview(
     shortCheck: settings.shortCheck,
   };
   const result = { ...planned, pair, read, authored, cause: null };
-  if (validity?.status === 'effective')
-    return { ...result, reviewedWords: validity.request === true, plan: planRound(input) };
+  // A verdict that asks for changes counts against the limit at once: a correction needs the next review.
+  const red = !!newest && asksForChanges(newest.record, config);
+  const current =
+    validity?.status === 'effective'
+      ? { ...result, reviewedWords: validity.request === true, plan: planRound(input) }
+      : null;
+  if (current && !red) return current;
   const { judged, order, imports, rules } = reviewContent(
     read.view,
     config,
@@ -917,21 +928,35 @@ async function planReview(
       return { missingInput: true as const };
     }
   };
-  const past = await pastRounds(
-    work,
-    target.contract,
-    history,
-    config,
-    viewOf,
-    configAt,
-    single ? priorInputs : undefined,
-  );
-  const historyWithLandings = await withLandings(work, past, current, target, planned.fork);
-  const next = await budgetedPlan(repository, config, input, work, historyWithLandings, {
-    imports,
-    rules,
-  });
-  return { ...result, ...next };
+  const charged = async () => {
+    const past = await pastRounds(
+      work,
+      target.contract,
+      history,
+      config,
+      viewOf,
+      configAt,
+      single ? priorInputs : undefined,
+    );
+    const rows = await withLandings(work, past, pulled, target, planned.fork);
+    const last = rows.findLast((row) => !('landed' in row))?.digest;
+    return { rows, counted: history.find(({ digest }) => digest === last) ?? newest };
+  };
+  if (current) {
+    try {
+      const { rows, counted } = await charged();
+      // The charge as it stood when this pull request's last review ran.
+      const own = rows.findLast((row) => row.pullRequest === target.number);
+      const units = own ? roundBudget(own, rows).units : newest!.record.binding.assignment.round;
+      return { ...current, units, counted };
+    } catch {
+      // A history that cannot be read lifts no limit: the record's own round still counts.
+      return { ...current, units: newest!.record.binding.assignment.round };
+    }
+  }
+  const { rows, counted } = await charged();
+  const next = await budgetedPlan(repository, config, input, work, rows, { imports, rules });
+  return { ...result, ...next, units: roundBudget(work, rows).units, counted };
 }
 
 /** The review a call is about, or `null` when the changed files need none. */
@@ -1080,10 +1105,106 @@ function occupiedRetry(withWords: boolean) {
   return `Wait for the other job to finish, then run ${reviewRunHint(withWords)} again. If it stays occupied, run temrax doctor.`;
 }
 
-/** What the caller can do when the change has used its rounds. */
-function moreRounds(config: EffectiveConfig, withWords: boolean): string {
+/** Whether only the user can get the change another review. */
+function isUsedUp({ plan, newest, config, units }: Planned): boolean {
+  if (plan?.status !== 'current') return plan?.status === 'blocked';
+  return asksForChanges(newest!.record, config) && (units ?? 0) >= reviewSettings(config).rounds;
+}
+
+/** How this caller reads the findings, runs the next review and lets an approver allow one. */
+interface Ways {
+  readonly findings: string;
+  readonly run: string;
+  readonly authorize: string;
+}
+
+const hereWays = (withWords: boolean): Ways => ({
+  findings: 'this answer',
+  run: `${reviewRunHint(withWords)} again`,
+  authorize: reviewRunHint(withWords, 'authorize'),
+});
+
+/**
+ * The same for a call that names the pull request by options. The commands name it the same way, unless
+ * a value cannot be printed for every shell or the call used an app, which cannot authorize.
+ */
+function namedWays(host: Host, options: ParsedOptions, withWords: boolean): Ways {
+  const paths = ['--repository', '--git', '--gh', '--contract'];
+  const words: (string | null)[] = [];
+  for (const name of [...PLACE_OPTIONS, '--role', '--operation', '--contract']) {
+    const value = options.value(name);
+    if (value === undefined) continue;
+    const word = paths.includes(name) ? printedPath(value, host.platform) : shellWord(value);
+    words.push(word === null || Object.hasOwn(APP_OPTIONS, name) ? null : `${name} ${word}`);
+  }
+  const place = words.includes(null) ? null : words.join(' ');
+  const request = withWords ? ' --request-file <file>' : '';
+  return {
+    findings: 'this answer',
+    run:
+      place === null
+        ? 'temrax review run again with the same options'
+        : `temrax review run ${place} again, with its other options`,
+    authorize:
+      place === null
+        ? 'temrax review authorize with the options that name this pull request and role'
+        : `temrax review authorize ${place}${request}`,
+  };
+}
+
+/**
+ * What the caller does when the change has used its rounds. The limit is the user's: it protects their
+ * money and stops a loop, so an agent gets no way past it that does not start with their yes.
+ * `uncorrected`: the last review asks for changes, and nothing has been corrected since.
+ */
+function moreRounds(config: EffectiveConfig, ways: Ways, uncorrected: boolean): string {
+  const { rounds } = reviewSettings(config);
   const listed = mergeGovernanceSettings(config).approvers.length > 0;
-  return `This change has used the ${reviewSettings(config).rounds} reviews it may have. ${listed ? `A listed approver can allow one more at a terminal with ${reviewRunHint(withWords, 'authorize')}. ` : ''}To allow more, raise "rounds" under "review" in temrax.config.json on the default branch with a pull request of its own. Then merge that branch into this one, push and run ${reviewRunHint(withWords)} again.`;
+  const used = rounds === 1 ? 'the one review' : `all ${rounds} reviews`;
+  const approver = `a listed approver allows one more${uncorrected ? ', once the correction is pushed,' : ''} at a terminal with ${ways.authorize}. Or `;
+  return `This change has used ${used} that review.rounds allows. Only the user decides on more: the limit protects their money and stops a loop. Stop now, and do not raise the limit or merge such a change unasked. Show the user the findings of the last review ("findingLines" of ${ways.findings}) and ask. If the user agrees: ${listed ? approver : ''}"rounds" under "review" in temrax.config.json goes from ${rounds} to the number the user names, on the default branch, in a pull request of its own. Then merge that branch into this one, ${uncorrected ? 'correct the findings, commit, ' : ''}push and run ${ways.run}.`;
+}
+
+/** The findings of the newest review that counted, to show to the user. */
+async function lastFindings(target: PullTarget, { newest, counted }: Planned) {
+  const stored = counted ?? newest;
+  if (stored?.record.kind !== 'verdict') return {};
+  const kept = await localReport(
+    await commonFolder(git(target)),
+    stored.record.binding.pullRequest,
+    stored.digest,
+  ).catch(() => null);
+  return {
+    findings: stored.record.findings,
+    ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
+  };
+}
+
+/**
+ * For `deliver`, which asks for a review: the words for a role whose next one the limit refuses, else
+ * `null`. A review that cannot be read is left to `review run`, which says why.
+ */
+export async function usedRounds(
+  host: Host,
+  place: Pick<PullTarget, 'repository' | 'git' | 'name' | 'number' | 'adapter'>,
+  roles: readonly string[],
+): Promise<string | null> {
+  const common = commonTarget(host, parseOptions([], REVIEW_STATUS_OPTIONS));
+  for (const role of roles) {
+    try {
+      const planned = await planReview(host, placesOf(host.home), { ...common, ...place, role });
+      if (!isUsedUp(planned)) continue;
+      const ways = hereWays(!!planned.bound);
+      return moreRounds(
+        planned.config,
+        { ...ways, findings: 'temrax review run, which calls no reviewer now' },
+        planned.plan?.status === 'current',
+      );
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 const NOT_REQUIRED = {
@@ -1461,16 +1582,22 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
     const profiles = jobProfiles(first.eligible, target.profile);
     setupCue = readinessCure(host, places, config, profiles[0], !!planned.bound);
   }
+  const spent = isUsedUp(planned)
+    ? moreRounds(
+        config,
+        isHere(place) ? hereWays(!!planned.bound) : namedWays(host, options, !!planned.bound),
+        plan?.status === 'current',
+      )
+    : null;
   const step =
-    plan === null
+    spent ??
+    (plan === null
       ? null
       : plan.status === 'current'
         ? nextStep(chosen, recordAnswer(newest!.record, config), null, !!planned.bound)
-        : plan.status === 'blocked'
-          ? moreRounds(config, !!planned.bound)
-          : setupCue !== null
-            ? `${setupCue}${otherRolesNote(chosen)}`
-            : firstStep(chosen);
+        : setupCue !== null
+          ? `${setupCue}${otherRolesNote(chosen)}`
+          : firstStep(chosen));
   const exit = planned.cause === null ? EXIT.passed : EXIT.jobBlocked;
   const qa = await qaPlans(host, target, planned);
   host.write(
@@ -1497,6 +1624,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...(known === null
         ? {}
         : { roles, authors: authorship(known), ...(step === null ? {} : { hint: step }) }),
+      ...(spent === null ? {} : { ...(await lastFindings(target, planned)), hint: spent }),
     }),
   );
   return exit;
@@ -2013,6 +2141,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     pullRequest: target.number,
     ...(here === null ? {} : { roles }),
   };
+  const spent = (uncorrected: boolean) =>
+    moreRounds(
+      config,
+      here === null ? namedWays(host, options, !!request.words) : hereWays(!!request.words),
+      uncorrected,
+    );
   const next = (answer: DomainAnswer, open: string | null = null) => {
     const hint = here === null ? '' : nextStep(chosen, answer, open, !!request.words);
     const advice =
@@ -2051,7 +2185,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       status: 'blocked',
       reason: plan.reason,
       ...answerSummary(answer),
-      ...(here === null ? {} : { hint: moreRounds(config, !!request.words) }),
+      ...(await lastFindings(target, planned)),
+      hint: spent(false),
     });
   }
   const given = declaredAuthors(request.authors, target, planned);
@@ -2078,7 +2213,9 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...answerSummary(answer),
       report: reported,
       ...(here === null ? {} : { authors: authorship(known) }),
-      ...next(answer),
+      ...(isUsedUp(planned)
+        ? { ...(await lastFindings(target, planned)), hint: spent(true) }
+        : next(answer)),
     });
   }
 
@@ -2170,6 +2307,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       status: 'blocked',
       reason: planned.exception.reason,
       ...answerSummary(answer),
+      ...(await lastFindings(target, planned)),
+      hint: spent(false),
     });
   }
   const job = await runBoundJob(host, places, client, config, {
@@ -2337,7 +2476,10 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     ...answerSummary(answer),
     report: reported,
     ...files,
-    ...next(answer, other),
+    // This review may have been the last one: then its findings go to the user, not into a correction.
+    ...(answer.reasons.includes('changes_required') && planned.units! >= review.rounds
+      ? { hint: spent(true) }
+      : next(answer, other)),
     ...(noteFailed && {
       message: 'The local request note could not be saved, so the next run may need a new review.',
     }),
