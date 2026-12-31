@@ -35,6 +35,10 @@ const EMPTY_DIFF_SHA256 = sha256('');
 const RETRIES_EXHAUSTED_NEXT =
   'Change the picture or claim, run temrax verify run, then run temrax image check --from-tests.';
 
+// An agent that wants to look at a picture must not end its work because no checker is set up.
+const OWN_CHOICE =
+  ' Nothing here requires this check. Look at the picture yourself, say so in the change and go on. Only the user turns a checker on: temrax agents set --image on, in a change of its own.';
+
 function tallWarningsOf(pictures: readonly { readonly width: number; readonly height: number }[]) {
   return pictures
     .map((picture, index) =>
@@ -94,11 +98,13 @@ async function project(host: Host, options: ParsedOptions) {
           schemaVersion: 1,
           router: { route: choice(options, '--route', ROUTES, 'api-first') },
         });
+  // A request that a test recorded is part of the delivery. A picture named here is not.
+  const optional = options.flag('--from-tests') ? '' : OWN_CHOICE;
   const config = await loadConfig({ source, override }).catch((error: unknown) => {
     if (!(error instanceof ConfigRefusal)) throw error;
     throw new CliRefusal(
       error.code === 'source_unavailable' ? 'provider_data_missing' : 'config_refused',
-      'Cannot load the trusted base configuration.',
+      `Cannot load the trusted base configuration.${optional}`,
     );
   });
   requireReadRole(config, role);
@@ -106,18 +112,24 @@ async function project(host: Host, options: ParsedOptions) {
   if (!assignment)
     throw new CliRefusal(
       'role_unassigned',
-      'Assign the image-checker role in the base configuration.',
+      `Assign the image-checker role in the base configuration.${optional}`,
     );
   const releases = providerDataOf(config.security);
   if (!releases)
-    throw new CliRefusal('provider_data_missing', 'The base has no project data release.');
+    throw new CliRefusal(
+      'provider_data_missing',
+      `The base has no project data release.${optional}`,
+    );
   const profiles = assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
   for (const { provider } of profiles) {
     const release = releaseFor(releases, provider, 'review');
     if (!release.released)
-      throw new CliRefusal(release.refusal, 'The base must allow the provider to review.');
+      throw new CliRefusal(
+        release.refusal,
+        `The base must allow the provider to review.${optional}`,
+      );
     if (!release.release.attachments)
-      throw new CliRefusal('attachments_unreleased', 'The base must allow attachments.');
+      throw new CliRefusal('attachments_unreleased', `The base must allow attachments.${optional}`);
     if (provider !== 'openai')
       throw new CliRefusal('route_unsupported', 'Image checks require OpenAI.');
   }
