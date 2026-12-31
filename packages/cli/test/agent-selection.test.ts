@@ -176,7 +176,11 @@ test('router and image choices consult the vendor even with a client snapshot', 
 
 test('refresh and a first edit show which client lookup failed without echoing its reply', async (t) => {
   const p = makeProject(t, verifyOnly);
-  const host = { ...p.host, programFolders: [p.host.home] };
+  const host = {
+    ...p.host,
+    programFolders: [p.host.home],
+    environment: { ...p.host.environment, PATH: '' },
+  };
   const windows = host.platform === 'win32';
   if (!windows)
     writeFileSync(join(host.home, 'codex'), '#!/bin/sh\necho private-reply >&2\nexit 2\n', {

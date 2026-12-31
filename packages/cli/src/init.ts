@@ -610,7 +610,7 @@ export function instructionFile(
   return linked && lstatSync(join(root, other), { throwIfNoEntry: false })?.isFile() ? other : name;
 }
 
-export function onPath(host: Host, name: string) {
+export function onPath(host: Pick<Host, 'environment' | 'platform'>, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
