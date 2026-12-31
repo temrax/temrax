@@ -228,10 +228,15 @@ const spec163 = spec162
     'land it like any change. While the default\n   branch has no `temrax.config.json`, nothing can land: settle the technology with the owner,\n   commit the smallest project with one running test to the default branch, run `temrax init` there\n   and commit its files. Then bring the branch of the plan up to date and land it. Next is DEFINE\n   for the first open milestone.',
   );
 
-const spec = spec163.replace(
-  '   milestone at a time, at the code as it stands then.\n',
-  '   milestone at a time, at the code as it stands then. If the source numbers its points, such as\n   `FR-012`, list all numbers with a search, not from memory, and check that each one stands in the\n   plan, goals included. One without a place goes to the remainder with its reason. Say the count to\n   the owner: `12 of 12 points have a place`.\n',
-);
+const spec = spec163
+  .replace(
+    '   milestone at a time, at the code as it stands then.\n',
+    '   milestone at a time, at the code as it stands then. If the source numbers its points, such as\n   `FR-012`, list all numbers with a search, not from memory, and check that each one stands in the\n   plan, goals included. One without a place goes to the remainder with its reason. Say the count to\n   the owner: `12 of 12 points have a place`.\n',
+  )
+  .replace(
+    'open it as a ready one and\n   go on in the same way. Then run\n',
+    'open it as a ready one and\n   go on in the same way. A Git server other than GitHub has no draft for Temrax: push the branch\n   instead, and after the yes land it with `temrax deliver`. Then run\n',
+  );
 
 const spec120 = spec162.replace(
   '   Keep product requirements, priorities and limits. Leave out separate instructions for running\n   this session, such as who opens the pull request.\n',
@@ -262,6 +267,14 @@ const define = define163
   .replace(
     'Write the user, the result and the check into the draft. For',
     'Write the user, the result and the check into the draft, and what existing output, interface or\ndata changes for whom. For',
+  )
+  .replace(
+    'Otherwise open the draft pull request of the first package\n   with it;',
+    'On a Git server other than\n   GitHub push the branch and land the list with `temrax deliver`. Otherwise open the draft pull\n   request of the first package with it;',
+  )
+  .replace(
+    'open it as a ready one and go on in the same way.\nWrite the user',
+    'open it as a ready one and go on in the same way.\nOn a Git server other than GitHub the message of the first, empty commit takes the place of the\ndraft. Push the branch.\nWrite the user',
   )
   .replace(
     'Account for every promise of the milestone: a package, existing behavior or the remainder with\n   its reason.',
