@@ -451,6 +451,31 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
   assert.equal(authRes.answer.refusal, 'auth_required');
   assert.doesNotMatch(JSON.stringify(authRes.answer), /CANARY-AUTH-99/u);
 
+  const certificateRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: baseCase.branch,
+    branchTip: baseCase.world.head,
+    pushOutcome: () => ({
+      exit: 128,
+      stdout: '',
+      stderr:
+        "fatal: unable to access 'https://user:CANARY@other.example/': SSL certificate problem: self signed certificate",
+    }),
+  });
+  const failedPush = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => certificateRemote.runner,
+  });
+  assert.equal(failedPush.answer.refusal, 'push_failed');
+  assert.ok(
+    failedPush.answer.message.includes(
+      'git config --global http."https://gitlab.example/".sslCAInfo <file>',
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(failedPush.answer), /CANARY|other\.example/u);
+  assert.equal(certificateRemote.pushInvocations.length, 1);
+
   for (const badConfirm of [
     { exit: 0, stdout: `${baseCase.world.base}\trefs/heads/main\n`, stderr: '' },
     { exit: 0, stdout: `${baseCase.world.head}\trefs/heads/sub/main\n`, stderr: '' },

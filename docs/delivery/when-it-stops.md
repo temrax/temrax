@@ -144,6 +144,7 @@ preset your CI runs.
   not confirm the merge. The target branch may have moved. Check whether the pull request
   merged. Only if it is still open, run `git fetch origin`, merge the target into your branch
   (for example `git merge origin/main`), push your branch, and run `temrax deliver` again.
+- **`remote_unavailable` or `push_failed` with a certificate error.** Check the host name and certificate dates. For a company CA, [configure Git for that host](needs.md#network).
 - **`push_failed` or `update_unconfirmed` during a push.** Check the target branch on the
   remote named in the message. If your commit has already landed, do not push it again.
 - If `temrax deliver` was interrupted and now says that the branch has no commits ahead of `main`,
