@@ -263,7 +263,7 @@ const define163 = define162.replace(
 );
 
 // Tests stay green when an output that others read gets a new field, so the draft has to say it.
-const define = define163
+const define164 = define163
   .replace(
     'Write the user, the result and the check into the draft. For',
     'Write the user, the result and the check into the draft, and what existing output, interface or\ndata changes for whom. For',
@@ -280,6 +280,14 @@ const define = define163
     'Account for every promise of the milestone: a package, existing behavior or the remainder with\n   its reason.',
     'Account for every promise of the milestone and every rule under "For every milestone": a package\n   whose check proves it, existing behavior or the remainder with its reason. A numbered point that\n   stands only under "Source" is not covered.',
   );
+
+const define = define164.replace(
+  'what it protects.',
+  `what it protects.
+   If the same number, list or state appears in several places (page, table, export, message,
+   API), say in one statement of \`Check\` that they agree for the same choice. Name the choice and
+   its value (such as team Blue) in that statement, including the date if it is in the past.`,
+);
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
@@ -453,7 +461,7 @@ const commands = [
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
     // Upgrade fixtures read 1.6.1 from the last entry.
-    [define162, define163, define120, previousDefine, define161],
+    [define162, define163, define164, define120, previousDefine, define161],
   ],
   [
     'temrax-ship',
