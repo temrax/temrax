@@ -158,7 +158,7 @@ and for command-mode `python` in a main checkout (never a linked worktree) `pyth
 outside the checkout:
 
 - **External virtual environment:** create a regular PEP 405 environment outside the checkout
-  (`python3 -m venv`, `uv`, Poetry, or Conda — no `--copies` needed) and activate it
+  (`python3 -m venv`, on Windows `py -3 -m venv` or `python -m venv`, `uv`, Poetry, or Conda — no `--copies` needed) and activate it
   (`VIRTUAL_ENV`, or `CONDA_PREFIX` for command-mode setups such as Conda projects), or point
   `--python` / `TEMRAX_PYTHON` to its interpreter (use `--python` or `TEMRAX_PYTHON` to run a Conda
   environment with the built-in `adapter: "python"`).

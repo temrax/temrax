@@ -135,8 +135,24 @@ test('a change that has used its reviews learns how to get another one', async (
     c.push({ 'example.ts': 'export const example = 8;\n' });
     const { exit, line } = await c.review(writer);
     assert.deepEqual([exit, line.reason.code], [EXIT.domainBlocked, 'rounds_exhausted']);
-    assert.match(line.hint, /used the 1 reviews .* raise "rounds" under "review"/u);
+    // How many, who decides, what the agent does now and what a yes changes.
+    for (const part of [
+      'This change has used the one review that review.rounds allows.',
+      'Only the user decides on more',
+      'Stop now',
+      'do not raise the limit or merge such a change unasked',
+      'Show the user the findings of the last review',
+      'and ask.',
+      'If the user agrees',
+      '"rounds" under "review" in temrax.config.json goes from 1 to the number the user names',
+      'in a pull request of its own',
+    ])
+      assert.ok(line.hint.includes(part), `${part}: ${line.hint}`);
     assert.equal(line.hint.includes('temrax review authorize'), approvers.length > 0);
+    // The findings to show are in the answer itself, and no reviewer was called for it.
+    assert.deepEqual(line.findings, { blocker: 0, major: 1, minor: 0 });
+    assert.equal(line.findingLines.length, 1);
+    assert.equal(c.api.requests, 1);
     assert.equal((await c.review(writer, 'status')).line.hint, line.hint);
     assert.equal(c.api.requests, 1);
 

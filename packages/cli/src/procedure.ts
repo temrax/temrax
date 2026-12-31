@@ -305,6 +305,12 @@ const promptFirstProcedure = criteriaProcedure.replace(
   "User prompts override `agents` in `temrax.config.json` for client agents' model and effort.",
 );
 
+// An agent writes its first criteria before it asks for help, so the form of a name stands here.
+const namedCriteriaProcedure = promptFirstProcedure.replace(
+  ' (bare value, e.g. `90`,',
+  ' (`empty-order`-style name; bare `90`,',
+);
+
 export const previousProcedures = [
   ...earlierProcedures,
   versionOneOne,
@@ -312,10 +318,15 @@ export const previousProcedures = [
   targetBranchProcedure,
   criteriaProcedure,
   promptFirstProcedure,
+  namedCriteriaProcedure,
 ];
 
-// An agent writes its first criteria before it asks for help, so the form of a name stands here.
-export const procedure = promptFirstProcedure.replace(
-  ' (bare value, e.g. `90`,',
-  ' (`empty-order`-style name; bare `90`,',
-);
+// The limit of review rounds is the user's, so it stands among their decisions. Two words pay for two.
+// On Windows `python3` is often the Microsoft Store placeholder, so `py -3` and `python` stand beside it.
+export const procedure = [
+  ['beyond the agreed budget,', 'beyond budget, raising `review.rounds`,'],
+  [
+    'Python: activate trusted external `python3 -m venv` with pytest.',
+    'Python: activate trusted external `python3`/`py -3`/`python` `-m venv` (pytest).',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), namedCriteriaProcedure);

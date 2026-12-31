@@ -317,6 +317,8 @@ test('P2, P3: a releasing head and working tree cannot release a picture', async
     });
     const line = JSON.parse(world.lines.at(-1)!);
     assert.deepEqual([exit, line.refusal, calls], [3, reason, 0], JSON.stringify(line));
+    // The caller chose the picture. Without a checker the work goes on.
+    assert.match(line.message, /Nothing here requires this check\. .* go on\./u);
   }
 });
 

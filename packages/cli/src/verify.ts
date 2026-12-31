@@ -373,7 +373,7 @@ function verifyRequest(
       if (error instanceof CliRefusal)
         throw new CliRefusal(
           'invalid_option',
-          'option --python names no trusted external Python virtual environment (made with python3 -m venv) or regular interpreter',
+          'option --python names no trusted external Python virtual environment (made with python3 -m venv, or on Windows py -3 -m venv or python -m venv) or regular interpreter',
         );
       throw error;
     }
