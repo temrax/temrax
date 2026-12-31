@@ -4,7 +4,7 @@
 // minimize the worse normalized finish. With one sample keep the five percent allowance.
 
 export type Platform = 'linux' | 'windows';
-export const MAX_PARTS = { linux: 8, windows: 36 } as const;
+export const MAX_PARTS = { linux: 12, windows: 36 } as const;
 /** Upper bound for an explicit full-suite Windows part count in a merge group. */
 export const MAX_MERGE_GROUP_WINDOWS_PARTS = 60;
 export const TIMES_FILE = {
@@ -149,6 +149,7 @@ export function testParts(
   times: Times,
   previousWindows?: Times,
   exactParts?: number,
+  most: number = MAX_PARTS[platform],
 ): string[][] {
   if (exactParts !== undefined) {
     if (platform !== 'windows')
@@ -173,7 +174,7 @@ export function testParts(
   const order = unique.sort((a, b) => lengths.get(b)! - lengths.get(a)! || byName(a, b));
   if (exactParts !== undefined)
     return balance(order, Math.min(exactParts, unique.length), finish, true);
-  const candidates = Array.from({ length: Math.min(MAX_PARTS[platform], unique.length) }, (_, at) =>
+  const candidates = Array.from({ length: Math.min(most, unique.length) }, (_, at) =>
     balance(order, at + 1, finish),
   );
   const ends = candidates.map((parts) => Math.max(...parts.map(finish)));
