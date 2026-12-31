@@ -327,6 +327,23 @@ function decidedPulls(decisions: readonly StoredDecision[]): ReadonlyMap<string,
   );
 }
 
+/**
+ * Where on the main line the gate's decisions first name a landing of each number. Numbers start again when
+ * a project moves, so an earlier landing without a decision has its number from the place before.
+ */
+function firstDecided(
+  identified: readonly ({
+    readonly pullRequest: number | null | undefined;
+    readonly decision: MergeDecision | undefined;
+  } | null)[],
+): ReadonlyMap<number, number> {
+  const first = new Map<number, number>();
+  for (const [index, item] of identified.entries())
+    if (item?.decision && item.pullRequest != null && !first.has(item.pullRequest))
+      first.set(item.pullRequest, index);
+  return first;
+}
+
 /** Cumulative unnamed-commit counts recorded while building the main line, for O(1) lookup per merge. */
 export interface DirectCommitIndex {
   readonly totalUnnamed: number;
@@ -365,8 +382,8 @@ export async function readMainLine(
   let totalUnnamed = 0;
   const unnamedThrough = new Map<string, number>();
   let unregistered = 0;
-  for (const [index, { commit, tree, parents, committedAt, subject }] of commits.entries()) {
-    if (parts.has(commit)) continue;
+  /** The number that the gate or the subject gives a commit, and the gate's decision about it. */
+  const identify = ({ commit, tree, parents, subject }: LineCommit, index: number) => {
     // A project with a pattern of its own names a delivery by its first word, which says nothing here.
     const branch = matcher === null && parents.length === 2 ? parents[1]! : null;
     const preset = branch === null ? undefined : MERGE_SUBJECT.exec(subject)?.[1];
@@ -386,6 +403,19 @@ export async function readMainLine(
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
     const pullRequest = own?.pullRequest === null ? null : (known ?? decision?.pullRequest);
+    return { titled, directHead, own, decision, pullRequest };
+  };
+  const identified = commits.map((item, index) =>
+    parts.has(item.commit) ? null : identify(item, index),
+  );
+  const first = matcher === null ? firstDecided(identified) : new Map<number, number>();
+  for (const [index, { commit, tree, parents, committedAt, subject }] of commits.entries()) {
+    const found = identified[index];
+    if (!found) continue;
+    const { titled, directHead, own, decision } = found;
+    const number = found.pullRequest ?? null;
+    const former = number !== null && index < (first.get(number) ?? 0);
+    const pullRequest = former ? undefined : found.pullRequest;
     const base = line.at(-1)?.commit ?? parents[0] ?? null;
     // The marks go by this time, too: the pull request's own commit is written before its landing.
     const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
