@@ -3452,7 +3452,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     ),
     JSON.stringify(soloLocalPlan.notRun),
   );
-  const soloLocalNoServer = decideProject(t, soloLocalFiles);
+  const soloLocalNoServer = project(t, soloLocalFiles);
   const soloLocalRes = await soloLocalNoServer.init();
   assert.equal(soloLocalRes.exit, EXIT.refused, JSON.stringify(soloLocalRes.answer));
   assert.match(String(soloLocalRes.answer.message), /playwright\.config\.ts.*webServer/u);
