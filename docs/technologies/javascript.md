@@ -94,11 +94,10 @@ inline POSIX prefixes in npm/pnpm/Yarn 1 scripts (without ever reading `.env*` c
   (and refusals for build/check steps or workspace members no longer print a misleading bare Mocha
   line).
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
-  for bare or flag-only scripts. Because Node ignores `--test-reporter` placed after positional file
-  or glob arguments, Temrax runs unwrapped `node --test <paths>` scripts directly with `node`.
-  A wrapper around the main script can block setup if it prevents Temrax from placing the report
-  options before the paths. If the main suite can run, an extra script with this problem appears
-  under `notRun`.
+  for bare or flag-only scripts. Node needs those flags before paths, so Temrax runs unwrapped
+  `node --test <paths>` directly. A wrapper can block setup or put an extra suite in `notRun`.
+  If a build comes first, follow the [`test:temrax` instructions](../delivery/when-it-stops.md#find-the-words-in-the-setup-message)
+  when offered. Land that setup on the default branch first.
 
 ## Config-only setups, workspaces, chains and task runners
 
@@ -129,15 +128,13 @@ precedence) support:
   `bun --cwd <dir>`, same-manifest `pnpm run "/^test:.*/"` regex patterns, and same-manifest
   `npm-run-all` / `run-s` / `run-p` are expanded statically into one package-manager command per
   matching suite (plus Turbo `//#<task>` root tasks), up to 64 commands (more than 64 refuses with
-  the exact count). Workspace members not selected by a filtered root `test` script are listed under
-  `notRun` in `temrax init`'s JSON output (tests setup left out) instead of added as extra commands;
-  Temrax follows the project's own selection rather than comparing test file counts against
-  unselected members. When a `turbo.json` test task declares `dependsOn` (such as `^build`), or a
-  root script chains a workspace build task in front of a workspace test task
-  (`turbo run build && turbo run test`, `pnpm -r build && pnpm -r test`), `notRun` names the build
-  command to run in your checkout before `npx temrax deliver` so compiled workspace packages exist
-  on disk (keep build output folders in `.gitignore`). Only plain package names and folder filters
-  are accepted; dynamic filters (`--affected`, `--since`, `...` dependency graphs) refuse by name.
+  the exact count). Check `notRun` in the `temrax init` JSON for members a filtered root `test`
+  script leaves out. It also lists builds declared by a Turbo dependency such as `^build` or a
+  chain like `pnpm -r build && pnpm -r test`. Run those builds before `npx temrax deliver` and
+  keep their output in `.gitignore`. If tests import a workspace package whose entry point Git
+  ignores, check `notes`. Put the suggested build before the tests in the same script.
+  Only plain package names and folder filters are accepted. Dynamic filters (`--affected`,
+  `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
   hops (`node --run`, `npm/pnpm/yarn/bun run`, including up to two hops through `pnpm`/`yarn`
   environment wrappers such as `cross-env TEST_SCOPE=node pnpm test:unit`) emit one command per link

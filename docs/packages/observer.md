@@ -101,17 +101,16 @@ when the gate counted a required review. The commits a fast-forward brought belo
 of it. A head is older than its merge, so `mergedAt` is the time the store took the decision. A
 project with a pattern keeps the subject rule for every merge a subject names.
 
-Numbers start again when a project moves to a new repository or a fork, but its history keeps the old
-ones. Without a pattern, the first landing of a number that a decision names in one of these two cases
-is the delivery with that number. An earlier landing with the same number stays a commit of the main
-line without a delivery. A later one belongs to the delivery and needs its own decision. When no decision
-names a landing of the number, all of them stay one delivery.
+Pull request numbers can repeat after a move or fork. Without a pattern, the first landing a
+decision identifies starts that number's delivery. Earlier landings stay unnamed. Later ones
+belong to it but need their own decisions. With no match, landings share one delivery unless
+all known landings were already on main at the decision base. Then none counts. Fetch the
+newer landing first.
 
-Its `titles()` gives each landing the title its commits say: a squash its subject without the number,
-any other landing the oldest subject it brought after its base, merge commits aside. It reads all of
-main once where a merge commit holds its branch. When the first word is a milestone or package ID,
-the page uses its unique named heading from `docs/plan/PLAN.md` or `docs/plan/M*.md` at the observed
-tip of main, with the same cleaning and 120-character limit. No title is journaled.
+`titles()` needs the history, base and a readable subject. It uses the squash subject without
+the number or the oldest non-merge subject brought in after the base. For a leading milestone
+or package ID, a unique named heading in `docs/plan/PLAN.md` or `docs/plan/M*.md` at the observed
+tip of main replaces the subject. Titles are limited to 120 characters and never journaled.
 
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
