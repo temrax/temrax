@@ -711,6 +711,65 @@ export function parseExactRefTip(stdout: string, target: string): string | null 
   return tip;
 }
 
+const CERTIFICATE_NAME_MISMATCH =
+  /\b(?:SEC_E_WRONG_PRINCIPAL|CERT_E_CN_NO_MATCH|0x80090322|0x800b010f|no alternative certificate subject name matches|does not match target host ?name|certificate subject name mismatch|hostname mismatch)\b/iu;
+const CERTIFICATE_TOO_EARLY =
+  /\b(?:certificate is not yet valid|certificate activation date not yet reached)\b/iu;
+const CERTIFICATE_EXPIRED =
+  /\b(?:SEC_E_CERT_EXPIRED|0x80090328|certificate (?:has )?expired|certificate expiration date has passed)\b/iu;
+const CERTIFICATE_TIME_INVALID = /\b(?:CERT_TRUST_IS_NOT_TIME_VALID|CERT_E_EXPIRED|0x800b0101)\b/iu;
+const UNTRUSTED_CHAIN =
+  /\b(?:SEC_E_UNTRUSTED_ROOT|CERT_E_UNTRUSTEDROOT|CERT_TRUST_IS_UNTRUSTED_ROOT|CERT_TRUST_IS_PARTIAL_CHAIN|0x80090325|0x800b0109|unable to get (?:local )?issuer certificate|unable to verify the first certificate|self[ -]signed certificate|certificate is not trusted|server certificate verification failed|certificate verify failed|invalid certificate chain)\b/iu;
+const PROXY_SIGN_IN =
+  /\b(?:CONNECT tunnel failed, response|The requested URL returned error:|HTTP(?: code|\/\d(?:\.\d)?)?) 407\b/iu;
+
+function certificateProblem(detail: string, host: string): string | undefined {
+  if (CERTIFICATE_NAME_MISMATCH.test(detail))
+    return `The certificate does not match ${host}. Check the host name in the remote URL.`;
+  if (CERTIFICATE_TOO_EARLY.test(detail))
+    return `The certificate for ${host} is not yet valid. Check your clock and the certificate dates.`;
+  if (CERTIFICATE_EXPIRED.test(detail))
+    return `The certificate for ${host} has expired. Check your clock and the certificate dates.`;
+  if (CERTIFICATE_TIME_INVALID.test(detail))
+    return `The certificate for ${host} has expired or is not yet valid. Check your clock and the certificate dates.`;
+  if (UNTRUSTED_CHAIN.test(detail)) return `Git does not trust the certificate for ${host}.`;
+  return undefined;
+}
+
+/** Diagnose Git's own text. Only the parsed origin supplies display text. */
+function connectionAdvice(origin: PushOrigin, stderr: string): string | undefined {
+  const host = origin.displayHost;
+  const detail = stderr.replace(/^remote:.*$|^fatal: unable to access '[^'\r\n]*': /gmu, '');
+  if (/^(?:ssh: )?Could not resolve host(?:name)?[ :]/imu.test(detail))
+    return `Git could not resolve the host name ${host}. Check the remote URL and your DNS settings.`;
+  if (origin.protocol !== 'https') return undefined;
+  if (PROXY_SIGN_IN.test(detail))
+    return `The proxy requires sign-in to reach ${host} (HTTP 407). Check your proxy credentials in HTTPS_PROXY or ~/.gitconfig.`;
+  const problem = certificateProblem(detail, host);
+  if (!problem) return undefined;
+  const config = `git config --global http."https://${host}/"`;
+  const windows = /\bschannel:|\bSEC_E_/iu.test(detail)
+    ? ` On Windows with Schannel, also run ${config}.sslBackend openssl.`
+    : '';
+  return `${problem} Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with ${config}.sslCAInfo <file>.${windows}`;
+}
+
+export function remoteFailure(origin: PushOrigin, result: GitPushResult): CliRefusal {
+  const advice = connectionAdvice(origin, result.stderr);
+  if (advice) return new CliRefusal('remote_unavailable', advice);
+  const deliver = temraxCommand('deliver');
+  if (isAuthError(`${result.stdout}\n${result.stderr}`)) {
+    return new CliRefusal(
+      'auth_required',
+      `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "${deliver}" again.`,
+    );
+  }
+  return new CliRefusal(
+    'remote_unavailable',
+    `Cannot reach ${origin.displayHost} over Git. Check your network connection and repository access, then run "${deliver}" again.`,
+  );
+}
+
 /** Discovers the remote default branch, its exact tip, and whether `branch` is pushed. */
 export async function inspectRemoteBranches(
   host: Pick<Host, 'home' | 'environment' | 'gitPush'> & NetworkWaitHost,
@@ -740,19 +799,7 @@ export async function inspectRemoteBranches(
       }),
     );
   });
-  if (result.exit !== 0) {
-    const deliver = temraxCommand('deliver');
-    if (isAuthError(`${result.stdout}\n${result.stderr}`)) {
-      throw new CliRefusal(
-        'auth_required',
-        `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "${deliver}" again.`,
-      );
-    }
-    throw new CliRefusal(
-      'remote_unavailable',
-      `Cannot reach ${origin.displayHost} over Git. Check your network connection and repository access, then run "${deliver}" again.`,
-    );
-  }
+  if (result.exit !== 0) throw remoteFailure(origin, result);
   const parsed = parseLsRemoteBranchState(result.stdout, branch);
   if (parsed === 'branch_unsupported') {
     throw new CliRefusal(
@@ -853,6 +900,10 @@ export async function pushConditionally(
     const combined = `${pushResult.stdout}\n${pushResult.stderr}`;
     const porcelain = parsePorcelainPushStatus(pushResult.stdout, update.target);
     if (pushResult.exit !== 0 || porcelain === 'rejected') {
+      if (porcelain === 'unknown') {
+        const advice = connectionAdvice(origin, pushResult.stderr);
+        if (advice) throw new CliRefusal('push_failed', advice);
+      }
       const kind = classifyPushFailure(combined);
       if (
         kind === 'push_failed' &&
