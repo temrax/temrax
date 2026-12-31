@@ -10,6 +10,7 @@ import {
   fileBlob,
   gitText,
   objectIdPattern,
+  runGit,
   type GitRepository,
 } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -195,11 +196,38 @@ function parseLine(raw: string, subject: boolean): Statement | Problem | { none:
   return { id: id!, state: 'asked', in: file ?? null, text, expected, reason: null };
 }
 
+/** What had changed on the branch: nothing, the plan alone, or anything else. */
+type Begun = 'nothing' | 'plan' | 'work';
+
 interface Revision {
   readonly id: string;
   readonly parents: readonly string[];
-  readonly named: Criterion['named'];
+  readonly begun: Begun;
   readonly lines: readonly string[];
+}
+
+// The files that `temrax-spec` and `temrax-define` write. Anything else, also in that folder, is work.
+const planFile = /^docs\/plan\/(?:PLAN|SOURCE(?:-\d+)?|M\d+)\.md$/u;
+const planEntry = /^:(?:000000|100644) (?:000000|100644) [0-9a-f]+ [0-9a-f]+ [ADM]$/u;
+
+/** Whether two commits differ in ordinary plan files alone. A renamed file counts at both of its paths. */
+async function onlyPlanDiffers(target: GitRepository, from: string, to: string): Promise<boolean> {
+  const options = [
+    '-r',
+    '-z',
+    '--raw',
+    '--no-renames',
+    '--no-ext-diff',
+    '--ignore-submodules=none',
+  ];
+  const { code, stdout } = await runGit(target, ['diff-tree', ...options, from, to]);
+  if (code !== 0) throw new VerifyRefusal('git_failed');
+  // Every byte keeps a character of its own, so a name in another encoding is no plan file either.
+  const fields = stdout.toString('latin1').split('\0').slice(0, -1);
+  return (
+    fields.length > 0 &&
+    fields.every((field, index) => (index % 2 === 0 ? planEntry : planFile).test(field))
+  );
 }
 
 /** A shallow boundary is visible only in the raw object, even with --parents. */
@@ -245,7 +273,7 @@ async function history(target: GitRepository, main: string, head: string) {
     target,
     rows.flatMap(({ id, parents }) => [id, ...parents]),
   );
-  const touched = new Set<string>();
+  const begun = new Map<string, Begun>();
   const tree = (id: string) =>
     raw
       .get(id)!
@@ -257,9 +285,13 @@ async function history(target: GitRepository, main: string, head: string) {
     const text = revisionText(id, parents, raw.get(id)!);
     if (!text.complete) complete = false;
     if (!feature) continue;
-    const work = parents.length === 0 || (parents.length === 1 && tree(id) !== tree(parents[0]!));
-    if (work || parents.some((p) => touched.has(p))) touched.add(id);
-    revisions.push({ id, parents, named: touched.has(id) ? 'after' : 'before', lines: text.lines });
+    const before = parents.map((parent) => begun.get(parent) ?? 'nothing');
+    let now: Begun = before.includes('plan') ? 'plan' : 'nothing';
+    if (parents.length === 0 || before.includes('work')) now = 'work';
+    else if (parents.length === 1 && tree(id) !== tree(parents[0]!))
+      now = (await onlyPlanDiffers(target, parents[0]!, id)) ? 'plan' : 'work';
+    begun.set(id, now);
+    revisions.push({ id, parents, begun: now, lines: text.lines });
   }
   return { revisions, complete };
 }
@@ -267,7 +299,7 @@ async function history(target: GitRepository, main: string, head: string) {
 interface Mention {
   readonly commit: string;
   readonly line: string;
-  readonly named: Criterion['named'];
+  readonly begun: Begun;
   readonly statement: Statement;
   readonly firstAsk: boolean;
 }
@@ -312,7 +344,7 @@ function collect(revisions: readonly Revision[]): Order {
         mentions.push({
           commit: revision.id,
           line: raw.replace(/\r$/u, ''),
-          named: revision.named,
+          begun: revision.begun,
           statement: entry,
           firstAsk: entry.state === 'asked' && !names.has('ask:' + entry.id),
         });
@@ -407,6 +439,9 @@ function resolve(
     ),
   );
   const named = firstAsks.length ? firstAsks : mentions;
+  // A result that is read from the plan is measured there, so for it the plan is the work.
+  const inPlan = mentions.some((m) => planFile.test(m.statement.in ?? ''));
+  const isBefore = ({ begun }: Mention) => begun === 'nothing' || (begun === 'plan' && !inPlan);
   const changed =
     first && first.expected !== null && value ? { in: first.in, expected: first.expected } : null;
   return {
@@ -415,7 +450,7 @@ function resolve(
       value?.text ?? (!conflict && statement.state === 'dropped' ? problem?.line : null) ?? null,
     in: value?.in ?? null,
     expected: value?.expected ?? null,
-    named: named.some((m) => m.named === 'before') ? 'before' : 'after',
+    named: named.some(isBefore) ? 'before' : 'after',
     changed,
     ...(conflict ? ({ state: 'open', reason: 'named_twice' } as const) : {}),
   };

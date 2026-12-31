@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { criterionLine } from './procedure.ts';
 
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
-const spec = `# SPEC: from raw input to milestones
+const spec162 = `# SPEC: from raw input to milestones
 
 The order is the text or file given with this command. Work in a worktree beside the project folder
 and on its own branch, as SHIP in \`AGENTS.md\` says.
@@ -218,7 +218,12 @@ background collection with the repository and pull request number using
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
-const spec120 = spec.replace(
+const spec = spec162.replace(
+  '   files. Where GitHub refuses a draft, as in a private repository of a Free or Pro account, open\n   it as a ready one and go on in the same way. Then run\n',
+  '   files. Put the line `Criterion none: only the plan` into its commit message. Where GitHub\n   refuses a draft, as in a private repository of a Free or Pro account, open it as a ready one and\n   go on in the same way. Then run\n',
+);
+
+const spec120 = spec162.replace(
   '   Keep product requirements, priorities and limits. Leave out separate instructions for running\n   this session, such as who opens the pull request.\n',
   '',
 );
@@ -232,9 +237,14 @@ const previousSpec = spec120
     '   files. Then run `temrax observe session --role architect --pull-request <number>` with its\n   number, so that this work counts for it, and go on whatever it answers. Show the owner the',
   );
 
-const define = define161.replace(
+const define162 = define161.replace(
   'Show the draft and stop.',
   'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
+);
+
+const define = define162.replace(
+  'pull request, titled `M2 packages`. Otherwise',
+  'pull request, titled `M2 packages`, with the line `Criterion none: only the plan` in the commit\n   message. Otherwise',
 );
 
 const define120 = define161.replace(
@@ -342,13 +352,14 @@ const commands = [
     'temrax-spec',
     `Turn raw requirements into a milestone plan in docs/plan/. ${runs}`,
     spec,
-    [spec120, previousSpec],
+    [spec120, previousSpec, spec162],
   ],
   [
     'temrax-define',
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
-    [define120, previousDefine, define161],
+    // Upgrade fixtures read 1.6.1 from the last entry.
+    [define162, define120, previousDefine, define161],
   ],
   [
     'temrax-ship',

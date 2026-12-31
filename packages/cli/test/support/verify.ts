@@ -5,6 +5,7 @@
 // that mapping feeds execution evidence (test/support-modules.test.mjs).
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
+import { withSmallNode } from './small-node.ts';
 import { gitPath, makeWorld, type World } from './world.ts';
 
 const passing =
@@ -36,7 +37,7 @@ export function verifyWorld(
   config: unknown = { schemaVersion: 4 },
   candidateFiles: Record<string, string> = PROJECT,
 ): VerifyWorld {
-  const world = makeWorld(t, { config, candidateFiles });
+  const world = withSmallNode(makeWorld(t, { config, candidateFiles }));
   const contract = world.file('contract.json', JSON.stringify(CONTRACT));
   return {
     ...world,
