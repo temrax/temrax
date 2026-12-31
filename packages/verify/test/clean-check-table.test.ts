@@ -31,7 +31,8 @@ const files = {
   empty: '',
 };
 const isWindows = process.platform === 'win32';
-type Way = 'one start' | 'fresh index';
+/** Which question settles it; with `disk alone` the files already differ and the index is not asked. */
+type Way = 'one start' | 'fresh index' | 'disk alone';
 
 interface Case {
   readonly name: string;
@@ -204,7 +205,7 @@ const cases: readonly Case[] = [
       toy.write({ 'a.txt': 'z\n' });
     },
     clean: false,
-    way: 'fresh index',
+    way: 'disk alone',
   },
   {
     name: 'a new file that is only announced',
@@ -228,13 +229,13 @@ const cases: readonly Case[] = [
     name: 'a sparse checkout',
     change: (toy) => void toy.run('sparse-checkout', 'set', '--no-cone', '/a.txt'),
     clean: false,
-    way: 'fresh index',
+    way: 'disk alone',
   },
   {
     name: 'a sparse index',
     change: (toy) => void toy.run('sparse-checkout', 'set', '--cone', '--sparse-index', 'other'),
     clean: false,
-    way: 'fresh index',
+    way: 'disk alone',
   },
   {
     name: 'a split index',
@@ -291,7 +292,7 @@ const cases: readonly Case[] = [
     name: 'a worktree whose files were never written',
     change: linkedWorktree,
     clean: false,
-    way: 'fresh index',
+    way: 'disk alone',
   },
   {
     name: 'a linked worktree',
@@ -635,6 +636,31 @@ test('a tracked file that nobody can read counts as changed', async (t) => {
   assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
   chmodSync(join(toy.repository, 'a.txt'), 0o644);
   assert.equal(await workingTreeDifference(toy, head), null);
+});
+
+test('a file that comes or goes while the tracked files are read is seen as it is then', async (t) => {
+  const toy = toyRepository(t, files);
+  const head = toy.run('rev-parse', 'HEAD');
+  const file = join(toy.repository, 'new.txt');
+  await using handle = await open(join(toy.repository, 'a.txt'), 'r');
+  const prototype = Object.getPrototypeOf(handle) as { read: (...args: unknown[]) => unknown };
+  const during = async (change: () => void) => {
+    let isDone = false;
+    const { read } = prototype;
+    const reads = t.mock.method(prototype, 'read', function (this: unknown, ...args: unknown[]) {
+      if (!isDone) change();
+      isDone = true;
+      return read.apply(this, args);
+    });
+    try {
+      return await workingTreeDifference(toy, head);
+    } finally {
+      reads.mock.restore();
+      assert.equal(isDone, true);
+    }
+  };
+  assert.equal(await during(() => writeFileSync(file, 'made meanwhile\n')), 'dirty_tree');
+  assert.equal(await during(() => unlinkSync(file)), null);
 });
 
 test('a link in place of a tracked file is a change', async (t) => {
