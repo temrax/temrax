@@ -2,10 +2,11 @@
 // delta review by the same role after a stale one, the short check and the round limit.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changedItems } from '@temrax/router';
+import { reviewSettings } from '@temrax/core/config';
+import { bindRequest, changedItems, readFunctions } from '@temrax/router';
 import { roundBudget, planRound, scopeBlock, scopedPrompt } from '../src/index.ts';
 import type { NewestRecord } from '../src/index.ts';
-import { view } from './support/world.ts';
+import { configOf, view } from './support/world.ts';
 
 const DIGEST = 'd'.repeat(64);
 const stale = (round: number, paths: string[]): NewestRecord => ({
@@ -144,6 +145,8 @@ test('the scope block names role, round, limit, delta and scope, and follows the
       '',
     ].join('\n'),
   );
+  // A role gets no findings argument. An approval or an unreadable report gives an empty list.
+  assert.equal(scopeBlock('review-of-claude', plan, 2, []), block);
   assert.equal(scopedPrompt('Review it.', block), `Review it.\n\n${block}`);
   assert.equal(scopedPrompt('Review it.\n', block), `Review it.\n\n${block}`);
   const first = planRound({ newest: null, view, rounds: 2, shortCheck: true });
@@ -155,6 +158,43 @@ test('the scope block names role, round, limit, delta and scope, and follows the
   const middle = planRound({ newest: stale(1, ['new.ts']), view, rounds: 3, shortCheck: true });
   if (middle.status !== 'review') throw new Error('unreachable');
   assert.match(scopeBlock('r', middle, 3), /review the change again, at least the delta\./u);
+});
+
+test('the short second round checks each finding against the current view but requires only the delta', () => {
+  const { rounds, shortCheck } = reviewSettings(configOf());
+  const plan = planRound({ newest: stale(1, ['new.ts']), view, rounds, shortCheck });
+  assert.equal(plan.status, 'review');
+  if (plan.status !== 'review') return;
+  const prompt = scopeBlock('review', plan, rounds, [
+    'major | kept.ts:1 | the value is wrong',
+    'minor | new.ts:1 | the name is unclear',
+  ]);
+  assert.equal(
+    prompt,
+    [
+      '## Review scope',
+      '',
+      'Role: review. Round 2. Head limit 2. This is a short check: review only the delta since round 1.',
+      '',
+      'Check first whether the findings below are cured. If the delta does not show a cure, judge that finding from the current view. Then judge only the delta.',
+      '',
+      'Findings of round 1:',
+      '- major | kept.ts:1 | the value is wrong',
+      '- minor | new.ts:1 | the name is unclear',
+      '',
+      'Delta paths:',
+      '- new.ts',
+      '',
+      'Required items of the view:',
+      '- candidate:new.ts',
+      '',
+    ].join('\n'),
+  );
+  const request = bindRequest(view, { operation: 'review', prompt, required: plan.scope });
+  assert.equal(
+    readFunctions(request.view).call('read_file', '{"path":"kept.ts"}'),
+    '1: export const kept = 2;',
+  );
 });
 
 test('a follow-up checks the findings of the last round and judges what moved', () => {
@@ -194,7 +234,25 @@ test('a follow-up checks the findings of the last round and judges what moved', 
 test('the first round, and one after new required paths, judge the whole change', () => {
   const first = planRound({ newest: null, view, rounds: 3, shortCheck: false });
   if (first.status !== 'review') throw new Error('unreachable');
-  assert.doesNotMatch(scopeBlock('r', first, 3, ['major | new.ts:4 | x']), /follow-up/u);
+  const found = ['major | new.ts:4 | x'];
+  const items = [
+    'Required items of the view:',
+    '- base:kept.ts',
+    '- base:old.ts',
+    '- candidate:kept.ts',
+    '- candidate:new.ts',
+    '',
+  ];
+  assert.equal(
+    scopeBlock('r', first, 3, found),
+    [
+      '## Review scope',
+      '',
+      'Role: r. Round 1. Head limit 3. This is the first review of the change.',
+      '',
+      ...items,
+    ].join('\n'),
+  );
   const validity = {
     status: 'stale',
     delta: { paths: ['new.ts'] },
@@ -208,9 +266,19 @@ test('the first round, and one after new required paths, judge the whole change'
   });
   if (widened.status !== 'review') throw new Error('unreachable');
   assert.equal(widened.whole, true);
-  const block = scopeBlock('r', widened, 3, ['major | new.ts:4 | x']);
-  assert.match(block, /review the change again, at least the delta\./u);
-  assert.doesNotMatch(block, /follow-up/u);
+  assert.equal(
+    scopeBlock('r', widened, 3, found),
+    [
+      '## Review scope',
+      '',
+      'Role: r. Round 2. Head limit 3. The change moved since round 1; review the change again, at least the delta.',
+      '',
+      'Delta paths:',
+      '- new.ts',
+      '',
+      ...items,
+    ].join('\n'),
+  );
 });
 
 const work = {
@@ -331,6 +399,24 @@ test('a narrow exception takes only its delta even with regular short checks dis
   ]);
   const input = { newest: stale(2, ['new.ts']), budget, view, rounds: 2, shortCheck: false };
   assert.equal(planRound(input).status, 'blocked');
+  const first = planRound({ ...input, newest: null, authorized: true });
+  assert.equal(first.status, 'review');
+  if (first.status !== 'review') return;
+  assert.equal(
+    scopeBlock('r', first, 2, ['major | new.ts:4 | x']),
+    [
+      '## Review scope',
+      '',
+      'Role: r. Round 1. Head limit 2. This is a short check: review only the authorized delta.',
+      '',
+      'Delta paths:',
+      '- new.ts',
+      '',
+      'Required items of the view:',
+      '- candidate:new.ts',
+      '',
+    ].join('\n'),
+  );
   const plan = planRound({ ...input, authorized: true });
   assert.deepEqual(plan, {
     status: 'review',
