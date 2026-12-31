@@ -89,6 +89,7 @@ import {
   journalLandingClock,
   currentCostNames,
   commonGitFolder,
+  mainWithoutPlan,
   hostedOrigin,
   GitReadFailure,
   type CollectOptions,
@@ -2852,14 +2853,21 @@ export async function observedProject(host: Host, options: ParsedOptions) {
     account: () => observerAccount(host, options, base.repository),
     /** The options are right, so a refusal here is about the project or this computer. */
     async open() {
-      if (!read || !(await workingGit(host, options, base.repository)))
+      if (!read) throw unreadableProject(base.repository);
+      let withoutPlanAt;
+      try {
+        const git = observationGit(host, options, base.repository);
+        withoutPlanAt = await mainWithoutPlan(base.repository, git, base.main);
+      } catch {
         throw unreadableProject(base.repository);
+      }
       const found = await readProject(host, options, base).catch((error: unknown) => {
         throw error instanceof GitReadFailure ? unreadableProject(base.repository) : error;
       });
       // The host can name a GitHub repository for every `temrax observe`. The page asks no service.
       const request = { ...found.request, github: null };
-      const project = { ...found, request };
+      const merges = { ...found.merges, titles: () => found.merges.titles(withoutPlanAt) };
+      const project = { ...found, request, merges };
       const account = project.team
         ? await observerAccount(host, options, request.repository)
         : undefined;

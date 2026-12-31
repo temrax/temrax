@@ -80,6 +80,7 @@ export {
   checkedOutCommit,
   blobsAt,
   commonGitFolder,
+  mainWithoutPlan,
   githubOrigin,
   hostedOrigin,
   hostedProject,

@@ -18,6 +18,7 @@ import { testGit } from '../../supervisor/test/support/real-git.ts';
 import {
   checkedOutCommit,
   commonGitFolder,
+  mainWithoutPlan,
   githubOrigin,
   hostedProject,
   otherOrigin,
@@ -86,6 +87,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'off-main-graph',
     'origin',
     'origin-default',
+    'page-main',
     'process-history',
     'pull-heads',
     'range-graph',
@@ -102,6 +104,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
   // An argument that could become an option or leave the repository is refused before Git runs.
   await assert.rejects(readProcessState(root, '--output=x', { rules: ['RULES.md'] }), TypeError);
   await assert.rejects(readDeliveryMerges(root, { main: '--all', idPattern: '^T$' }), TypeError);
+  await assert.rejects(mainWithoutPlan(root, testGit, '--all'), TypeError);
   // A Git found by its name alone could come from the checkout.
   await assert.rejects(checkedOutCommit(root, 'git', 1000), TypeError);
   await assert.rejects(blobsAt(root, ['a'.repeat(40)], '../outside'), TypeError);
