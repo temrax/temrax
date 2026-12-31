@@ -1,6 +1,6 @@
 {
   "name": "@temrax/slots",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Concurrency slots and exclusive execution windows for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -40,8 +40,8 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.6.3",
-    "@temrax/schema": "workspace:1.6.3",
-    "@temrax/supervisor": "workspace:1.6.3"
+    "@temrax/core": "workspace:1.6.4",
+    "@temrax/schema": "workspace:1.6.4",
+    "@temrax/supervisor": "workspace:1.6.4"
   }
 }
