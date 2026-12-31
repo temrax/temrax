@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -106,6 +107,34 @@ for (const name of [claude, agents]) {
     assert.ok(!existsSync(join(p.folder, 'temrax.config.json')));
   });
 }
+
+test('SPEC and DEFINE name no result for a change with only the plan, and renew their 1.6.2 files', async (t) => {
+  const line = '`Criterion none: only the plan`';
+  // Digests of the complete files that the published 1.6.2 wrote, with LF endings.
+  const published = {
+    'temrax-spec': '04728b15c80b7845fc777f8f7d1b3da4bcd77e5ca9b58ee02dff2c69d29823e7',
+    'temrax-define': 'd035d209ff1e1fa44d8e9e04bae505bbe15ce6df11dfe143b420ff3c0e7a5c75',
+  };
+  for (const [command, digest] of Object.entries(published)) {
+    const texts = skillFiles.filter(({ name }) => name.endsWith(`/${command}/SKILL.md`));
+    const old = texts[0]!.previous.find(
+      (text) => createHash('sha256').update(text).digest('hex') === digest,
+    )!;
+    assert.ok(old && !old.includes(line), command);
+    assert.equal(texts[0]!.text.split(line).length, 2, command);
+    const place = Object.fromEntries(texts.map(({ name }) => [name, old]));
+    const p = project(t, { ...files, ...place });
+    const edited = join(p.folder, texts[1]!.name);
+    writeFileSync(edited, old + 'Our own rule.\n');
+    commitAll(p.folder, {});
+    assert.equal((await p.init()).answer.refusal, 'init_conflict', command);
+    writeFileSync(edited, old);
+    commitAll(p.folder, {});
+    assert.equal((await p.init()).exit, EXIT.passed, command);
+    for (const { name, text } of texts)
+      assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+  }
+});
 
 test('init refuses an untouched SHIP file in place of SPEC', async (t) => {
   const name = '.agents/skills/temrax-spec/SKILL.md';

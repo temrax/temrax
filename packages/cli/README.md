@@ -251,6 +251,11 @@ Poetry via `.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gr
 automatically with no flags (up to 64 commands). Swift packages can use XCTest or Swift Testing
 on Linux and XCTest on macOS.
 
+A repository that holds only documents, such as your requirements, gets the instructions and the
+three commands but no `temrax.config.json`. You can plan there. Nothing can be delivered until the
+project has a running test and you run `temrax init` again
+([When there is no code yet](https://github.com/temrax/temrax/blob/main/docs/delivery/plan-a-larger-request.md#when-there-is-no-code-yet)).
+
 Dart/Flutter and Elixir have no automatic setup preset. Setup names omitted Dart, Flutter and
 Elixir tests under `notRun` when it can configure the other suites. If nothing would run, setup
 stops. It shows a command to copy when it can, or explains what to supply. For any other stack

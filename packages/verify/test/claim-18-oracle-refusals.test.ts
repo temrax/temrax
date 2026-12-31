@@ -7,7 +7,6 @@ import test from 'node:test';
 import { stepIdentity } from '@temrax/schema/verify';
 import { admitPlan } from '../src/index.ts';
 import {
-  allTools,
   assertNothingStarted,
   assertRow,
   bench,
@@ -70,7 +69,7 @@ test('start refusals start nothing, journal included', async (t) => {
           break;
         case 'tool':
           override = {
-            tools: new Map([...allTools, ['node', { executable: otherExecutable, args: [] }]]),
+            tools: new Map([...b.tools, ['node', { executable: otherExecutable, args: [] }]]),
           };
           break;
         case 'journal_in_ignored_folder':

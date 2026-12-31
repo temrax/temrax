@@ -717,12 +717,17 @@ export const refusals: readonly { name: string; mutation: Mutation; reason: Refu
 // The bench: a toy world per plan with its admitted plan.
 
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
-export const allTools = new Map([
-  ['node', { executable: process.execPath, args: [] }],
-  ['toy-compiler', { executable: process.execPath, args: [] }],
-  ['toy-lint', { executable: process.execPath, args: [] }],
-]);
-export const noCompilerTools = new Map([...allTools].filter(([name]) => name !== 'toy-compiler'));
+/**
+ * The tools of a bench: one small invented file. The fake slot API never starts it, and every
+ * binding check hashes it again.
+ */
+function toyTools(t: TestContext): ExecutionInput['tools'] {
+  const executable = join(temporaryFolder(t, 'tool'), 'toy-tool');
+  writeFileSync(executable, 'the profiled tool\n');
+  return new Map(
+    ['node', 'toy-compiler', 'toy-lint'].map((name) => [name, { executable, args: [] }]),
+  );
+}
 export const toyEnvironment = { TOY_LANG: 'en', TOY_MODE: 'check' };
 const criterionContract: ContractHead = toyContract({
   criteria: [{ id: 'toy-criterion', tests: ['toy/test/beta.test.ts'] }],
@@ -754,9 +759,9 @@ interface Bench {
 export async function bench(
   t: TestContext,
   plan: PlanName,
-  options: { tools?: ExecutionInput['tools']; environment?: Record<string, string> } = {},
+  options: { withoutTool?: string; environment?: Record<string, string> } = {},
 ): Promise<Bench> {
-  const tools = options.tools ?? allTools;
+  const tools = new Map([...toyTools(t)].filter(([name]) => name !== options.withoutTool));
   const environment = options.environment ?? toyEnvironment;
   const groups = plans[plan].map(([group, keys]) => ({
     group,
