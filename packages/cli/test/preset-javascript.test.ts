@@ -687,7 +687,7 @@ test('init handles mixed repositories without confusing helper package.json file
       /tools\/deno\.json/u,
     ],
   ] as const) {
-    const blocked = decideProject(t, {
+    const blocked = project(t, {
       'backend/pyproject.toml': '[project]\nname = "api"\n',
       'backend/tests/test_api.py': '',
       'backend/tests/test_auth.py': '',

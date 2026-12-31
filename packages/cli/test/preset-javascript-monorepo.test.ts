@@ -1694,7 +1694,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(pnpm9Res.answer.stack, 'node', 'pnpm 9 keeps legacy Node adapter');
 
   // 5. JavaScript folder without tests is listed under notCovered instead of silently omitted.
-  const kavita = decideProject(t, {
+  const kavita = project(t, {
     'go.mod': 'module example.com/api\ngo 1.24\n',
     'api_test.go': 'package api\nimport "testing"\nfunc TestApi(t *testing.T) {}\n',
     'UI/Web/package.json': JSON.stringify({ name: 'web-ui', scripts: { build: 'ng build' } }),

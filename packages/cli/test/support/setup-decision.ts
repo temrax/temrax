@@ -95,7 +95,8 @@ export function decideProject(t: TestContext, files: Files) {
           answer: {
             stack: 'command',
             commands: result.setup.commands,
-            notCovered: result.notCovered,
+            // As `init` does: with a command setup, only the folders without tests are not covered.
+            notCovered: result.setup.withoutTests ?? [],
             ...(mergedNotRun.length > 0 ? { notRun: mergedNotRun } : {}),
             notes: result.notes,
           },

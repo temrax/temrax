@@ -436,7 +436,7 @@ test('testpaths, addopts deselections, examples/-only tests, and ignored folders
   );
 
   // Ignored folders (.venv/, vendor/, fixtures/) are genuinely ignored and never create tests or notRun.
-  const ignoredOnly = decideProject(t, {
+  const ignoredOnly = project(t, {
     'pyproject.toml': '[project]\nname = "ignored"\n',
     'uv.lock': 'version = 1\n',
     '.venv/lib/test_dep.py': 'def test_dep():\n    assert True\n',

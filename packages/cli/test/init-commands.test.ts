@@ -1214,7 +1214,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   assert.ok(zeroCovered.untouched());
 
   // Exact tie: 2 covered Go tests == 1 refused Ruby preset test + 1 markerless N3 Python test -> exit 0 + both in notRun without duplicates.
-  const combinedTie = decideProject(t, {
+  const combinedTie = project(t, {
     'go.mod': 'module example.com/tie\n',
     'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
     'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
@@ -1272,7 +1272,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
     `expected larger markerless folder plugin-b first: ${dotRes.answer.message}`,
   );
 
-  const sideMarkerlessPy = decideProject(t, {
+  const sideMarkerlessPy = project(t, {
     'go.mod': 'module example.com/app\n',
     'pkg/a_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
     'pkg/b_test.go': 'package pkg\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
@@ -1397,7 +1397,7 @@ test('V1.114 Rule 1: a smaller refused side technology goes to notRun while larg
   }
 
   for (const marker of ['MODULE.bazel', 'WORKSPACE', 'WORKSPACE.bazel'] as const) {
-    const bazelEmpty = decideProject(t, {
+    const bazelEmpty = project(t, {
       [marker]: '',
       'BUILD.bazel': 'cc_library(name = "lib")\n',
     });
@@ -1938,7 +1938,7 @@ test('#542 reading faults 1 & 3: covered Node suites keep setting up beside stra
     },
   ];
   for (const files of fault1Cases) {
-    const world = decideProject(t, files);
+    const world = project(t, files);
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
     assert.equal(answer.stack, 'node');
