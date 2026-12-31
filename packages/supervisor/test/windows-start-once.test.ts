@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import timers, { setTimeout as delay } from 'node:timers/promises';
 import { disposableFolder } from '../src/disposable.ts';
 import { nativeExecution } from '../src/execution.ts';
 import { publishHost } from '../src/artifact.ts';
@@ -453,3 +454,27 @@ test(
     assert.deepEqual(generations(slot), ['generation-1']);
   },
 );
+
+test('a launch is looked at after 5 and 10 ms and then every 25 ms', onWindows, async (t) => {
+  const { slot, command } = world(t);
+  await ended(await start(slot, command));
+  const pauses: unknown[] = [];
+  const original = timers.setTimeout;
+  const mock = t.mock.method(timers, 'setTimeout', ((ms: number, ...rest: []) => {
+    pauses.push(ms);
+    return original(ms, ...rest);
+  }) as typeof original);
+  syncBuiltinESMExports();
+  let ticket: Ticket;
+  try {
+    ticket = await start(slot, command);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await ended(ticket);
+  // A keeper needs an interpreter first, so no launch is confirmed within the first pauses.
+  assert.deepEqual(pauses.slice(0, 2), [5, 10]);
+  assert.ok(pauses.length > 2);
+  assert.deepEqual([...new Set(pauses.slice(2))], [25]);
+});

@@ -687,6 +687,10 @@ async function startAttempt(
   }
 }
 
+// The pauses between the looks at a launch that is not confirmed yet: most confirm soon, and a
+// look only reads files.
+const LAUNCH_PAUSES_MS = [5, 10, 25] as const;
+
 async function launchReserved(
   exe: Helper,
   ticket: Ticket,
@@ -773,6 +777,7 @@ async function launchReserved(
   }
   child.unref();
   const deadline = Date.now() + 15000;
+  let looks = 0;
   do {
     if (spawnError) {
       throw failed({ error: spawnError });
@@ -797,7 +802,7 @@ async function launchReserved(
       while (!outputClosed && Date.now() < until) await delay(10);
       throw failed({ status: child.exitCode, signal: child.signalCode });
     }
-    await delay(25);
+    await delay(LAUNCH_PAUSES_MS[Math.min(looks++, LAUNCH_PAUSES_MS.length - 1)]);
   } while (Date.now() < deadline);
   throw new Error('launch-timeout');
 }
