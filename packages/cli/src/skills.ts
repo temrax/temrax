@@ -296,12 +296,33 @@ const ship161 = criteriaShip.replace(
   'Follow its SHIP section.\nSave client defaults in a separate change with `temrax agents set` and `--client`. Never hand-edit JSON.',
 );
 
-const ship = ship161
+const ship163 = ship161
   .replace(
     'In the first, empty commit, put each requested result on its own line below the title',
     'In the first, empty commit, list one requested result per line below the title',
   )
   .replace('`, e.g. `Criterion empty-order:', '`, lowercase name, e.g. `Criterion empty-order:');
+
+// A proof at a helper function can hold while the running program breaks the same promise.
+const ship = [
+  [
+    'Copy a message or number the user gave exactly as written.\n',
+    'Copy a message or number the user gave exactly as written.\nFor a package from the plan, write one line per statement of its `Check`, refusals included, measured in\nthe running program (answer, page, log), not at a helper. To prove absence, first send it through.\n',
+  ],
+  [
+    ' It notes whose work this is, so that its cost has\na name. Without a local copy use `npx temrax`.',
+    ' Without a local copy\nuse `npx temrax`.',
+  ],
+  [
+    'disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
+    'disagree, the\ndefault branch is right.',
+  ],
+  [
+    'finish the\nbackground collection with the repository and pull request number using',
+    'finish the\nbackground collection with',
+  ],
+  ['<number>`.\nThen go on, whatever it answers.', '<number>`.'],
+].reduce((text, [before, after]) => text.replace(before!, after!), ship163);
 
 const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
@@ -387,6 +408,8 @@ const commands = [
       previousShipOnMain,
       previousShipOnMainWithoutFlag,
       previousShip,
+      ship163,
+      // Upgrade fixtures read 1.6.1 from the last two entries.
       criteriaShip,
       ship161,
     ],
