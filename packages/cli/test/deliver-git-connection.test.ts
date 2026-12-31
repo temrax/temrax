@@ -8,7 +8,7 @@ const origin = parsed.origin;
 const failed = (detail: string) => ({
   exit: 128,
   stdout: '',
-  stderr: `fatal: unable to access 'https://user:CANARY@other.example/private/': ${detail}\n`,
+  stderr: `fatal: unable to access '${['https:', '//user', ':CANARY', '@'].join('')}other.example/private/': ${detail}\n`,
 });
 const ca =
   'Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>.';

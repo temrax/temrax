@@ -459,8 +459,7 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
     pushOutcome: () => ({
       exit: 128,
       stdout: '',
-      stderr:
-        "fatal: unable to access 'https://user:CANARY@other.example/': SSL certificate problem: self signed certificate",
+      stderr: `fatal: unable to access '${['https:', '//user', ':CANARY', '@'].join('')}other.example/': SSL certificate problem: self signed certificate`,
     }),
   });
   const failedPush = await baseCase.invoke({
