@@ -16,7 +16,9 @@ import {
   storeApproval,
   VerifyRefusal,
 } from '../src/index.ts';
+import { readRecordSet } from '../src/approval-store.ts';
 import { approvalOf, toyWorld, type ToyWorld } from './support/approved.ts';
+import { countGitStarts, subcommands } from './support/git-starts.ts';
 
 const refusedWith = (code: string) => (error: unknown) =>
   error instanceof VerifyRefusal && error.code === code;
@@ -62,6 +64,33 @@ test('an approval reads back from the ref with every record it names', async (t)
   // Nothing under another digest, nothing before the first approval.
   assert.equal(await readApproval(world.store, '0'.repeat(64)), null);
   assert.equal(await readApproval({ ...world.store, ref: 'refs/temrax/none' }, digest), null);
+});
+
+test('records of several kinds come from one tip by one reading, each held to its own kind', async (t) => {
+  const world = await toyWorld(t);
+  const scaffold = { digest: recordDigest(world.scaffold), kind: 'plan-scaffold' } as const;
+  const { result, starts } = await countGitStarts(world.toy.git, () =>
+    readRecordSet(world.store, {
+      scaffold,
+      plan: { digest: recordDigest(world.plan), kind: 'base-plan' },
+      contract: { digest: recordDigest(world.contract), kind: 'contract-head' },
+      approval: null,
+      unknown: { digest: '0'.repeat(64), kind: 'base-plan' },
+    }),
+  );
+  assert.deepEqual(result, {
+    scaffold: world.scaffold,
+    plan: world.plan,
+    contract: world.contract,
+    approval: null,
+    unknown: null,
+  });
+  assert.deepEqual(subcommands(starts), ['for-each-ref', 'ls-tree', 'cat-file', 'cat-file']);
+  // One record under another kind refuses the whole reading.
+  await assert.rejects(
+    readRecordSet(world.store, { scaffold, plan: { ...scaffold, kind: 'base-plan' } }),
+    refusedWith('forged_record'),
+  );
 });
 
 test('an approval survives git gc --prune=now; a blob outside the ref does not', async (t) => {
