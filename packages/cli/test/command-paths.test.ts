@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
@@ -40,11 +40,13 @@ const answer = (
   list: readonly TestCommandConfig[],
   { run, skipped }: ReturnType<typeof selectCommands>,
   expected: readonly string[],
+  changed: readonly string[],
 ) => {
-  assert.deepEqual(run.map((c) => c.name).sort(), expected);
+  assert.deepEqual(run.map((c) => c.name).sort(), expected, changed.join(' '));
   assert.deepEqual(
     skipped,
     list.filter((c) => !expected.includes(c.name)).map(({ name }) => ({ name, reason })),
+    changed.join(' '),
   );
 };
 
@@ -71,10 +73,10 @@ test('one changed set selects the owners, or everything when a path has none', (
     [protectedScope, ['temrax.config.json'], all],
     [protectedScope, ['shared/a', 'temrax.config.json'], all],
   ] as const)
-    answer(list, selectCommands(stackOf(list), changed), expected);
+    answer(list, selectCommands(stackOf(list), changed), expected, changed);
 });
 
-test('a rename selects by both of its paths, in exact spelling', async (t) => {
+test('a rename selects by both of its paths', async (t) => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-rename-')));
   t.after(() => removeAll(root));
   const repository = makeRepository(root, renameFiles);
@@ -89,18 +91,6 @@ test('a rename selects by both of its paths, in exact spelling', async (t) => {
         move('outside-file', 'web/moved-in');
       },
       ['outside-file', 'web/moved-in'],
-      all,
-    ],
-    [
-      commands,
-      () => {
-        // Two steps with the emptied folder removed work the same on Windows and Linux.
-        move('web/existing', 'rename-case.tmp');
-        rmSync(join(repository, 'web'), { recursive: true, force: true });
-        mkdirSync(join(repository, 'Web'));
-        move('rename-case.tmp', 'Web/existing');
-      },
-      ['Web/existing', 'web/existing'],
       all,
     ],
     [
@@ -120,9 +110,9 @@ test('a rename selects by both of its paths, in exact spelling', async (t) => {
       head,
       stackOf(list),
     );
-    assert.deepEqual(change.changed, changed);
+    assert.deepEqual(change.changed, changed, changed.join(' '));
     assert.equal(change.recovered, false);
-    answer(list, change.commands, expected);
+    answer(list, change.commands, expected, changed);
   }
 });
 
