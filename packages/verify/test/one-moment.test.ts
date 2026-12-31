@@ -82,7 +82,7 @@ test('a folder without a repository and a branch without a commit name nothing',
   assert.deepEqual(await commitsAt(toy, ['HEAD']), [null]);
 });
 
-test('admission asks once for HEAD, the base and the tree, and still refuses a plan of another state', async (t) => {
+test('admission names the commits once, lists the tree once and still refuses another state', async (t) => {
   const world = await toyWorld(t);
   const { result, starts } = await countGitStarts(world.toy.git, () =>
     admitPlan(world.admission()),
@@ -90,6 +90,11 @@ test('admission asks once for HEAD, the base and the tree, and still refuses a p
   assert.equal(result.outcome, 'admitted');
   assert.equal(subcommands(starts).filter((name) => name === 'rev-parse').length, 0);
   assert.equal(starts.filter(({ asked }) => asked.includes('HEAD^{commit}')).length, 1);
+  const listings = starts.filter(({ args }) => args[0] === 'ls-tree' && args.includes('-t'));
+  assert.equal(listings.length, 1);
+  world.toy.write({ 'toy/src/beta.ts': 'export const beta = 8;\n' });
+  const dirty = await admitPlan(world.admission());
+  assert.deepEqual(dirty, { outcome: 'refused', reason: 'dirty_tree' });
   world.toy.commit({ 'toy/src/beta.ts': 'export const beta = 9;\n' });
   const moved = await admitPlan(world.admission());
   assert.equal(moved.outcome, 'refused');

@@ -80,7 +80,6 @@ import {
   containingSubmodule,
   openedName,
   resolveCommit,
-  trackedEntries,
   type CheckoutIndex,
   type GitRepository,
   type TrackedEntry,
@@ -1781,7 +1780,6 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
       reason: start === 'profile_changed' ? 'profile_mismatch' : 'tree_changed',
     };
 
-  context.tracked = await trackedEntries(checkout, binding.head);
   context.linkTexts = canonicalJson(linkTexts(checkout.repository, context.tracked));
   // Reuse only under a covering tier-3 grant (REQ-STACK-003) and a journal folder read exactly.
   if (casePlan === null && input.reuse !== undefined && records !== null) {
@@ -1925,12 +1923,13 @@ async function boundState(
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
   if (at === 'start') {
-    const entries = await cleanEntries(checkout, binding.head);
-    if (!entries) return 'tree_changed';
+    const clean = await cleanEntries(checkout, binding.head);
+    if (!clean) return 'tree_changed';
+    context.tracked = clean.tracked;
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
     context.baseline = new Map(
-      entries.map((entry) => [entry, ignoreFileDigest(checkout.repository, entry)]),
+      clean.untracked.map((entry) => [entry, ignoreFileDigest(checkout.repository, entry)]),
     );
     return null;
   }
@@ -2702,9 +2701,9 @@ export async function currentReceipts(
     environmentProfileDigest(input.environment, input.tools) !== binding.profile
   )
     return false;
-  const entries = await cleanEntries(checkout, binding.head);
-  if (!entries) return false;
-  const tracked = await trackedEntries(checkout, binding.head);
+  const clean = await cleanEntries(checkout, binding.head);
+  if (!clean) return false;
+  const { untracked: entries, tracked } = clean;
   const environment = sha256(canonicalJson(sortedEntries(input.environment)));
   const policy = canonicalJson(host.policy());
   const series = commandSeries(input);

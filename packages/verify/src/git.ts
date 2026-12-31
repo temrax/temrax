@@ -1149,13 +1149,20 @@ export interface CommitIndex {
 // the owning commit, then name the entries relative to the top checkout.
 export interface CheckoutIndex extends CommitIndex {
   difference(): Promise<TreeDifference>;
+  /** The entries of the commit's tree that this index compares with the disk. */
+  trackedEntries(): Promise<readonly TrackedEntry[]>;
 }
 
-export function commitIndex(target: GitRepository, commit: string): CheckoutIndex {
+/** `listed` is the commit's tree where the same check has just listed it. */
+export function commitIndex(
+  target: GitRepository,
+  commit: string,
+  listed?: TreeEntry[],
+): CheckoutIndex {
   const parts = [{ prefix: '', index: localIndex(target, commit) }];
   let closed = false;
   const scan = async () => {
-    const tree = await treeEntries(target, commit);
+    const tree = listed ?? (await treeEntries(target, commit));
     const { issue } = await compareModules(target, commit, tree, undefined, {
       include(index, name) {
         parts.push({ prefix: name + '/', index });
@@ -1180,6 +1187,7 @@ export function commitIndex(target: GitRepository, commit: string): CheckoutInde
       const { tree, issue } = await inspect();
       return issue ? 'dirty_tree' : localDifference(target, commit, tree);
     },
+    trackedEntries: async () => (await inspect()).tree,
     untrackedFiles: (folders) => list((index) => index.untrackedFiles(folders)),
     untrackedEntries: () => list((index) => index.untrackedEntries()),
     async ignoresFolders(folders) {
@@ -1218,11 +1226,25 @@ async function cleanDifference(index: CheckoutIndex): Promise<TreeDifference> {
   return (await index.untrackedFiles(true)).length === 0 ? difference : 'dirty_tree';
 }
 
-/** The raw inputs of a clean checkout, from the very indexes used to check it. */
+/** The raw inputs of a clean checkout and its tracked entries, from the very indexes used to check it. */
 export async function cleanEntries(target: GitRepository, commit: string) {
   const index = commitIndex(target, commit);
   try {
-    return (await cleanDifference(index)) === null ? await index.untrackedEntries() : null;
+    if ((await cleanDifference(index)) !== null) return null;
+    return { untracked: await index.untrackedEntries(), tracked: await index.trackedEntries() };
+  } finally {
+    await index.close();
+  }
+}
+
+/** The submodules and then the whole checkout, both against one listing of the commit's tree. */
+export async function compareCheckout(target: GitRepository, head: string, base: string) {
+  const tree = await treeEntries(target, head);
+  const { issue } = await compareModules(target, head, tree, base);
+  if (issue) return { issue, difference: null };
+  const index = commitIndex(target, head, tree);
+  try {
+    return { issue, difference: await cleanDifference(index) };
   } finally {
     await index.close();
   }

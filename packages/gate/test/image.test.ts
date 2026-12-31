@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { surfaceImages } from '../src/index.ts';
+import { countGitStarts } from '../../verify/test/support/git-starts.ts';
 import { gateRepository } from './support/repository.ts';
 import type { GateRepository } from './support/repository.ts';
 
@@ -45,6 +46,15 @@ test('a folder prefix covers every file below it, an exact prefix only that file
   assert.equal(await image(repository, base, ['baselines/ui']), sha('[]'));
   // Nothing covered is the image of the empty list.
   assert.equal(await image(repository, base, ['missing/']), sha('[]'));
+});
+
+test('a project without surfaces has no image and needs no listing', async (t) => {
+  const repository = gateRepository(t);
+  const { result, starts } = await countGitStarts(repository.git.git, () =>
+    surfaceImages(repository.git, repository.base, []),
+  );
+  assert.deepEqual(result, []);
+  assert.equal(starts.length, 0);
 });
 
 test('several surfaces from one listing, sorted by ID', async (t) => {

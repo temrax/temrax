@@ -70,6 +70,8 @@ test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24
     moments.at(-1)!.push(start);
   }
   assert.equal(moments.length, 1 + 2 * 3, subcommands(starts).join(' '));
+  // The start keeps the very tree listing that it has compared with the disk.
+  assert.equal(subcommands(moments[0]!).filter((name) => name === 'ls-tree').length, 1);
   const before = [
     'rev-parse',
     // The checkout index identifies submodules before comparing the staged tree.
