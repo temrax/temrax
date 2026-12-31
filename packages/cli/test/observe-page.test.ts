@@ -372,6 +372,8 @@ test('a confirmed direct push appears once with its commit and the cost of the s
   assert.equal(deliveries.length, 1);
   assert.equal(deliveries[0]!.id, head);
   assert.equal(deliveries[0]!.pullRequest, null);
+  // The first of the two commits that the push brought names the delivery.
+  assert.equal(deliveries[0]!.title, 'Invented delivery');
   assert.deepEqual(
     deliveries[0]!.evidence.gate.map(({ decision, reasons }) => [decision, reasons]),
     [['merge', []]],
@@ -501,6 +503,33 @@ test('a refused or unconfirmed direct push never records a landing, even if the 
   git(work, ['update-ref', 'refs/remotes/origin/main', head]);
   assert.equal(await run(['observe'], host), 0);
   assert.equal(JSON.parse(world.world.lines.at(-1)!).deliveries, 0);
+});
+
+test('a row shows the title of its delivery as text, and the search finds it', () => {
+  const hostile = 'M1.1 <img src=x> </script>';
+  const delivered = view([call(now, undefined, '1')], [landing(1, now)]);
+  const titles = new Map([['1'.repeat(40), hostile]]);
+  const model = costModel(delivered, undefined, undefined, titles);
+  assert.equal(model.outcomes[0]!.title, hostile);
+  const column = "COLUMNS.find(column => column.key === 'outcome')";
+  assert.ok(page(model, `${column}.cell(COST.outcomes[0], '#1 ')`).includes(hostile));
+  const found = (search: string) =>
+    evaluate<number>(
+      model,
+      `select(COST, {period:'all',result:'',implementer:'',reviewer:'',search:'${search}'}, 0).outcomes.length`,
+    );
+  assert.deepEqual([found('m1.1 <IMG'), found('basket')], [1, 0]);
+  const html = renderPage({
+    format: 'temrax-ui/1',
+    generatedAt: now,
+    project: { name: 'toy/example', github: 'toy/example' },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    cost: model,
+  });
+  assert.ok(!html.includes('<img src=x>'));
+  assert.equal(dataOf(html).cost!.outcomes[0]!.title, hostile);
+  // Without a title the row is as it was.
+  assert.equal(costModel(delivered).outcomes[0]!.title, undefined);
 });
 
 test('timed-out observer sources appear in costModel and mount a notice in drawArea on the UI page', () => {

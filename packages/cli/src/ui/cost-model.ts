@@ -119,6 +119,8 @@ export interface Tokens {
 export interface Outcome {
   readonly id: string;
   readonly pullRequest: number | null;
+  /** What the commits of its last landing call it. Absent where Git does not say. */
+  readonly title?: string;
   /** `refused`: it has not landed, and the tests or the gate stopped its last delivery. */
   readonly state: 'verified' | 'earlier' | 'proof_open' | 'not_verified' | 'refused' | 'open';
   readonly proof?: ReturnType<typeof proofDisplay>;
@@ -998,13 +1000,14 @@ const UNKNOWN_REVIEW: Work = {
 };
 
 /**
- * `history` holds the configuration at the base of each landing, where it is known, and `plans` the
- * deliveries that hold only files of the plan.
+ * `history` holds the configuration at the base of each landing, where it is known, `plans` the
+ * deliveries that hold only files of the plan, and `titles` the titles by landing commit.
  */
 export function costModel(
   view: JournalView,
   history: ConfigHistory = new Map(),
   plans: ReadonlySet<string> = new Set(),
+  titles: ReadonlyMap<string, string> = new Map(),
 ): CostModel {
   const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
   const cutoff = view.leftOut ? view.setup : undefined;
@@ -1120,9 +1123,11 @@ export function costModel(
     const leftOut = missing.has('attribution/missing_source');
     const implementer = implementerOf(usages, plans.has(id) && !leftOut);
     const judged = decisionsOf(own, checked, decisionTimes);
+    const title = titles.get(landed.at(-1)?.commit ?? '');
     return {
       id,
       pullRequest,
+      ...(title === undefined ? {} : { title }),
       ...(proof ? { proof: proofDisplay(proof, known, usages, pullRequest) } : {}),
       ...(moved
         ? {
