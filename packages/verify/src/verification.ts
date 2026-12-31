@@ -40,7 +40,7 @@ import { planBinding } from './binding.ts';
 import { planScaffold } from './plan.ts';
 import { indexJournals } from './reuse.ts';
 import { countCases, inventorySteps } from './growth.ts';
-import { resolveCommit, treeOf } from './git.ts';
+import { commitsAt } from './git.ts';
 import { JournalRefusal } from './journal.ts';
 import { baseConfiguration } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -183,9 +183,9 @@ export async function deliveryGreen(
     const runs = readdirSync(journal, { withFileTypes: true });
     if (!runs.length || runs.some((run) => !run.isDirectory() || !runFolder.test(run.name)))
       return null;
-    const head = await resolveCommit(candidate, 'HEAD');
-    if (!head) return null;
-    const tree = await treeOf(candidate, head);
+    const [checkedOut] = await commitsAt(candidate, ['HEAD']);
+    if (!checkedOut) return null;
+    const { commit: head, tree } = checkedOut;
     const binding = planBinding({ head, tree, base, profile, contract, basePlan });
     const choices = [];
     for (const run of runs) {
@@ -334,11 +334,8 @@ export async function runVerification(input: VerificationInput): Promise<Verific
   let head = admit.basePlan.base;
   let tree = admit.basePlan.base;
   try {
-    const resolved = await resolveCommit(candidate, 'HEAD');
-    if (resolved !== null && resolved.length === head.length) {
-      tree = await treeOf(candidate, resolved);
-      head = resolved;
-    }
+    const [checkedOut] = await commitsAt(candidate, ['HEAD']);
+    if (checkedOut?.commit.length === head.length) ({ commit: head, tree } = checkedOut);
   } catch (error) {
     if (!isRefusal(error)) throw error;
   }

@@ -144,6 +144,8 @@ export const treePaths = () => [...changed, ...moved, alpha, beta];
 export const resolveCommit = (_git: unknown, id: string) => (id === 'HEAD' ? commit : id);
 export const surfaceImages = () => [];
 export const treeOf = () => tree;
+export const commitsAt = (_git: unknown, ids: readonly string[]) =>
+  ids.map((id) => ({ commit: id === 'HEAD' ? commit : id, tree }));
 // Only requested refs can change the snapshot. The report can append a confirmation
 // after the judgement's own final tip read but before the command's final one.
 export const refTips = (_git: unknown, refs: readonly string[]) =>

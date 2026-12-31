@@ -84,7 +84,13 @@ export type {
   WorkSettings,
   WrittenBy,
 } from '@temrax/schema/config';
-export { readConfigSource, type ConfigSource } from './config-source.ts';
+export {
+  configurationAnswer,
+  configurationQuestion,
+  readConfigSource,
+  type ConfigSource,
+  type NoConfiguration,
+} from './config-source.ts';
 
 const defaultText = JSON.stringify({
   schemaVersion: 1,

@@ -33,8 +33,7 @@ import {
   readGreenRecord,
   recheck,
   refTips,
-  resolveCommit,
-  treeOf,
+  commitsAt,
   VerifyRefusal,
   type BaseConfiguration,
   type CheckerSource,
@@ -389,11 +388,6 @@ async function receive<R extends Verdict | RoleResult>(
   return received;
 }
 
-async function commitOf(git: GitRepository, name: string, commit: string): Promise<void> {
-  if ((await resolveCommit(git, commit)) !== commit)
-    throw new Refused('git_failed', { commit: name });
-}
-
 /**
  * Judges the pull request `input.subject` and writes the decision record. Closed by default: any
  * unknown blocks with a reason, and a technical failure refuses and writes nothing.
@@ -423,13 +417,11 @@ async function readAndJudge(input: GateInput) {
           fullCommands = true;
         });
   const { changed, tree, headTree } = await reading('git_failed', async () => {
-    await commitOf(git, 'head', subject.head);
-    await commitOf(git, 'merge', subject.merge);
-    return {
-      changed: await changedPaths(git, subject.base, subject.merge),
-      tree: await treeOf(git, subject.merge),
-      headTree: await treeOf(git, subject.head),
-    };
+    const [head, merge] = await commitsAt(git, [subject.head, subject.merge]);
+    if (head?.commit !== subject.head) throw new Refused('git_failed', { commit: 'head' });
+    if (merge?.commit !== subject.merge) throw new Refused('git_failed', { commit: 'merge' });
+    const changed = await changedPaths(git, subject.base, subject.merge);
+    return { changed, tree: merge.tree, headTree: head.tree };
   });
 
   const {

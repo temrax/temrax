@@ -460,6 +460,9 @@ export function decodeText(bytes: Uint8Array): string {
 
 export const objectIdPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
+/** The old value that lets `update-ref` only create a ref: zeros in the length of the repository's IDs. */
+export const absentRef = (commit: string): string => '0'.repeat(commit.length);
+
 /** The commit a revision names, or `null` when it names none. */
 export async function resolveCommit(
   target: GitRepository,
@@ -484,6 +487,72 @@ export async function treeOf(target: GitRepository, commit: string): Promise<str
   ).trim();
   if (!objectIdPattern.test(tree)) throw new VerifyRefusal('git_failed');
   return tree;
+}
+
+export function verifyGitObjectHash(oid: string, type: 'commit' | 'tree', bytes: Buffer): boolean {
+  const algorithm = oid.length === 64 ? 'sha256' : 'sha1';
+  const actual = createHash(algorithm)
+    .update(`${type} ${bytes.length}\0`, 'utf8')
+    .update(bytes)
+    .digest('hex');
+  return actual === oid;
+}
+
+/** A commit and the tree that its content names. */
+export interface CommitAndTree {
+  readonly commit: string;
+  readonly tree: string;
+}
+
+/**
+ * The commits that `HEAD` and full IDs name at one moment, by one Git start; `null` for any other
+ * name and for one that is no commit. Each tree comes from the content of the very commit found, so a
+ * branch that moves meanwhile never mixes two commits, and the content has to hash to the commit's ID.
+ * The tree of a commit named by its ID has to be there as well. For `HEAD` it is not asked for: a
+ * verification that goes on lists it next.
+ */
+export async function commitsAt(
+  target: GitRepository,
+  revisions: readonly string[],
+): Promise<readonly (CommitAndTree | null)[]> {
+  const isAsked = (revision: string) => revision === 'HEAD' || objectIdPattern.test(revision);
+  const names = revisions
+    .filter(isAsked)
+    .flatMap((name) => [`${name}^{commit}`, ...(name === 'HEAD' ? [] : [`${name}^{tree}`])]);
+  if (names.length === 0) return revisions.map(() => null);
+  const answer = await runGit(
+    target,
+    ['cat-file', '--batch'],
+    Buffer.from(names.join('\n') + '\n', 'utf8'),
+  );
+  // Without a single answer Git could not open the repository, which then has no such commit.
+  if (answer.code !== 0 && answer.stdout.length === 0) return revisions.map(() => null);
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  let start = 0;
+  const found = revisions.map((revision) => {
+    if (!isAsked(revision)) return null;
+    const entry = batchEntry(answer.stdout, start);
+    const top = revision === 'HEAD' ? null : batchEntry(answer.stdout, entry.end);
+    start = top?.end ?? entry.end;
+    if (entry.header === `${revision}^{commit} missing`) return null;
+    // Git writes the ID of a tree in lowercase and takes it in either case.
+    const named = /^tree ([0-9a-f]+)\n/iu.exec(entry.bytes?.toString('latin1') ?? '')?.[1];
+    const tree = named?.toLowerCase();
+    if (
+      entry.type !== 'commit' ||
+      tree?.length !== entry.object.length ||
+      !verifyGitObjectHash(entry.object, 'commit', entry.bytes)
+    )
+      throw new VerifyRefusal('git_failed');
+    if (top === null) return { commit: entry.object, tree };
+    // A tag leads to a commit of another ID.
+    if (entry.object !== revision) return null;
+    if (top.type !== 'tree' || top.object !== tree || !verifyGitObjectHash(tree, 'tree', top.bytes))
+      throw new VerifyRefusal('git_failed');
+    return { commit: entry.object, tree };
+  });
+  if (start !== answer.stdout.length) throw new VerifyRefusal('git_failed');
+  return found;
 }
 
 /** Whether `older` is an ancestor of (or equal to) `newer`. */
@@ -1092,13 +1161,20 @@ export interface CommitIndex {
 // the owning commit, then name the entries relative to the top checkout.
 export interface CheckoutIndex extends CommitIndex {
   difference(): Promise<TreeDifference>;
+  /** The entries of the commit's tree that this index compares with the disk. */
+  trackedEntries(): Promise<readonly TrackedEntry[]>;
 }
 
-export function commitIndex(target: GitRepository, commit: string): CheckoutIndex {
+/** `listed` is the commit's tree where the same check has just listed it. */
+export function commitIndex(
+  target: GitRepository,
+  commit: string,
+  listed?: TreeEntry[],
+): CheckoutIndex {
   const parts = [{ prefix: '', index: localIndex(target, commit) }];
   let closed = false;
   const scan = async () => {
-    const tree = await treeEntries(target, commit);
+    const tree = listed ?? (await treeEntries(target, commit));
     const { issue } = await compareModules(target, commit, tree, undefined, {
       include(index, name) {
         parts.push({ prefix: name + '/', index });
@@ -1123,6 +1199,7 @@ export function commitIndex(target: GitRepository, commit: string): CheckoutInde
       const { tree, issue } = await inspect();
       return issue ? 'dirty_tree' : localDifference(target, commit, tree);
     },
+    trackedEntries: async () => (await inspect()).tree,
     untrackedFiles: (folders) => list((index) => index.untrackedFiles(folders)),
     untrackedEntries: () => list((index) => index.untrackedEntries()),
     async ignoresFolders(folders) {
@@ -1161,11 +1238,25 @@ async function cleanDifference(index: CheckoutIndex): Promise<TreeDifference> {
   return (await index.untrackedFiles(true)).length === 0 ? difference : 'dirty_tree';
 }
 
-/** The raw inputs of a clean checkout, from the very indexes used to check it. */
+/** The raw inputs of a clean checkout and its tracked entries, from the very indexes used to check it. */
 export async function cleanEntries(target: GitRepository, commit: string) {
   const index = commitIndex(target, commit);
   try {
-    return (await cleanDifference(index)) === null ? await index.untrackedEntries() : null;
+    if ((await cleanDifference(index)) !== null) return null;
+    return { untracked: await index.untrackedEntries(), tracked: await index.trackedEntries() };
+  } finally {
+    await index.close();
+  }
+}
+
+/** The submodules and then the whole checkout, both against one listing of the commit's tree. */
+export async function compareCheckout(target: GitRepository, head: string, base: string) {
+  const tree = await treeEntries(target, head);
+  const { issue } = await compareModules(target, head, tree, base);
+  if (issue) return { issue, difference: null };
+  const index = commitIndex(target, head, tree);
+  try {
+    return { issue, difference: await cleanDifference(index) };
   } finally {
     await index.close();
   }
@@ -2060,6 +2151,19 @@ export function commitContents(
   return typedContents(target, commits, 'commit');
 }
 
+/** One answer of `cat-file --batch`: its header, and the object with its bytes where it names one. */
+function batchEntry(output: Buffer, start: number) {
+  const lineEnd = output.indexOf(0x0a, start);
+  if (lineEnd < 0) throw new VerifyRefusal('git_failed');
+  const header = decodeText(output.subarray(start, lineEnd));
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
+  if (!match) return { header, type: null, end: lineEnd + 1 };
+  const end = lineEnd + 1 + Number(match[3]);
+  if (end >= output.length || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
+  const bytes = output.subarray(lineEnd + 1, end);
+  return { header, object: match[1]!, type: match[2]!, bytes, end: end + 1 };
+}
+
 async function typedContents(
   target: GitRepository,
   objects: readonly string[],
@@ -2078,15 +2182,10 @@ async function typedContents(
   const output = answer.stdout;
   let start = 0;
   for (const object of asked) {
-    const lineEnd = output.indexOf(0x0a, start);
-    if (lineEnd < 0) throw new VerifyRefusal('git_failed');
-    const header = decodeText(output.subarray(start, lineEnd));
-    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
-    if (!match || match[1] !== object || match[2] !== type) throw new VerifyRefusal('git_failed');
-    const end = lineEnd + 1 + Number(match[3]);
-    if (end >= output.length || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
-    contents.set(object, output.subarray(lineEnd + 1, end));
-    start = end + 1;
+    const entry = batchEntry(output, start);
+    if (entry.type !== type || entry.object !== object) throw new VerifyRefusal('git_failed');
+    contents.set(object, entry.bytes);
+    start = entry.end;
   }
   if (start !== output.length) throw new VerifyRefusal('git_failed');
   return contents;

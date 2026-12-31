@@ -79,6 +79,7 @@ export { admitPlan, type Admission, type AdmissionInput } from './admission.ts';
 export {
   baseConfiguration,
   checkProvenance,
+  configurationBytes,
   verifierLocation,
   type BaseConfiguration,
   type CheckerRole,
@@ -115,6 +116,7 @@ export {
   workingTreeDifference,
   mergeBase,
   refTips,
+  commitsAt,
   resolveCommit,
   reportsName,
   reportsFixedValue,
