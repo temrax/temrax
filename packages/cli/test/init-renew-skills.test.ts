@@ -166,6 +166,7 @@ test('DEFINE and SHIP ask what changes for those who use it today, and DEFINE re
   const texts = named('temrax-define');
   const old = texts[0]!.previous.find((text) => text.includes('with the line `Criterion none'))!;
   assert.doesNotMatch(old, /data changes for whom/u);
+  assert.match(texts[0]!.text, /stands only under "Source" is not covered\./u);
   for (const { text } of [...texts, ...named('temrax-ship')])
     assert.match(
       text.replaceAll('\n', ' '),
