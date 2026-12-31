@@ -77,7 +77,7 @@ function entries(value: unknown): string[] {
   );
 }
 
-function ignoredEntry({ paths, ignored }: PresetProject, member: WorkspaceMember) {
+function entryFiles({ paths }: PresetProject, member: WorkspaceMember) {
   const { manifest, folder } = member;
   const targets = entries(manifest['exports'] ?? [manifest['main'], manifest['types']]);
   // Mixed source and generated entry points depend on the runner's resolution conditions.
@@ -91,8 +91,7 @@ function ignoredEntry({ paths, ignored }: PresetProject, member: WorkspaceMember
     )
   )
     return null;
-  const files = targets.map((path) => posix.join(folder, path));
-  return files.every((path) => ignored?.(path)) ? files[0] : null;
+  return targets.map((path) => posix.join(folder, path));
 }
 
 function sourceMapping(project: PresetProject, scope: string, name: string) {
@@ -149,11 +148,18 @@ export function workspaceBuildNotes(suite: Suite): string[] {
   const builds = new Set<string>();
   const notes: string[] = [];
   const missing: string[] = [];
+  const packages: { member: WorkspaceMember; name: string; files: string[] }[] = [];
   for (const member of memberMap.values()) {
     const { name } = member;
     if (!name || !needs.has(name) || !/^(?:@[\w.-]+\/)?[\w][\w.-]*$/u.test(name)) continue;
-    const file = ignoredEntry(project, member);
-    if (!file || configFolders.some((folder) => sourceMapping(project, folder, name))) continue;
+    const files = entryFiles(project, member);
+    if (files) packages.push({ member, name, files });
+  }
+  const candidates = () => packages.flatMap(({ files }) => files);
+  for (const { member, name, files } of packages) {
+    if (!files.every((path) => project.ignored?.(path, candidates))) continue;
+    if (configFolders.some((folder) => sourceMapping(project, folder, name))) continue;
+    const file = files[0]!;
     const build = buildCommand(suite, member);
     const cause = `"${name}" points to "${posix.join(cwdPrefix, file)}"`;
     if (!build || !script) {
