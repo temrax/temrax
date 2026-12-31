@@ -76,6 +76,25 @@ test('a replacement names each pull request that used rounds, once per pull requ
   assert.equal((await invoke('run', EXIT.passed)).hint, '4 review rounds used, 0 left' + links);
 });
 
+test('a used-up role names the rounds of the replaced pull request too, without new fields', async (t) => {
+  const { p, invoke, state } = setup(t);
+  state.role = true;
+  p.api.answer = 'State: finished\n\nNothing is missing.';
+  for (const change of [2, 3]) {
+    await invoke('run', EXIT.passed);
+    p.head = p.commitOn(p.head, edit(change));
+  }
+  const own = await invoke('run', EXIT.domainBlocked);
+  assert.doesNotMatch(own.hint, /pull request #/u);
+  state.number = 8;
+  const link = '2 review rounds used, 0 left (2 in pull request #7 for the same change).';
+  for (const action of ['run', 'status'] as const) {
+    const answer = await invoke(action, action === 'run' ? EXIT.domainBlocked : EXIT.passed);
+    assert.ok(answer.hint.endsWith(link), answer.hint);
+    assert.equal('roundsUsed' in answer, false);
+  }
+});
+
 test('without linked rounds the hint stays unchanged', async (t) => {
   const { p, invoke } = setup(t);
   p.api.answer = APPROVE;

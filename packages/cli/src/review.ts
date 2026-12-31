@@ -1659,7 +1659,10 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
   const rounds = reviewSettings(config).rounds;
   const progress =
     target.operation !== 'review' || planned.roundsUsed === undefined
-      ? {}
+      ? // A role names no counts of its own, only what another pull request used of its limit.
+        spent === null
+        ? {}
+        : { hint: withLinkedRounds(planned, spent) }
       : plan?.status === 'current' || planned.linkedRounds?.size
         ? roundSummary(
             planned.roundsUsed,
@@ -2216,10 +2219,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       here === null ? namedWays(host, options, !!request.words) : hereWays(!!request.words),
       uncorrected,
     );
-  const exhaustedHint = () => {
-    const hint = spent(false);
-    return target.operation === 'review' ? withLinkedRounds(planned, hint) : hint;
-  };
+  const exhaustedHint = () => withLinkedRounds(planned, spent(false));
   const next = (answer: DomainAnswer, open: string | null = null) => {
     const hint = here === null ? '' : nextStep(chosen, answer, open, !!request.words);
     const advice =
