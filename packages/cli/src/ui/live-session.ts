@@ -3,18 +3,24 @@ import { startedByClient } from '@temrax/telemetry';
 import { isCiEnvironment } from '@temrax/router';
 import { observerProgram } from '@temrax/observer';
 import { type FSWatcher, lstatSync, watch } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
-import { mainCheckoutFolder, rootState } from '../observe-root.ts';
+import { linkedGitFolder, mainCheckoutFolder, rootState } from '../observe-root.ts';
+import { hostPath } from '../options.ts';
 import { placesOf, realHome } from '../places.ts';
 import { agentsModel, DEFAULT_CREDENTIAL_NAMES } from './agents-model.ts';
 import { remoteFileHint } from './browser.ts';
 import { handleKeyAction } from './key-action.ts';
 import type { PageSnapshot, PreviousPage } from './last-page.ts';
 import { liveShell, type PageData } from './page.ts';
-import { coversCurrentInput, stopRequested, type ReadPosition } from './live-inputs.ts';
+import {
+  coversCurrentInput,
+  projectPosition,
+  stopRequested,
+  type ReadPosition,
+} from './live-inputs.ts';
 import { startLivePage, type LiveActions, type LivePage } from './live-service.ts';
 import { handleModelsRefreshAction } from './models-refresh-action.ts';
 import { handleAgentSaveAction } from './save-action.ts';
@@ -81,17 +87,23 @@ type ReaderNotice =
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
 function watchProject(
   repository: string,
+  configDir: string | undefined,
   changed: (store: boolean) => void,
   lockChanged: () => void,
 ) {
   const watchers: FSWatcher[] = [];
-  function observe(folder: string, accept: RegExp, recursive = false, store = false) {
+  function observe(
+    folder: string,
+    accept: RegExp | readonly string[],
+    recursive = false,
+    store = false,
+  ) {
     try {
       if (rootState(process.platform, folder) !== 'folder') return;
       const listener = watch(folder, { recursive }, (_event, file) => {
         const name = file?.replaceAll('\\', '/');
         if (store && name === 'collector.lock') return lockChanged();
-        if (!name || accept.test(name))
+        if (!name || (accept instanceof RegExp ? accept.test(name) : accept.includes(name)))
           changed(
             store || !!(recursive && name?.startsWith('temrax/') && name.endsWith('/journal')),
           );
@@ -103,8 +115,18 @@ function watchProject(
     }
   }
   const git = join(mainCheckoutFolder(repository), '.git');
-  observe(repository, /^temrax\.config\.json$/u);
-  observe(git, /^(?:HEAD|packed-refs|config)$/u);
+  const local = linkedGitFolder(repository) ?? git;
+  const files = new Map<string, string[]>();
+  function include(folder: string, ...names: string[]) {
+    files.set(folder, [...(files.get(folder) ?? []), ...names]);
+  }
+  include(repository, 'temrax.config.json');
+  if (configDir && configDir !== repository) include(configDir, 'temrax.config.json');
+  include(git, 'HEAD', 'config');
+  if (local !== git) include(local, 'HEAD');
+  include(local, 'config.worktree');
+  for (const [folder, names] of files)
+    observe(folder, folder === git ? [...names, 'packed-refs'] : names);
   observe(
     join(git, 'refs'),
     /^(?:heads|remotes|temrax\/(?:proofs|approvals|decisions|.+\/journal))(?:\/|$)/u,
@@ -112,6 +134,7 @@ function watchProject(
   );
   const permanent = watchers.length;
   return {
+    position: () => projectPosition(git, files),
     stream(folder: string) {
       for (const previous of watchers.splice(permanent)) previous.close();
       observe(folder, /^(?:inbox|journal)$/u, false, true);
@@ -183,6 +206,9 @@ function watchPublications(
   warn: (text: string) => void,
   verifiedKeys: VerifiedKeyStore,
 ) {
+  const configIndex = argv.indexOf('--config-dir');
+  const configDir =
+    configIndex < 0 ? undefined : resolve(hostPath(host, argv[configIndex + 1]!, '--config-dir'));
   const module = import.meta.url.endsWith('.ts') ? './live-reader.ts' : './live-reader.js';
   const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const released = Promise.withResolvers<void>();
@@ -200,7 +226,8 @@ function watchPublications(
   let pending = false;
   let busy = false;
   let lockMoved = false;
-  let projectChanged = true;
+  let projectAtStart: string | null = null;
+  let checkProject = true;
   let collectAgentsEpoch = 0;
   const retries = [2_000, 5_000, 10_000];
   let failures = 0;
@@ -209,10 +236,17 @@ function watchPublications(
   let stopped = false;
   let scheduled: NodeJS.Timeout | undefined;
   function refresh() {
+    scheduled = undefined;
     if (stopped || running) return;
     pending = false;
-    if (!projectChanged && read && coversCurrentInput(read)) return;
-    projectChanged = false;
+    if (page.isConnected?.() === false) return;
+    const covered = projectAtStart !== null && read && coversCurrentInput(read);
+    if (covered && !checkProject) return;
+    // Take the baseline before collection. A missed edit during the read must remain visible.
+    const current = watchers.position();
+    checkProject = false;
+    if (covered && current === projectAtStart) return;
+    projectAtStart = current;
     collectAgentsEpoch = page.agentsEpoch?.() ?? 0;
     running = Promise.withResolvers<void>();
     lockMoved = false;
@@ -220,14 +254,14 @@ function watchPublications(
     reader.postMessage('collect');
   }
   function changed(store: boolean) {
-    if (stopped) return;
-    if (!store) projectChanged = true;
+    if (stopped || page.isConnected?.() === false) return;
+    if (!store) checkProject = true;
     pending = true;
     if (running) return;
     clearTimeout(scheduled);
     scheduled = setTimeout(refresh, 500);
   }
-  const watchers = watchProject(repository, changed, () => {
+  const watchers = watchProject(repository, configDir, changed, () => {
     // The other collector may finish before its busy reply reaches us. Our own successful
     // collection also moves the lock and must never schedule another collection.
     if (running) lockMoved = true;
@@ -276,7 +310,7 @@ function watchPublications(
           collectAgentsEpoch,
         ) === true;
       if (message.phase === 'fresh' && preservedAgents) {
-        projectChanged = true;
+        projectAtStart = null;
         pending = true;
       }
       if (message.phase === 'prior') page.refreshing();
@@ -294,7 +328,7 @@ function watchPublications(
     if (message.kind === 'failed') {
       failed(message.result, message.message);
       // A failed attempt never proves we caught up, even if the journal did not move.
-      projectChanged = true;
+      projectAtStart = null;
       const delay = retries[failures++] ?? 30_000;
       if (busy && lockMoved) changed(true);
       else scheduled = setTimeout(refresh, delay);
@@ -318,6 +352,11 @@ function watchPublications(
   });
   refresh();
   return {
+    checkInputs() {
+      checkProject = true;
+      if (running) pending = true;
+      else if (!scheduled) refresh();
+    },
     get collecting() {
       return running?.promise;
     },
@@ -443,13 +482,13 @@ export async function runLivePage(
   gitOption?: string,
 ): Promise<'live' | 'port-refused' | 'unavailable'> {
   const verifiedKeys = createVerifiedKeyStore();
+  let reader: ReturnType<typeof watchPublications> | undefined;
   let page: LivePage;
   try {
-    page = await start(
-      liveShell(),
-      undefined,
-      liveActionsFor(host, repository, gitOption, verifiedKeys),
-    );
+    page = await start(liveShell(), undefined, {
+      ...liveActionsFor(host, repository, gitOption, verifiedKeys),
+      checkInputs: () => reader?.checkInputs(),
+    });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException | null;
     if (
@@ -459,7 +498,6 @@ export async function runLivePage(
       return 'port-refused';
     return 'unavailable';
   }
-  let reader: ReturnType<typeof watchPublications> | undefined;
   let output: Result | undefined;
   const interrupted = Promise.withResolvers<void>();
   let exit: number | undefined;

@@ -36,13 +36,25 @@ export { checkoutOf };
 
 export const insideCheckout = (root: string) => checkoutOf(root) !== null;
 
+/** A linked checkout keeps its own HEAD beside the gitdir backlink. */
+export function linkedGitFolder(checkout: string): string | undefined {
+  const pointer = join(checkout, '.git');
+  try {
+    if (!lstatSync(pointer).isFile()) return undefined;
+    const path = /^gitdir: (.+?)\r?\n?$/u.exec(readFileSync(pointer, 'utf8'))?.[1];
+    const linked = path && resolve(checkout, path);
+    if (linked && /[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/u.test(linked)) return linked;
+  } catch {
+    // A project without readable Git metadata can still display its status.
+  }
+  return undefined;
+}
+
 /** Main checkout path for a worktree or main repository (without invoking Git). */
 export function mainCheckoutFolder(checkout: string): string {
   try {
-    const text = readFileSync(join(checkout, '.git'), 'utf8');
-    const main = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/u.exec(text)?.[1];
-    const resolved = main === undefined ? checkout : resolve(checkout, main);
-    return realpathSync.native(resolved);
+    const linked = linkedGitFolder(checkout);
+    return realpathSync.native(linked ? resolve(linked, '../../..') : checkout);
   } catch {
     try {
       return realpathSync.native(checkout);
