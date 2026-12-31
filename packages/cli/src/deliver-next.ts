@@ -1,8 +1,7 @@
 // Exact post-merge commands offered after a confirmed `temrax deliver`: update the main checkout
 // and remove the linked worktree. Temrax never runs either itself.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { statSync } from 'node:fs';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
 import { printedPath } from './printed-path.ts';
 import { shellWord } from './shell-word.ts';
@@ -19,24 +18,27 @@ export interface PostMergeNext {
   readonly note: string;
 }
 
-function realOrResolved(target: string): string {
+/** The folder's identity on its file system, or `null` where it has none that can be read. */
+function identityOf(target: string): string | null {
   try {
-    return realpathSync.native(target);
+    const { dev, ino } = statSync(target, { bigint: true });
+    return ino === 0n ? null : `${dev}:${ino}`;
   } catch {
-    return resolve(target);
+    return null;
   }
 }
 
-function normalizedPath(target: string, platform: NodeJS.Platform): string {
-  const real = realOrResolved(target);
-  // Only Windows takes a backslash for a separator and ignores case. Elsewhere both are part of a name,
-  // and macOS answers with the case on disk itself.
-  const value = platform === 'win32' ? real.replaceAll('\\', '/').toLowerCase() : real;
-  return value.replace(/\/+$/u, '');
-}
-
+/**
+ * Whether two paths name one folder. The file system answers, since case tells two folders apart on some
+ * volumes and not on others, Windows ones included. Without an answer only the same spelling counts.
+ */
 function samePath(left: string, right: string, platform: NodeJS.Platform): boolean {
-  return normalizedPath(left, platform) === normalizedPath(right, platform);
+  const [a, b] = [identityOf(left), identityOf(right)];
+  if (a !== null && b !== null) return a === b;
+  // Both paths are absolute already. Resolving them here would read them by this computer's rules.
+  const spelled = (path: string) =>
+    (platform === 'win32' ? path.replaceAll('\\', '/') : path).replace(/\/+$/u, '');
+  return spelled(left) === spelled(right);
 }
 
 /** Parses `git worktree list --porcelain -z` output into worktree entries. */
