@@ -1,6 +1,7 @@
 // Pure in-memory harness for `applyTemplate` and `withReviewers` decisions in `agents-*.test.ts`.
 // Mirrors the CLI option-to-Choice/Reviewers translation without creating a Git repository on disk.
 import { isDeepStrictEqual } from 'node:util';
+import { resolveConfig } from '@temrax/core/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { providerOf, PROVIDERS } from '../../src/agents/computer.ts';
 import {
@@ -109,6 +110,7 @@ export function memoryProject(initial: object): MemoryProject {
         pay: options.pay,
       };
       const after = clone(applyTemplate(before, choice)) as JsonObject;
+      resolveConfig({ project: JSON.stringify(after) });
       const changed = !isDeepStrictEqual(before, after);
       state.file = after;
       return { changed, file: after };
@@ -124,6 +126,7 @@ export function memoryProject(initial: object): MemoryProject {
         };
       });
       const after = clone(withReviewers(before, rows)) as JsonObject;
+      resolveConfig({ project: JSON.stringify(after) });
       const changed = !isDeepStrictEqual(before, after);
       state.file = after;
       return { changed, file: after };

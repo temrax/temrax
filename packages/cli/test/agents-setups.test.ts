@@ -461,13 +461,13 @@ test('another effort keeps the key of a model, and a client keeps the profile of
   assert.ok(named.includes('anthropic'), named.join());
 });
 
-test('a vendor beside a named model of its own is the next one, again on the second call', () => {
-  const project = memoryProject(example());
+test('a vendor beside a named model of its own is the next one, again on the second call', async (t) => {
+  const project = makeProject(t, example());
   const works = [
-    { writtenBy: 'anthropic', by: 'gemini-4-carbon:high,google' },
-    { writtenBy: 'openai', by: 'google' },
-  ] as const;
-  project.review(...works);
+    ...['--written-by', 'anthropic', '--by', 'gemini-4-carbon:high,google'],
+    ...['--written-by', 'openai', '--by', 'google'],
+  ];
+  await reviewed(project, ...works);
   const models = () =>
     fileOf(project).review.writtenBy.map(({ profiles }: { profiles: string[] }) =>
       profiles.map(
@@ -475,12 +475,12 @@ test('a vendor beside a named model of its own is the next one, again on the sec
       ),
     );
   assert.deepEqual(models(), [['gemini-4-carbon', 'gemini-4-neon'], ['gemini-4-neon']]);
-  const before = structuredClone(project.file);
-  project.review(...works);
-  assert.deepEqual(project.file, before);
+  const before = textOf(project);
+  await reviewed(project, ...works);
+  assert.equal(textOf(project), before);
   // Its own list comes first.
-  project.review({ writtenBy: 'openai', by: 'gemini-4-carbon:high' });
-  project.review({ writtenBy: 'openai', by: 'google' });
+  await reviewed(project, '--written-by', 'openai', '--by', 'gemini-4-carbon:high');
+  await reviewed(project, '--written-by', 'openai', '--by', 'google');
   assert.deepEqual(models()[1], ['gemini-4-carbon']);
 });
 
@@ -544,14 +544,14 @@ test('a first setup commits the profile that nextest needs', async (t) => {
   );
 });
 
-test('a model that only the project knows can review and write', () => {
+test('a model that only the project knows can review and write', async (t) => {
   const house = profile('house', 'openai', 'gpt', 'house-model');
-  const project = memoryWith((file) => {
+  const project = projectWith(t, (file) => {
     file.models.push(house);
   });
-  project.apply('review', { reviewers: 'house-model:high' });
+  await apply(project, 'review', '--reviewers', 'house-model:high');
   assert.deepEqual(listOf(project, 'review'), ['house']);
-  project.review({ writtenBy: 'house-model', by: 'anthropic' });
+  await reviewed(project, '--written-by', 'house-model', '--by', 'anthropic');
   assert.deepEqual(fileOf(project).review.writtenBy, [
     { role: 'review', model: 'house-model', profiles: ['anthropic-review'] },
   ]);
