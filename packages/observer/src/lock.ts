@@ -25,9 +25,11 @@ export interface Lease {
 
 export type LockOutcome =
   | { readonly status: 'acquired'; readonly lease: Lease }
-  | { readonly status: 'busy' | 'unreadable' };
+  | { readonly status: 'busy'; readonly sameProject?: true }
+  | { readonly status: 'unreadable' };
 
 interface Owner {
+  readonly project?: string;
   readonly pid: number;
   readonly startedAt: string;
   readonly token: string;
@@ -207,6 +209,8 @@ function withHandoff<T>(folder: string, mode: 'acquire' | 'release', work: () =>
 }
 
 export interface LockOptions {
+  /** Project digest only. A named stream folder can be shared by different projects. */
+  readonly project?: string | undefined;
   /**
    * The folder a stale lock is moved to. The caller creates and checks it like every other
    * namespace folder, so a retired lock never leaves the namespace.
@@ -219,7 +223,7 @@ export interface LockOptions {
 /** Takes the lock below `folder` without waiting; a live owner makes the result `busy`. */
 export function acquireLock(
   folder: string,
-  { retired, now = new Date(), staleAfterMs = 10 * 60 * 1000 }: LockOptions,
+  { retired, project, now = new Date(), staleAfterMs = 10 * 60 * 1000 }: LockOptions,
 ): LockOutcome {
   const lock = join(folder, 'collector.lock');
   const token = randomBytes(16).toString('hex');
@@ -228,7 +232,7 @@ export function acquireLock(
     mkdirSync(staging, { mode: 0o700 });
     writeFileSync(
       join(staging, 'owner.json'),
-      `${JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), token })}\n`,
+      `${JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), token, project })}\n`,
       { flag: 'wx', mode: 0o600 },
     );
     let recovered: Lease['recovered'] = null;
@@ -261,7 +265,10 @@ export function acquireLock(
             return { status: 'unreadable' };
           }
           const age = now.getTime() - Date.parse(owner.startedAt);
-          if (alive(owner.pid) && age <= staleAfterMs) return { status: 'busy' };
+          if (alive(owner.pid) && age <= staleAfterMs)
+            return project && owner.project === project
+              ? { status: 'busy', sameProject: true }
+              : { status: 'busy' };
           try {
             renameSync(lock, join(retired, owner.token));
           } catch (error) {
