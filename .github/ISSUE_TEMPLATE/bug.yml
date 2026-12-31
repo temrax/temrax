@@ -45,14 +45,14 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Include the relevant component and commands. For installation, tool or sandbox problems, summarize the relevant check from `npx temrax doctor`.
+      description: Include the relevant component and commands. For installation, tool, sandbox or report problems, add a short redacted summary from `npx temrax doctor` or `observe` without local home paths.
     validations:
       required: true
   - type: textarea
     id: diagnostic
     attributes:
       label: JSON line from Temrax, if available
-      description: Keep only `refusal`, `reason` and `message` when present. Remove sensitive details from the values before posting.
+      description: Keep only `command`, `exit`, `outcome`, `stage`, `refusal`, `reason` and `message` when present. Remove personal names, local paths, repository names and other sensitive details from the values before posting.
       render: json
   - type: textarea
     id: result

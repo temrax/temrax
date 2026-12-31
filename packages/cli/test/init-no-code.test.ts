@@ -47,6 +47,11 @@ test('a repository with only documents gets the planning commands, and the first
     assert.equal(existsSync(configuration), false);
     for (const name of ['AGENTS.md', ...skillFiles.map((file) => file.name)])
       assert.ok(first.answer.changed.includes(name), name);
+    // A later session never saw this answer, so SPEC itself says what comes before the first landing.
+    assert.match(
+      readFileSync(join(p.folder, '.claude/skills/temrax-spec/SKILL.md'), 'utf8'),
+      /has no `temrax\.config\.json`, nothing can land: .*run `temrax init` there/su,
+    );
 
     commitAll(p.folder, {});
     const again = await p.init();

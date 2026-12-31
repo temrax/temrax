@@ -101,6 +101,12 @@ when the gate counted a required review. The commits a fast-forward brought belo
 of it. A head is older than its merge, so `mergedAt` is the time the store took the decision. A
 project with a pattern keeps the subject rule for every merge a subject names.
 
+Numbers start again when a project moves to a new repository or a fork, but its history keeps the old
+ones. Without a pattern, the first landing of a number that a decision names in one of these two cases
+is the delivery with that number. An earlier landing with the same number stays a commit of the main
+line without a delivery. A later one belongs to the delivery and needs its own decision. When no decision
+names a landing of the number, all of them stay one delivery.
+
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
 `attributeUsage` of `@temrax/telemetry` gives a session's usage to the work unit of the one window
