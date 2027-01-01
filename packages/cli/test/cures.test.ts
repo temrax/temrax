@@ -790,11 +790,11 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
   const flakyPassed = { ...command([]), name: 'sibling', exit: 0 };
   assert.equal(
     runCure('interrupted', [], [interruptedWithOutput]),
-    'The test command ended before its result could be read; the file under "output" holds what it printed. Containers or background services that the tests started may still be running; Temrax does not end them.',
+    'The test command ended before its result could be read; the file under "output" holds what it printed.',
   );
   assert.equal(
     runCure('interrupted', [], [interruptedSilent]),
-    'The test command ended before its result could be read, and it printed nothing. Containers or background services that the tests started may still be running; Temrax does not end them.',
+    'The test command ended before its result could be read, and it printed nothing.',
   );
   assert.equal(
     runCure(
@@ -811,7 +811,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
         ['maven', ['TemraxTrialTest.red\x1b[31m\u009b0m']],
       ]),
     ),
-    'The test command ended before its result could be read after "TemraxTrialTest.red\\u001b[31m?0m" failed on the first attempt; the file under "output" holds what it printed. Containers or background services that the tests started may still be running; Temrax does not end them.',
+    'The test command ended before its result could be read after "TemraxTrialTest.red\\u001b[31m?0m" failed on the first attempt; the file under "output" holds what it printed.',
   );
   assert.equal(
     runCure(
@@ -986,7 +986,7 @@ test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, an
 test('V1.127 Part A: redTest wording stays focused and names no environment guess', () => {
   assert.equal(
     cures.redTest,
-    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again. Containers or background services that the tests started may still be running; Temrax does not end them.',
+    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
   );
   assert.doesNotMatch(cures.redTest, /variable|evidence\.stack|environment/iu);
   assert.doesNotMatch(cures.redTestOfCommand, /variable|evidence\.stack|environment/iu);

@@ -405,7 +405,7 @@ export const cures = {
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
-    `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. Running the same command again is allowed and can be enough when the tests usually finish within that time. If they need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json in a commit of its own on the default branch, the way your project changes that branch: a delivery of that change would still run under the old limit. ${LEFT_RUNNING}`,
+    `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. Running the same command again is allowed and can be enough when the tests usually finish within that time. If they need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json in a commit of its own on the default branch, the way your project changes that branch: a delivery of that change would still run under the old limit.`,
   interruptedCommand: (firstFailed: readonly string[], hasOutput: boolean) => {
     const failedPart =
       firstFailed.length === 0 ? '' : ` after ${someOf(firstFailed)} failed on the first attempt`;
@@ -413,14 +413,14 @@ export const cures = {
       ? '; the file under "output" holds what it printed.'
       : ', and it printed nothing.';
     const ended = `The test command ended before its result could be read${failedPart}${outputPart}`;
-    return `${ended.replaceAll(/\p{Cc}/gu, '?')} ${LEFT_RUNNING}`;
+    return ended.replaceAll(/\p{Cc}/gu, '?');
   },
   deliveryStartNotice: 'Delivering this change. The answer will appear at the end.',
-  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN} ${LEFT_RUNNING}`,
+  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
-  redTestOfCommand: `A test failed; its name stands under "failed". Its message starts under "reasons" and stands whole in the files under "reports", where the answer has them; the file under "output" holds what the command printed. Nothing was merged. ${AGAIN} ${LEFT_RUNNING}`,
-  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message under "reasons" and in the files under "reports" if available. ${AGAIN} ${LEFT_RUNNING}`,
+  redTestOfCommand: `A test failed; its name stands under "failed". Its message starts under "reasons" and stands whole in the files under "reports", where the answer has them; the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
+  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message under "reasons" and in the files under "reports" if available. ${AGAIN}`,
   redCheckOfCommand: `A required check failed; its name stands under "failed", and the file under "output" holds what it printed. Nothing was merged. ${AGAIN}`,
   redSilentCheckOfCommand: `A required check failed and printed nothing. Run it in this checkout to see why. Nothing was merged. ${AGAIN}`,
   otherHost: (host: string) =>
@@ -640,6 +640,21 @@ export function staleBaseHint(
   if (main !== undefined)
     return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${retry}" again.`;
   return `The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "${retry}" again.`;
+}
+
+/**
+ * The hint of a red or stopped run, with the one sentence about what it may leave behind. To be
+ * asked only where a command was dispatched; `commands` are the ones the answer names, and when
+ * the runner could start none of them, nothing can be left.
+ */
+export function withLeftRunning(
+  hint: string | undefined,
+  commands: readonly CommandAnswer[] = [],
+): string | undefined {
+  const neverStarted = ({ problems }: CommandAnswer) =>
+    problems.some((problem) => problem.startsWith('The command did not start:'));
+  if (commands.length > 0 && commands.every(neverStarted)) return hint;
+  return hint === undefined ? LEFT_RUNNING : `${hint} ${LEFT_RUNNING}`;
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */

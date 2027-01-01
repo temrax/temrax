@@ -34,7 +34,7 @@ import { resolveConfiguredCommand } from './commands/profile.ts';
 import { searchFiles, trackedAmong } from './commands/report-files.ts';
 import { cleanupPatternsOf, indexedEntries, nestedRepositoryOf } from './commands/run-command.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
-import { cures, runCure } from './cures.ts';
+import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -337,7 +337,17 @@ function notRunHint(
   return cure ? adapt(cure) : `Command "${name}" wrote no valid test report.`;
 }
 
-function judgeResult(
+function judgeResult(...run: Parameters<typeof judgedRun>): CheckResult {
+  const result = judgedRun(...run);
+  // A command that ran and did not pass may have left something running.
+  if (result.status !== 'passed' && result.reason !== 'launch_failed') {
+    const answer = run[3];
+    result.hint = withLeftRunning(result.hint, answer ? [answer] : []);
+  }
+  return result;
+}
+
+function judgedRun(
   name: string,
   c: vc.ClassifiedRun,
   cases: Cases | null,

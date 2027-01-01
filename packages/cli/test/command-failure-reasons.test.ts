@@ -916,7 +916,7 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
   const sevenPast = formatFailureReasons([...six1000, short]);
   assert.deepEqual(
     sevenPast.map((entry) => entry.reason.length),
-    [1000, 1000, 1000, 1000, 1000, 800, 17],
+    [1000, 1000, 1000, 1000, 1000, 983, 17],
   );
   assert.equal(sevenPast[6]?.reason, 'expected 12 got 3');
   // Twenty long ones, the most an answer shows: each begins, and the total still holds.
@@ -925,9 +925,11 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
     name: `T${i}`,
     message: 'y'.repeat(5000),
   }));
+  // The first six keep at least their earlier 400 characters, every later one 200; the rest goes
+  // to the front.
   assert.deepEqual(
     formatFailureReasons(twenty).map((entry) => entry.reason.length),
-    [1000, 1000, 600, ...Array.from({ length: 17 }, () => 200)],
+    [1000, 600, 400, 400, 400, 400, ...Array.from({ length: 14 }, () => 200)],
   );
 
   // R6: compile-tail exact-fit 20 lines, 30-line overflow, 15x150 char overflow, independent 1600/1601 char twin, empty/ANSI-only.
