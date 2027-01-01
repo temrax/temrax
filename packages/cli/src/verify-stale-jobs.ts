@@ -40,8 +40,7 @@ const POSITIVE_INT = /^[1-9][0-9]{0,9}$/u;
 const JOB_QUERY_TIMEOUT_MS = 15_000;
 
 // Reasons whose generation records remain structurally intact enough to judge process liveness.
-// Corrupt/unclear states (`record-unreadable`, `identity-mismatch`, `witness-lost`, `helper-failed`)
-// are intentionally excluded and stay blocked.
+// A Windows helper failure needs a stricter reboot proof below. Unreadable records stay blocked.
 const STALE_ELIGIBLE_REASONS = new Set([
   'launch-undecided',
   'keeper-lost',
@@ -302,10 +301,11 @@ export function staleVerifyJobProof(
   { jobDirectory, records, report, platform }: StaleVerifyJobInput,
   probes: StaleJobProbes,
 ): StaleJobProof | null {
+  const failedHelper = platform === 'win32' && report.reason === 'helper-failed';
   if (
     report.state !== 'unconfirmed' ||
     report.reason === null ||
-    !STALE_ELIGIBLE_REASONS.has(report.reason) ||
+    (!failedHelper && !STALE_ELIGIBLE_REASONS.has(report.reason)) ||
     report.generation === null ||
     !Number.isSafeInteger(report.generation) ||
     report.generation < 1
@@ -334,16 +334,21 @@ export function staleVerifyJobProof(
       return 'rebooted';
   } else if (platform === 'win32') {
     const bootTimeMs = probes.windowsBootTimeMs();
+    // A failed helper did not inspect the generation. Require its own timestamp as well
+    // as every process creation time, and never fall back to a same-boot proof.
     if (
       bootTimeMs !== null &&
       Number.isFinite(bootTimeMs) &&
+      (!failedHelper || Date.parse(report.since ?? '') < bootTimeMs - WINDOWS_BOOT_MARGIN_MS) &&
       processes.every((entry) => {
         const ms = windowsFiletimeToMs(entry.created);
         return ms !== null && ms < bootTimeMs - WINDOWS_BOOT_MARGIN_MS;
       }) &&
-      processes.every((entry) => probes.identityState(entry) === 'ended')
+      processes.every((entry) => probes.identityState(entry) === 'ended') &&
+      (!failedHelper || probes.windowsJobObjectState(parsed.token) === 'empty')
     )
       return 'rebooted';
+    if (failedHelper) return null;
   }
 
   // Proof 2: same boot — every recorded process no longer exists and no descendant can remain.
@@ -360,9 +365,23 @@ export function staleVerifyJobProof(
   return null;
 }
 
+// Only per-checkout job folders are known to be independent of other checkouts.
+export function failedVerifyJobStep(report: JobDirectoryReport): string {
+  const scope = OWN_FOLDER.test(basename(dirname(report.jobDirectory)))
+    ? ' This job does not block work in another checkout.'
+    : '';
+  const next =
+    report.generation === null
+      ? 'Check the folder owner and write permissions. Run "temrax doctor" again under the account that started the verification.'
+      : 'Keep the folder intact. After restarting the computer, run "temrax doctor" again.';
+  return `Temrax could not confirm the end of the verification in ${report.jobDirectory} (helper-failed).${scope} ${next}`;
+}
+
 /** Informational operator note for a provably-gone verify job directory. */
 export function staleVerifyJobStep(report: JobDirectoryReport, proof: StaleJobProof): string {
   const since = report.since ? ` (since ${report.since})` : '';
+  if (report.reason === 'helper-failed')
+    return `The verification in ${report.jobDirectory}${since} never confirmed its result (helper-failed). The computer has restarted and no job processes remain. This job no longer blocks the doctor check. Temrax left the folder intact.`;
   const why =
     proof === 'rebooted'
       ? 'the computer has restarted since, so none of its processes can still run'

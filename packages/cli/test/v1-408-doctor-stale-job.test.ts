@@ -23,6 +23,7 @@ import {
   type StaleJobProbes,
 } from '../src/verify-stale-jobs.ts';
 import '../../supervisor/test/support/helper-store.ts';
+import { share } from '../../supervisor/test/support/work-root.ts';
 import { makeHost } from './support/world.ts';
 
 const WINDOWS_EPOCH_TICKS = 116_444_736_000_000_000n;
@@ -313,6 +314,34 @@ test('doctor stays blocked when one leftover is unclear even if another is prova
   assert.equal(stale[0]?.['jobDirectory'], staleDir);
 });
 
+test(
+  'doctor keeps an unreadable Windows job blocked and explains which checkout is affected',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { jobRoot, runDoctor } = makeTempWorld(t);
+    const own = join(jobRoot, RUN_FOLDER, 'adapter');
+    const shared = join(jobRoot, 'listing');
+    for (const path of [own, shared]) mkdirSync(path, { recursive: true });
+    const unchanged = [share(own), share(shared)];
+    const { report, jobs } = await runDoctor();
+    assert.equal(jobs.status, 'blocked');
+    assert.equal(jobs.reason, 'end_unconfirmed');
+    assert.equal(jobs.detail['generation'], null);
+    assert.equal(jobs.detail['reason'], 'helper-failed');
+    for (const [folder, local] of [
+      [own, true],
+      [shared, false],
+    ] as const) {
+      const note = report.operatorSteps.find((step) => step.includes(folder));
+      assert.ok(note);
+      assert.match(note, /owner and write permissions/u);
+      assert.match(note, /temrax doctor/u);
+      assert.equal(note.includes('another checkout'), local);
+    }
+    for (const check of unchanged) check();
+  },
+);
+
 test('windowsFiletimeToMs converts hand-computed epoch ticks and refuses invalid strings', () => {
   // 2026-01-01T00:00:00.000Z: 56 years + 14 leap days = 20454 days = 1767225600000 ms.
   // FILETIME = 1767225600000 * 10000 + 116444736000000000 = 134116992000000000.
@@ -396,7 +425,42 @@ test('staleVerifyJobProof enforces Windows reboot margin, liveness, and Job Obje
   // Malformed starter file in the run folder makes the owner unclear -> refuses.
   const badStarter = makeCase('bad-starter', bootTimeMs - 120_000, { starterText: '{"pid":1}' });
   assert.equal(staleVerifyJobProof(badStarter, baseProbes()), null);
-  // Unclear diagnosis reasons are never marked stale.
+  // A failed helper never establishes the end itself. Require an independently dated prior
+  // generation, ended identities and an empty Job Object together, even after a reboot.
+  const failed = (input: ReturnType<typeof makeCase>, since: number = bootTimeMs - 86400000) => ({
+    ...input,
+    report: { ...input.report, reason: 'helper-failed', since: new Date(since).toISOString() },
+  });
+  const previous = failed(makeCase('old-helper', bootTimeMs - 86400000));
+  assert.equal(staleVerifyJobProof(previous, baseProbes()), 'rebooted');
+  for (const state of ['living', 'unknown'] as const) {
+    assert.equal(
+      staleVerifyJobProof(
+        previous,
+        baseProbes({ identityState: (id) => (id.pid === 4244 ? state : 'ended') }),
+      ),
+      null,
+    );
+  }
+  for (const state of ['active', 'unknown'] as const)
+    assert.equal(
+      staleVerifyJobProof(previous, baseProbes({ windowsJobObjectState: () => state })),
+      null,
+    );
+  assert.equal(staleVerifyJobProof(previous, baseProbes({ windowsBootTimeMs: () => null })), null);
+  assert.equal(staleVerifyJobProof(failed(sameBoot), baseProbes()), null);
+  assert.equal(staleVerifyJobProof(failed(atMargin), baseProbes()), null);
+  assert.equal(staleVerifyJobProof(failed(badStarter), baseProbes()), null);
+  assert.equal(staleVerifyJobProof(failed(previous, bootTimeMs), baseProbes()), null);
+  assert.equal(
+    staleVerifyJobProof(
+      { ...previous, report: { ...previous.report, generation: null } },
+      baseProbes(),
+    ),
+    null,
+  );
+  assert.equal(staleVerifyJobProof({ ...previous, platform: 'linux' }, baseProbes()), null);
+  // Unclear diagnosis without a recorded request time stays blocked.
   for (const reason of ['record-unreadable', 'witness-lost', 'identity-mismatch', 'helper-failed'])
     assert.equal(
       staleVerifyJobProof(

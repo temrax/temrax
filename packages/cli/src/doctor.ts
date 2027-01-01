@@ -119,6 +119,7 @@ import {
 import type { JobDirectoryReport } from './job-directories.ts';
 import {
   defaultStaleJobProbes,
+  failedVerifyJobStep,
   staleVerifyJobProof,
   staleVerifyJobStep,
 } from './verify-stale-jobs.ts';
@@ -1309,7 +1310,9 @@ function jobsCheck(
       `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its keeper was lost (keeper-lost). Temrax never releases or replaces it. ${platform === 'win32' ? 'Restart the computer' : 'Restart the computer (or for a WSL job directory run wsl --shutdown)'} so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`,
     );
   if (verdict.reason === 'end_unconfirmed') {
-    if (report.reason === 'artifact-unavailable')
+    if (id === 'jobs.verify' && platform === 'win32' && report.reason === 'helper-failed')
+      steps.push(failedVerifyJobStep(report));
+    else if (report.reason === 'artifact-unavailable')
       steps.push(
         `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its recorded helper is missing or unavailable (${report.reason}). If you know which Temrax version ran that job, install that version again and run temrax doctor. Otherwise restart the computer so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`,
       );
