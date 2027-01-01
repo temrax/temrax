@@ -163,6 +163,8 @@ the acceptance in the message of the first empty commit and pushes the branch.
 To prove absence, send the input through first. Name changes for existing users in the pull request.
 Tick `docs/plan/M1.md` and run `npx temrax deliver`.
 
+Temrax checks each package, not yet the finished milestone as a whole.
+
 ## What not to put in a public repository
 
 Keep secrets, tokens, private names and emails, quotes, internal prices and host paths out of
