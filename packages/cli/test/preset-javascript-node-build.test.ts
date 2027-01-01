@@ -28,7 +28,7 @@ function isAdvice(text: string) {
     text,
     /the build, the type check .*tsconfig\.json.*every other check, and all tests/u,
   );
-  assert.doesNotMatch(text, /--test-command|temrax init|test:temrax/u);
+  assert.doesNotMatch(text, /--test-command ["']|temrax init|test:temrax/u);
 }
 
 for (const [lock, scripts] of [
@@ -48,6 +48,8 @@ for (const [lock, scripts] of [
   ],
   ['package-lock.json', { ...build, posttest: 'tsc' }],
   ['package-lock.json', { ...build, 'test:temrax': 'node other.js' }],
+  ['package-lock.json', { test: 'tsc && (node --test)' }],
+  ['package-lock.json', { test: 'sh -c "tsc && node --test"' }],
   ['package-lock.json', { ...build, test: build.test + ' && tsc' }],
   [
     'package-lock.json',
@@ -79,6 +81,9 @@ test('V1.419: the adapter says what has to stay checked, and keeps unrelated hin
   assert.equal(problem({ test: 'mocha' })?.hint, cures.scriptUnread);
   assert.equal(problem({ test: 'node --test dist/*.js' })?.hint, cures.noNodeTest);
   assert.equal(problem({ test: 'cross-env A=1 node --test' })?.hint, cures.scriptUnread);
+  // A quoted pattern is no step.
+  const quoted = problem({ test: 'node --test --test-name-pattern="cart|tax"' });
+  assert.doesNotMatch(quoted?.hint ?? '', /no other step beside/u);
   const pretest = problem({ pretest: 'tsc', test: 'node --test dist/*.js' });
   assert.deepEqual(pretest?.runners, []);
   const inside = problem(build);
@@ -91,6 +96,12 @@ test('V1.419: the adapter says what has to stay checked, and keeps unrelated hin
     problem({ test: 'tsc && node --test --test-reporter=spec' }),
     problem({ test: 'tsc && node --test a.js && echo done' }),
     problem({ test: 'tsc && c8 node --test', posttest: 'eslint .' }),
+    // In parentheses, in a shell of its own, in the background and behind another script.
+    problem({ test: 'tsc && (node --test)' }),
+    problem({ test: 'sh -c "tsc && node --test"' }),
+    problem({ test: 'tsc & node --test' }),
+    problem({ test: 'npm run all', all: 'tsc && npm run unit', unit: 'node --test' }),
+    problem({ test: 'npm run unit', preunit: 'tsc', unit: 'node --test' }),
   ]) {
     assert.match(answer!.hint, /^Temrax reads no build and no other step beside "node --test"\./u);
     isAdvice(answer!.hint);
