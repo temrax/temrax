@@ -19,6 +19,7 @@ import {
   githubCheckout,
   isAncestor,
   isWorkingTreeClean,
+  pushEnvironment,
   readGithubOrigin,
   resolveCommit,
   ruleKindOf,
@@ -50,11 +51,9 @@ function stop(message: string): never {
 // Unlike verification plumbing, a branch update belongs to the user. Keep their
 // identity, hooks and authentication, but never inherit a different index or repo.
 export function branchGit(repo: GitRepository, args: string[]): string | null {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)),
-  );
   const result = spawnSync(repo.git, ['-C', repo.repository, ...args], {
-    env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' },
+    // The question where a name of the SSH settings leads takes the same environment.
+    env: pushEnvironment(),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,

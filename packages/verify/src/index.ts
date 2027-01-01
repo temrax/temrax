@@ -98,7 +98,13 @@ export {
   type RuleKind,
 } from './guard.ts';
 export { isGithubHost, parseGithubOrigin } from './github-origin.ts';
-export { readGithubOrigin, sshLeadsToGithub } from './ssh-alias.ts';
+export {
+  pushEnvironment,
+  readGithubOrigin,
+  sshCommandLeadsToGithub,
+  sshLeadsToGithub,
+  type SshAddress,
+} from './ssh-alias.ts';
 export {
   blobBytes,
   blobContents,

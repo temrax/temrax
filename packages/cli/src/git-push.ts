@@ -12,6 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { whileChanging } from '@temrax/core';
@@ -22,8 +23,10 @@ import {
   gitEnvironment,
   gitSettings,
   isAncestor,
+  sshCommandLeadsToGithub,
   sshLeadsToGithub,
   type GitRepository,
+  type SshAddress,
 } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { Host } from './host.ts';
@@ -250,9 +253,24 @@ export function resolveSshConfigHost(home: string, alias: string): string | null
   return walk(join(sshDir, 'config'), 0);
 }
 
-/** Where an SSH name leads: GitHub when SSH itself says so, else what the settings file names. */
-export const sshHosts = (target: GitRepository, home: string) => (alias: string) =>
-  sshLeadsToGithub(target, alias, true) ? 'github.com' : resolveSshConfigHost(home, alias);
+/** Whether the direct push would reach GitHub under this name, asked with its own SSH command. */
+function directPushReachesGithub(target: GitRepository, alias: string, address: SshAddress) {
+  const env = pushTransportEnvironment(process.env, 'ssh');
+  const command = readUserSshCommand(target.git, homedir(), env, process.env) ?? 'ssh';
+  return sshCommandLeadsToGithub(target, command, env, alias, address);
+}
+
+/**
+ * Where an SSH name leads. GitHub when the push of a branch or the direct push reaches it there, or
+ * the settings file says so: such an origin is never pushed to directly. Whether it counts as a
+ * repository of GitHub, `readGithubOrigin` decides on its own.
+ */
+export const sshHosts =
+  (target: GitRepository, home: string) => (alias: string, user?: string, port?: string) =>
+    sshLeadsToGithub(target, alias, { user, port }) ||
+    directPushReachesGithub(target, alias, { user, port })
+      ? 'github.com'
+      : resolveSshConfigHost(home, alias);
 
 /**
  * Classifies a single `remote.origin.url` without echoing credentials.
@@ -265,7 +283,7 @@ export const sshHosts = (target: GitRepository, home: string) => (alias: string)
  */
 export function parsePushOrigin(
   address: string,
-  resolveSsh?: (alias: string) => string | null,
+  resolveSsh?: (alias: string, user?: string, port?: string) => string | null,
 ): ParsePushOriginResult {
   if (!address || address.startsWith('-') || /[\x00-\x1f\x7f\s\\?#]/u.test(address)) {
     // Keep malformed github.com / ssh.github.com URLs on the GitHub refusal path,
@@ -320,7 +338,7 @@ export function parsePushOrigin(
 
     if (host && isGithubHost(host, scheme === 'ssh')) return { kind: 'github' };
     if (scheme === 'ssh' && rawHost && resolveSsh) {
-      const resolved = resolveSsh(rawHost);
+      const resolved = resolveSsh(rawHost, userInfo ?? undefined, port ?? undefined);
       if (resolved && isGithubHost(resolved, true)) return { kind: 'github' };
     }
 
@@ -363,7 +381,7 @@ export function parsePushOrigin(
   const host = rawHost!.toLowerCase();
   if (isGithubHost(host, true)) return { kind: 'github' };
   if (resolveSsh) {
-    const resolved = resolveSsh(rawHost!);
+    const resolved = resolveSsh(rawHost!, userInfo);
     if (resolved && isGithubHost(resolved, true)) return { kind: 'github' };
   }
   if (userInfo !== undefined && userInfo.includes(':'))

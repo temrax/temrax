@@ -19,33 +19,61 @@ usePlainSupervisor();
 
 const ACCOUNT = 'toy-account';
 
-/** SSH answers from a settings file of the test, which Git takes from the environment. */
+/**
+ * A home of the test, whose global Git settings name OpenSSH with a settings file of the test: the
+ * one place that the user's own Git and both pushes of Temrax take.
+ */
 function sshSettings(t: TestContext, root: string) {
-  const file = join(root, 'ssh_config');
-  writeFileSync(
-    file,
-    [
-      // The first name is one that only SSH can know, the last one only looks like GitHub.
-      'Host acme-work',
-      '  HostName github.com',
-      'Host github-lab',
-      '  HostName gitlab.example.org',
-    ].join('\n') + '\n',
-  );
-  const before = process.env.GIT_SSH_COMMAND;
-  process.env.GIT_SSH_COMMAND = `ssh -F '${file.replaceAll('\\', '/')}'`;
+  const home = join(root, 'ssh-home').replaceAll('\\', '/');
+  mkdirSync(home);
+  const sshWith = (name: string, lines: readonly string[]) => {
+    const file = `${home}/${name}.config`;
+    writeFileSync(file, lines.join('\n') + '\n');
+    mkdirSync(`${home}/${name}`);
+    const program = `${home}/${name}/ssh`;
+    writeFileSync(program, `#!/bin/sh\nexec ssh -F '${file}' "$@"\n`, { mode: 0o755 });
+    return program;
+  };
+  const ssh = sshWith('work', [
+    // The first name is one that only SSH can know, the last one only looks like GitHub.
+    'Host acme-work',
+    '  HostName github.com',
+    'Host github-lab',
+    '  HostName gitlab.example.org',
+  ]);
+  const elsewhere = sshWith('lab', ['Host *', '  HostName gitlab.example.org']);
+  const choose = (program: string) =>
+    git(home, ['config', '--file', `${home}/.gitconfig`, 'core.sshCommand', `"${program}"`]);
+  choose(ssh);
+  const names = [
+    'HOME',
+    'GIT_SSH',
+    'GIT_SSH_COMMAND',
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_COUNT',
+    'GIT_CONFIG_PARAMETERS',
+  ];
+  const before = names.map((name) => [name, process.env[name]] as const);
+  for (const name of names) delete process.env[name];
+  process.env.HOME = home;
   t.after(() => {
-    if (before === undefined) delete process.env.GIT_SSH_COMMAND;
-    else process.env.GIT_SSH_COMMAND = before;
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
   });
+  return { ssh, elsewhere, choose };
 }
 
 /** `temrax deliver` as it is typed in the checkout, with an origin of this form. */
-async function typed(t: TestContext, origin: string) {
+async function typed(
+  t: TestContext,
+  origin: string,
+  settle: (settings: ReturnType<typeof sshSettings>) => void = () => {},
+) {
   const at = await setup(t);
   const { world, row, service } = at;
   accountHome(t, world.host.home);
-  sshSettings(t, world.host.home);
+  settle(sshSettings(t, world.host.home));
   git(world.work, ['config', 'remote.origin.url', origin]);
   typedIn(t, world.work);
   let asked = 0;
@@ -91,6 +119,17 @@ test('temrax deliver refuses a name that SSH leads elsewhere', async (t) => {
   assert.equal(exit, EXIT.refused);
   assert.equal(line.refusal, 'checkout_refused', JSON.stringify(line));
   assert.match(line.message, /^The "origin" remote is not a GitHub repository\./u);
+  assert.deepEqual([asked, landed], [0, 0]);
+});
+
+test('temrax deliver refuses a name that only a variable leads to GitHub', async (t) => {
+  // The push of a branch takes no GIT_SSH_COMMAND and would go to the other server.
+  const { exit, line, asked, landed } = await typed(t, `git@acme-work:${NAME}.git`, (settings) => {
+    settings.choose(settings.elsewhere);
+    process.env.GIT_SSH_COMMAND = `"${settings.ssh}"`;
+  });
+  assert.equal(exit, EXIT.refused);
+  assert.equal(line.refusal, 'checkout_refused', JSON.stringify(line));
   assert.deepEqual([asked, landed], [0, 0]);
 });
 
