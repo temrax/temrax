@@ -1,14 +1,20 @@
 // What a user does next when Temrax stops: one sentence for each stop a new project meets first.
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
-import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { HandOver } from '@temrax/core/vcs';
 import { deriveRequired } from '@temrax/gate';
 import type { StackConfig } from '@temrax/schema/config';
 import type { DeliveryProof } from '@temrax/schema/governance';
-import { untrackedAdditions, type GitRepository } from '@temrax/verify';
+import {
+  gitEnvironment,
+  gitSettings,
+  untrackedAdditions,
+  type GitRepository,
+} from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
@@ -16,6 +22,7 @@ import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/jud
 import { isCheckFormat } from './commands/settings.ts';
 import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
+import { CLAUDE_FILE, lineOf } from './tool-folders.ts';
 
 export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax to read it.';
 
@@ -26,6 +33,8 @@ const OWN_COMMAND =
 
 /** What an operating system writes into a folder by itself. */
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
+/** `hidden` has a `.gitignore` of its own that hides everything in it, as Husky, pytest and uv write one. */
+export type FolderKind = 'worktree' | 'empty' | 'hidden' | 'other';
 const OWN_LIST =
   'Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.';
 const isMissingPytestProblem = (problem: string) =>
@@ -282,13 +291,57 @@ export const cures = {
       /\p{Cc}/gu,
       '?',
     ),
-  untracked: (paths: readonly string[]) => {
-    const found = `The checkout holds what is neither committed nor ignored by a .gitignore in the project: ${someOf(paths)}.`;
-    // An entry that ends in "/" is a folder and has no name here.
-    const names = [...new Set(paths.map((path) => path.slice(path.lastIndexOf('/') + 1)))];
-    return names.every((name) => SYSTEM_FILE.test(name))
-      ? `${found} The operating system writes such files by itself. Add the ${names.length === 1 ? 'line' : 'lines'} ${someOf(names)} to .gitignore and commit it. ${OWN_LIST}`
-      : `${found} Commit what belongs to your change, and add what a command left behind to .gitignore. ${OWN_LIST} Git status does not show an empty folder.`;
+  /** Each entry gets the advice for what it is. `kindOf` has looked at the folders. */
+  untracked: (paths: readonly string[], kindOf: (path: string) => FolderKind = () => 'other') => {
+    const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+    const of = (kind: FolderKind) => paths.filter((path) => kindOf(path) === kind);
+    const [worktrees, empty, hidden] = [of('worktree'), of('empty'), of('hidden')];
+    const claude = of('other').filter((path) => `/${path}`.endsWith(`/${CLAUDE_FILE}`));
+    const others = of('other').filter((path) => !claude.includes(path));
+    // Beside another file the advice for that one comes first.
+    const system = others.every((path) => SYSTEM_FILE.test(nameOf(path))) ? others : [];
+    const rest = system.length > 0 ? [] : others;
+    const lines = [
+      ...new Set([
+        ...system.map(nameOf),
+        ...hidden.map((path) => lineOf(path.slice(0, -1))),
+        ...claude.map(() => `**/${CLAUDE_FILE}`),
+      ]),
+    ];
+    return [
+      `The checkout holds what is neither committed nor ignored by a .gitignore in the project: ${someOf(paths)}.`,
+      ...(worktrees.length > 0
+        ? [
+            `A worktree of this repository lies in ${someOf(worktrees)}, and the test tool would count its tests as those of your commit. Run Temrax in that worktree, or remove it with "git worktree remove". Make the next one beside the project folder, with "git worktree add ../<name> -b <branch>".`,
+          ]
+        : []),
+      ...(empty.length > 0 && rest.length === 0
+        ? [
+            `No file lies in ${someOf(empty)}, and git status does not show an empty folder. Delete it, or commit a file in it if the project needs it.`,
+          ]
+        : []),
+      ...(system.length > 0 ? ['The operating system writes such files by itself.'] : []),
+      ...(hidden.length > 0
+        ? [
+            `A tool fills ${someOf(hidden)} anew and hides it with a .gitignore of its own, so git status does not show it.`,
+          ]
+        : []),
+      ...(claude.length > 0
+        ? [
+            `Claude Code writes ${someOf(claude)} when you allow a command for good, and ignores it only in your own list.`,
+          ]
+        : []),
+      ...(lines.length > 0
+        ? [
+            `Add the ${lines.length === 1 ? 'line' : 'lines'} ${someOf(lines)} to .gitignore and commit it.`,
+          ]
+        : []),
+      ...(rest.length > 0
+        ? ['Commit what belongs to your change, and add what a command left behind to .gitignore.']
+        : []),
+      ...(lines.length + rest.length > 0 ? [OWN_LIST] : []),
+      ...(rest.length > 0 ? ['Git status does not show an empty folder.'] : []),
+    ].join(' ');
   },
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
@@ -718,6 +771,100 @@ export function runCure(
   }
 }
 
+const smallText = (file: string) => {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  return stat?.isFile() === true && stat.size < 4096 ? readFileSync(file, 'utf8') : '';
+};
+
+function commonGitDir(root: string): string | null {
+  const dotGit = join(root, '.git');
+  const stat = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) return dotGit;
+  if (!stat?.isFile()) return null;
+  const match = /^gitdir:\s*([^\r\n]+)\r?\n?$/u.exec(smallText(dotGit));
+  if (!match) return null;
+  const gitDir = resolve(root, match[1]!.trim());
+  const common = smallText(join(gitDir, 'commondir')).trim();
+  return common === '' ? gitDir : resolve(gitDir, common);
+}
+
+/** The folders of the worktrees that belong to the same repository and lie inside `root`. */
+function worktreesOf(root: string): readonly string[] {
+  const common = commonGitDir(root);
+  if (common === null) return [];
+  const notes = join(common, 'worktrees');
+  if (!lstatSync(notes, { throwIfNoEntry: false })?.isDirectory()) return [];
+  const realRoot = realpathSync.native(root);
+  return readdirSync(notes).flatMap((name) => {
+    const file = smallText(join(notes, name, 'gitdir')).trim();
+    if (file === '') return [];
+    const dir = dirname(resolve(notes, name, file));
+    let realDir = dir;
+    try {
+      realDir = realpathSync.native(dir);
+    } catch {
+      // Keep the resolved path if the worktree folder was already removed.
+    }
+    const rel = relative(realRoot, realDir).split(sep).join('/');
+    return rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)
+      ? []
+      : [`${rel}/`];
+  });
+}
+
+function holdsNoFile(folder: string, depth = 0): boolean {
+  if (depth > 32) return false;
+  try {
+    return readdirSync(folder, { withFileTypes: true }).every(
+      (entry) => entry.isDirectory() && holdsNoFile(join(folder, entry.name), depth + 1),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether Git itself hides everything in `path` under its own `.gitignore`, so `git status` shows nothing. */
+function isSelfHidden(target: GitRepository, path: string): boolean {
+  if (!lstatSync(join(target.repository, path, '.gitignore'), { throwIfNoEntry: false })?.isFile())
+    return false;
+  try {
+    const visible = execFileSync(
+      target.git,
+      [
+        '-C',
+        target.repository,
+        ...gitSettings,
+        'ls-files',
+        '-z',
+        '--others',
+        '--exclude-per-directory=.gitignore',
+        // `gitEnvironment()` sets `GIT_LITERAL_PATHSPECS=1`, so `path` is already literal.
+        '--',
+        path,
+      ],
+      {
+        encoding: 'utf8',
+        env: gitEnvironment(),
+        timeout: 5_000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
+    return visible === '';
+  } catch {
+    return false;
+  }
+}
+
+/** What an entry of the listing is. A folder ends in "/". */
+function kindIn(target: GitRepository, worktrees: readonly string[], path: string): FolderKind {
+  if (!path.endsWith('/')) return 'other';
+  if (worktrees.some((folder) => folder.startsWith(path))) return 'worktree';
+  if (holdsNoFile(join(target.repository, path))) return 'empty';
+  return isSelfHidden(target, path) ? 'hidden' : 'other';
+}
+
 /** Names what lies beside the commit in an unclean checkout; `null` when only tracked files differ. */
 export async function untrackedCure(
   target: GitRepository,
@@ -736,7 +883,9 @@ export async function untrackedCure(
       )
     )
       return macAdvice(host, 'untracked');
-    return cures.untracked(paths);
+    const worktrees = worktreesOf(target.repository);
+    const kinds = new Map(paths.map((path) => [path, kindIn(target, worktrees, path)]));
+    return cures.untracked(paths, (path) => kinds.get(path)!);
   } catch {
     // The checkout is refused already; only its names are lost.
     return null;

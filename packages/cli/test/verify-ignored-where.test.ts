@@ -6,8 +6,10 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, untrackedCure } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
+import { project } from './support/init-project.ts';
 import { PROJECT, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 import { usePlainSupervisor } from './support/plain-supervisor.ts';
@@ -50,6 +52,28 @@ test('only a .gitignore in the project ignores a file, and the sentence says so'
       'dirty_tree',
       `The checkout holds what is neither committed nor ignored by a .gitignore in the project: "${name}". The operating system writes such files by itself. Add the line "${name}" to .gitignore and commit it. Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.`,
     ]);
+  // A tool hides its folder itself.
+  const pytest = join(w.repository, 'test', '.pytest_cache');
+  mkdirSync(pytest);
+  writeFileSync(join(pytest, '.gitignore'), '# made by the tool\n*\n');
+  assert.deepEqual(await verifyWith(), [
+    EXIT.domainBlocked,
+    'dirty_tree',
+    'The checkout holds what is neither committed nor ignored by a .gitignore in the project: "test/.pytest_cache/". A tool fills "test/.pytest_cache/" anew and hides it with a .gitignore of its own, so git status does not show it. Add the line "test/.pytest_cache/" to .gitignore and commit it. Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.',
+  ]);
+  rmSync(pytest, { recursive: true });
+  // The file that Claude Code writes for one person.
+  const allowed = '.claude/settings.local.json';
+  mkdirSync(join(w.repository, '.claude'));
+  writeFileSync(join(w.repository, '.claude', 'settings.json'), '{}\n');
+  git(w.repository, ['add', '--force', '.claude/settings.json']);
+  git(w.repository, ['commit', '--quiet', '--message', 'Set up']);
+  writeFileSync(list, `Thumbs.db\nnotes.txt\n**/${allowed}\n`);
+  const [, , saved] = await verifyWith(allowed);
+  assert.match(
+    saved,
+    /Claude Code writes "\.claude\/settings\.local\.json" when you allow a command for good, and ignores it only in your own list\. Add the line "\*\*\/\.claude\/settings\.local\.json" to \.gitignore and commit it\./u,
+  );
   assert.deepEqual(await verifyWith('notes.txt'), [
     EXIT.domainBlocked,
     'dirty_tree',
@@ -66,6 +90,18 @@ test('the line for .gitignore stands there only when every entry is a file of an
     cures.untracked(['.DS_Store', 'src/Thumbs.db']),
     /Add the lines "\.DS_Store", "Thumbs\.db" to \.gitignore/u,
   );
+  const husky = (path: string) => (path === '.husky/_/' ? 'hidden' : 'other');
+  assert.match(
+    cures.untracked(['.DS_Store', '.husky/_/'], husky),
+    /by itself\. A tool fills "\.husky\/_\/" anew .* Add the lines "\.DS_Store", "\.husky\/_\/" to/u,
+  );
+  const mixed = cures.untracked(['.husky/_/', 'out.log'], husky);
+  assert.match(mixed, /Commit what belongs to your change/u);
+  assert.match(mixed, /Add the line "\.husky\/_\/" to \.gitignore/u);
+  assert.equal(
+    cures.untracked(['.claude/'], () => 'empty'),
+    'The checkout holds what is neither committed nor ignored by a .gitignore in the project: ".claude/". No file lies in ".claude/", and git status does not show an empty folder. Delete it, or commit a file in it if the project needs it.',
+  );
   const left = ['1', '2', '3', '4', '5'].map((name) => `${name}/.DS_Store`);
   for (const paths of [
     ['.DS_Store', 'out.log'],
@@ -74,4 +110,63 @@ test('the line for .gitignore stands there only when every entry is a file of an
     ['a.DS_Store'],
   ])
     assert.doesNotMatch(cures.untracked(paths), /operating system/u, paths.join(' '));
+});
+
+test('a worktree inside the checkout and self-hidden folders ask Git before advising .gitignore', async (t) => {
+  const { folder } = project(t, { 'a.txt': '', 'src/b.txt': '' });
+  const target = { repository: folder, git: gitPath() };
+  const hint = async () => (await untrackedCure(target, git(folder, ['rev-parse', 'HEAD'])))!;
+
+  // A worktree inside the checkout never gets a .gitignore suggestion.
+  const inside = join(folder, '.claude', 'worktrees', 'next');
+  git(folder, ['worktree', 'add', '--quiet', '-b', 'next', inside]);
+  const said = await hint();
+  assert.match(
+    said,
+    /A worktree of this repository lies in "\.claude\/", and the test tool would count its tests/u,
+  );
+  assert.match(said, /Run Temrax in that worktree, or remove it with "git worktree remove"\./u);
+  assert.doesNotMatch(said, /\.gitignore and commit|Commit what belongs/u);
+  git(folder, ['worktree', 'remove', inside]);
+  assert.equal(git(folder, ['status', '--porcelain']), '');
+  assert.equal(await hint(), null);
+  rmSync(join(folder, '.claude'), { recursive: true, force: true });
+
+  // Another repository is no worktree of this one, and nobody is told to delete a file.
+  mkdirSync(join(folder, 'other', 'deep'), { recursive: true });
+  git(join(folder, 'other'), ['init', '--quiet']);
+  writeFileSync(join(folder, 'other', 'deep', 'x'), '');
+  const foreignRepo = await hint();
+  assert.match(foreignRepo, /Commit what belongs to your change/u);
+  assert.doesNotMatch(foreignRepo, /worktree|[Dd]elete/u);
+  rmSync(join(folder, 'other'), { recursive: true, force: true });
+
+  // A folder with a bare `*` hides everything in Git -> hidden-folder advice.
+  mkdirSync(join(folder, 'cache'));
+  writeFileSync(join(folder, 'cache', '.gitignore'), '*\n');
+  writeFileSync(join(folder, 'cache', 'item.tmp'), '');
+  assert.equal(git(folder, ['status', '--porcelain', '--untracked-files=all']), '');
+  const selfHidden = await hint();
+  assert.match(
+    selfHidden,
+    /A tool fills "cache\/" anew and hides it with a \.gitignore of its own, so git status does not show it\. Add the line "cache\/" to \.gitignore and commit it\./u,
+  );
+  rmSync(join(folder, 'cache'), { recursive: true, force: true });
+
+  // A folder whose `.gitignore` shows visible files (negation OR leading space before `*`)
+  // must NOT be treated as self-hidden and must NOT advise ignoring the folder.
+  for (const rules of ['*\n!keep.ts\n', ' *\n', '*\n!.gitignore\n'] as const) {
+    mkdirSync(join(folder, 'output'));
+    writeFileSync(join(folder, 'output', '.gitignore'), rules);
+    writeFileSync(join(folder, 'output', 'keep.ts'), '');
+    assert.notEqual(
+      git(folder, ['status', '--porcelain', '--untracked-files=all']),
+      '',
+      JSON.stringify(rules),
+    );
+    const shown = await hint();
+    assert.match(shown, /Commit what belongs to your change/u, JSON.stringify(rules));
+    assert.doesNotMatch(shown, /A tool fills|Add the line/u, JSON.stringify(rules));
+    rmSync(join(folder, 'output'), { recursive: true, force: true });
+  }
 });
