@@ -1,9 +1,10 @@
 // The origin of people with two accounts on GitHub: an address with the name of one of them, and a
 // name of the SSH settings in the place of the server. GitHub is the stand-in of the delivery tests.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { defaultBranchAnswer } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { observedSite } from '../src/project-identity.ts';
@@ -12,7 +13,7 @@ import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { usePlainSupervisor } from './support/plain-supervisor.ts';
 import { typedIn } from './support/typed-in.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 usePlainSupervisor();
 
@@ -100,4 +101,34 @@ test('a password in the address is refused and appears nowhere', async (t) => {
   assert.equal(exit, EXIT.refused, JSON.stringify(line));
   assert.equal(landed, 0);
   assert.doesNotMatch(written(at), /toy-account|toy-word/u);
+});
+
+test('temrax init reads the same two forms', async (t) => {
+  for (const origin of [`https://${ACCOUNT}@github.com/${NAME}.git`, `git@acme-work:${NAME}.git`]) {
+    const { root, host, lines } = makeHost(t);
+    const repository = join(root, 'project');
+    mkdirSync(repository);
+    sshSettings(t, root);
+    git(repository, ['init', '-q', '--initial-branch=main']);
+    writeFileSync(join(repository, 'package.json'), '{"scripts":{"test":"node --test"}}');
+    writeFileSync(join(repository, 'a.test.js'), "require('node:test')('a', () => {});\n");
+    git(repository, ['add', '--all']);
+    git(repository, ['commit', '-qm', 'fixture']);
+    git(repository, ['remote', 'add', 'origin', origin]);
+    typedIn(t, repository);
+    const asked: string[] = [];
+    const exit = await run(['init'], {
+      ...host,
+      github: () => ({
+        async run(args) {
+          asked.push(args.join(' '));
+          const head = git(repository, ['rev-parse', 'HEAD']).trim();
+          const answer = defaultBranchAnswer('main', head, NAME);
+          return { exit: 0, stdout: Buffer.from(answer) };
+        },
+      }),
+    });
+    assert.equal(exit, EXIT.passed, lines.at(-1));
+    assert.doesNotMatch([...asked, ...lines].join(' '), /toy-account/u);
+  }
 });
