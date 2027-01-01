@@ -995,7 +995,8 @@ export const NODE_BUILD_ADVICE =
 export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
   if (/Plug'n'Play/u.test(input.refusal)) return null;
 
-  if (hasStepsBesideNodeTest(scriptsOf(input.root))) return NODE_BUILD_ADVICE;
+  const members = input.members.map(({ manifest }) => scriptsOf(manifest));
+  if (hasStepsBesideNodeTest(scriptsOf(input.root), members)) return NODE_BUILD_ADVICE;
 
   // 0. Refused nested subproject `&&` chain with a clean runner step (e.g. frontend `vitest && tsx`).
   const nestedAdvice = buildNestedSubprojectAdvice(input);

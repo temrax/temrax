@@ -617,9 +617,9 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const piRefused = await piShape.init();
   assert.equal(piRefused.exit, EXIT.refused);
   const piMsg = String(piRefused.answer.message);
-  assert.match(piMsg, /--workspace=packages\/agent run test -- --reporter=junit/u);
-  const piApplied = await piShape.init(...extractCopyableFlags(piMsg));
-  assert.equal(piApplied.exit, EXIT.passed, JSON.stringify(piApplied.answer));
+  // The launcher of the root can check more than the packages, so there is no line for one of them.
+  assert.match(piMsg, /Change the setup on the default branch.*every other check, and all tests/u);
+  assert.doesNotMatch(piMsg, /--test-command "/u);
 
   // 6. Workspace members with unbuilt compiled targets (`out/*.test.js`) are never emitted;
   //    live-server wrappers (`start-server-and-test`) do not emit unserved workspace tests.
