@@ -57,6 +57,10 @@ exits 3. Only `temrax observe hook` stays silent and exits 0.
 Help, `agents apply`, `agents review`, `agents set` and `agents models` print plain text.
 So do `agents` and `keys` without `--json`. Every other command, and every refusal, writes one
 JSON line to standard output.
+
+In an interactive terminal, `init`, `doctor`, `observe` and `deliver` announce their first step
+on standard error. This start message stays off for agent calls, CI and redirected streams.
+
 Options are an allow-list: `--name value` or `--name` for a flag; positional arguments but for the vendor
 of `keys set` and `keys remove`, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
@@ -292,6 +296,10 @@ a command that is not on PATH.
 If you installed Temrax both globally and in this project, compare `temrax --version` and
 `npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
 configuration version 11, which 1.6.0 and newer versions write.
+
+When the configured commands are ready, `temrax init` suggests `temrax verify check` first
+and includes the same advice in the JSON field `next`. This runs the commands on the current
+checkout, even with uncommitted setup files. A passing check gives no proof for a delivery.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.

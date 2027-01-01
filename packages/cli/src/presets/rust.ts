@@ -202,15 +202,19 @@ function packageCommand(
   };
 }
 
-const outside = /(?:^|\/)(?:target|vendor|node_modules|\.[^/]*)\//u;
+const outside = /(?:^|\/)(?:target|node_modules|\.[^/]*)\//u;
+const vendor = /(?:^|\/)vendor\//u;
 const docTestToken =
   /^(?:rust|no_run|should_panic|compile_fail|allow_fail|standalone_crate|edition\d{4})$/iu;
 
 function hasMarkdownDocTests(lines: readonly string[]): boolean {
   let fenceChar = '';
   let fenceLen = 0;
+  let mayStartBlock = true;
   for (const raw of lines) {
     const body = raw.trim();
+    if (!fenceChar && mayStartBlock && body && /^(?: {4}| {0,3}\t)/u.test(raw)) return true;
+    mayStartBlock = body === '';
     const fence = /^(`{3,}|~{3,})(.*)$/u.exec(body);
     if (!fence) continue;
     const marker = fence[1]!;
@@ -236,7 +240,13 @@ function hasDocTests(source: string): boolean {
   let docLines: string[] = [];
   const flush = () => {
     if (docLines.length === 0) return false;
-    const found = hasMarkdownDocTests(docLines);
+    // Rustdoc removes the indentation shared by all nonblank lines of a doc comment.
+    let indent = Infinity;
+    for (const line of docLines) {
+      const start = line.search(/\S/u);
+      if (start >= 0) indent = Math.min(indent, start);
+    }
+    const found = hasMarkdownDocTests(docLines.map((line) => line.slice(indent)));
     docLines = [];
     return found;
   };
@@ -245,7 +255,7 @@ function hasDocTests(source: string): boolean {
     if (inBlockDoc) {
       const endIndex = line.indexOf('*/');
       const chunk = endIndex >= 0 ? line.slice(0, endIndex) : line;
-      docLines.push(chunk.replace(/^[ \t]*\*?[ \t]?/u, ''));
+      docLines.push(chunk.replace(/^[ \t]*\*[ \t]?/u, ''));
       if (endIndex >= 0) {
         inBlockDoc = false;
         if (flush()) return true;
@@ -283,12 +293,21 @@ function ownerFolder(path: string, tracked: ReadonlySet<string>): string {
 }
 
 /** The Rust files of each package by its folder. A nested package owns its own sources. */
-function sourcesByPackage({ paths }: PresetProject, tracked: ReadonlySet<string>) {
+function sourcesByPackage(
+  { paths }: PresetProject,
+  tracked: ReadonlySet<string>,
+  workspace: Workspace | null,
+) {
   const sources = new Map<string, string[]>();
   for (const path of paths) {
     if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
       continue;
     const folder = ownerFolder(path, tracked);
+    if (
+      vendor.test(path) &&
+      (!workspace || !isMember(folder, workspace) || vendor.test(posix.relative(folder, path)))
+    )
+      continue;
     sources.set(folder, [...(sources.get(folder) ?? []), path]);
   }
   return sources;
@@ -305,18 +324,15 @@ const isWithin = (folder: string, parent: string) =>
 
 function libraryHasDocTests(
   project: PresetProject,
-  tracked: ReadonlySet<string>,
+  sources: readonly string[],
   folder: string,
   libPath: string,
 ): boolean {
   const prefix = folder === '.' ? '' : `${folder}/`;
   const libDir = posix.dirname(libPath);
   const libDirPrefix = libDir === '.' ? '' : `${libDir}/`;
-  for (const path of project.paths) {
-    if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
-      continue;
+  for (const path of sources) {
     if (path !== libPath && (!path.startsWith(libDirPrefix) || !path.startsWith(prefix))) continue;
-    if (ownerFolder(path, tracked) !== folder) continue;
     const relative = path.slice(prefix.length);
     if (path !== libPath && /^(?:tests|benches|examples)\//u.test(relative)) continue;
     const source = project.read(path);
@@ -754,7 +770,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const outsiders: string[] = [];
   const notRun: NotRun[] = [];
   const nightlyToolchain = hasNightlyToolchain(project, tracked);
-  const sources = sourcesByPackage(project, tracked);
+  const sources = sourcesByPackage(project, tracked, workspace);
   const tested = new Set(
     [...sources]
       .filter(([, paths]) => paths.some((path) => mayHoldTest(project, path)))
@@ -768,6 +784,7 @@ export function commands(project: PresetProject): PresetAnswer {
     if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
     const folder = posix.dirname(file);
     if (file !== 'Cargo.toml' && !(workspace && isMember(folder, workspace))) {
+      if (vendor.test(file)) continue;
       if (!outsiders.some((parent) => isWithin(folder, parent))) outsiders.push(folder);
       continue;
     }
@@ -800,7 +817,7 @@ export function commands(project: PresetProject): PresetAnswer {
     if (
       (!lib || booleanValue(lib, 'doctest') !== false) &&
       tracked.has(libPath) &&
-      libraryHasDocTests(project, tracked, folder, libPath)
+      libraryHasDocTests(project, sources.get(folder) ?? [], folder, libPath)
     ) {
       notRun.push({
         folder,
@@ -897,7 +914,7 @@ export function commands(project: PresetProject): PresetAnswer {
         reason: 'leaves the folder out of default-members in its workspace',
       });
     }
-  const vendoredCrateDir = /(?:^|\/)(?:dep-crates|vendor|_vendored|third_party)(?:\/|$)/u;
+  const vendoredCrateDir = /(?:^|\/)(?:dep-crates|_vendored|third_party)(?:\/|$)/u;
   const vendoredSelected = [...selected.keys()].filter((folder) => vendoredCrateDir.test(folder));
   if (vendoredSelected.length > 0 && vendoredSelected.length < selected.size) {
     for (const folder of vendoredSelected) {

@@ -18,6 +18,30 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   const skill = readFileSync(join(root, '.agents/skills/temrax-ship/SKILL.md'), 'utf8');
   assert.ok(skill.includes('temrax image check --from-tests') && withinBudget(skill));
   assert.ok(skill.includes(criterionLine));
+  assert.match(text, /Accept milestones independently with `\/temrax-ship M2`/u);
+  assert.match(skill, /first open package/u);
+  assert.match(skill, /If your provider built any package,\s+stop/u);
+  assert.match(
+    skill,
+    /stop\. State both options below\. Continue only if fresh and the user says single provider\./u,
+  );
+  assert.match(
+    skill,
+    /Always say: .*another provider's fresh session\.\nSingle provider\? Fresh session, record "same provider"/u,
+  );
+  assert.match(skill, /SOURCE\*\.md[\s\S]+Now open the plan/u);
+  // SPEC links a request that is already in the repository, so there may be no SOURCE.md.
+  assert.match(
+    skill,
+    /Read only `docs\/plan\/SOURCE\*\.md`, `PLAN\.md`'s `Source:` files, startup/u,
+  );
+  assert.match(skill, /M2-ACCEPTANCE\.md/u);
+  assert.match(skill, /Criterion none: only the plan/u);
+  assert.match(skill, /Unless replaying, ship the first open package/u);
+  assert.match(skill, /Replay only failed and unplayed cases in scope/u);
+  assert.match(skill, /Failures and unplayed cases block acceptance/u);
+  assert.match(skill, /- \[x\] accepted: <provider>, <commit>, <n> of <m> played/u);
+  assert.match(skill, /last package report M2 unfinished/u);
   assert.ok(skill.includes('lowercase name, e.g. `Criterion empty-order:'));
   assert.ok(skill.includes('temrax review run --request-file <file>'));
   const block = text.match(/<!-- temrax:start -->([\s\S]+)<!-- temrax:end -->/u)?.[1];

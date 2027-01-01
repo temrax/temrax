@@ -1483,13 +1483,7 @@ function projectCommands(
           ];
           return run.factor ? `${run.factor}: ${parts.join(' ')}` : parts.join(' ');
         };
-        const first = uniqueRuns[0]!;
-        const firstFlags = [
-          ...(first.ds ? [`--ds=${first.ds}`] : []),
-          ...first.ignores.map((dir) => `--ignore=${dir}`),
-        ];
-        const example = pytestExample(manager, firstFlags, repository?.folder);
-        return `tox.ini configures pytest with Django settings (${uniqueRuns.map(describeRun).join('; ')}) that bare pytest does not load automatically. Name the command that counts, for example ${example}.`;
+        return `tox.ini configures pytest with Django settings (${uniqueRuns.map(describeRun).join('; ')}) that bare pytest does not load automatically. Name one command that runs them all with --test-command and --test-reports.`;
       }
     }
   }

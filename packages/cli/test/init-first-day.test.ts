@@ -22,6 +22,7 @@ import { EXIT } from '../src/outcome.ts';
 import { previousProcedures, procedure } from '../src/procedure.ts';
 import { skillFiles } from '../src/skills.ts';
 import { git } from './support/gate-world.ts';
+import { project } from './support/init-project.ts';
 import { makeHost } from './support/world.ts';
 
 const START = '<!-- temrax:start -->';
@@ -59,6 +60,31 @@ function repository(t: TestContext, name = 'project') {
     },
   };
 }
+
+test('the first check waits for an executable wrapper in both outputs', async (t) => {
+  for (const args of [[], ['--json']]) {
+    const one = project(t, {
+      'pom.xml': '<project/>\n',
+      mvnw: '#!/bin/sh\nexec mvn "$@"\n',
+      'mvnw.cmd': '@mvn %*\r\n',
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+    });
+    git(one.folder, ['update-index', '--chmod=-x', 'mvnw']);
+    git(one.folder, ['commit', '--quiet', '--allow-empty', '-m', 'Track a non-executable wrapper']);
+    const blocked = await one.init(...args);
+    assert.equal(blocked.exit, EXIT.passed);
+    assert.equal(blocked.answer.next, undefined);
+    assert.match(blocked.answer.notes[0], /tool_not_executable/u);
+    assert.equal(one.shown().split('\n')[0], args.length ? '' : blocked.answer.notes[0]);
+    chmodSync(join(one.folder, 'mvnw'), 0o755);
+    git(one.folder, ['update-index', '--chmod=+x', 'mvnw']);
+    git(one.folder, ['commit', '--quiet', '-m', 'Make the wrapper executable']);
+    const ready = await one.init(...args);
+    assert.equal(ready.exit, EXIT.passed);
+    assert.match(ready.answer.next, /^Run "temrax verify check"/u);
+    assert.equal(one.shown().split('\n')[0], args.length ? '' : ready.answer.next);
+  }
+});
 
 /** Runs `act` in `folder` with a GitHub CLI that setup accepts as installed. */
 async function inFolder(folder: string, act: () => Promise<void>) {
@@ -192,7 +218,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 13);
+  assert.equal(previousProcedures.length, 14);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);
@@ -637,6 +663,8 @@ test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot r
   const pkgTerminal = missingPkgs.shown.join('\n');
   assert.match(pkgTerminal, /^Setup is in place\. The tests cannot run yet: /u);
   assert.match(pkgTerminal, /typescript.*npm ci/u);
+  assert.equal(missingPkgs.answer().next, undefined);
+  assert.doesNotMatch(pkgTerminal, /verify check/u);
   assert.doesNotMatch(pkgTerminal, /Setup wrote its files|Temrax cannot verify this project yet/u);
   assert.doesNotMatch(pkgTerminal, /schemaVersion|collectAfterDelivery/u);
 
@@ -677,6 +705,18 @@ test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot r
   ready.commit('Add runnable Node project with test file');
   assert.equal(await ready.init(), EXIT.passed, JSON.stringify(ready.answer()));
   const readyTerminal = ready.shown.join('\n');
+  const first = readyTerminal.split('\n')[0]!;
+  assert.match(first, /^Run "temrax verify check" /u);
+  assert.equal(ready.answer().next, first);
+  assert.doesNotMatch(readyTerminal, /Verified/u);
+  ready.commit('Set up on main');
+  ready.shown.length = 0;
+  assert.equal(await ready.init('--json'), EXIT.passed);
+  assert.deepEqual(ready.answer().changed, []);
+  assert.equal(ready.answer().next, first);
+  assert.deepEqual(ready.shown, []);
+  assert.equal(await ready.init(), EXIT.passed);
+  assert.equal(ready.shown.join('\n').split('\n')[0], first);
   assert.doesNotMatch(readyTerminal, /Setup is in place\. The tests cannot run yet:/u);
   assert.doesNotMatch(
     readyTerminal,
