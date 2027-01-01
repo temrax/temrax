@@ -324,6 +324,22 @@ test('a finding without field marks, and a pattern across two findings, never st
       patterns: [],
     },
     {
+      answer:
+        'FINDING: blocker | app/[id]/(shop)/page.ts:12 | @@ -1 +1 @@\n' +
+        'major app/[id]/page.ts:3-9 drops @@ -1 +1 @@ | always\n' +
+        '- **minor** [src/a.ts:4](src/a.ts) drops @@ -1 +1 @@\n' +
+        '2. major: `src/b.ts:5` drops @@ -1 +1 @@',
+      sent: [
+        'blocker | app/[id]/(shop)/page.ts:12' + marked,
+        'major | app/[id]/page.ts:3-9' + marked,
+        // The report keeps the findings in the order of their severity.
+        'major | src/b.ts:5' + marked,
+        'minor | src/a.ts:4' + marked,
+      ],
+      withheld: '-1 +1',
+      patterns: [],
+    },
+    {
       answer: 'FINDING: blocker | one.ts:1 | first\nFINDING: major | two.ts:2 | second',
       sent: ['blocker' + bare, 'major' + bare],
       withheld: 'one.ts:1',

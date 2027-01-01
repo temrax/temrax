@@ -1206,7 +1206,14 @@ async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kin
   };
 }
 
-const PLACE = /[^\s`|()[\]]+:\d+(?:-\d+)?/u;
+/** The place of a finding in either form: the second field, or the word after the severity. */
+function placeOf(line: string): string | undefined {
+  const place = /^\W*FINDING\b/iu.test(line)
+    ? line.split('|')[1]?.trim()
+    : /(?:blocker|major|minor)\]?(?:\*\*|__)?:?\s+(\S+)/iu.exec(line)?.[1];
+  // A path may hold brackets itself; only a whole Markdown link gives way to its text.
+  return (/^\[(\S+)\]\([^\s)]+\)$/u.exec(place ?? '')?.[1] ?? place)?.replace(/^`+|`+$/gu, '');
+}
 
 /**
  * The next request with the findings of the last round. The router refuses a request with a diff
@@ -1224,7 +1231,7 @@ function askWithFindings(
   const withoutPlace = ({ severity }: Found) =>
     `${severity} | (Temrax cannot repeat the place and the text of this finding.)`;
   const withoutText = (finding: Found) => {
-    const place = PLACE.exec(finding.line)?.[0];
+    const place = placeOf(finding.line);
     const named = `${finding.severity} | ${place} | (Temrax cannot repeat the text of this finding. Read this place again.)`;
     return place && allowed(named) ? named : withoutPlace(finding);
   };
