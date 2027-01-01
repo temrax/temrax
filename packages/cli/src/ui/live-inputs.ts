@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { inboxFilePattern } from '@temrax/observer';
-import { mainCheckoutFolder, rootState } from '../observe-root.ts';
+import { rootState } from '../observe-root.ts';
 
 const projectRef = /^(?:heads|remotes|temrax\/(?:proofs|approvals|decisions))(?:\/|$)/u;
 const objectId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -102,15 +102,15 @@ export function writer(flag: Int32Array, released: () => void) {
 export interface Store {
   readonly folder: string;
   readonly ref: string | null;
-  readonly repository: string;
+  readonly git: string | null;
 }
 
 export interface ReadPosition extends Store {
   readonly position: string | null;
 }
 
-export function coversCurrentInput(read: ReadPosition): boolean {
-  return read.position !== null && read.position === positionOf(read);
+export function coversCurrentInput(read: ReadPosition, position = positionOf(read)): boolean {
+  return read.position !== null && read.position === position;
 }
 
 function hasPendingInput(folder: string): boolean {
@@ -126,6 +126,7 @@ function hasPendingInput(folder: string): boolean {
 }
 
 function journalRef(git: string, ref: string): string | null {
+  if (rootState(process.platform, join(git, 'reftable')) !== 'absent') return null;
   const path = join(git, ref);
   const parent = rootState(process.platform, dirname(path));
   if (parent === 'refused') return null;
@@ -159,10 +160,10 @@ function segmentTip(path: string): string | null {
 
 /** The last segment includes the chain tip. A pending inbox or an unreadable
  * location is never evidence that we caught up. */
-export function positionOf({ repository, folder, ref }: Store): string | null {
+export function positionOf({ git, folder, ref }: Store): string | null {
   try {
     if (hasPendingInput(folder)) return null;
-    if (ref) return journalRef(join(mainCheckoutFolder(repository), '.git'), ref);
+    if (ref) return git === null ? null : journalRef(git, ref);
     const journal = join(folder, 'journal');
     if (rootState(process.platform, journal) !== 'folder') return null;
     const count = readdirSync(journal).filter((name) => /^\d{16}\.jsonl$/u.test(name)).length;
