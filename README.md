@@ -148,7 +148,7 @@ already have landed. See the [delivery guide](packages/cli/README.md#temrax-deli
 | --- | --- |
 | [Node.js and TypeScript](docs/technologies/javascript.md) | Node.js test runner, Vitest and Playwright. npm lockfile v3 or pnpm lockfile v9. |
 | [Jest, Mocha, Yarn and Bun](docs/technologies/javascript.md) | Jest, Mocha, Yarn (Berry only with `node_modules`) and `bun test`. |
-| [Python](docs/technologies/python.md) | pytest (also for `unittest`) with uv, Poetry, Hatch, Conda or a virtual environment, plus standalone `unittest` in uv or Poetry. For an external environment, activate it or set `TEMRAX_PYTHON` to its interpreter. The CLI needs Node.js. |
+| [Python](docs/technologies/python.md) | pytest (also for `unittest`) with uv, Poetry, Hatch, Conda or a virtual environment, plus standalone `unittest` in uv or Poetry. Activate an external Conda environment with pytest even without `environment.yml`. For a virtual environment, activate it or set `TEMRAX_PYTHON` to its interpreter. The CLI needs Node.js. |
 | [Java and Kotlin](docs/technologies/java.md) | Maven and Gradle (including Android unit tests and Kotlin Multiplatform host/JVM tests) with JUnit 4, JUnit 5 or TestNG, one or several modules. |
 | [.NET](docs/technologies/dotnet.md) | SDK-style projects with xUnit, NUnit, MSTest or TUnit (via Microsoft.Testing.Platform) in C#, F# or Visual Basic. |
 | [Go](docs/technologies/go.md) | Modules and workspaces. One fresh `go test` for each module with tests. |

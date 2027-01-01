@@ -27,6 +27,8 @@ export interface JUnitCase {
   readonly classname: string | null;
   readonly file: string | null;
   readonly outcome: JUnitOutcome;
+  /** Only on request. Keep the error message separate from source lines in the traceback. */
+  readonly failure?: { readonly message: string | null; readonly text: string };
   /** The `type` attribute of the case's `<skipped>` element, `null` without one. */
   readonly skipType: string | null;
   /** The `name` and `value` of each `<property>` of the case, in order. */
@@ -336,10 +338,17 @@ function outcomeOf(testcase: Element): JUnitOutcome {
   return kinds.has('error') ? 'errored' : junitOutcome(kinds);
 }
 
-function caseOf(testcase: Element, suites: readonly string[]): JUnitCase {
+function caseOf(
+  testcase: Element,
+  suites: readonly string[],
+  options: ReadJUnitOptions,
+): JUnitCase {
   const name = attribute(testcase, 'name');
   if (name === null || name === '') refuse('invalid_report');
   const skip = testcase.children.find((child) => child.name === 'skipped');
+  const failure = options.includeFailureDetails
+    ? testcase.children.find((child) => child.name === 'failure' || child.name === 'error')
+    : undefined;
   const properties: (readonly [string, string])[] = [];
   for (const group of testcase.children.filter((child) => child.name === 'properties'))
     for (const property of group.children) {
@@ -353,6 +362,7 @@ function caseOf(testcase: Element, suites: readonly string[]): JUnitCase {
     classname: attribute(testcase, 'classname'),
     file: attribute(testcase, 'file'),
     outcome: outcomeOf(testcase),
+    ...(failure && { failure: { message: attribute(failure, 'message'), text: failure.text } }),
     skipType: skip === undefined ? null : attribute(skip, 'type'),
     properties,
     output: testcase.children
@@ -411,6 +421,8 @@ function checkCounters(
 }
 
 export interface ReadJUnitOptions {
+  /** Include the first failure or error of each case for local diagnostics. */
+  readonly includeFailureDetails?: boolean;
   /**
    * Permit `<testsuite tests="...">` to exceed its `<testcase>` count (pytest 9's built-in
    * subtests plugin counts passing `unittest.TestCase.subTest` calls in `tests` without emitting
@@ -442,7 +454,7 @@ export function readJUnit(bytes: Uint8Array, options: ReadJUnitOptions = {}): JU
     const direct: JUnitOutcome[] = [];
     for (const child of parent.children) {
       if (child.name === 'testcase') {
-        const entry = caseOf(child, names);
+        const entry = caseOf(child, names, options);
         cases.push(entry);
         if (parent !== root) direct.push(entry.outcome);
       } else if (child.name === 'testsuite') {

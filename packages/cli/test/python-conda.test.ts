@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import child from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { resolveConfiguredCommand } from '../src/commands/profile.ts';
+import { toolFindings } from '../src/doctor.ts';
+import { resolvePythonEnvironment } from '../src/python-env.ts';
+import { pythonInProjectVenvNote } from '../src/python-init-note.ts';
+import { installFixturePytest } from './support/conda.ts';
+
+const command = {
+  name: 'tests',
+  tool: 'python',
+  args: ['-B', '-m', 'pytest', '--junitxml={reports}/pytest.xml'],
+  format: 'junit-xml' as const,
+  reports: [{ files: '{reports}/pytest.xml' }],
+};
+
+function executable(file: string) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, 'must never run', { mode: 0o755 });
+  return file;
+}
+
+function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
+  const root = mkdtempSync(join(tmpdir(), 'conda-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repository = join(root, 'project');
+  mkdirSync(repository);
+  const candidate = { repository, git: '' };
+  const prefix = join(root, 'trial');
+  const python = join(prefix, platform === 'win32' ? 'python.exe' : 'bin/python');
+  const environment = { CONDA_PREFIX: prefix, CONDA_DEFAULT_ENV: 'trial', PATH: '' };
+  const host = { platform, environment, node: process.execPath };
+  let owned = true;
+  if (process.platform === 'win32') {
+    t.mock.method(child, 'execFileSync', (file: string) => {
+      assert.match(file, /powershell\.exe$/iu);
+      return owned ? 'True' : 'False';
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+  } else {
+    const uid = process.getuid!();
+    t.mock.method(process as Required<Pick<NodeJS.Process, 'getuid'>>, 'getuid', () =>
+      owned ? uid : uid + 1,
+    );
+  }
+  const select = (extra: Record<string, string> = {}) =>
+    resolvePythonEnvironment(candidate, { ...environment, ...extra }, platform);
+  const configured = (extra: Record<string, string> = {}, args = command.args) =>
+    resolveConfiguredCommand({
+      host: { ...host, environment: { ...environment, ...extra } },
+      candidate,
+      command: { ...command, args },
+      head: '',
+      tree: ['test_a.py'],
+      environment: { PATH: extra.PATH ?? '' },
+      state: root,
+    });
+  return {
+    host,
+    repository,
+    prefix,
+    python,
+    select,
+    configured,
+    ownership(value: boolean) {
+      owned = value;
+    },
+  };
+}
+
+for (const platform of ['linux', 'darwin', 'win32'] as const) {
+  test(`plain pytest selects active Conda on ${platform}, behind VIRTUAL_ENV and TEMRAX_PYTHON`, (t) => {
+    const { python, prefix, select, configured } = fixture(t, platform);
+    executable(python);
+    installFixturePytest(prefix, platform);
+    const venv = join(dirname(prefix), 'venv');
+    const active = executable(
+      join(venv, platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'),
+    );
+    assert.equal(select({ VIRTUAL_ENV: venv }).executable, active);
+    assert.equal(JSON.parse(configured({ VIRTUAL_ENV: venv }).args[1]!).start, active);
+    assert.equal(select({ VIRTUAL_ENV: venv, TEMRAX_PYTHON: python }).executable, python);
+    assert.equal(select().executable, python);
+    assert.equal(JSON.parse(configured().args[1]!).start, python);
+  });
+}
+
+for (const name of ['base', 'trial']) {
+  test(`Conda ${name} needs its own pytest and gives the install command`, (t) => {
+    const { python, prefix, select, configured } = fixture(t);
+    executable(python);
+    const env = { CONDA_DEFAULT_ENV: name };
+    for (const resolve of [select, configured]) {
+      assert.throws(
+        () => resolve(env),
+        (error: Error) => {
+          assert.match(error.message, /conda install pytest/u);
+          assert.doesNotMatch(error.message, /venv/u);
+          return true;
+        },
+      );
+    }
+    installFixturePytest(prefix);
+    assert.equal(select(env).executable, python);
+    assert.equal(JSON.parse(configured(env).args[1]!).start, python);
+  });
+}
+
+test('custom Python commands can use a named environment without pytest, but not an empty base', (t) => {
+  const { python, configured } = fixture(t);
+  executable(python);
+  const check = (name: string) => configured({ CONDA_DEFAULT_ENV: name }, ['-m', 'unittest']);
+  assert.throws(() => check('base'), /conda install pytest/u);
+  assert.equal(JSON.parse(check('trial').args[1]!).start, python);
+  const script = configured({}, ['check.py', '-m', 'pytest']);
+  assert.equal(JSON.parse(script.args[1]!).start, python);
+  assert.throws(() => configured({}, ['-B', '-mpytest']), /conda install pytest/u);
+});
+
+test('init diagnoses the active Conda prefix even without a project venv or environment.yml', (t) => {
+  const { host, python, prefix, repository } = fixture(t);
+  executable(python);
+  const note = (adapter: string) =>
+    pythonInProjectVenvNote(host, repository, adapter, adapter === 'python' ? [] : [command]);
+  for (const adapter of ['python', 'command'])
+    assert.match(String(note(adapter)), /conda install pytest/u);
+  installFixturePytest(prefix);
+  for (const adapter of ['python', 'command']) assert.equal(note(adapter), null);
+});
+
+test('doctor checks both Python adapters without relying on PATH', (t) => {
+  const { host, python, prefix, repository } = fixture(t);
+  executable(python);
+  const findings = (adapter: 'command' | 'python') =>
+    toolFindings(host, { adapter, commands: adapter === 'command' ? [command] : [] }, repository);
+  for (const adapter of ['command', 'python'] as const)
+    assert.match(findings(adapter).hints.join(' '), /conda install pytest/u);
+  installFixturePytest(prefix);
+  for (const adapter of ['command', 'python'] as const)
+    assert.deepEqual(findings(adapter), { missing: [], hints: [] });
+});
+
+test('a checkout prefix cannot fall back to a different Python on PATH', (t) => {
+  const { repository, prefix, python, configured, select } = fixture(t);
+  executable(python);
+  const local = join(repository, 'trial');
+  executable(join(local, process.platform === 'win32' ? 'python.exe' : 'bin/python'));
+  installFixturePytest(local);
+  assert.throws(() => select({ CONDA_PREFIX: local }), /Conda/u);
+  assert.throws(() => configured({ CONDA_PREFIX: local, PATH: dirname(python) }), /Conda/u);
+  installFixturePytest(prefix);
+  assert.equal(JSON.parse(configured().args[1]!).start, python);
+});
+
+test('a foreign-owned Conda folder is refused before using its Python', (t) => {
+  const { prefix, python, configured, select, ownership } = fixture(t);
+  executable(python);
+  installFixturePytest(prefix);
+  ownership(false);
+  assert.throws(() => configured(), /own/u);
+  assert.throws(() => select(), /own/u);
+  ownership(true);
+  assert.equal(JSON.parse(configured().args[1]!).start, python);
+});
+
+test('Conda accepts a local version link but refuses a link into the checkout', (t) => {
+  const { prefix, python, select, repository, configured } = fixture(t, 'linux');
+  const binary = executable(join(prefix, 'bin/python3.13'));
+  try {
+    symlinkSync('python3.13', python, 'file');
+  } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM')
+      return t.skip('Creating a file symlink needs permission');
+    throw error;
+  }
+  installFixturePytest(prefix, 'linux');
+  assert.equal(select().executable, python);
+  assert.equal(JSON.parse(configured().args[1]!).start, python);
+  rmSync(binary);
+  symlinkSync(executable(join(repository, 'python3.13')), binary, 'file');
+  assert.throws(() => select(), { code: 'missing_python' });
+  assert.throws(() => configured(), { code: 'missing_python' });
+});
