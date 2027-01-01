@@ -12,9 +12,9 @@ function plan(
   scripts: Scripts,
   files: Files = {},
   packages: Readonly<Record<string, Scripts>> = {},
+  devDependencies: Readonly<Record<string, string>> = { vitest: '3.0.0' },
 ) {
   const folders = Object.keys(packages);
-  const devDependencies = { vitest: '3.0.0' };
   const all: Files = {
     'package.json': JSON.stringify({
       name: 'sample',
@@ -206,6 +206,47 @@ for (const { name, scripts, files, packages, named } of cases)
       }
   });
 
+test('V1.484: a flag counts as the same words only for the tool to which Temrax adds it', () => {
+  const inner = (tool: string, flag: string) =>
+    plan(
+      { test: `npm run test:unit -- ${flag}`, 'test:unit': tool },
+      {},
+      {},
+      { [tool]: '3.0.0' },
+    ).notRun?.map(({ reason }) => reason);
+  const named = ['has a separate "test:unit" script that Temrax does not run automatically'];
+  assert.deepEqual(inner('jest', '--run'), named);
+  assert.deepEqual(inner('jest', '--runInBand'), named);
+  assert.equal(inner('vitest', '--run'), undefined);
+});
+
+test('V1.484: a member that the root does not select keeps the names of its other scripts', () => {
+  const { commands: run, notRun = [] } = plan(
+    { test: 'npm test --workspace=a' },
+    {
+      'packages/a/package.json': JSON.stringify({ name: 'a', scripts: { test: 'vitest run' } }),
+      'packages/b/package.json': JSON.stringify({
+        name: 'b',
+        scripts: {
+          test: 'vitest run',
+          'test:api': 'vitest run api',
+          'test:other': 'node --test test/slow.js',
+        },
+      }),
+    },
+    { 'packages/a': {}, 'packages/b': {} },
+  );
+  assert.equal(run.length, 1);
+  const [folder, scripts, ...rest] = notRun.map((note) => [note.folder, note.reason] as const);
+  assert.equal(folder?.[0], 'packages/b');
+  assert.match(folder[1], /^is a workspace member not selected by the root "test" script/u);
+  assert.deepEqual(scripts, [
+    'packages/b',
+    'has separate "test:api", "test:other" scripts that Temrax does not run automatically',
+  ]);
+  assert.deepEqual(rest, []);
+});
+
 const ordinary: readonly (readonly [string, Scripts, Readonly<Record<string, Scripts>>?])[] = [
   ['one script', { test: 'vitest run' }],
   ['pretest', { pretest: 'tsc --noEmit', test: 'vitest run' }],
@@ -236,7 +277,18 @@ test('V1.484: a watch script keeps its sentence, and two scripts share one', () 
     {
       folder: '.',
       file: 'package.json',
-      reason: 'has separate scripts that Temrax does not run automatically: "test:a", "test:b"',
+      reason: 'has separate "test:a", "test:b" scripts that Temrax does not run automatically',
     },
   ]);
+  const settings = plan({
+    test: 'vitest run',
+    'test:client': 'cross-env CLIENT=true vitest run',
+    'test:server': 'cross-env SERVER=true vitest run',
+  });
+  assert.deepEqual(
+    settings.notRun?.map(({ reason }) => reason),
+    [
+      'runs the same tests with other settings in its separate "test:client", "test:server" scripts',
+    ],
+  );
 });

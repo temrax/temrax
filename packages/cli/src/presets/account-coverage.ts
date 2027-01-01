@@ -134,7 +134,7 @@ const XCODEGEN_TEST_TARGET =
 // Partial `notRun` entries describe one side script, option, lockfile, doc test, or excluded group
 // and never account for arbitrary uncovered test files elsewhere in the same folder tree.
 const PARTIAL_NOT_RUN_REASON =
-  /^(?:filters tests through |is a competing (?:member )?lockfile|skips check steps?|declares dependsOn\b|has a separate (?:local )?"|has separate scripts |runs .* in its separate "|runs .* in ".*", which Temrax has no preset for yet|runs .* before ".*" in "|runs separate browser or end-to-end Vitest projects|has Vitest projects \(|declares .* (?:for separate browser tests|but no test script|which Temrax has no preset)|has doc tests,|has tests that wait for features|has a task of its own for Cucumber|excludes PHPUnit test groups?|requires build tag "|is switched off by the tag ")/u;
+  /^(?:filters tests through |is a competing (?:member )?lockfile|skips check steps?|declares dependsOn\b|has (?:a )?separate (?:local )?"|runs .* in its separate "|runs .* in ".*", which Temrax has no preset for yet|runs .* before ".*" in "|runs separate browser or end-to-end Vitest projects|has Vitest projects \(|declares .* (?:for separate browser tests|but no test script|which Temrax has no preset)|has doc tests,|has tests that wait for features|has a task of its own for Cucumber|excludes PHPUnit test groups?|requires build tag "|is switched off by the tag ")/u;
 
 const SCOPED_SRC_SET_REASON =
   /^(?:has (?:device|platform|integration) tests in|does not add the tests in) "(src\/[^"]+)"/u;

@@ -12,7 +12,7 @@ import { workspaceBuildNotes } from './javascript-build.ts';
 import { isWorkspaceRootEchoPlaceholder } from './javascript-dispatch.ts';
 import {
   aboutScript,
-  isAboutScript,
+  keysOfNote,
   GENERIC_EXAMPLE,
   IGNORED_DIR,
   JEST_CONFIG,
@@ -2935,7 +2935,7 @@ function planCommands(
           });
         } else {
           notRun.push(
-            aboutScript(separate.key, {
+            aboutScript([separate.key], {
               folder: member.folder,
               file: separate.file,
               reason: `runs Playwright in its separate "${separate.key}" script, not in "test"`,
@@ -2949,11 +2949,8 @@ function planCommands(
           detectNestedRunner(paths, member.folder, member.manifest),
           member.folder,
         );
-        notRun.push({
-          folder: member.folder,
-          file: manifestPath(member.folder),
-          reason: `is a workspace member not selected by the root "test" script; to include it, pass ${add}`,
-        });
+        const reason = `is a workspace member not selected by the root "test" script; to include it, pass ${add}`;
+        noteScript(notRun, member.folder, 'test', reason);
         skippedMemberPlaywright.add(member.folder);
       } else if (member.playwrightConfig) {
         if (hasOtherUnitTestsForMembers) {
@@ -3048,11 +3045,8 @@ function planCommands(
       Boolean(member.jestConfig || member.vitestConfig || member.playwrightConfig);
     if (hasTests) {
       const add = folderExample(detectNestedRunner(paths, folder, member.manifest), folder);
-      notRun.push({
-        folder,
-        file: manifestPath(folder),
-        reason: `is a workspace member not selected by the root "test" script; to include it, pass ${add}`,
-      });
+      const reason = `is a workspace member not selected by the root "test" script; to include it, pass ${add}`;
+      noteScript(notRun, folder, 'test', reason);
     }
     coveredMembers.add(folder);
   }
@@ -3512,7 +3506,7 @@ function planCommands(
       const file = pw.scriptKey ? manifestPath(pw.scope) : (pwConfigFile ?? manifestPath(pw.scope));
       const reason = browserSuiteNotRunReason(pw, pwCmd, cwdPrefix, pwUsedNames);
       const note = { folder: pw.scope, file, reason };
-      notRun.push(pw.scriptKey ? aboutScript(pw.scriptKey, note) : note);
+      notRun.push(pw.scriptKey ? aboutScript([pw.scriptKey], note) : note);
     }
   }
 
@@ -3882,7 +3876,26 @@ function isInteractiveScript(
 }
 
 function noteScript(notRun: NotRun[], scope: string, key: string, reason: string): void {
-  notRun.push(aboutScript(key, { folder: scope, file: manifestPath(scope), reason }));
+  notRun.push(aboutScript([key], { folder: scope, file: manifestPath(scope), reason }));
+}
+
+/** Scripts of one package with the same sentence share it. Watch scripts keep their own. */
+function shareSentences(notRun: NotRun[]): void {
+  const places = new Map<string, number>();
+  for (const entry of notRun.splice(0)) {
+    const keys = keysOfNote(entry);
+    const [before = '', after] = entry.reason.split(`"${keys[0]}" script`);
+    const sentence = JSON.stringify([entry.folder, entry.file, before, after]);
+    const place = places.get(sentence);
+    if (after === undefined || before.startsWith('runs interactive')) notRun.push(entry);
+    else if (place === undefined) places.set(sentence, notRun.push(entry) - 1);
+    else {
+      const all = [...keysOfNote(notRun[place]!), ...keys];
+      const names = all.map((key) => `"${key}"`).join(', ');
+      const reason = `${before.replace(/^has a /u, 'has ')}${names} scripts${after}`;
+      notRun[place] = aboutScript(all, { ...entry, reason });
+    }
+  }
 }
 
 /**
@@ -3924,17 +3937,21 @@ function accountForTests(
     const manifest = scope === '.' ? root : memberMap.get(scope)?.manifest;
     const own = scriptKey && manifest && scriptsOf(manifest);
     const call = own ? own[scriptKey] : [runner, ...args];
-    // Temrax adds --run itself, so a call that adds it runs the same.
-    return JSON.stringify([scope, call, passthrough.filter((arg) => arg !== '--run')]);
+    // Temrax itself adds --run for Vitest, so a call that adds it runs the same.
+    const added = passthrough.filter((arg) => runner !== 'vitest' || arg !== '--run');
+    return JSON.stringify([scope, call, added]);
   };
   const run = new Set(planned.map(wordsOf));
-  for (const [scope, manifest] of scopes) {
+  for (const { folder: scope, manifest } of [{ folder: '.', manifest: root }, ...members]) {
     const scripts = scriptsOf(manifest);
-    const left: string[] = [];
     for (const key of Object.keys(scripts).sort()) {
       const value = scripts[key];
       if (!isRealTestScript(value) || !isTestLikeScript(key, value, scope, paths, read)) continue;
-      if (notRun.some((entry) => entry.file === manifestPath(scope) && isAboutScript(entry, key)))
+      if (
+        notRun.some(
+          (entry) => entry.file === manifestPath(scope) && keysOfNote(entry).includes(key),
+        )
+      )
         continue;
       // The package manager runs a hook with its script.
       const hooked = /^(?:pre|post)(.+)$/u.exec(key)?.[1];
@@ -3969,18 +3986,10 @@ function accountForTests(
         links.every((part) => isPureCheckLink(part, key, scripts, 0))
       )
         note(`runs check tools in its separate "${key}" script, not in unit tests`);
-      else left.push(key);
+      else note(`has a separate "${key}" script that Temrax does not run automatically`);
     }
-    if (left.length > 0)
-      notRun.push({
-        folder: scope,
-        file: manifestPath(scope),
-        reason:
-          left.length === 1
-            ? `has a separate "${left[0]}" script that Temrax does not run automatically`
-            : `has separate scripts that Temrax does not run automatically: ${left.map((key) => `"${key}"`).join(', ')}`,
-      });
   }
+  shareSentences(notRun);
 
   // 2. Account for every project of a completely parsed Vitest configuration.
   if (rootVitestConfig && rootVitestInfo.complete) {
