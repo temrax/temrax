@@ -420,7 +420,9 @@ Verification refuses these names, compared without case:
   under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
   left.
 - A project that already has test commands keeps them.
-- For everything else the caller names the command:
+- For everything else the caller names the command. A named command replaces the automatic setup.
+  Setup then says once what it would have run itself and which other tests it found, so the caller
+  can check that the command runs them too:
 
 ```sh
 temrax init --test-command "mvn --batch-mode verify" \
