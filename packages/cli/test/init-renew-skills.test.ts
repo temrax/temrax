@@ -302,6 +302,10 @@ test('SPEC, DEFINE and SHIP name the way on a Git server without pull requests, 
     assert.match(flat, /open pull requests first \(on another Git server, pushed branches\)/u);
     assert.match(
       flat,
+      /nearest valid case\. A stand-in for a server refuses in the test what the real one refuses\./u,
+    );
+    assert.match(
+      flat,
       /next step in a fresh conversation is `\/temrax-ship <ID>`\. Only if you build this change in the same conversation, first run `temrax observe session --role implementer`\./u,
     );
   }

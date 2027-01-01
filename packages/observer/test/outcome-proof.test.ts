@@ -221,4 +221,60 @@ test('a merged delivery with Criterion none is named apart and never called unve
     ]),
     'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change passed its checks with the proof open. 0.80 USD went into 1 change without a criterion. 0.20 USD more went into 1 change that did not land verified.',
   );
+
+  // Unpriced merged Criterion-none plan stays named with no dollar figure.
+  const entry = (name: string, usd: string | null, state: 'checked' | 'not_checked' = 'checked') =>
+    ({
+      delivery: name,
+      state,
+      reasons: [],
+      cost: {
+        state: usd === null ? 'unknown' : 'known',
+        longContextPossible: 0,
+        valued: usd === null ? 0 : 1,
+        gaps: {},
+        minUsd: usd,
+        maxUsd: usd,
+        method: usd === null ? null : 'exact',
+      },
+      coverage: { sources: {}, gapEvents: {}, sessionGapEvents: {} },
+      costByPart: { worker: { valued: usd === null ? 0 : 1 } },
+    }) as never;
+
+  const unpricedProofs = new Map<string, OutcomeProof>([
+    ['a', planOpen],
+    ['b', planOpen],
+    ['c', planOpen],
+  ]);
+  assert.equal(
+    observer.outcomeLine(
+      { deliveries: [entry('b', null)], figures: { unattributed: { valued: 0 } } } as never,
+      unpricedProofs,
+    ),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change without a criterion (cost unknown).',
+  );
+
+  // Mixed priced + unpriced plans alongside an unverified not_checked change keep both counts and price groups exact.
+  assert.equal(
+    observer.outcomeLine(
+      {
+        deliveries: [entry('a', '0.32'), entry('b', null), entry('c', '0.43', 'not_checked')],
+        figures: { unattributed: { valued: 0 } },
+      } as never,
+      unpricedProofs,
+    ),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 0.32 USD went into 1 of 2 changes without a criterion (cost unknown for 1). 0.43 USD more went into 1 change that did not land verified.',
+  );
+
+  // Unpriced plan before a priced unverified change does not say "more" without an earlier dollar amount.
+  assert.equal(
+    observer.outcomeLine(
+      {
+        deliveries: [entry('b', null), entry('c', '0.43', 'not_checked')],
+        figures: { unattributed: { valued: 0 } },
+      } as never,
+      unpricedProofs,
+    ),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change without a criterion (cost unknown). 0.43 USD went into 1 change that did not land verified.',
+  );
 });

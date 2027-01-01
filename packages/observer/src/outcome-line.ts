@@ -165,11 +165,25 @@ function spentWithout(lost: readonly Entry[], more: string) {
   return said[0]!.toUpperCase() + said.slice(1);
 }
 
-function spentWithoutCriterion(planned: readonly Entry[], more: string) {
+function spentWithoutCriterion(
+  withoutCriterion: readonly Entry[],
+  planned: readonly Entry[],
+  more: string,
+): { readonly text: string; readonly priced: boolean } {
+  const total = withoutCriterion.length;
+  if (!total) return { text: '', priced: false };
   const amount = price(planned);
-  if (!amount) return '';
-  const said = `${amount}${more} went into ${planned.length} ${changes(planned.length)} without a criterion.`;
-  return said[0]!.toUpperCase() + said.slice(1);
+  if (!amount)
+    return {
+      text: `${total} ${changes(total)} without a criterion (cost unknown).`,
+      priced: false,
+    };
+  const unpriced = total - planned.length;
+  const said =
+    unpriced > 0
+      ? `${amount}${more} went into ${planned.length} of ${total} ${changes(total)} without a criterion (cost unknown for ${unpriced}).`
+      : `${amount}${more} went into ${total} ${changes(total)} without a criterion.`;
+  return { text: said[0]!.toUpperCase() + said.slice(1), priced: true };
 }
 
 function earlierLine(
@@ -212,12 +226,16 @@ export function outcomeLine(
     !verified.length && openUnverified.length
       ? `${openUnverified.length} ${changes(openUnverified.length)} passed ${openUnverified.length === 1 ? 'its' : 'their'} checks with the proof open.`
       : '';
-  const plannedLine = spentWithoutCriterion(planned, amount === null ? '' : ' more');
-  const lostLine = spentWithout(lost, amount === null && !plannedLine ? '' : ' more');
+  const plannedSentence = spentWithoutCriterion(
+    withoutCriterion,
+    planned,
+    amount === null ? '' : ' more',
+  );
+  const lostLine = spentWithout(lost, amount === null && !plannedSentence.priced ? '' : ' more');
   return [
     'Cost per verified outcome: ' + result,
     pending,
-    plannedLine,
+    plannedSentence.text,
     lostLine,
     earlierLine(earlier, verified.length > 0, context?.proofsSince),
   ]

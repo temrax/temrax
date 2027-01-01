@@ -308,6 +308,10 @@ const define = beforeAcceptance
     'Look at\nthe open pull requests first (on another Git server, pushed branches).',
   )
   .replace(
+    'the refusal with its reason and the\nnearest valid case.',
+    'the refusal with its reason and the\nnearest valid case. A stand-in for a server refuses in the test what the real one refuses.',
+  )
+  .replace(
     'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
     'Show the draft and stop. Tell the user the next step in a fresh conversation is `/temrax-ship <ID>`.\nOnly if you build this change in the same conversation, first run `temrax observe session --role implementer`.',
   );
