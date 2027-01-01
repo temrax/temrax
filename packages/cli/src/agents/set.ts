@@ -31,7 +31,7 @@ import {
 } from './replace-config.ts';
 import { BUDGET_USD, IMAGE_CHECKER, OWN_FILE, remainingSides } from './template.ts';
 import type { ConfigFile, Unit } from './template.ts';
-import { skippedClientHint, standardPlan } from './standard.ts';
+import { skippedClientHint, standardClientEdits, standardPlan } from './standard.ts';
 import { VENDOR_MODEL_SOURCES } from './model-store.ts';
 import type { ModelSourceKey } from './model-store.ts';
 import {
@@ -40,6 +40,7 @@ import {
   lookUpModels,
   nearestModel,
   sourceLabel,
+  withRefreshHints,
 } from './selection.ts';
 import type { Lists } from './selection.ts';
 import { appliedText, deliveryLines, deliverySteps } from './text.ts';
@@ -403,7 +404,6 @@ function parseSetArgs(argv: readonly string[]): ParsedSet {
 export interface Selection {
   readonly lists: Lists;
   readonly unchecked: boolean;
-  readonly standard?: boolean;
   readonly messages: Set<string>;
 }
 
@@ -481,13 +481,14 @@ export function checkChoice(
   if (list && !offered) {
     const nearest = nearestModel(model, list.names);
     const suggestion = nearest ? `Try ${nearest}. ` : 'The list is empty. ';
+    const refresh = client ? 'Update the client and look up again' : 'Look up again';
+    const next = list.refreshProblem ?? `${refresh} with temrax agents models --refresh.`;
     if (!selection?.unchecked)
       throw new CliRefusal(
         'invalid_option',
         suggestion +
-          `${label} does not list ${model}. ` +
-          (client ? 'Update the client and look up again' : 'Look up again') +
-          ' with temrax agents models --refresh, or repeat the same command with --unchecked to save this name. Nothing was written.',
+          `${label} does not list ${model}. ${next} ` +
+          'To save this name, repeat the same command with --unchecked. Nothing was written.',
       );
     selection.messages.add(`Saved ${model} unchecked (--unchecked). ${label} does not list it.`);
   }
@@ -498,8 +499,8 @@ export function checkChoice(
   }
   if (!list)
     selection?.messages.add(
-      selection.standard
-        ? `${label} found. No local model list yet. Model names are not checked. Run temrax agents models --refresh.`
+      client
+        ? `Model names are not checked for ${label}.`
         : `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,
     );
   const confirmed = offered ? list?.efforts[model] : null;
@@ -1241,6 +1242,7 @@ export async function executeSetAgents(
     return { config, file };
   });
 
+  let effectiveEdits = parsed.edits;
   let template: Parameters<typeof standardPlan>[0] | undefined;
   const extraNotices: Notice[] = [];
   if (parsed.standard) {
@@ -1256,16 +1258,16 @@ export async function executeSetAgents(
       existingAgents: file.agents ?? [],
       routedRoles: (file.router?.assignments ?? []).map(({ role }) => role),
     };
+    effectiveEdits = standardClientEdits(template);
   }
 
   const needed = new Set<ModelSourceKey>();
-  for (const edit of parsed.edits) {
+  for (const edit of effectiveEdits) {
     for (const spec of edit.models)
       needed.add(sourceFor(readUnit(spec, config, edit.client), edit.client));
   }
   if (parsed.router.image && parsed.router.image !== 'off') needed.add('openai');
-  const localOnly = parsed.standard || policy.localModelsOnly;
-  const { lists, details } = localOnly
+  const { lists: available, details } = policy.localModelsOnly
     ? { lists: localLists(host), details: new Map<ModelSourceKey, string>() }
     : await lookUpModels(
         host,
@@ -1274,13 +1276,12 @@ export async function executeSetAgents(
         request.stale ? new Set<ModelSourceKey>() : needed,
         false,
       );
+  const lists = withRefreshHints(available, host, root);
   const selection: Selection = {
     lists,
     unchecked: parsed.unchecked,
-    standard: parsed.standard,
     messages: new Set(details.values()),
   };
-  let effectiveEdits = parsed.edits;
   if (template) {
     const plan = standardPlan({ ...template, lists });
     effectiveEdits = plan.edits;
@@ -1293,9 +1294,12 @@ export async function executeSetAgents(
       });
     }
     for (const client of new Set(plan.skipped.map((item) => item.client))) {
+      const problem = lists[client]?.refreshProblem;
       extraNotices.push({
         check: false,
-        text: `Update ${sourceLabel(client)} and look up the models again with temrax agents models --refresh`,
+        text: problem
+          ? `${problem} To save an unlisted name, use temrax agents set --agent <name> --client ${client} --models <model>:<effort> --unchecked.`
+          : `Update ${sourceLabel(client)} and look up the models again with temrax agents models --refresh`,
       });
     }
     if (effectiveEdits.length === 0 && !plan.skipped.length)

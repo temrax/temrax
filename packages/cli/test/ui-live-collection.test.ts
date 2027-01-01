@@ -11,7 +11,7 @@ import { coversCurrentInput, positionOf, stopRequested, writer } from '../src/ui
 test('the final read covers our own append, but a concurrent inbox entry and later append stay visible', async (t) => {
   const root = world(t, { repository: false });
   const stream = observation(root, { destination: 'file' });
-  const store = { folder: stream.streamFolder(), repository: root, ref: null };
+  const store = { folder: stream.streamFolder(), git: null, ref: null };
   const first = intervention();
   const next = intervention();
   stream.emit(first);
@@ -40,7 +40,7 @@ test('restoring a different journal with the same segment count invalidates the 
     source.emit(intervention());
     assert.equal((await source.collect()).appended, 1);
   }
-  const store = { folder: stream.streamFolder(), repository: root, ref: null };
+  const store = { folder: stream.streamFolder(), git: null, ref: null };
   const read = { ...store, position: positionOf(store) };
   const tip = join('journal', '0000000000000000.jsonl');
   assert.equal(coversCurrentInput(read), true);
@@ -50,7 +50,11 @@ test('restoring a different journal with the same segment count invalidates the 
 
 test('a Git journal compares the object id even when the file metadata stays equal', (t) => {
   const repository = world(t, { repository: false });
-  const store = { repository, folder: repository, ref: 'refs/temrax/toy/journal' };
+  const store = {
+    git: join(repository, '.git'),
+    folder: repository,
+    ref: 'refs/temrax/toy/journal',
+  };
   mkdirSync(join(repository, 'inbox'));
   mkdirSync(join(repository, '.git', 'refs', 'temrax', 'toy'), { recursive: true });
   const path = join(repository, '.git', store.ref);
@@ -71,9 +75,26 @@ test('a Git journal compares the object id even when the file metadata stays equ
   assert.equal(coversCurrentInput(read), false);
 });
 
+test('a switch to reftable invalidates even an empty files journal', (t) => {
+  const repository = world(t, { repository: false });
+  const git = join(repository, '.git');
+  const store = { repository, git, folder: repository, ref: 'refs/temrax/toy/journal' };
+  mkdirSync(join(repository, 'inbox'));
+  mkdirSync(git);
+  const read = { ...store, position: positionOf(store) };
+  assert.equal(read.position, 'empty');
+  mkdirSync(join(git, 'reftable'));
+  assert.equal(positionOf(store), null);
+  assert.equal(coversCurrentInput(read), false);
+});
+
 test('packing an unchanged journal tip keeps the read current until its object id changes', (t) => {
   const repository = world(t, { repository: false });
-  const store = { repository, folder: repository, ref: 'refs/temrax/toy/journal' };
+  const store = {
+    git: join(repository, '.git'),
+    folder: repository,
+    ref: 'refs/temrax/toy/journal',
+  };
   mkdirSync(join(repository, 'inbox'));
   mkdirSync(join(repository, '.git', 'refs', 'temrax', 'toy'), { recursive: true });
   const path = join(repository, '.git', store.ref);
@@ -93,7 +114,7 @@ test('a second collector empties the inbox between reading the old journal and a
   const other = observation(root, { destination: 'file' });
   reader.emit(intervention());
   assert.equal((await reader.collect()).appended, 1);
-  const store = { folder: reader.streamFolder(), repository: root, ref: null };
+  const store = { folder: reader.streamFolder(), git: null, ref: null };
   other.emit(intervention());
   const before = { ...store, position: positionOf(store) };
   assert.equal(before.position, null);

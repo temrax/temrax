@@ -5,7 +5,7 @@
 import childProcess from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, parse } from 'node:path';
+import { isAbsolute, join, parse, resolve } from 'node:path';
 import { observerProgram } from './git-program.ts';
 
 export class GitReadFailure extends Error {
@@ -277,6 +277,25 @@ export async function githubOrigin(repository: string, git?: string): Promise<st
 export async function commonGitFolder(repository: string, git?: string): Promise<string> {
   const args = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
   return (await run(repository, 'common-folder', args, SETTINGS_MS, git)).replace(/\r?\n$/u, '');
+}
+
+/** A live session watches shared refs and this checkout's own HEAD. Only the files
+ * backend can establish a journal position from loose and packed refs. */
+export async function liveGitFolders(repository: string, git?: string) {
+  const args = [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+    '--git-dir',
+    '--show-ref-format',
+  ];
+  const answer = await run(repository, 'common-folder', args, SETTINGS_MS, git);
+  const [common, local, format, extra] = answer.replace(/\r?\n$/u, '').split(/\r?\n/u);
+  if (!common || !local || !isAbsolute(common) || !isAbsolute(local) || extra !== undefined)
+    throw new GitReadFailure('common-folder', null);
+  // Git versions predating reftable echo an unrecognised rev-parse option.
+  const files = format === 'files' || format === '--show-ref-format';
+  return { common: resolve(common), local: resolve(local), files };
 }
 
 /** The page's Git availability check can also rule out a plan, but only for this exact tip. */

@@ -3453,9 +3453,7 @@ function planCommands(
         root,
         memberMap,
         selected,
-        pm,
         target,
-        command,
         cwdPrefix,
       }))
         notes.add(note);
@@ -3695,7 +3693,6 @@ function planCommands(
     environment,
     ...(notes.size ? { notes: [...notes] } : {}),
     keepAdapter:
-      !notes.size &&
       (pm === 'npm' || pm === 'pnpm') &&
       !disablePnpmVersionManage &&
       fitsLegacy &&

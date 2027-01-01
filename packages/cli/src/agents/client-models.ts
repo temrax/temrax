@@ -9,13 +9,13 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkProvenance } from '@temrax/verify';
+import { checkProvenance, VerifyRefusal } from '@temrax/verify';
 import { clientPlaces } from '../clients.ts';
 import type { ReviewClient } from '../clients.ts';
 import { installedProgram } from '../deliver.ts';
 import type { Host } from '../host.ts';
+import { programOnPath } from '../init.ts';
 import { realHome } from '../places.ts';
-import { clientLocation } from './computer.ts';
 import {
   CLIENT_MODEL_SOURCES,
   deleteModelSnapshot,
@@ -346,21 +346,37 @@ export function resolveClientExecutable(
   override?: string,
   repository?: string,
 ): string | null {
+  return locateClientExecutable(host, source, override, repository).executable;
+}
+
+function locationProblem(repository: string | undefined, location: string) {
+  if (repository === undefined) return;
+  try {
+    checkProvenance(repository, [{ role: 'adapter', location }]);
+  } catch (error) {
+    return error instanceof VerifyRefusal && error.code === 'candidate_source'
+      ? 'inside_checkout'
+      : 'unverified';
+  }
+}
+
+function locateClientExecutable(
+  host: Pick<Host, 'home' | 'platform' | 'programFolders'>,
+  source: ClientModelSource,
+  override?: string,
+  repository?: string,
+) {
   const candidates =
     override !== undefined ? [override] : clientPlaces(host, CLIENT_PROGRAMS[source]);
+  let reason: ReturnType<typeof locationProblem>;
   for (const candidate of candidates) {
     const location = installedProgram([candidate]);
     if (location === undefined) continue;
-    if (repository !== undefined) {
-      try {
-        checkProvenance(repository, [{ role: 'adapter', location }]);
-      } catch {
-        continue;
-      }
-    }
-    return location;
+    const problem = locationProblem(repository, location);
+    if (!problem) return { executable: location };
+    if (!reason || problem === 'inside_checkout') reason = problem;
   }
-  return null;
+  return { executable: null, reason } as const;
 }
 
 const activeCleanups = new Set<() => void>();
@@ -1437,21 +1453,60 @@ function formatFailureStep(status: ClientLookupFailureReason, detail: string | u
   return 'did not answer the question for its models';
 }
 
+function noTrustedFolder(source: ClientModelSource): string {
+  return `Temrax has no trusted installation folder for ${CLIENT_LABELS[source]} on this system.`;
+}
+
+function pathDiscovery(
+  host: Pick<Host, 'environment' | 'platform'>,
+  program: ReviewClient,
+  repository: string | undefined,
+) {
+  const path = programOnPath(host, program);
+  return path ? (locationProblem(repository, path) ?? 'path_only') : 'missing';
+}
+
+/** A saved list may have come from a different system. Never start a client to check a hint. */
+export function clientRefreshProblem(host: Host, source: ClientModelSource, repository: string) {
+  const program = CLIENT_PROGRAMS[source];
+  if (!clientPlaces(host, program).length) return noTrustedFolder(source);
+  const location = locateClientExecutable(host, source, undefined, repository);
+  if (location.executable) return;
+  const reason = location.reason ?? pathDiscovery(host, program, repository);
+  if (reason === 'missing' || reason === 'path_only') return;
+  return reason === 'inside_checkout'
+    ? `${CLIENT_LABELS[source]} is inside the checkout. Temrax never starts clients there.`
+    : `Temrax could not verify that ${CLIENT_LABELS[source]} is outside the checkout.`;
+}
+
 /** Shared with the live page. Only print installer defaults, never a path from the host. */
 function describeMissingExecutable(
   host: Pick<Host, 'home' | 'platform' | 'environment' | 'programFolders'>,
   source: ClientModelSource,
+  options: ClientLookupOptions,
+  rejection: ReturnType<typeof locationProblem>,
 ): string {
   const label = CLIENT_LABELS[source];
   const program = CLIENT_PROGRAMS[source];
-  const location = clientLocation(host, program);
-  if (!location) return `${label} is not installed.`;
+  const { repository } = options;
+  if (options.executables?.[source] !== undefined && !rejection) {
+    const installed = locateClientExecutable(host, source, undefined, repository);
+    if (installed.executable)
+      return `${label} found. Temrax could not read its model list because the specified executable is missing. Use the installed copy instead.`;
+    rejection = installed.reason;
+  }
+  const reason = rejection ?? pathDiscovery(host, program, repository);
+  const manual = `Enter a custom model name in Agents or run temrax agents set --agent <name> --client ${source} --models <model>:<effort>.`;
+  if (reason === 'inside_checkout')
+    return `${label} found inside the checkout. Temrax could not read its model list because it never starts clients there. ${manual}`;
+  if (reason === 'unverified')
+    return `${label} found. Temrax could not read its model list because it could not verify the installation is outside the checkout. ${manual}`;
+  if (reason === 'missing') return `${label} is not installed.`;
   const folders = clientPlaces({ home: '~', platform: host.platform }, program).map((file) =>
     dirname(file).replaceAll('\\', '/'),
   );
-  const found = `${label} found ${location}.`;
-  if (!folders.length)
-    return `${found} Temrax has no trusted installation folder for ${label} on this system. Enter a custom model name in Agents.`;
+  const found = `${label} found on PATH. Temrax could not read its model list.`;
+  if (!folders.length) return `${found} ${noTrustedFolder(source)} ${manual}`;
   return (
     `${found} Temrax only asks clients in known installation folders outside the project. ` +
     `Install ${label} in ${folders.join(' or ')} and try again.`
@@ -1476,18 +1531,19 @@ export async function lookupClientModels(
   source: ClientModelSource,
   options: ClientLookupOptions = {},
 ): Promise<ClientLookupResult> {
-  const executable = resolveClientExecutable(
+  const location = locateClientExecutable(
     host,
     source,
     options.executables?.[source],
     options.repository,
   );
-  if (executable === null) {
+  if (location.executable === null) {
     return {
       status: 'not_installed',
-      detail: describeMissingExecutable(host, source),
+      detail: describeMissingExecutable(host, source, options, location.reason),
     };
   }
+  const executable = location.executable;
   const runner = options.runner ?? defaultClientLookupRunner;
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_LOOKUP_TIMEOUT_MS;
   const answer =
