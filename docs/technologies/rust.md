@@ -142,14 +142,17 @@ stable Rust, nightly-only members are left out of the commands and named under
 A configured package
 that later loses all its tests blocks verification. Review the commands after
 adding or moving members. For generated tests or other settings, select the
-packages yourself. Repeat both options for each
-package you want to cover.
+packages yourself. First commit the [JUnit profile](#setup) in each workspace's
+`.config/nextest.toml`. Repeat both options for each package. For a standalone
+crate in `orders/`, put the profile in `orders/.config/nextest.toml` and use
 
 ```sh
-npx temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail --ignore-default-filter --manifest-path orders/Cargo.toml" --test-reports "target/nextest/ci/junit.xml"
+npx temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail --ignore-default-filter --manifest-path orders/Cargo.toml" --test-reports "orders/target/nextest/ci/junit.xml" --test-environment CARGO_HOME --test-environment RUSTUP_HOME
 ```
 
-Setup adds `CARGO_HOME`, `RUSTUP_HOME`, `APPDATA`, `INCLUDE`, `LIB` and
+For a member of the root workspace, use `target/nextest/ci/junit.xml` instead.
+
+Automatic setup adds `CARGO_HOME`, `RUSTUP_HOME`, `APPDATA`, `INCLUDE`, `LIB` and
 `LIBPATH` to the platform environment. On Windows put the matching compiler
 and linker tools on PATH. Verification uses the local Cargo cache.
 The preset passes no registry credentials or Rust flags.

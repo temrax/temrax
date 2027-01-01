@@ -109,7 +109,13 @@ import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
 import { githubSite } from './github-site.ts';
 import { gitAdvice } from './git-version.ts';
-import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
+import {
+  CLIENT_OPTIONS,
+  clientSettings,
+  gitExecutable,
+  gitNotFound,
+  hostPath,
+} from './settings.ts';
 import {
   inspectJobDirectory,
   parseJobDirectoryReport,
@@ -287,9 +293,18 @@ function helperStep(failure: HelperFailureRecord, host?: ClientHost): string {
       cause.detail ?? '',
     );
   if (held) return `A${held[1]}. Start the command again. No process was started.`;
-  // The check returns one status for both ownership and access-list failures.
-  if (cause.call === 'owner-check')
+  if (cause.call === 'owner-check') {
+    const detail = cause.detail ?? '';
+    if (/Windows Script Host access is disabled/iu.test(detail))
+      return 'Windows Script Host is turned off on this computer. Temrax needs cscript.exe to run check-storage.js during setup. Ask your administrator whether this check is allowed. No process was started.';
+    const shared = /: (\\\\[^\\?:]+\\.+)$/u.exec(detail)?.[1];
+    if (shared)
+      return (
+        shared +
+        ' lies on a network drive. Temrax needs local work folders. Ask your administrator for a home folder on a local disk. No process was started.'
+      );
     return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;
+  }
   if (cause.call === 'provision') {
     switch (cause.detail) {
       case 'macos-desktop-required':
@@ -309,9 +324,13 @@ function helperStep(failure: HelperFailureRecord, host?: ClientHost): string {
     return 'The pinned Python runtime of the Windows keeper is not installed (platform package @temrax/keeper-win32-x64). In a checkout of Temrax, run `node scripts/keeper-runtime.ts install` once. No process was started.';
   if (cause.call === 'provision' && cause.detail === 'helper-runtime-changed')
     return 'The Python runtime or keeper.py of the platform package @temrax/keeper-win32-x64 differs from the pins of this Temrax. In a checkout, remove packages/keeper-win32-x64/runtime and run `node scripts/keeper-runtime.ts install`; otherwise reinstall Temrax. No process was started.';
+  const policyHint =
+    cause.code === 'UNKNOWN' && /\.exe$/iu.test(cause.executable ?? '')
+      ? ' An application control policy such as AppLocker or a virus scanner may have blocked the program. Ask your administrator to check the policy. For TEMRAX_HELPER_STORE use a local folder where your account has full control and the program is allowed to run.'
+      : '';
   return failure.outcome === 'policy_blocked'
     ? `The operating system's application-control policy ${failure.policy!.policyName} refused the supervisor's helper ${cause.executable} (${failure.policy!.log}, record ${failure.policy!.record}). Supervised work cannot start on this host while the policy refuses it; Temrax changes no protection setting.`
-    : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;
+    : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.${policyHint}`;
 }
 
 // Keep elevation as report context. An ownership refusal alone cannot establish its cause.
@@ -836,7 +855,10 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const nativePassed = nativeCheck.status === 'passed';
 
     const gitPath = gitToCheck(host, options);
-    if (gitPath !== null)
+    if (gitPath === null) {
+      checks.push(check('git', 'blocked', 'git_not_found'));
+      steps.push(gitNotFound(host.platform));
+    } else
       checks.push(
         nativePassed
           ? gitVersionCheck(

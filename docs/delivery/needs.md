@@ -68,6 +68,8 @@ that need additional permissions.
   GitHub delivery also needs GitHub CLI (`gh`) in its standard location with `gh` signed in.
 - On Windows, open a normal terminal before cloning the project and running Temrax so that new
   folders belong to your account.
+  Keep the project and your home folder on a local disk because Temrax runs Git without your
+  personal `safe.directory` exceptions and checks its work folders locally.
 - For GitHub, a repository on `github.com` or, for one user, a confirmed `*.ghe.com` or GitHub
   Enterprise Server 3.21+ host via `temrax init --github-host <hostname>`.
 - For [direct delivery on other Git hosts](other-hosts.md), one HTTPS or SSH `origin` with
@@ -83,6 +85,10 @@ that need additional permissions.
   child process running `check-storage.py` for subsequent folder checks in the same command. Under
   application control every program in [the table below](#which-programs-temrax-starts) needs a
   rule, the `sh.exe` of Git included.
+  If Windows Script Host is disabled, Temrax cannot complete the initial folder check.
+  Under AppLocker, `npx` needs permission to run programs from the npm cache.
+  For `TEMRAX_HELPER_STORE`, choose a local folder where your account has full control and
+  application policy permits the helper to run.
 
 ## What gets installed
 
