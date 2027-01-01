@@ -22,6 +22,7 @@ import { EXIT } from '../src/outcome.ts';
 import { previousProcedures, procedure } from '../src/procedure.ts';
 import { skillFiles } from '../src/skills.ts';
 import { git } from './support/gate-world.ts';
+import { project } from './support/init-project.ts';
 import { makeHost } from './support/world.ts';
 
 const START = '<!-- temrax:start -->';
@@ -59,6 +60,31 @@ function repository(t: TestContext, name = 'project') {
     },
   };
 }
+
+test('the first check waits for an executable wrapper in both outputs', async (t) => {
+  for (const args of [[], ['--json']]) {
+    const one = project(t, {
+      'pom.xml': '<project/>\n',
+      mvnw: '#!/bin/sh\nexec mvn "$@"\n',
+      'mvnw.cmd': '@mvn %*\r\n',
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+    });
+    git(one.folder, ['update-index', '--chmod=-x', 'mvnw']);
+    git(one.folder, ['commit', '--quiet', '--allow-empty', '-m', 'Track a non-executable wrapper']);
+    const blocked = await one.init(...args);
+    assert.equal(blocked.exit, EXIT.passed);
+    assert.equal(blocked.answer.next, undefined);
+    assert.match(blocked.answer.notes[0], /tool_not_executable/u);
+    assert.equal(one.shown().split('\n')[0], args.length ? '' : blocked.answer.notes[0]);
+    chmodSync(join(one.folder, 'mvnw'), 0o755);
+    git(one.folder, ['update-index', '--chmod=+x', 'mvnw']);
+    git(one.folder, ['commit', '--quiet', '-m', 'Make the wrapper executable']);
+    const ready = await one.init(...args);
+    assert.equal(ready.exit, EXIT.passed);
+    assert.match(ready.answer.next, /^Run "temrax verify check"/u);
+    assert.equal(one.shown().split('\n')[0], args.length ? '' : ready.answer.next);
+  }
+});
 
 /** Runs `act` in `folder` with a GitHub CLI that setup accepts as installed. */
 async function inFolder(folder: string, act: () => Promise<void>) {
