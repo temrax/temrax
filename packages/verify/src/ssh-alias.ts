@@ -1,25 +1,53 @@
 // Where a name of the SSH settings leads, as in `git@github-work:owner/name.git`. SSH itself says so,
 // asked through the SSH command that Git takes for this checkout. Nothing connects anywhere.
 import { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { GitRepository } from './git.ts';
 import { parseGithubOrigin } from './github-origin.ts';
 
-// An address over SSH. Only Git's own account is one that GitHub knows.
+// An address over SSH. Only Git's own account is one that GitHub knows. Without it a single letter
+// before the colon stays a Windows drive.
 const OVER_SSH =
-  /^(?:ssh:\/\/(git@)?([A-Za-z0-9][\w.-]*)(?::\d{1,5})?\/|(git@)?([A-Za-z0-9][\w.-]+):(?!\/))([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
+  /^(?:ssh:\/\/(git@)?([A-Za-z0-9][\w.-]*)(?::\d{1,5})?\/|(git@)?((?<=git@)[A-Za-z0-9][\w.-]*|[A-Za-z0-9][\w.-]+):(?!\/))([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
+
+/** The given folder and every folder above it, below home, that has a `.git` of its own. */
+function checkoutFolders(repository: string): string[] {
+  const folders = [resolve(repository)];
+  const home = homedir();
+  for (let folder = folders[0]!; dirname(folder) !== folder && relative(home, folder) !== '';) {
+    if (existsSync(join(folder, '.git'))) folders.push(folder);
+    folder = dirname(folder);
+  }
+  return folders;
+}
+
+/** A folder as written and as it is behind its links. */
+function bothPaths(folder: string): string[] {
+  try {
+    return [resolve(folder), realpathSync.native(folder)];
+  } catch {
+    return [resolve(folder)];
+  }
+}
 
 /** The user's environment, without what would point Git at another repository. */
 function userEnvironment(repository: string): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
-  // No `ssh` of the checkout is found over PATH.
-  const isOutside = (folder: string) => {
-    const path = relative(repository, resolve(folder));
-    return isAbsolute(folder) && (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path));
-  };
+  // No program of the checkout is found over PATH. `npm exec` puts the `node_modules/.bin` of every
+  // level first, so a call from a subfolder leaves out the whole checkout as well.
+  const roots = checkoutFolders(repository).flatMap(bothPaths);
+  const isOutside = (folder: string) =>
+    isAbsolute(folder) &&
+    bothPaths(folder).every((path) =>
+      roots.every((root) => {
+        const below = relative(root, path);
+        return below === '..' || below.startsWith(`..${sep}`) || isAbsolute(below);
+      }),
+    );
   for (const key of Object.keys(env))
     if (key.toUpperCase() === 'PATH')
       env[key] = env[key]?.split(delimiter).filter(isOutside).join(delimiter);

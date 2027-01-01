@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { parseGithubOrigin, readGithubOrigin, sshLeadsToGithub } from '@temrax/verify';
 import { realGitBehind } from '../../supervisor/test/support/real-git.ts';
@@ -36,7 +36,7 @@ function world(t: TestContext) {
   writeFileSync(
     settings,
     [
-      'Host github-work acme-work',
+      'Host github-work acme-work w',
       '  HostName github.com',
       'Host over-https-port',
       '  HostName SSH.GitHub.com',
@@ -84,6 +84,8 @@ test('a name of the SSH settings is one of GitHub only when SSH says that it lea
     `acme-work:${NAME}.git`,
     `ssh://git@acme-work/${NAME}.git`,
     `ssh://git@over-https-port:443/${NAME}`,
+    // With the account written, one letter is no Windows drive.
+    `git@w:${NAME}.git`,
   ])
     assert.deepEqual(readGithubOrigin(target, url), { host: 'github.com', name: NAME }, url);
   // Elsewhere the text of the address alone counts, as before: no name, or another server.
@@ -97,6 +99,8 @@ test('a name of the SSH settings is one of GitHub only when SSH says that it lea
     `git@acme-work:deep/${NAME}`,
     'git@acme-work:toy-org/..',
     `https://acme-work/${NAME}`,
+    // Without it, one letter before the colon can be a drive.
+    `w:${NAME}`,
   ])
     assert.deepEqual(readGithubOrigin(target, url), parseGithubOrigin(url), url);
   // A name that SSH would read as an option is never handed to it.
@@ -126,4 +130,36 @@ test('the SSH command of an includeIf for this folder counts, a setting of the c
   ]);
   assert.deepEqual(readGithubOrigin(target, url), { host: 'github.com', name: NAME });
   assert.ok(!existsSync(marker));
+});
+
+test('no program of the checkout answers for SSH, also when asked from a subfolder', (t) => {
+  const { root, target } = world(t);
+  const plant = (folder: string, name: string, marker: string) => {
+    mkdirSync(folder, { recursive: true });
+    const ran = join(root, marker).replaceAll('\\', '/');
+    const script = `#!/bin/sh\ntouch '${ran}'\necho 'hostname github.com'\n`;
+    writeFileSync(join(folder, name), script, { mode: 0o755 });
+  };
+  // What `npm exec` puts first into PATH, filled by somebody who prepared the checkout.
+  const planted = join(target.repository, 'node_modules', '.bin');
+  plant(planted, 'ssh', 'planted');
+  // Git takes a program of this name before the alias of the same name.
+  plant(planted, 'git-temrax-ssh', 'planted');
+  const own = join(root, 'own-bin');
+  plant(own, 'ssh', 'own');
+  const subfolder = join(target.repository, 'packages');
+  mkdirSync(subfolder);
+  environment(t, {
+    GIT_SSH_COMMAND: undefined,
+    GIT_SSH: undefined,
+    HOME: root,
+    PATH: [planted, own, process.env.PATH].join(delimiter),
+  });
+  for (const repository of [target.repository, subfolder]) {
+    rmSync(join(root, 'own'), { force: true });
+    assert.equal(sshLeadsToGithub({ ...target, repository }, 'acme-work', true), true);
+    // The user's own `ssh` in a folder of their own still answers.
+    assert.ok(existsSync(join(root, 'own')), repository);
+    assert.ok(!existsSync(join(root, 'planted')), repository);
+  }
 });
