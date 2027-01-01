@@ -286,6 +286,56 @@ for (const previous of ['changes', 'approval', 'missing report', 'role'] as cons
   });
 }
 
+test('a finding that quotes a diff header or a sign-in keeps its place and never stops the next round', async (t) => {
+  const quotes = ['a hunk header such as @@ -1 +1 @@ is dropped', 'https://user:pw@host is logged'];
+  for (const shortCheck of [false, true])
+    for (const quote of quotes) {
+      const { p, invoke } = setup(t, false, shortCheck ? 2 : 3, shortCheck);
+      p.api.answer =
+        `FINDING: major | example.ts:1 | ${quote}\nFINDING: minor | example.ts:2 | a plain reason\n` +
+        'VERDICT: REQUEST_CHANGES';
+      await invoke('run', EXIT.domainBlocked);
+      p.head = p.commitOn(p.head, edit(2));
+      p.api.answer = APPROVE;
+      const answer = await invoke('run', EXIT.passed);
+      assert.equal(answer.record.round, 2, quote);
+      const sent = p.api.body.replaceAll('\\n', '\n');
+      assert.ok(
+        sent.includes(
+          'Findings of round 1:\n- major | example.ts:1 | (Temrax cannot repeat the text of this finding. Read this place again.)\n- minor | example.ts:2 | a plain reason\n',
+        ),
+        sent.slice(sent.indexOf('## Review scope'), sent.indexOf('## Answer format')),
+      );
+      assert.equal(sent.includes(quote), false);
+    }
+});
+
+for (const first of ['changes', 'approval'] as const) {
+  test(`a follow-up gets the findings of its own last round after ${first}, never those of another pull request`, async (t) => {
+    const { p, invoke, state } = setup(t, false, 4);
+    const own = 'FINDING: blocker | own.ts:3 | the own reason\nVERDICT: REQUEST_CHANGES';
+    const foreign =
+      'FINDING: blocker | foreign.ts:9 | the foreign reason\nVERDICT: REQUEST_CHANGES';
+    const start = p.head;
+    p.api.answer = first === 'changes' ? own : APPROVE;
+    await invoke('run', first === 'changes' ? EXIT.domainBlocked : EXIT.passed);
+    const mine = p.head;
+    // Another open pull request changes the same file and is reviewed in between.
+    state.number = 8;
+    p.head = p.commitOn(start, edit(5));
+    p.api.answer = first === 'changes' ? APPROVE : foreign;
+    await invoke('run', first === 'changes' ? EXIT.passed : EXIT.domainBlocked);
+    state.number = 7;
+    p.head = p.commitOn(mine, edit(3));
+    p.api.answer = APPROVE;
+    assert.equal((await invoke('run', EXIT.passed)).record.round, 2);
+    const sent = p.api.body.replaceAll('\\n', '\n');
+    assert.equal(sent.includes('- blocker | own.ts:3 | the own reason'), first === 'changes');
+    assert.equal(sent.includes('the foreign reason'), false);
+    assert.equal(p.api.requests, 3);
+  });
+}
+
 test('an approval, and a report that does not match its record, name no findings to the next reviewer', async (t) => {
   const minor = FINDING.replace('major', 'minor');
   const cases = [

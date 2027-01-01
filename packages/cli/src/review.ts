@@ -34,6 +34,7 @@ import {
   providerDataOf,
   releaseFor,
   releaseRules,
+  requestObjection,
   rulesDigest,
 } from '@temrax/router';
 import {
@@ -1190,17 +1191,38 @@ function withLinkedRounds({ roundsUsed, config, linkedRounds }: Planned, hint: s
 
 /** The findings of the newest review that counted, to show to the user. */
 async function lastFindings(target: PullTarget, { newest, counted }: Planned) {
-  const stored = counted ?? newest;
+  return findingsOf(target, counted ?? newest);
+}
+
+async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kind> | null) {
   if (stored?.record.kind !== 'verdict') return {};
-  const kept = await localReport(
-    await commonFolder(git(target)),
-    stored.record.binding.pullRequest,
-    stored.digest,
-  ).catch(() => null);
+  const { pullRequest } = stored.record.binding;
+  const kept = await commonFolder(git(target))
+    .then((folder) => localReport(folder, pullRequest, stored.digest))
+    .catch(() => null);
   return {
     findings: stored.record.findings,
     ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
   };
+}
+
+/**
+ * The findings of the last round as the next request can carry them. The router refuses a request
+ * with a diff header or secret-like text, and a finding may quote one. Such a finding keeps its
+ * severity and its place, so that the reviewer still looks there.
+ */
+function repeatable(view: ReviewView, lines: readonly string[]): readonly string[] {
+  const allowed = (text: string) => requestObjection(view, text) === null;
+  const shortened = (line: string) => {
+    const [severity, place] = line.split(/\s*\|\s*/u);
+    const named = `${severity} | ${place} | (Temrax cannot repeat the text of this finding. Read this place again.)`;
+    return allowed(named)
+      ? named
+      : `${severity} | (Temrax cannot repeat the place and the text of this finding.)`;
+  };
+  const each = lines.map((line) => (allowed(line) ? line : shortened(line)));
+  // Some patterns match only across lines.
+  return allowed(each.join('\n')) ? each : lines.map(shortened);
 }
 
 /**
@@ -2375,15 +2397,17 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   }
   const withPlans = await withQa(host, target, planned, brief, profiles[0]?.provider);
   // Only a review has findings. What was kept of the last round goes along, so that it can be checked;
-  // the findings of an approval need no cure.
+  // the findings of an approval need no cure. The last round is the one the delta starts from, never
+  // a newer review of another pull request that shares a file.
   const follows = target.operation === 'review' && plan.round > 1;
-  const last = planned.counted ?? planned.newest;
+  const last = planned.newest;
   const before: { readonly findingLines?: ReturnType<typeof findingLines> | null } =
-    follows && last && asksForChanges(last.record, config)
-      ? await lastFindings(target, planned)
-      : {};
+    follows && last && asksForChanges(last.record, config) ? await findingsOf(target, last) : {};
   const found = follows
-    ? (before.findingLines ?? []).map(({ line }) => line.replace(/^FINDING:\s*/u, ''))
+    ? repeatable(
+        jobRead.view,
+        (before.findingLines ?? []).map(({ line }) => line.replace(/^FINDING:\s*/u, '')),
+      )
     : undefined;
   const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found));
   const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
