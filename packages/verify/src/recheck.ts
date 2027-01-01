@@ -2,10 +2,9 @@
 // execution. It has no slot API and starts no step; it reads Git, the stores and the green run's
 // journal, and asks the stack adapter bound to the merge tree only `layout` and `affected`. A move
 // of the base holds only when no moved path has a test impact; anything else is stale.
-import { readEvidence, type EvidenceStore, type StackAdapter } from '@temrax/core/evidence';
-import type { BasePlan, GreenRecord, StepRecord } from '@temrax/schema/verify';
-import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
-import { canonicalJson, readCanonicalRecord } from './canonical.ts';
+import type { EvidenceStore, StackAdapter } from '@temrax/core/evidence';
+import type { BasePlan, GreenRecord } from '@temrax/schema/verify';
+import type { ApprovalStore } from './approval-store.ts';
 import {
   changedPaths,
   checkSubmodules,
@@ -25,14 +24,7 @@ import {
   type CheckerSource,
 } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
-import {
-  completeReceipt,
-  indexJournals,
-  readReuseList,
-  recordedCompletion,
-  type IndexedDispatch,
-} from './reuse.ts';
-import { checkGreenRecord, type GreenRecordSources } from './green-record.ts';
+import { checkGreenBinding, checkGreenRecord } from './green-record.ts';
 
 export interface RecheckInput {
   /** The repository holding the merge commit, its base and the green run's commits; read only. */
@@ -84,7 +76,6 @@ export type Recheck =
       readonly detail: readonly string[];
     };
 
-const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const stale = (
   reason: RecheckReason,
   detail: readonly string[] = [],
@@ -96,6 +87,23 @@ const stale = (
 
 /** Decides whether the green record `input.green` applies to the merge commit `input.candidate`. */
 export async function recheck(input: RecheckInput): Promise<Recheck> {
+  const refusal = await sourceRefusal(input);
+  if (refusal) return refusal;
+  const checked = await checkGreenRecord(input, input.green, true);
+  if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
+  return checkCandidate(input, checked.green, checked.plan);
+}
+
+/** Delivery checks receipts after admission, against the same fresh history as local inputs. */
+export async function deliveryBinding(input: RecheckInput) {
+  if (await sourceRefusal(input)) return null;
+  const checked = await checkGreenBinding(input, input.green);
+  if (checked.outcome === 'invalid') return null;
+  const candidate = await checkCandidate(input, checked.green, checked.plan);
+  return candidate.outcome === 'holds' ? checked : null;
+}
+
+async function sourceRefusal(input: RecheckInput) {
   const { repository } = input;
   try {
     checkProvenance(repository.repository, [
@@ -115,9 +123,15 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   const keys = await untrustedConfigurationKeys(repository);
   if (keys.length > 0) return stale('unsafe_git_configuration', keys);
 
-  const checked = await checkGreenRecord(input, input.green, true);
-  if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
-  const { green, plan } = checked;
+  return null;
+}
+
+async function checkCandidate(
+  input: RecheckInput,
+  green: GreenRecord,
+  plan: BasePlan,
+): Promise<Recheck> {
+  const { repository } = input;
   const { binding } = green;
   const [verified, candidate, base] = await commitsAt(repository, [
     binding.head,
