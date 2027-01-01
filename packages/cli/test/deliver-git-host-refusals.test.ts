@@ -475,6 +475,28 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
   assert.doesNotMatch(JSON.stringify(failedPush.answer), /CANARY|other\.example/u);
   assert.equal(certificateRemote.pushInvocations.length, 1);
 
+  // Credential helper TLS stderr followed by Git sign-in failure stays auth_required on push too.
+  const helperAuthRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: baseCase.branch,
+    branchTip: baseCase.world.head,
+    pushOutcome: () => ({
+      exit: 128,
+      stdout: '',
+      stderr:
+        "urllib3.exceptions.SSLError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed\nfatal: could not read Username for 'https://gitlab.example': terminal prompts disabled\n",
+    }),
+  });
+  const helperAuthPush = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => helperAuthRemote.runner,
+  });
+  assert.equal(helperAuthPush.exit, EXIT.refused);
+  assert.equal(helperAuthPush.answer.refusal, 'auth_required');
+  assert.doesNotMatch(helperAuthPush.answer.message, /sslCAInfo|certificate/iu);
+  assert.equal(helperAuthRemote.pushInvocations.length, 1);
+
   for (const badConfirm of [
     { exit: 0, stdout: `${baseCase.world.base}\trefs/heads/main\n`, stderr: '' },
     { exit: 0, stdout: `${baseCase.world.head}\trefs/heads/sub/main\n`, stderr: '' },
