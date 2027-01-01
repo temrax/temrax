@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmdirSync } from 'node:fs';
-import { dirname, join, relative, sep, toNamespacedPath } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { createOwnedFolder } from '@temrax/supervisor/host';
+import { CliRefusal } from './outcome.ts';
 import { rootState } from './observe-root.ts';
 
 // Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
@@ -60,10 +62,15 @@ export function realHome(home: string): string {
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** Runs a tool of the Windows system folder and gives its output. It gets no key of the shell. */
-function windowsTool(environment: Environment, name: string, ...words: readonly string[]): string {
+function windowsRoot(environment: Environment): string {
   const system = environment.SystemRoot ?? environment.SYSTEMROOT;
   if (!system) throw new Error('system-root-unknown');
+  return system;
+}
+
+/** Runs a tool of the Windows system folder and gives its output. It gets no key of the shell. */
+function windowsTool(environment: Environment, name: string, ...words: readonly string[]): string {
+  const system = windowsRoot(environment);
   return execFileSync(join(system, 'System32', name), words, {
     env: { SystemRoot: system },
     ...{ encoding: 'utf8', windowsHide: true, timeout: 15000 },
@@ -90,6 +97,9 @@ function restrictToUser(
   windowsTool(environment, 'icacls.exe', path, '/inheritance:r', '/grant:r', `*${sid}:${rights}`);
 }
 
+export const windowsRuntimeAdvice = () =>
+  `The Windows helper requires the x64 runtime. Use x64 Node.js${process.arch === 'arm64' ? ' on Windows on ARM' : ''} and reinstall Temrax with optional dependencies.`;
+
 // Creates a folder that only the current user can write. On Windows a folder the CLI creates gets
 // an access list of its own with only the user (the supervisor refuses a job directory that others can
 // write); an existing folder keeps its access list, and the supervisor checks it.
@@ -98,29 +108,18 @@ export function createPrivateFolder(
   platform: NodeJS.Platform,
   environment: Environment,
 ): void {
-  // An elevated Windows process gives new folders to Administrators. Create missing parents
-  // separately so that each new folder, including state, has the user as its owner.
-  if (platform === 'win32') {
-    const parent = dirname(path);
-    if (parent !== path && !existsSync(parent)) createPrivateFolder(parent, platform, environment);
+  if (platform !== 'win32') {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    return;
   }
-  const created = mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (created === undefined || platform !== 'win32') return;
-  try {
-    const user = windowsUser(environment);
-    restrictToUser(created, 'folder', environment, user);
-    windowsTool(environment, 'icacls.exe', created, '/setowner', `*${user.sid}`);
-  } catch (error) {
-    // Left there, a later call would take it for a folder with a list of its own. Only empty folders
-    // go: another call may have stored something in it by now.
-    try {
-      for (let at = toNamespacedPath(path); at.length >= created.length; at = dirname(at))
-        rmdirSync(at);
-    } catch {
-      // It stays with what it holds.
-    }
-    throw error;
-  }
+  // Existing settings may inherit profile permissions. The caller checks existing work folders.
+  if (!existsSync(path)) {
+    // Refuse before publishing a folder if the host cannot set permissions on files inside it.
+    if (process.arch !== 'x64')
+      throw new CliRefusal('identity_unavailable', windowsRuntimeAdvice());
+    windowsRoot(environment);
+    createOwnedFolder(path);
+  } else if (!lstatSync(path).isDirectory()) throw new Error('redirected-slot');
 }
 
 /** On macOS a list of further rights stands beside the mode, and new files inherit it. */
