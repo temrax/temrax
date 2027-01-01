@@ -2258,7 +2258,11 @@ test('repository test account merges base Vitest include arrays through mergeCon
   });
   assert.deepEqual(
     merged.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
-    [['JavaScript', 'other', 'other/unmatched.test.ts']],
+    [
+      // V1.484: "test:core" and "test:unit" do not run word for word.
+      ['JavaScript', '.', 'package.json'],
+      ['JavaScript', 'other', 'other/unmatched.test.ts'],
+    ],
   );
 
   // Negative twin A (devpush shape): post-merge mutation (`const config = mergeConfig(...); config.test = { ... }; export default config`)

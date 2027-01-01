@@ -2747,3 +2747,13 @@ export function javascriptExternalNote(
   lines.push(...cmakeSetupNotes(configured, paths));
   return lines.length > 0 ? lines.join('\n') : null;
 }
+
+/** The scripts that a note is about. A note can mention others, so its text does not tell. */
+const scriptsOfNote = new WeakMap<NotRun, string | readonly string[]>();
+export function aboutScript(keys: string | readonly string[], note: NotRun): NotRun {
+  scriptsOfNote.set(note, keys);
+  return note;
+}
+export function isAboutScript(note: NotRun, key: string): boolean {
+  return [scriptsOfNote.get(note) ?? []].flat().includes(key);
+}

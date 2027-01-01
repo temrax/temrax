@@ -15,6 +15,7 @@ import {
   stripBuiltinNodeTestReporter,
 } from './javascript-dispatch.ts';
 import {
+  aboutScript,
   MOCHA_BUILTIN_REPORTERS,
   OWN_LAUNCHER_REFUSAL,
   RUNNER_MENTION,
@@ -1027,11 +1028,8 @@ function pushSkippedChecks(
   if (!labels.length || !ctx.notRun) return;
   const unique = [...new Set(labels)];
   const list = unique.map((label) => `"${label}"`).join(', ');
-  ctx.notRun.push({
-    folder: scope,
-    file: manifestPath(scope),
-    reason: `skips check ${unique.length === 1 ? 'step' : 'steps'} ${list} in "${key}"`,
-  });
+  const reason = `skips check ${unique.length === 1 ? 'step' : 'steps'} ${list} in "${key}"`;
+  ctx.notRun.push(aboutScript(unique, { folder: scope, file: manifestPath(scope), reason }));
 }
 
 function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string | null {

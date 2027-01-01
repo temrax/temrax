@@ -946,7 +946,7 @@ const isLockNotice = ({ technology, reason }: TestsNotRun) =>
   technology === 'JavaScript' && /^is a competing (?:member )?lockfile\b/u.test(reason);
 
 const SECONDARY_NOT_RUN =
-  /^(?:runs the same tests with other settings|runs interactive or debug mode|runs browser or end-to-end tests|has a separate |defines Python tests outside pytest collection patterns|has its own pytest configuration|shows no execution for )/u;
+  /^(?:runs the same tests with other settings|runs interactive or debug mode|runs browser or end-to-end tests|has (?:a )?separate |defines Python tests outside pytest collection patterns|has its own pytest configuration|shows no execution for )/u;
 
 function notRunTier({ reason }: TestsNotRun): 0 | 1 | 2 {
   if (reason.startsWith('could not be configured automatically:')) return 0;
