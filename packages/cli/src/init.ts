@@ -1093,9 +1093,10 @@ function recognized(
   paths: readonly string[],
   adapter: 'node' | 'python' | null,
   host: Host,
+  /** What the presets answer. A caller that gets a refusal still sees what was found. */
+  observed: Observation[] = [],
 ) {
   const notRun: TestsNotRun[] = [];
-  const observed: Observation[] = [];
   const realRoot = realpathSync.native(root);
   const readMarker = (path: string): string | null => {
     try {
@@ -1363,6 +1364,62 @@ function unmatchedSuites(
 }
 
 /**
+ * What the automatic setup would have run or has found, and the named commands do not repeat. The
+ * look at the project never stops a setup that names its own commands.
+ */
+function replacedSetup(
+  look: (observed: Observation[]) => ReturnType<typeof recognized>,
+  configured: readonly TestCommandConfig[],
+) {
+  const seen: Observation[] = [];
+  const place = (name: string, folder = '.') => `${name} in "${folder}"`;
+  const replaced: string[] = [];
+  let found: string[];
+  let left: readonly TestsNotRun[] = [];
+  try {
+    const { setup, notRun } = look(seen);
+    // A kept adapter has no commands of its own, but the presets name what it runs.
+    const commands =
+      setup?.commands ??
+      seen.flatMap(({ project: { folder }, answer }) =>
+        typeof answer === 'string'
+          ? []
+          : answer.commands.map((command) => ({ ...command, cwd: command.cwd ?? folder })),
+      );
+    const missing = unmatchedSuites({ commands, environment: [] }, configured)?.missing ?? [];
+    replaced.push(...missing.map(({ name, cwd }) => place(name, cwd)));
+    left = notRun.filter((item) => !isLockNotice(item));
+    found = left.map(({ technology, folder }) => place(technology, folder));
+  } catch (error) {
+    if (error instanceof SetupRefusal) left = error.notRun.filter((item) => !isLockNotice(item));
+    found = [
+      ...seen
+        .filter(({ answer }) => typeof answer === 'string' || answer.commands.length > 0)
+        .map(({ project: { preset, folder } }) => place(preset.title, folder)),
+      ...left.map(({ technology, folder }) => place(technology, folder)),
+    ];
+  }
+  const listed = (items: readonly string[]) => [...new Set(items)].join(', ');
+  return {
+    replacedNote:
+      replaced.length + found.length === 0
+        ? null
+        : [
+            'Your command replaces the automatic setup.',
+            ...(replaced.length > 0 ? [`That would have run ${listed(replaced)}.`] : []),
+            ...(found.length > 0 ? [`Temrax also found tests of ${listed(found)}.`] : []),
+            'Check that it also runs these tests.',
+          ].join(' '),
+    // A reason with a command to copy would offer a second replacement.
+    notRun: left.map((item) =>
+      item.reason.includes('--test-command')
+        ? { ...item, reason: 'is not part of the automatic setup' }
+        : item,
+    ),
+  };
+}
+
+/**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
@@ -1420,7 +1477,12 @@ async function stackSettings(
   };
 
   const named = namedCommands(options, files);
-  if (named) return { ...withCommands(named, [], { fromCaller: true }), files };
+  if (named)
+    return {
+      ...withCommands(named, [], { fromCaller: true }),
+      ...replacedSetup((seen) => recognize(root, paths, adapter, host, seen), named.commands),
+      files,
+    };
   const kept = isFresh ? null : ownCommands(root);
   if (kept) {
     // A script that its command needs comes back when it is gone. One that is there stays as it is.
@@ -1713,6 +1775,7 @@ export async function init(
   const notRun = allNotRun.filter((item) => isLockNotice(item) || remaining-- > 0);
   const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
+  const replacedNote = 'replacedNote' in selected ? selected.replacedNote : null;
   const style = detectProjectStyle(host, root, files);
   const clients = installedClients(host);
   let knownRepoName: string | undefined;
@@ -2047,8 +2110,8 @@ export async function init(
       hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
-      ...(planningNote || coverageNote
-        ? { message: planningNote ?? coverageNote?.message }
+      ...(planningNote || coverageNote || replacedNote
+        ? { message: planningNote ?? coverageNote?.message ?? replacedNote }
         : changes.length === 0
           ? { message: pendingChecks ?? 'Already set up.' }
           : {}),
@@ -2131,7 +2194,8 @@ export async function init(
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
-    ...notRunLines(notRun),
+    // The note names these places. Whether the named command runs them is for the user to say.
+    ...(replacedNote ? [replacedNote] : notRunLines(notRun)),
     ...(omitted > 0
       ? [`${omitted} more. Run ${temraxCommand('init --json')} for the full list.`]
       : []),
