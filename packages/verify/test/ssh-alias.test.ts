@@ -113,9 +113,11 @@ test('the SSH command of an includeIf for this folder counts, a setting of the c
   assert.ok(!existsSync(marker));
 
   const work = join(root, 'work.gitconfig');
-  execFileSync(git, ['config', '--file', work, 'core.sshCommand', ssh]);
+  execFileSync(git, ['-C', root, 'config', '--file', work, 'core.sshCommand', ssh]);
   const folder = `gitdir/i:${root.replaceAll('\\', '/')}/`;
   execFileSync(git, [
+    '-C',
+    root,
     'config',
     '--file',
     join(root, '.gitconfig'),
