@@ -22,7 +22,7 @@ import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/jud
 import { isCheckFormat } from './commands/settings.ts';
 import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
-import { CLAUDE_FILE, lineOf } from './tool-folders.ts';
+import { CLAUDE_FILE, rootedLineOf } from './tool-folders.ts';
 
 export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax to read it.';
 
@@ -304,7 +304,7 @@ export const cures = {
     const lines = [
       ...new Set([
         ...system.map(nameOf),
-        ...hidden.map((path) => lineOf(path.slice(0, -1))),
+        ...hidden.map((path) => rootedLineOf(path.slice(0, -1))),
         ...claude.map(() => `**/${CLAUDE_FILE}`),
       ]),
     ];

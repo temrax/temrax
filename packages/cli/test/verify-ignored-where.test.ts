@@ -141,17 +141,42 @@ test('a worktree inside the checkout and self-hidden folders ask Git before advi
   assert.doesNotMatch(foreignRepo, /worktree|[Dd]elete/u);
   rmSync(join(folder, 'other'), { recursive: true, force: true });
 
-  // A folder with a bare `*` hides everything in Git -> hidden-folder advice.
+  // A root folder with a bare `*` hides everything in Git -> root-anchored `/cache/` advice,
+  // so adding the advised line does NOT hide an unrelated `src/cache/store.js` below it.
   mkdirSync(join(folder, 'cache'));
   writeFileSync(join(folder, 'cache', '.gitignore'), '*\n');
-  writeFileSync(join(folder, 'cache', 'item.tmp'), '');
-  assert.equal(git(folder, ['status', '--porcelain', '--untracked-files=all']), '');
+  writeFileSync(join(folder, 'cache', 'index.tmp'), '');
+  mkdirSync(join(folder, 'src', 'cache'), { recursive: true });
+  writeFileSync(join(folder, 'src', 'cache', 'store.js'), 'export const x = 1;\n');
+  assert.equal(
+    git(folder, ['status', '--porcelain', '--untracked-files=all']).trim(),
+    '?? src/cache/store.js',
+  );
   const selfHidden = await hint();
   assert.match(
     selfHidden,
-    /A tool fills "cache\/" anew and hides it with a \.gitignore of its own, so git status does not show it\. Add the line "cache\/" to \.gitignore and commit it\./u,
+    /A tool fills "cache\/" anew and hides it with a \.gitignore of its own, so git status does not show it\. Add the line "\/cache\/" to \.gitignore and commit it\./u,
   );
+  writeFileSync(join(folder, '.gitignore'), '/cache/\n');
+  git(folder, ['add', '.gitignore']);
+  git(folder, ['commit', '--quiet', '--message', 'Ignore root cache']);
+  assert.equal(
+    git(folder, ['status', '--porcelain', '--untracked-files=all']).trim(),
+    '?? src/cache/store.js',
+  );
+  assert.match(await hint(), /"src\/cache\/"/u);
+  rmSync(join(folder, 'src', 'cache'), { recursive: true, force: true });
+  assert.equal(await hint(), null);
   rmSync(join(folder, 'cache'), { recursive: true, force: true });
+  rmSync(join(folder, '.gitignore'));
+  git(folder, ['add', '-u', '.gitignore']);
+  git(folder, ['commit', '--quiet', '--message', 'Restore']);
+
+  // Special characters in a root self-hidden folder stay anchored without turning `#` into a comment.
+  assert.match(
+    cures.untracked(['#cache/', '[tmp]/', 'sub/cache/'], () => 'hidden'),
+    /Add the lines "\/#cache\/", "\/\\\\\[tmp\\\\\]\/", "sub\/cache\/" to \.gitignore and commit it\./u,
+  );
 
   // A folder whose `.gitignore` shows visible files (negation OR leading space before `*`)
   // must NOT be treated as self-hidden and must NOT advise ignoring the folder.

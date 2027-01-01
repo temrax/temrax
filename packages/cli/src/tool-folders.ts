@@ -85,8 +85,12 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
 }
 
 /** A path as a line of the `.gitignore` in the root. */
-export const lineOf = (folder: string) =>
+const lineOf = (folder: string) =>
   folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
+
+/** A path anchored to the repository root as a line of the root `.gitignore`. */
+export const rootedLineOf = (folder: string) =>
+  folder.includes('/') ? lineOf(folder) : `/${folder.replace(/[\\*?[\]]/gu, '\\$&')}/`;
 
 export const GITIGNORE = '.gitignore';
 const NAMED_FOLDERS: ReadonlySet<string> = new Set([...TOOL_FOLDERS, ...JVM_FOLDERS]);
@@ -139,7 +143,7 @@ function leftovers(
       (name === '_' && isFile(join(root, folder, 'husky.sh'))) ||
       (folder !== '' && isFile(join(root, folder, 'meson-private', 'coredata.dat')))
     )
-      lines.set(folder, `/${lineOf(folder)}`.replace(/^\/(?=.*\/.)/u, ''));
+      lines.set(folder, rootedLineOf(folder));
   }
   return lines;
 }
