@@ -474,12 +474,23 @@ function missingTestProgram(commands: readonly CommandAnswer[]): string | undefi
   return undefined;
 }
 
+// npm prints the script before cmd.exe reports a missing runner. Only strip that
+// preamble here, never search arbitrary assertion output for a quoted diagnostic.
+function missingRunner(problem: string): boolean {
+  if (missingProgram(problem) || MISSING_COMMAND_TOOL.test(problem)) return true;
+  const message = problem.replace(/^(?:> [^\r\n]+\r?\n){1,2}(?:\r?\n)?/u, '');
+  if (message === problem) return false;
+  return (
+    (message.startsWith("'") && missingProgram(message) !== undefined) ||
+    /^Der Befehl "[^"\r\n]+" ist entweder falsch geschrieben oder\r?\nkonnte nicht gefunden werden\.$/u.test(
+      message,
+    )
+  );
+}
+
 function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
   return commands.some(
-    ({ exit, problems }) =>
-      exit === 127 ||
-      (exit !== 0 &&
-        problems.some((problem) => missingProgram(problem) || MISSING_COMMAND_TOOL.test(problem))),
+    ({ exit, problems }) => exit === 127 || (exit !== 0 && problems.some(missingRunner)),
   );
 }
 

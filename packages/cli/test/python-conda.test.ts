@@ -94,6 +94,15 @@ for (const platform of ['linux', 'darwin', 'win32'] as const) {
   });
 }
 
+test('without a project environment, even an activated base supplies its own pytest', (t) => {
+  const { prefix, python, select, configured } = fixture(t);
+  const env = { CONDA_DEFAULT_ENV: 'base' };
+  executable(python);
+  installFixturePytest(prefix);
+  assert.equal(select(env).executable, python);
+  assert.equal(JSON.parse(configured(env).args[1]!).start, python);
+});
+
 for (const name of ['base', 'trial']) {
   test(`Conda ${name} needs its own pytest and gives the install command`, (t) => {
     const { python, prefix, select, configured } = fixture(t);
