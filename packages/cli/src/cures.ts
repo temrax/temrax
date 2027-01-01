@@ -22,7 +22,7 @@ import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/jud
 import { isCheckFormat } from './commands/settings.ts';
 import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
-import { CLAUDE_FILE, lineOf } from './tool-folders.ts';
+import { CLAUDE_FILE, localLine } from './tool-folders.ts';
 
 export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax to read it.';
 
@@ -161,8 +161,11 @@ export function targetBranchMovedMessage(target: string, host: string): string {
   return `The default branch ${target} moved on ${host}. ${step1} 2. Run "${temraxCommand('deliver')}" again.`;
 }
 
-function someOf(paths: readonly string[]): string {
-  const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
+function someOf(
+  paths: readonly string[],
+  quote: (path: string) => string = (path) => JSON.stringify(path),
+): string {
+  const names = paths.slice(0, NAMED).map(quote);
   const more = paths.length > NAMED ? ` and ${paths.length - NAMED} more` : '';
   return names.join(', ') + more;
 }
@@ -301,13 +304,10 @@ export const cures = {
     // Beside another file the advice for that one comes first.
     const system = others.every((path) => SYSTEM_FILE.test(nameOf(path))) ? others : [];
     const rest = system.length > 0 ? [] : others;
-    const lines = [
-      ...new Set([
-        ...system.map(nameOf),
-        ...hidden.map((path) => lineOf(path.slice(0, -1))),
-        ...claude.map(() => `**/${CLAUDE_FILE}`),
-      ]),
-    ];
+    // Show the Git escapes once. A control character or a quote cannot be copied safely here.
+    const lines = [...system, ...hidden, ...claude]
+      .filter((path) => !/[\p{Cc}"]/u.test(path))
+      .map(localLine);
     return [
       `The checkout holds what is neither committed nor ignored by a .gitignore in the project: ${someOf(paths)}.`,
       ...(worktrees.length > 0
@@ -333,7 +333,7 @@ export const cures = {
         : []),
       ...(lines.length > 0
         ? [
-            `Add the ${lines.length === 1 ? 'line' : 'lines'} ${someOf(lines)} to .gitignore and commit it.`,
+            `Add the ${lines.length === 1 ? 'line' : 'lines'} ${someOf(lines, (line) => '"' + line + '"')} to .gitignore and commit it.`,
           ]
         : []),
       ...(rest.length > 0
@@ -625,11 +625,14 @@ export function gateCure(
 }
 
 /** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
-export function staleBaseHint(main?: string): string {
-  const deliver = temraxCommand('deliver');
+export function staleBaseHint(
+  main?: string,
+  command: 'deliver' | 'verify run' = 'deliver',
+): string {
+  const retry = temraxCommand(command);
   if (main !== undefined)
-    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${deliver}" again.`;
-  return `The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "${deliver}" again.`;
+    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${retry}" again.`;
+  return `The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "${retry}" again.`;
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */

@@ -441,16 +441,22 @@ test('what belongs to one person or one computer gets a line where it lies', asy
     lines: [
       '**/.claude/settings.local.json',
       '*.egg-info/',
-      '.bundle/',
       '.claude/agent-memory-local/',
       '.claude/scheduled_tasks.lock',
-      'CLAUDE.local.md',
+      '/.bundle/',
+      '/CLAUDE.local.md',
       'vendor/bundle/',
     ],
     written: true,
   });
   commitAll(one.folder, {});
   assert.deepEqual(await beside(one), []);
+  add('py/src/.bundle/new.rb');
+  add('py/src/CLAUDE.local.md');
+  assert.equal(
+    git(one.folder, ['status', '--porcelain', '--untracked-files=all']),
+    '?? py/src/.bundle/new.rb\n?? py/src/CLAUDE.local.md',
+  );
   // Without anything else in `vendor/` Git lists it as a whole. The line for the folder in it is enough, and one
   // for all of it would hide what is to come.
   const gem = project(t, go);
@@ -635,6 +641,21 @@ test('an unusual .gitignore stays whole, or somebody gets the line to add', asyn
     }, /it is a link/u);
 });
 
+test('setup never suggests ignoring or deleting a hidden folder holding a worktree', async (t) => {
+  const one = project(t, go);
+  leave(one, '.worktrees');
+  git(one.folder, ['worktree', 'add', '--quiet', '--detach', '.worktrees/next', 'HEAD']);
+  const { answer } = await one.init();
+  assert.deepEqual(answer.gitignore?.lines, []);
+  const note = one
+    .shown()
+    .split('\n')
+    .find((line) => line.includes('.worktrees/'));
+  assert.ok(note);
+  assert.match(note, /git worktree list/u);
+  assert.doesNotMatch(note, /add it|delete it/iu);
+});
+
 test('setup names a folder that hides itself but adds no line for an unknown tool', async (t) => {
   const one = project(t, { ...go, 'api/main.go': '', '.gitignore': 'covered/\n' });
   const hidden = ['.toolcache', 'api/cache privé'];
@@ -649,7 +670,7 @@ test('setup names a folder that hides itself but adds no line for an unknown too
   const { exit, answer } = await one.init();
   assert.equal(exit, EXIT.passed);
   assert.deepEqual(answer.gitignore, {
-    lines: ['.bundle/', '.pytest_cache/'],
+    lines: ['.pytest_cache/', '/.bundle/'],
     written: true,
     open: [
       ...['vendor', ...hidden].map((name) => ({
@@ -658,13 +679,13 @@ test('setup names a folder that hides itself but adds no line for an unknown too
       })),
     ],
   });
-  assert.equal(rules(one), 'covered/\n.bundle/\n.pytest_cache/\n');
+  assert.equal(rules(one), 'covered/\n.pytest_cache/\n/.bundle/\n');
   const warning = one
     .shown()
     .split('\n')
     .filter((line) => line.includes('hides itself'));
   assert.deepEqual(warning, [
-    'A verification stops at vendor/, .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Add it to the .gitignore of the project and commit that, or delete it when nobody needs it.',
+    'A verification stops at vendor/, .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Check what it holds first, including any worktrees listed by git worktree list.',
   ]);
   const listed = await beside(one);
   for (const name of ['vendor', ...hidden]) assert.ok(listed.includes(name + '/'));

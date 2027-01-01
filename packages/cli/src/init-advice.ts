@@ -238,7 +238,7 @@ export function hintForTechnology(title: string, sample?: PresetCommand): string
 
 /** Runs Git read-only with `core.fsmonitor=false` so repository hooks/monitors never run. */
 export function runGit(
-  host: Host,
+  host: Pick<Host, 'platform' | 'environment'>,
   root: string,
   args: readonly string[],
   input?: string,

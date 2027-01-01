@@ -296,14 +296,17 @@ function ownerFolder(path: string, tracked: ReadonlySet<string>): string {
 function sourcesByPackage(
   { paths }: PresetProject,
   tracked: ReadonlySet<string>,
-  named: ReadonlySet<string>,
+  workspace: Workspace | null,
 ) {
   const sources = new Map<string, string[]>();
   for (const path of paths) {
     if (!path.endsWith('.rs') || outside.test(path) || posix.basename(path).startsWith('.'))
       continue;
     const folder = ownerFolder(path, tracked);
-    if (vendor.test(path) && (!named.has(folder) || vendor.test(posix.relative(folder, path))))
+    if (
+      vendor.test(path) &&
+      (!workspace || !isMember(folder, workspace) || vendor.test(posix.relative(folder, path)))
+    )
       continue;
     sources.set(folder, [...(sources.get(folder) ?? []), path]);
   }
@@ -767,9 +770,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const outsiders: string[] = [];
   const notRun: NotRun[] = [];
   const nightlyToolchain = hasNightlyToolchain(project, tracked);
-  // A workspace can explicitly name an application package under vendor/.
-  const named = new Set(members.map(plainFolder));
-  const sources = sourcesByPackage(project, tracked, named);
+  const sources = sourcesByPackage(project, tracked, workspace);
   const tested = new Set(
     [...sources]
       .filter(([, paths]) => paths.some((path) => mayHoldTest(project, path)))
@@ -782,8 +783,8 @@ export function commands(project: PresetProject): PresetAnswer {
   for (const file of project.paths) {
     if (posix.basename(file) !== 'Cargo.toml' || outside.test(file)) continue;
     const folder = posix.dirname(file);
-    if (vendor.test(file) && !named.has(folder)) continue;
     if (file !== 'Cargo.toml' && !(workspace && isMember(folder, workspace))) {
+      if (vendor.test(file)) continue;
       if (!outsiders.some((parent) => isWithin(folder, parent))) outsiders.push(folder);
       continue;
     }

@@ -12,7 +12,7 @@ const WINDOWS_SCRIPT = /\.(?:cmd|bat|exe)$/iu;
 
 /** Git's executable bit and the working file's permissions can differ after update-index. */
 export function nonExecutableWrapperNotes(
-  host: Host,
+  host: Pick<Host, 'platform' | 'environment'>,
   root: string,
   commands: readonly TestCommandConfig[],
   committed: boolean,
@@ -43,6 +43,9 @@ export function nonExecutableWrapperNotes(
   const status = runGit(host, root, [
     '--no-optional-locks',
     '--literal-pathspecs',
+    // chmod alone leaves the content that update-index would stage unchanged.
+    '-c',
+    'core.fileMode=false',
     'status',
     '--porcelain=v1',
     '-z',

@@ -50,7 +50,7 @@ test('only a .gitignore in the project ignores a file, and the sentence says so'
     assert.deepEqual(await verifyWith(name), [
       EXIT.domainBlocked,
       'dirty_tree',
-      `The checkout holds what is neither committed nor ignored by a .gitignore in the project: "${name}". The operating system writes such files by itself. Add the line "${name}" to .gitignore and commit it. Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.`,
+      `The checkout holds what is neither committed nor ignored by a .gitignore in the project: "${name}". The operating system writes such files by itself. Add the line "/${name}" to .gitignore and commit it. Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.`,
     ]);
   // A tool hides its folder itself.
   const pytest = join(w.repository, 'test', '.pytest_cache');
@@ -72,7 +72,7 @@ test('only a .gitignore in the project ignores a file, and the sentence says so'
   const [, , saved] = await verifyWith(allowed);
   assert.match(
     saved,
-    /Claude Code writes "\.claude\/settings\.local\.json" when you allow a command for good, and ignores it only in your own list\. Add the line "\*\*\/\.claude\/settings\.local\.json" to \.gitignore and commit it\./u,
+    /Claude Code writes "\.claude\/settings\.local\.json" when you allow a command for good, and ignores it only in your own list\. Add the line "\.claude\/settings\.local\.json" to \.gitignore and commit it\./u,
   );
   assert.deepEqual(await verifyWith('notes.txt'), [
     EXIT.domainBlocked,
@@ -84,16 +84,16 @@ test('only a .gitignore in the project ignores a file, and the sentence says so'
 test('the line for .gitignore stands there only when every entry is a file of an operating system', () => {
   assert.match(
     cures.untracked(['.DS_Store', 'src/.DS_Store']),
-    /: "\.DS_Store", "src\/\.DS_Store"\. .* Add the line "\.DS_Store" to \.gitignore/u,
+    /: "\.DS_Store", "src\/\.DS_Store"\. .* Add the lines "\/\.DS_Store", "src\/\.DS_Store" to \.gitignore/u,
   );
   assert.match(
     cures.untracked(['.DS_Store', 'src/Thumbs.db']),
-    /Add the lines "\.DS_Store", "Thumbs\.db" to \.gitignore/u,
+    /Add the lines "\/\.DS_Store", "src\/Thumbs\.db" to \.gitignore/u,
   );
   const husky = (path: string) => (path === '.husky/_/' ? 'hidden' : 'other');
   assert.match(
     cures.untracked(['.DS_Store', '.husky/_/'], husky),
-    /by itself\. A tool fills "\.husky\/_\/" anew .* Add the lines "\.DS_Store", "\.husky\/_\/" to/u,
+    /by itself\. A tool fills "\.husky\/_\/" anew .* Add the lines "\/\.DS_Store", "\.husky\/_\/" to/u,
   );
   const mixed = cures.untracked(['.husky/_/', 'out.log'], husky);
   assert.match(mixed, /Commit what belongs to your change/u);
@@ -149,7 +149,7 @@ test('a worktree inside the checkout and self-hidden folders ask Git before advi
   const selfHidden = await hint();
   assert.match(
     selfHidden,
-    /A tool fills "cache\/" anew and hides it with a \.gitignore of its own, so git status does not show it\. Add the line "cache\/" to \.gitignore and commit it\./u,
+    /A tool fills "cache\/" anew and hides it with a \.gitignore of its own, so git status does not show it\. Add the line "\/cache\/" to \.gitignore and commit it\./u,
   );
   rmSync(join(folder, 'cache'), { recursive: true, force: true });
 
@@ -169,4 +169,32 @@ test('a worktree inside the checkout and self-hidden folders ask Git before advi
     assert.doesNotMatch(shown, /A tool fills|Add the line/u, JSON.stringify(rules));
     rmSync(join(folder, 'output'), { recursive: true, force: true });
   }
+});
+
+test('following the advice leaves new source visible in a folder of the same name', async (t) => {
+  const { folder } = project(t, { 'src/cart.js': '' });
+  const target = { repository: folder, git: gitPath() };
+  const hint = async () => (await untrackedCure(target, git(folder, ['rev-parse', 'HEAD'])))!;
+  for (const name of ['cache', 'cache[1]']) {
+    mkdirSync(join(folder, name));
+    writeFileSync(join(folder, name, '.gitignore'), '*\n');
+    writeFileSync(join(folder, name, 'item.tmp'), '');
+  }
+  mkdirSync(join(folder, 'src', 'cache'));
+  writeFileSync(join(folder, 'src', 'cache', 'store.js'), '');
+  const before = await hint();
+  const lines = /Add the lines (.+?) to \.gitignore/u.exec(before)?.[1];
+  assert.ok(lines, before);
+  const rules = lines.split(', ').map((line) => line.slice(1, -1));
+  writeFileSync(join(folder, '.gitignore'), rules.join('\n') + '\n');
+  git(folder, ['add', '.gitignore']);
+  git(folder, ['commit', '--quiet', '-m', 'Ignore the two caches']);
+  assert.equal(
+    git(folder, ['status', '--porcelain', '--untracked-files=all']),
+    '?? src/cache/store.js',
+  );
+  assert.deepEqual(rules.sort(), ['/cache/', '/cache\\[1\\]/']);
+  const after = await hint();
+  assert.match(after, /"src\/cache\//u);
+  assert.doesNotMatch(after, /A tool fills/u);
 });

@@ -787,7 +787,7 @@ async function causeView(
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : baseNotAncestor
-      ? staleBaseHint()
+      ? staleBaseHint(undefined, 'verify run')
       : staleTracked !== null
         ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
         : // A command that leaves files behind makes its own plan stale.

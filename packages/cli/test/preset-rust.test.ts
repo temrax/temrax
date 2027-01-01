@@ -70,9 +70,9 @@ const workspace = {
 };
 
 test('a named Rust workspace member can be called vendor', () => {
-  for (const service of ['seller', 'vendor']) {
-    const folder = 'services/' + service;
-    const members = JSON.stringify(['core', folder]);
+  for (const member of ['services/seller', 'services/vendor', 'services/*']) {
+    const folder = member === 'services/*' ? 'services/vendor' : member;
+    const members = JSON.stringify(['core', member]);
     const result = setup({
       'Cargo.toml': '[workspace]\nmembers = ' + members + '\ndefault-members = ' + members,
       'core/Cargo.toml': pkg('core'),

@@ -11,7 +11,6 @@ import { resolveConfig } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
-import { staleBaseHint } from '../src/gate.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { hasDispatchedAttempt, safeDirtyTreeStatus } from '../src/verify.ts';
@@ -421,7 +420,10 @@ test('V1.459 base_not_ancestor prints staleBaseHint on an outdated branch, while
   const blocked = w.line();
   assert.equal(blocked.admission?.outcome, 'refused', JSON.stringify(blocked));
   assert.equal(blocked.admission?.reason, 'base_not_ancestor', JSON.stringify(blocked));
-  assert.equal(blocked.hint, staleBaseHint());
+  assert.match(
+    blocked.hint,
+    /merge it into this branch, push, and run "[^"]+ verify run" again\./u,
+  );
 
   // Up-to-date branch: merging the moved base lets verification pass without a stale-base hint.
   git([
