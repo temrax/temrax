@@ -630,8 +630,7 @@ function resolveCondaPython(
 
 /**
  * Resolves the Python environment for `candidate`: external `TEMRAX_PYTHON`, external `VIRTUAL_ENV`,
- * external `CONDA_PREFIX`, or a validated untracked gitignored in-project virtual
- * environment (active via `VIRTUAL_ENV` or sole `pyvenv.cfg` folder in the checkout).
+ * a validated in-project environment (active or sole), then an external `CONDA_PREFIX`.
  */
 export function resolveOptionalPythonEnvironment(
   candidate: GitRepository,
@@ -668,13 +667,6 @@ export function resolveOptionalPythonEnvironment(
     return checkedPythonEnvironment(root, program, platform, allowFlagHint);
   }
 
-  if (CONDA_PREFIX)
-    return resolveCondaPython(root, CONDA_PREFIX, platform, {
-      toolName,
-      requiresPytest:
-        environment['CONDA_DEFAULT_ENV'] === 'base' || (options.requiresPytest ?? true),
-    });
-
   const searchDirs = [root];
   if (cwd !== '.') {
     let cursor = root;
@@ -704,6 +696,13 @@ export function resolveOptionalPythonEnvironment(
       `More than one Python virtual environment exists in this checkout (${labels}). Activate the one to use with VIRTUAL_ENV, then run Temrax again.`,
     );
   }
+
+  if (CONDA_PREFIX)
+    return resolveCondaPython(root, CONDA_PREFIX, platform, {
+      toolName,
+      requiresPytest:
+        environment['CONDA_DEFAULT_ENV'] === 'base' || (options.requiresPytest ?? true),
+    });
 
   return null;
 }
@@ -737,8 +736,7 @@ export function isLinkedWorktree(
 
 /**
  * Resolves the Python environment for `candidate`: external `TEMRAX_PYTHON`, external `VIRTUAL_ENV`,
- * external `CONDA_PREFIX`, or a validated untracked gitignored in-project virtual
- * environment (active via `VIRTUAL_ENV` or sole `pyvenv.cfg` folder in the checkout).
+ * a validated in-project environment (active or sole), then an external `CONDA_PREFIX`.
  */
 export function resolvePythonEnvironment(
   candidate: GitRepository,
