@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { git } from './support/gate-world.ts';
 import { watchCommands } from '../src/commands/answer.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
@@ -152,6 +153,16 @@ test(
     chmodSync(join(world.repository, 'mvnw'), 0o644);
     const { line } = await world.verify();
     assert.equal(line.reason, 'tool_not_executable');
-    assert.equal(line.detail.hint, 'git update-index --chmod=+x mvnw');
+    assert.match(line.detail.hint, /chmod \+x mvnw/u);
+    assert.doesNotMatch(line.detail.hint, /update-index/u);
+
+    writeFileSync(join(world.repository, 'mvnw'), 'selected change\n');
+    git(world.repository, ['add', 'mvnw']);
+    writeFileSync(join(world.repository, 'mvnw'), 'later edit\n');
+    const blocked = (await world.verify()).line;
+    assert.equal(blocked.reason, 'tool_not_executable');
+    assert.match(blocked.detail.hint, /Finish and review changes/u);
+    assert.doesNotMatch(blocked.detail.hint, /update-index/u);
+    assert.equal(git(world.repository, ['show', ':mvnw']).trim(), 'selected change');
   },
 );

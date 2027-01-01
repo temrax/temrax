@@ -76,12 +76,19 @@ No project at hand? Copy the small example [temrax/cart-demo](https://github.com
 Start at the repository root on the current `main`, with no local copy of Temrax installed.
 Run the command below or give your agent this prompt. [When the first check stops](docs/delivery/first-check.md)
 
-> Set up Temrax in this project using https://github.com/temrax/temrax: read the page for our technology and "When the first check stops" first. Run `temrax init` (with our real test command if setup stops) and never alter or skip tests to make them pass. Prove the setup on a temporary branch without asking first by committing the setup as `--base` and a small test-triggering change above it for `temrax verify run`, then delete that branch. Keep the setup files uncommitted on the default branch for my review, show me what each file does, ask before pushing or adding any tool or reporter, and end by asking me: may I commit this to the default branch?
+> Set up Temrax in this project using https://github.com/temrax/temrax: read the page for our technology and "When the first check stops" first. Run `temrax init` (with our real test command if setup stops) and never alter or skip tests to make them pass. Run `temrax verify check` on the current checkout and tell me which tests passed, failed or did not run. Keep the setup files uncommitted on the default branch for my review, show me what each file does, ask before pushing or adding any tool or reporter, and end by asking me: may I commit this to the default branch?
 
 ```sh
 npx temrax@1.6.4 init
 ```
 
+Once the configured commands are ready, try them on `main` before committing anything.
+
+```sh
+npx temrax@1.6.4 verify check
+```
+
+This checks the setup. You need a change on a branch of its own to verify a delivery.
 Review the changes listed by `init`, including any edits to `.gitignore`.
 Bring just those setup files to `main`. The default single-user configuration
 requires verification and a [local merge gate](docs/design/gate.md). Code reviews are opt-in.

@@ -563,9 +563,8 @@ export function detectFormatterIndentation(
 }
 
 /**
- * Formats JSON matching Prettier and Biome when a project configures one (objects expanded one
- * property per line; short primitive arrays kept inline when they fit within `printWidth`), and
- * falls back to standard `JSON.stringify` when no formatter is configured.
+ * Keep short primitive arrays inline. Without tracked formatter settings use Prettier's default
+ * width so a project's first format check accepts the generated JSON.
  */
 export function formatProjectJson(
   value: unknown,
@@ -573,7 +572,7 @@ export function formatProjectJson(
   printWidth: number | null,
   tabWidth = indent === '\t' ? 2 : indent.length,
 ): string {
-  if (printWidth === null) return JSON.stringify(value, null, indent) + '\n';
+  const limit = printWidth ?? 80;
   const widthOf = (str: string) => {
     let w = 0;
     for (const ch of str) w += ch === '\t' ? tabWidth : 1;
@@ -590,7 +589,7 @@ export function formatProjectJson(
       if (val.length === 0) return '[]';
       if (val.every((item) => item === null || typeof item !== 'object')) {
         const inline = `[${val.map((item) => JSON.stringify(item)).join(', ')}]`;
-        if (prefixWidth + inline.length + trailingComma <= printWidth) return inline;
+        if (prefixWidth + inline.length + trailingComma <= limit) return inline;
       }
       const pad = indent.repeat(depth + 1);
       const close = indent.repeat(depth);

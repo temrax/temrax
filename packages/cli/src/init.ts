@@ -738,14 +738,12 @@ export async function foreignChangesIn(
   const formattedOwn =
     own === null
       ? null
-      : style.jsonIndent === '  ' && style.jsonPrintWidth === null
-        ? own.settings
-        : formatProjectJson(
-            JSON.parse(own.settings),
-            style.jsonIndent,
-            style.jsonPrintWidth,
-            style.yamlIndent.length,
-          );
+      : formatProjectJson(
+          JSON.parse(own.settings),
+          style.jsonIndent,
+          style.jsonPrintWidth,
+          style.yamlIndent.length,
+        );
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
   const work = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   // The project has a folder of its own there, since a file of it can have any name.
@@ -1535,16 +1533,6 @@ async function stackSettings(
       const extraNotes = unconfiguredCommands(observed, configured);
       const existing = { ...saved, presetNotes: extraNotes };
       if (setup && isDeepStrictEqual(configured, setup.commands)) {
-        if (options.flag('--json'))
-          return {
-            ...existing,
-            presetNotes: [
-              ...extraNotes,
-              ...presetNotes.filter((note) => note.startsWith(WORKSPACE_BUILD_NOTE)),
-            ],
-            notCovered: setup.withoutTests ?? [],
-            notRun,
-          };
         return {
           ...existing,
           presetNotes: [...new Set([...extraNotes, ...presetNotes])],
@@ -1870,15 +1858,12 @@ export async function init(
       settings = json({ ...config, schemaVersion: Math.max(config.schemaVersion, 10), githubHost });
   }
 
-  const formattedSettings =
-    style.jsonIndent === '  ' && style.jsonPrintWidth === null
-      ? settings
-      : formatProjectJson(
-          JSON.parse(settings),
-          style.jsonIndent,
-          style.jsonPrintWidth,
-          style.yamlIndent.length,
-        );
+  const formattedSettings = formatProjectJson(
+    JSON.parse(settings),
+    style.jsonIndent,
+    style.jsonPrintWidth,
+    style.yamlIndent.length,
+  );
   const teamRepo = team
     ? await readTeamRepository(host, root, githubHost, knownRepoName, knownGh)
     : null;
@@ -2097,6 +2082,22 @@ export async function init(
       ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
       : null;
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
+  // A first check needs no commit. Keep advice about running the commands apart
+  // from how to share setup, format files or troubleshoot a later test result.
+  const noteLines = (note: unknown) => (typeof note === 'string' && note ? note.split('\n') : []);
+  const commandNotes = [
+    pythonVenvNote,
+    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
+    externalNote,
+  ].flatMap(noteLines);
+  const readyToCheck =
+    !planningOnly &&
+    !topHint &&
+    !mixedChoice &&
+    commandNotes.length === 0 &&
+    presetNotes.length === 0 &&
+    total === 0;
+  const firstCheck = readyToCheck ? cures.checkSetup : null;
   const advice = [
     ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,
     ...ignored
@@ -2105,17 +2106,14 @@ export async function init(
         ({ name }) =>
           `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
       ),
-    externalNote,
     rustNote,
     upgradeSetupNote,
-    pythonVenvNote,
     unreadNote,
     rewrapNote,
-    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
     changes.length > 0 && reports.length > 0
       ? `Git has to ignore the test reports: ${reports.join(', ')}.`
       : null,
-  ].flatMap((note) => (typeof note === 'string' && note ? note.split('\n') : []));
+  ].flatMap(noteLines);
   const jsonNotes = [
     ...presetNotes.filter(
       (note) =>
@@ -2123,12 +2121,14 @@ export async function init(
         note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX) ||
         note.startsWith(WORKSPACE_BUILD_NOTE),
     ),
+    ...commandNotes,
     ...advice,
   ];
   host.write(
     JSON.stringify({
       command: 'init',
       exit: EXIT.passed,
+      ...(firstCheck ? { next: firstCheck } : {}),
       stack,
       ...(team ? { teamCheck: team.mode } : {}),
       ...(teamWarning ? { warning: teamWarning } : {}),
@@ -2194,24 +2194,28 @@ export async function init(
     pendingChecks ??
     (changes.length
       ? changed.includes(GITIGNORE)
-        ? `Next, review the setup files and .gitignore with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
-        : `Next, review the setup files with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
-      : hint || submoduleAdviceNote
+        ? 'Next, review the setup files and .gitignore with your client before committing them.'
+        : 'Next, review the setup files with your client before committing them.'
+      : !readyToCheck
         ? 'Already set up. Open the project in your client to resolve this before verification.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const terminal = host.terminal?.();
   const notes = [
-    ...teamNotes,
+    ...(teamWarning ? [teamWarning] : []),
+    ...(firstCheck ? [firstCheck] : []),
     ...(mixedChoice ? [mixedChoice] : []),
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
+    ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
+    ...commandNotes,
+    ...presetNotes,
+    ...teamNotes.filter((line) => line !== teamWarning),
     ...(older.length
       ? ['An earlier SHIP instruction was preserved. Review it before replacing it.']
       : []),
-    ...presetNotes,
     ...(commands.length > 1
       ? [
           'To limit a test command to changes in its folders, add "paths" to it in temrax.config.json, including shared folders.',
@@ -2254,7 +2258,6 @@ export async function init(
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(setupNote ? [setupNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
