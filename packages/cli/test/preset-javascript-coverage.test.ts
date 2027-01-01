@@ -99,14 +99,18 @@ for (const [label, primary, extra] of [
   });
 }
 
-test('equivalent filter spellings still run once', () => {
+test('only Vitest keeps distinct spellings of the same filter', () => {
   for (const [test, extra] of [
     ['playwright test -g @fast', 'playwright test --grep=@fast'],
     ['node --test --test-name-pattern=unit', 'node --test --test-name-pattern unit'],
     ['jest --testPathIgnorePatterns=unit', 'jest --testPathIgnorePatterns unit'],
     ['vitest run --dir unit', 'vitest run --dir=unit'],
   ] as const) {
-    assert.deepEqual(plannedScripts({ test, 'test:extra': extra }), ['test'], test);
+    assert.deepEqual(
+      plannedScripts({ test, 'test:extra': extra }),
+      test.startsWith('vitest') ? ['test', 'test:extra'] : ['test'],
+      test,
+    );
   }
 });
 

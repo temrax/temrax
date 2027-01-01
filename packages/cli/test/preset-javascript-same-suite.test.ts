@@ -23,6 +23,51 @@ function plan(scripts: Record<string, string>, extra: Record<string, string> = {
   });
 }
 
+test('Vitest keeps a wrapper that enforces coverage', () => {
+  assert.deepEqual(
+    plan({ test: 'vitest run', 'test:coverage': 'c8 --check-coverage --lines 90 vitest run' }),
+    ['test', 'test:coverage'],
+  );
+});
+
+test('Vitest keeps a different coverage provider', () => {
+  assert.deepEqual(
+    plan({
+      test: 'vitest run --coverage',
+      'test:istanbul': 'vitest run --coverage --coverage.provider=istanbul',
+    }),
+    ['test', 'test:istanbul'],
+  );
+});
+
+test('an automatic Vitest command cannot cover an explicit JavaScript configuration', () => {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      scripts: { 'test:js': 'vitest run --config vitest.config.js' },
+      devDependencies: { vitest: '4.1.10' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}',
+    'vitest.config.ts': 'export default {}',
+    'vitest.config.js': "export default {test:{environment:'jsdom'}}",
+    'test/a.test.ts': '',
+  };
+  const result = commands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  if (typeof result === 'string') assert.fail(result);
+  assert.deepEqual(
+    result.commands.map((c) => c.tool),
+    ['npx', 'npm'],
+  );
+  assert.equal(result.commands[1]!.args?.[1], 'test:js');
+});
+
+test('word-for-word identical Vitest commands with a wrapper run once', () => {
+  const command = 'c8 --check-coverage --lines 90 vitest run';
+  assert.deepEqual(plan({ test: command, 'test:alias': command }), ['test']);
+});
+
 test('identical config files in different folders can load different relative imports', () => {
   const config = "import base from './base'; export default base;";
   assert.deepEqual(
@@ -56,7 +101,7 @@ test('a filtered Vitest run keeps coverage thresholds imported by the config', (
   );
 });
 
-test('Vitest prefers its own config over Vite and resolves the default only once', () => {
+test('Vitest keeps both explicit configs beside the default command', () => {
   assert.deepEqual(
     plan(
       {
@@ -69,7 +114,7 @@ test('Vitest prefers its own config over Vite and resolves the default only once
         'vitest.config.ts': 'export default {}',
       },
     ),
-    ['test', 'test:app'],
+    ['test', 'test:alias', 'test:app'],
   );
 });
 
@@ -87,7 +132,7 @@ test('a Vitest root changes where the implicit configuration is found', () => {
         'app/a.test.ts': '',
       },
     ),
-    ['test', 'test:other'],
+    ['test', 'test:alias', 'test:other'],
   );
 });
 
@@ -111,7 +156,7 @@ test('Vitest scripts in different packages resolve the same config name locally'
   );
 });
 
-test('keep both Vitest project groups, each without its visible-window repeat', () => {
+test('keep both Vitest project groups and their distinct window options', () => {
   const first = 'vitest --project alpha --project beta';
   const second = 'vitest --project gamma --project delta';
   assert.deepEqual(
@@ -122,14 +167,14 @@ test('keep both Vitest project groups, each without its visible-window repeat', 
       'test-one-window': first + ' --browser.headless=false',
       'test-two-window': second + ' --browser.headless=false',
     }),
-    ['test-one', 'test-two'],
+    ['test-one', 'test-two', 'test-one-window', 'test-two-window'],
   );
 });
 
-test('prefer the headless command even if the visible window was planned first', () => {
+test('headless and visible Vitest commands are different', () => {
   assert.deepEqual(
     plan({ test: 'vitest --browser.headless=false', 'test:ci': 'vitest --browser.headless=true' }),
-    ['test:ci'],
+    ['test', 'test:ci'],
   );
 });
 
@@ -186,7 +231,10 @@ for (const [runner, option] of [
   ['vitest', '--browser.headless false'],
 ] as const) {
   test(`${runner} ${option} does not conceal a different shard`, () => {
-    assert.deepEqual(plan({ test: runner, 'test:extra': runner + ' ' + option }), ['test']);
+    assert.deepEqual(
+      plan({ test: runner, 'test:extra': runner + ' ' + option }),
+      runner === 'vitest' ? ['test', 'test:extra'] : ['test'],
+    );
     assert.deepEqual(plan({ test: runner, 'test:extra': runner + ' ' + option + ' --shard=2/3' }), [
       'test',
       'test:extra',

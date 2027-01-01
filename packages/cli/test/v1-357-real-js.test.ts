@@ -697,12 +697,12 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
     `expected test:dom under configs/dom.ts planned, got: ${JSON.stringify(vitestArgs)}`,
   );
 
-  // 4. Equivalent coverage flags for the same selection deduplicate.
+  // 4. Identical coverage commands for the same selection deduplicate.
   const dedupFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'vitest-same-selection',
       scripts: {
-        test: 'vitest run --coverage=true',
+        test: 'vitest run --coverage',
         'test:cov': 'vitest run --coverage',
       },
       devDependencies: { vitest: '3.2.0' },
@@ -812,7 +812,7 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
     );
   }
 
-  // Valid twin: identical set of written --project names (regardless of order) still deduplicates.
+  // The same project names written in a different order are distinct commands.
   const sameProjectSetFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'vitest-same-project-set',
@@ -831,7 +831,7 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
     read: (path) => sameProjectSetFiles[path] ?? null,
   });
   if (typeof sameProjectSetPlan === 'string') assert.fail(sameProjectSetPlan);
-  assert.equal(sameProjectSetPlan.commands.length, 1, JSON.stringify(sameProjectSetPlan));
+  assert.equal(sameProjectSetPlan.commands.length, 2, JSON.stringify(sameProjectSetPlan));
 });
 
 test('V1.357 round 1 fixes: unparseable e2e alias avoids fabricated Playwright entry and mixed nested projects exclude Playwright', () => {

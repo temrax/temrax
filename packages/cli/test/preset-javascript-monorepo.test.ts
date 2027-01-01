@@ -1775,8 +1775,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   });
   const starRes = await testStarOnly.init();
   assert.equal(starRes.exit, EXIT.passed, JSON.stringify(starRes.answer));
-  assert.equal(testStarOnly.stack().commands!.length, 1);
-  assert.equal(testStarOnly.stack().commands![0]!.args![1], 'test:unit');
+  assert.deepEqual(testStarOnly.stack().commands!.map(scriptKeyOfCommand), [null, 'test:unit']);
   assert.deepEqual(starRes.answer.notRun, [
     {
       technology: 'JavaScript',
@@ -3009,7 +3008,7 @@ test('V1.143: nested Vitest browser projects refuse cleanly and member test scri
     'pkgs/utc/src/utc.test.ts': 'export {};\n',
   });
   assert.ok(typeof unitOnlyNested !== 'string', String(unitOnlyNested));
-  assert.equal(unitOnlyNested.commands.length, 1);
+  assert.deepEqual(unitOnlyNested.commands.map(scriptKeyOfCommand), [null, 'test']);
   const utcEntries = (unitOnlyNested.notRun ?? []).filter((entry) => entry.folder === 'pkgs/utc');
   assert.equal(utcEntries.length, 1, JSON.stringify(unitOnlyNested.notRun));
 
@@ -3125,7 +3124,8 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'packages/mui-material/src/Box.test.tsx': 'export {};\n',
   });
   assert.ok(typeof mui !== 'string', String(mui));
-  assert.equal(mui.commands.length, 1, JSON.stringify(mui.commands));
+  assert.deepEqual(mui.commands.map(scriptKeyOfCommand), ['test:node', 'test']);
+  assert.ok(argsOf(mui.commands[1]!).includes('./packages/mui-material'));
   assert.equal(mui.commands[0]!.tool, 'pnpm');
   assert.ok(argsOf(mui.commands[0]!).includes('test:node'), JSON.stringify(mui.commands[0]!.args));
   assert.ok(argsOf(mui.commands[0]!).includes('--run'), JSON.stringify(mui.commands[0]!.args));
@@ -3528,11 +3528,9 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'pnpm-lock.yaml': PNPM_LOCK_V9,
   });
   assert.ok(typeof jsdomShape !== 'string', String(jsdomShape));
-  assert.equal(jsdomShape.commands.length, 1);
+  assert.deepEqual(jsdomShape.commands.map(scriptKeyOfCommand), ['test', 'test:jsdom']);
   assert.ok(
-    jsdomShape.notRun?.some(
-      (e) => e.reason.includes('"test:jsdom"') && e.reason.includes('other settings'),
-    ),
+    !jsdomShape.notRun?.some((e) => e.reason.includes('"test:jsdom"')),
     JSON.stringify(jsdomShape.notRun),
   );
   assert.ok(
@@ -3581,7 +3579,11 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'package-lock.json': NPM_LOCK_V3,
   });
   assert.ok(typeof plannedExtraBuildPrep !== 'string', String(plannedExtraBuildPrep));
-  assert.equal(plannedExtraBuildPrep.commands.length, 3, JSON.stringify(plannedExtraBuildPrep));
+  assert.deepEqual(plannedExtraBuildPrep.commands.map(scriptKeyOfCommand).sort(), [
+    'test',
+    'test:beta',
+    'test:regressions',
+  ]);
   assert.ok(
     !plannedExtraBuildPrep.notRun?.some((e) => e.reason.includes('"test:regressions:run"')),
     JSON.stringify(plannedExtraBuildPrep.notRun),
@@ -3606,7 +3608,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.equal(wrappedHopArgs.commands.length, 1, JSON.stringify(wrappedHopArgs.commands));
   assert.ok(argsOf(wrappedHopArgs.commands[0]!).includes('test'));
 
-  // 7. READING-629 Should 3: member hopping to root with the same `--project a` as root is deduplicated.
+  // 7. A workspace-root hop in a member is a separate command even with the same project.
   const sameProjectMember = planPure({
     'package.json': JSON.stringify({
       scripts: {
@@ -3623,7 +3625,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     }),
   });
   assert.ok(typeof sameProjectMember !== 'string', String(sameProjectMember));
-  assert.equal(sameProjectMember.commands.length, 1, JSON.stringify(sameProjectMember.commands));
+  assert.equal(sameProjectMember.commands.length, 2, JSON.stringify(sameProjectMember.commands));
 
   // 8. READING-629 Should 4: hop passing `--watch` is refused as conflicting (never emitted with `--watch --run`)
   //    and named as interactive when secondary.
@@ -3652,7 +3654,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'pnpm-lock.yaml': PNPM_LOCK_V9,
   });
   assert.ok(typeof watchHopSecondary !== 'string', String(watchHopSecondary));
-  assert.equal(watchHopSecondary.commands.length, 1, JSON.stringify(watchHopSecondary.commands));
+  assert.deepEqual(watchHopSecondary.commands.map(scriptKeyOfCommand), ['test', 'test:unit']);
   assert.ok(
     watchHopSecondary.notRun?.some(
       (e) => e.reason.includes('"test:w"') && e.reason.includes('interactive'),
@@ -5312,7 +5314,7 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
   assert.deepEqual(optionalEnvE2e.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
 });
 
-test('Vitest scripts with the same files need the same configuration to run once', () => {
+test('Vitest keeps scripts that name a configuration explicitly beside an implicit run', () => {
   const base = "export default { test: { include: ['test/*.test.ts'] } };";
   const scripts = (second: string, selection = '', file = 'vitest.extra.config.ts') => {
     const plan = planPure({
@@ -5342,7 +5344,7 @@ test('Vitest scripts with the same files need the same configuration to run once
   ]);
   assert.deepEqual(scripts(base), ['test', 'test:second']);
   for (const selection of ['', ' --project unit']) {
-    assert.deepEqual(scripts(base, selection, 'vitest.config.ts'), ['test']);
+    assert.deepEqual(scripts(base, selection, 'vitest.config.ts'), ['test', 'test:second']);
   }
 });
 
@@ -5408,7 +5410,11 @@ test('Vitest subsets and merged configurations each keep their own script', () =
   const [unit, ...extra] = subboost.commands;
   assert.equal(unit?.tool, 'npx');
   assert.deepEqual(unit?.args?.slice(0, 3), ['--no-install', 'vitest', 'run']);
-  assert.deepEqual(extra.map(scriptKeyOfCommand).sort(), ['test:core', 'test:coverage']);
+  assert.deepEqual(extra.map(scriptKeyOfCommand).sort(), [
+    'test:core',
+    'test:coverage',
+    'test:unit',
+  ]);
   assert.equal(subboost.notRun, undefined, JSON.stringify(subboost.notRun));
 
   // 2. Negative twin A: disjoint Vitest include globs both run.

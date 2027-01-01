@@ -1860,7 +1860,7 @@ interface ParsedVitestCli {
   readonly positionals: readonly string[];
 }
 
-function parseVitestCli(args: readonly string[], targetDir: string): ParsedVitestCli {
+export function parseVitestCli(args: readonly string[], targetDir: string): ParsedVitestCli {
   let config: string | undefined;
   let root: string | null = null;
   let dirRaw: string | null = null;
@@ -1920,21 +1920,6 @@ function parseVitestCli(args: readonly string[], targetDir: string): ParsedVites
 
   const configPath = config ? joinRelative(root ?? targetDir, config) : null;
   return { configPath, root, dirRaw, includes, excludes, positionals };
-}
-
-export function vitestConfigPath(
-  args: readonly string[],
-  scope: string,
-  paths: readonly string[],
-  explicit: string | null,
-): string | null | undefined {
-  const root = parseVitestCli(args, scope).root ?? scope;
-  if (explicit) return joinRelative(root, explicit);
-  for (const name of VITEST_CONFIG_NAMES) {
-    const path = posix.join(root, name);
-    if (paths.includes(path)) return path;
-  }
-  return undefined;
 }
 
 function vitestCoversFile(

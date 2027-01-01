@@ -1139,7 +1139,8 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   assert.equal(exRes.exit, EXIT.passed, JSON.stringify(exRes.answer));
   assert.equal(exRes.answer.stack, 'command');
   assert.equal(excalidrawShape.stack().commands![0]!.args![1], 'test:app');
-  assert.deepEqual(excalidrawShape.stack().commands![1]!.args, [
+  assert.equal(excalidrawShape.stack().commands![1]!.args![1], 'test:all');
+  assert.deepEqual(excalidrawShape.stack().commands![2]!.args, [
     'run',
     'test:coverage',
     '--reporter=junit',

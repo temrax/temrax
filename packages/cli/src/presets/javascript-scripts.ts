@@ -2090,7 +2090,21 @@ export function resolveScript(
       scope,
       key,
       scripts,
-      targets,
+      targets.map((target) =>
+        target.runner === 'vitest' && target.scope === scope && targets.length === 1
+          ? {
+              ...target,
+              // A script actually invoked inside a chain is not a separate omitted check.
+              vitestCalls: [...(target.vitestCalls ?? []), key],
+              vitestScript: JSON.stringify([
+                scripts['pre' + key],
+                value,
+                scripts['post' + key],
+                passthrough,
+              ]),
+            }
+          : target,
+      ),
       skippedChecks,
       depth,
       localVisited,
@@ -2114,9 +2128,7 @@ export function resolveScript(
     );
     if (Array.isArray(resolvedRoot) && resolvedRoot.length === 1) {
       ctx.skippedRootScripts?.add(rootHop.key);
-      return finish([
-        { ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true, fromWorkspaceRoot: true },
-      ]);
+      return finish([{ ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true }]);
     }
     return Array.isArray(resolvedRoot) ? finish(resolvedRoot) : resolvedRoot;
   }
