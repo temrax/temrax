@@ -407,36 +407,35 @@ const ship = `# SHIP
 
 Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
 
-## Milestone M2
+## M2
 
-On the updated default branch inspect only \`docs/plan/M2.md\` package IDs, delivery boxes and authors.
-Ship the first open package. Otherwise accept M2.
+Updated default branch: inspect only \`docs/plan/M2.md\` package IDs, delivery boxes and authors.
+Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
-stop. Request handoff below.
-Single-provider exception: fresh session, record "same provider".
+stop. State both options below.
 
-Fresh reviewers replay only recorded failures for newly delivered packages. Initially:
-This cannot prove there are no faults. Read only \`docs/plan/SOURCE*.md\` and startup instructions.
-List every requirement and condition before opening plan, code, tests or reports.
-Predict results. Vary inputs. Use the user's interface, including refusals.
+Replay only failed and unplayed cases in scope. Initially:
+Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\` and startup instructions.
+List every requirement and condition before opening plans, code, tests or reports.
+Predict results. Vary inputs. Play through the interface, including refusals.
 Compare views, totals and exported row counts before and after changing each filter separately.
 Missing features and discrepancies fail.
 
 Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
 Per condition: steps, expected, actual, verdict (holds, does not hold, could not be played).
-Now open the plan. Name deliberate exclusions. Dropping anything requires owner approval.
-Add a package per failure in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
-Once all required cases hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
+Now open the plan. Name deliberate exclusions. Only owners may drop requirements.
+Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
+Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
 Land with \`Criterion none: only the plan\`.
 
-## Package M2.1
+## M2.1
 
 Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
 Read package, milestone, shared rules, decisions and sources. Tick only its \`delivered\` box.
-Name changes for existing users in PR.
+Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).
 Copy a message or number the user gave exactly as written. Measure in the running program, not at a helper. To prove absence, first send it through.
@@ -453,7 +452,8 @@ In Antigravity, or in any other sandbox, run this after the merge with the repos
 root as working directory: \`temrax observe\`. On GitHub run
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Main may lag. Worktree remains. After the last package report M2 unfinished.
-Request \`/temrax-ship M2\` in another provider's fresh session.`;
+Always say: \`/temrax-ship M2\` in another provider's fresh session.
+Single provider? Fresh session, record "same provider".`;
 
 const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',

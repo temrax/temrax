@@ -363,7 +363,7 @@ export const previousProcedures = [
 export const procedure = packageProcedure
   .replace(
     'If blocked, request permission for this `temrax` command alone outside the sandbox.',
-    'Blocked? Request only this `temrax` command unsandboxed.',
+    'Request permission per blocked `temrax` command outside sandbox.',
   )
   .replace(
     "A QA plan's expected values are the oracle.",

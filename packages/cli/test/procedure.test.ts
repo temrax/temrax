@@ -21,11 +21,17 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.match(text, /Accept milestones independently with `\/temrax-ship M2`/u);
   assert.match(skill, /first open package/u);
   assert.match(skill, /If your provider built any package,\s+stop/u);
-  assert.match(skill, /same provider/u);
+  assert.match(skill, /stop\. State both options below\./u);
+  assert.match(
+    skill,
+    /Always say: .*another provider's fresh session\.\nSingle provider\? Fresh session, record "same provider"/u,
+  );
   assert.match(skill, /SOURCE\*\.md[\s\S]+Now open the plan/u);
   assert.match(skill, /M2-ACCEPTANCE\.md/u);
   assert.match(skill, /Criterion none: only the plan/u);
-  assert.match(skill, /only recorded failures for newly delivered packages/u);
+  assert.match(skill, /Unless replaying, ship the first open package/u);
+  assert.match(skill, /Replay only failed and unplayed cases in scope/u);
+  assert.match(skill, /Failures and unplayed cases block acceptance/u);
   assert.match(skill, /- \[x\] accepted: <provider>, <commit>, <n> of <m> played/u);
   assert.match(skill, /last package report M2 unfinished/u);
   assert.ok(skill.includes('lowercase name, e.g. `Criterion empty-order:'));
