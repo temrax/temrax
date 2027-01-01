@@ -163,7 +163,61 @@ the acceptance in the message of the first empty commit and pushes the branch.
 To prove absence, send the input through first. Name changes for existing users in the pull request.
 Tick `docs/plan/M1.md` and run `npx temrax deliver`.
 
-Temrax checks each package, not yet the finished milestone as a whole.
+## When a milestone is finished
+
+Temrax checks each package, not yet the finished milestone as a whole. Often one agent wrote the
+criterion, the test and the code. If it misread the request, all three can agree and be wrong.
+
+So let a stranger accept the milestone:
+
+1. Open a fresh session with an agent of another provider, in an empty folder outside your
+   repository.
+2. Give it the request exactly as you wrote it (`SOURCE.md`) and the running program. Add enough test
+   data to repeat a step. Do not give it the plan, the source code, or the reports and tests of the
+   builder. If the start command of a command line program leads to the source code, give a built
+   copy.
+3. Copy this order and fill in the first two lines.
+
+**This order can find faults. It does not prove that there are none.**
+
+```text
+Request: <file>
+Program: <address or start command with its folder, how to get help, test accounts with their roles>
+
+You did not build this program. Find out if it does what the request asks. Use only the request and
+the running program. Do not look for a plan, reports, tests or source code. Change only test data.
+
+1. List every requirement of the request. If one has several conditions ("only", "at most", "the
+   same"), list each condition.
+2. Play each one as its user would, on the pages or with the commands that the user has. A call
+   behind a page does not prove the page. Use other numbers, names and dates than the examples in
+   the request. Work out the right result from the request before you look at the program.
+3. Compare each value in two places, for example page and export, list and total, or chart and
+   table. Start with everything in view. Then change every choice on the page or option of the
+   command, one at a time, and compare all places again. Open exported files and count their rows.
+4. Play the opposite case too: what must be refused, left out or not counted.
+5. Two places that differ mean "does not hold", even if you can explain why. A total follows the
+   same rule as its parts. Put everything you notice into the list, not into a remark beside it.
+
+Answer with a list, one entry for each requirement or condition:
+- what the request asks
+- what you did, so that somebody else can repeat it
+- what you expected and what you saw, in both places
+- holds, does not hold or not proven
+
+Not played means not proven. So does a guess, or something you only read. If the program has no way
+to do it yet, write "not proven, not there". Put "does not hold" first and count all three results
+at the end. Fix nothing.
+```
+
+Save the answer as a file outside the repository. Look in the session if it opened the plan, the tests
+or the source code. Then work through the answer:
+
+- **Does not hold:** repeat the steps. What you can repeat becomes a new package with a new ID in
+  `docs/plan/M<n>.md`. Define and ship it like any other.
+- **Not proven:** have it played, or find it in a later milestone or the remainder of `PLAN.md`.
+- **The builder does not mark a finding as done.** The tick in `M<n>.md` only says that the package is
+  delivered. A finding is done when a stranger plays it again and it holds.
 
 ## What not to put in a public repository
 
