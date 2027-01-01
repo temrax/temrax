@@ -10,6 +10,7 @@ import {
   readPytestEvidence,
   stripMemoryAddress,
 } from '@temrax/runner-pytest';
+import { hasFixedSecret } from '@temrax/schema/json-text';
 import { nativeOutcome, readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import { parseVerifyRecord, type GreenRecord, type StepBody } from '@temrax/schema/verify';
 import {
@@ -96,26 +97,53 @@ export async function greenCaseCounts(
   }
 }
 
-// Carry only the diagnosis to the hint. A symbol keeps it out of the JSON answer. A missing variable
-// gets no hint: a test can demand it on purpose, so its message proves no difference to the shell.
+// Carry only the program name to the hint. A symbol keeps it out of the JSON step.
 export const programNotFound = Symbol('a failed test did not find a program');
 
-const missingProgramMessages = [
-  /\b(?:command not found|executable file not found|is not a docker command)\b/iu,
-  /\b(?:sh|bash|dash|zsh):[^\r\n]*: not found\b/iu,
-  /\bnot recognized as (?:an internal|the name of a (?:cmdlet|command|function)|a command)\b/iu,
-  /\b(?:spawn(?:Sync)?|exec(?:File)?) [^\r\n]+ ENOENT\b/iu,
+const startErrors = [
+  /^(?:Error: )?spawn(?:Sync)? (\S+) ENOENT$/u,
+  /^(?:\/(?:usr\/)?bin\/)?(?:sh|bash|dash|ash|zsh): (?:(?:line )?\d+: )?(\S+): (?:command )?not found$/u,
+  /^zsh:(?:\d+:)? command not found: (\S+)$/u,
+  /^'([^']+)' is not recognized as an internal or external command,?(?:\r?\noperable program or batch file\.)?$/u,
+  /^The term '([^']+)' is not recognized as the name of a cmdlet(?:, function, script file, or operable program\.)?$/u,
 ];
 
-export function missingProgram(message: string): boolean {
-  return missingProgramMessages.some((pattern) => pattern.test(message));
+function programName(name: string | undefined): string | undefined {
+  // Only a short, bare executable name may leave the report, never a host path.
+  return name && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,79}$/u.test(name) && !hasFixedSecret([name])
+    ? name
+    : undefined;
+}
+
+export function missingProgram(message: string): string | undefined {
+  // An assertion can start with a quoted diagnostic and continue with a comparison.
+  for (const pattern of startErrors) {
+    const match = pattern.exec(message);
+    if (match) return programName(match[1]);
+  }
+  return undefined;
+}
+
+function junitProgram(runner: string | null, { failure }: JUnitCase): string | undefined {
+  if (!failure?.message) return undefined;
+  const { message, text } = failure;
+  if (/\bAssertionError\b/u.test(text)) return undefined;
+  if (runner !== 'pytest' || !message.startsWith('FileNotFoundError:'))
+    return missingProgram(message);
+
+  // Opening a data file raises the same exception. Check where the final error came from.
+  const file = /^FileNotFoundError: \[Errno 2\] No such file or directory: '([^'\r\n]+)'$/u;
+  const name = file.exec(message)?.[1];
+  if (!name || !/(?:^|[/\\\n])subprocess\.py:\d+: FileNotFoundError$/u.test(text.trimEnd()))
+    return undefined;
+  return programName(name);
 }
 
 export interface RedStep {
   readonly step: string;
   readonly failed: readonly string[];
   readonly globalSetup?: true;
-  readonly [programNotFound]?: true;
+  readonly [programNotFound]?: string;
   /** The stored report with the messages of the failed tests. */
   readonly details?: string;
 }
@@ -134,11 +162,25 @@ const records = (value: unknown): Record<string, unknown>[] =>
 
 type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof programNotFound>;
 
+function failureSummary<T>(
+  cases: readonly T[],
+  name: (entry: T) => string,
+  program: (entry: T) => string | undefined,
+): ReportedFailures {
+  const failed: string[] = [];
+  let missing: string | undefined;
+  for (const entry of cases) {
+    failed.push(name(entry));
+    missing ??= program(entry);
+  }
+  return { failed, ...(missing && { [programNotFound]: missing }) };
+}
+
 function playwrightFailures(report: Uint8Array): ReportedFailures {
   const document: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(report));
   if (!document || typeof document !== 'object') return { failed: [] };
   const failed: string[] = [];
-  let missing = false;
+  let missing: string | undefined;
   function visit(suites: unknown, parents: readonly string[]) {
     for (const { title, specs, suites: children } of records(suites)) {
       const path = typeof title === 'string' && title ? [...parents, title] : parents;
@@ -150,9 +192,8 @@ function playwrightFailures(report: Uint8Array): ReportedFailures {
           // The last attempt can fail as expected, or pass unexpectedly.
           if (status !== 'unexpected') continue;
           const last = records(results).at(-1);
-          missing ||= records([last?.error, ...records(last?.errors)]).some(
-            ({ message }) => typeof message === 'string' && missingProgram(message),
-          );
+          for (const { message } of records([last?.error, ...records(last?.errors)]))
+            if (typeof message === 'string') missing ??= missingProgram(message);
           const prefix =
             typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';
           failed.push(prefix + [...names, spec.title].join(' › '));
@@ -172,7 +213,7 @@ function playwrightFailures(report: Uint8Array): ReportedFailures {
   return {
     failed,
     ...(setup && { globalSetup: true }),
-    ...(missing ? { [programNotFound]: true } : {}),
+    ...(missing && { [programNotFound]: missing }),
   };
 }
 
@@ -182,34 +223,24 @@ export function reportedFailures(runner: string | null, report: Uint8Array): Rep
     if (runner === 'jest') {
       const result = readReport(reportReader('jest-json')!, report);
       if (result.outcome !== 'read') return { failed: [] };
-      const cases = result.cases.filter((entry) => entry.outcome === 'failed');
       return failureSummary(
-        cases.map((entry) => entry.id),
-        cases,
+        result.cases.filter((entry) => entry.outcome === 'failed'),
+        (entry) => entry.id,
+        ({ message }) => missingProgram(message ?? ''),
       );
     }
-    const failed = readJUnit(
-      report,
-      runner === 'pytest' ? { allowExtraSuiteTests: true } : undefined,
-    )
-      .cases.filter((entry) => nativeOutcome(runner, entry) === 'failed')
-      .map((entry) => nameOf(runner, entry));
-    if (!failed.length) return { failed };
-    // The native reader supplies suite names but omits messages.
-    const result = readReport(reportReader('junit-xml')!, report);
-    return failureSummary(failed, result.outcome === 'read' ? result.cases : []);
+    const cases = readJUnit(report, {
+      allowExtraSuiteTests: runner === 'pytest',
+      includeFailureDetails: true,
+    }).cases.filter((entry) => nativeOutcome(runner, entry) === 'failed');
+    return failureSummary(
+      cases,
+      (entry) => nameOf(runner, entry),
+      (entry) => junitProgram(runner, entry),
+    );
   } catch {
     return { failed: [] };
   }
-}
-
-function failureSummary(
-  failed: string[],
-  cases: readonly { message?: string }[],
-): ReportedFailures {
-  return cases.some(({ message }) => message && missingProgram(message))
-    ? { failed, [programNotFound]: true }
-    : { failed };
 }
 
 /**

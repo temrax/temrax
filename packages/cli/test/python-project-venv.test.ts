@@ -12,6 +12,7 @@ import { commandProfile } from '../src/commands/profile.ts';
 import type { Host } from '../src/host.ts';
 import { resolveOptionalPythonEnvironment, resolvePythonEnvironment } from '../src/python-env.ts';
 import { checkedBase } from '../src/verify-plan.ts';
+import { installFixturePytest } from './support/conda.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
@@ -441,6 +442,7 @@ test('V1.192 Step B: second worktree without an environment gets missing_python 
 
   // External CONDA_PREFIX still works for commandProfile `tool: "python"`
   const condaDir = join(root, 'miniconda-env');
+  installFixturePytest(condaDir);
   const condaBin = process.platform === 'win32' ? condaDir : join(condaDir, 'bin');
   mkdirSync(condaBin, { recursive: true });
   const condaPy = join(condaBin, process.platform === 'win32' ? 'python.exe' : 'python');
