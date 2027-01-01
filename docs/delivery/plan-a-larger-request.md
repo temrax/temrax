@@ -172,16 +172,16 @@ So let a stranger accept the milestone:
 
 1. Open a fresh session with an agent of another provider, in an empty folder outside your
    repository.
-2. Give it the request exactly as you wrote it (`SOURCE.md`) and the running program. Add enough test
-   data to repeat a step. Do not give it the plan, the source code, or the reports and tests of the
-   builder. If the start command of a command line program leads to the source code, give a built
-   copy.
+2. Give it the original request and every later input that changed it, such as `SOURCE.md` and
+   `SOURCE-2.md`, wherever you keep them. Give it the running program with enough test data to
+   repeat a step. Do not give it the plan, the source code, or the reports and tests of the builder.
+   If the start command of a command line program leads to the source code, give a built copy.
 3. Copy this order and fill in the first two lines.
 
 **This order can find faults. It does not prove that there are none.**
 
 ```text
-Request: <file>
+Request: <file, and the files that changed it later>
 Program: <address or start command with its folder, how to get help, test accounts with their roles>
 
 You did not build this program. Find out if it does what the request asks. Use only the request and
@@ -216,8 +216,8 @@ or the source code. Then work through the answer:
 - **Does not hold:** repeat the steps. What you can repeat becomes a new package with a new ID in
   `docs/plan/M<n>.md`. Define and ship it like any other.
 - **Not proven:** have it played, or find it in a later milestone or the remainder of `PLAN.md`.
-- **The builder does not mark a finding as done.** The tick in `M<n>.md` only says that the package is
-  delivered. A finding is done when a stranger plays it again and it holds.
+- **The builder does not mark a finding as done.** `[x] delivered` in `M<n>.md` on the default branch
+  only says that the package landed. A finding is done when a stranger plays it again and it holds.
 
 ## What not to put in a public repository
 
