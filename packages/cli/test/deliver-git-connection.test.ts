@@ -394,7 +394,7 @@ test('repository or host named publickey does not turn DNS or CA failure into au
   }
 });
 
-test('Git fatal sign-in line beats stale or protection words from helper stderr on push', () => {
+test('Git fatal or error sign-in line beats stale or protection words from helper stderr on push', () => {
   const helperStale =
     'Traceback (most recent call last):\n' +
     '  File "/opt/non-fast-forward/helper.py", line 12, in <module>\n' +
@@ -402,10 +402,30 @@ test('Git fatal sign-in line beats stale or protection words from helper stderr 
     "fatal: could not read Username for 'https://git.example:8443': terminal prompts disabled\n";
   assert.equal(classifyPushFailure(helperStale), 'auth_required');
 
+  const helperRpc401 =
+    'Traceback (most recent call last):\n' +
+    '  File "/opt/non-fast-forward/helper.py", line 12, in <module>\n' +
+    'error: RPC failed; HTTP 401 curl 22 The requested URL returned error: 401\n';
+  assert.equal(classifyPushFailure(helperRpc401), 'auth_required');
+
   const helperProtected =
     'helper: protected branch check skipped after [SSL: CERTIFICATE_VERIFY_FAILED]\n' +
     "fatal: Authentication failed for 'https://git.example:8443/team/app.git/'\n";
   assert.equal(classifyPushFailure(helperProtected), 'auth_required');
+
+  // Host names matching push rejection phrases never become stale_base on transport or SSH auth failures.
+  assert.equal(
+    classifyPushFailure(
+      "fatal: unable to access 'https://non-fast-forward.example/team/app.git/': Could not resolve host: non-fast-forward.example\n",
+    ),
+    'push_failed',
+  );
+  assert.equal(
+    classifyPushFailure(
+      'git@non-fast-forward.example: Permission denied (publickey).\nfatal: Could not read from remote repository.\n',
+    ),
+    'auth_required',
+  );
 
   // Real rejected pushes keep their stale_base and branch_protected classification.
   assert.equal(
@@ -422,9 +442,25 @@ test('Git fatal sign-in line beats stale or protection words from helper stderr 
   );
 });
 
-test('non-origin DNS failure stops before certificate matching even if host name holds a cert code', () => {
-  const refusal = remoteFailure(origin, failed('Could not resolve host: 0x80090325.example'));
-  assert.equal(refusal.code, 'remote_unavailable');
-  assert.equal(refusal.message, network);
-  assert.doesNotMatch(refusal.message, /sslCAInfo|certificate|0x80090325/iu);
+test('unresolved host or proxy stops before certificate matching across curl wordings', () => {
+  for (const detail of [
+    'Could not resolve host: 0x80090325.example',
+    'Could not resolve proxy: 0x80090325.corp',
+    'Could not resolve proxy: git.example',
+    "Couldn't resolve host '0x80090325.example'",
+    "Couldn't resolve proxy '0x80090325.corp'",
+    "Couldn't resolve proxy name",
+    'Failed to connect to 0x80090325.corp port 8080 after 12 ms: Could not connect to server',
+    'error setting certificate file: /etc/ssl/0x80090325/ca.pem',
+  ]) {
+    const refusal = remoteFailure(origin, failed(detail));
+    assert.equal(refusal.code, 'remote_unavailable');
+    assert.equal(refusal.message, network);
+    assert.doesNotMatch(refusal.message, /sslCAInfo|certificate|0x80090325/iu);
+  }
+
+  // Older curl host resolution wording for the remote host still produces DNS advice.
+  const olderDns = remoteFailure(origin, failed("Couldn't resolve host 'git.example'"));
+  assert.equal(olderDns.code, 'remote_unavailable');
+  assert.equal(olderDns.message, dns);
 });

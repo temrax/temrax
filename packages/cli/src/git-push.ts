@@ -621,12 +621,17 @@ const REF_UPDATE_RACE_SIGNAL =
 const WRITE_ACCESS_REFUSAL =
   /\b(?:write\s+access|not\s+granted|read[- ]only|forbidden|unauthorized|not\s+authorized|no\s+permission|insufficient\s+permissions?|access\s+to\s+(?:this\s+)?repository)\b/iu;
 
-/** Removes remote addresses and repository URLs so project or host names cannot match error phrases. */
+/** Removes remote addresses, repository URLs and transport host names so names cannot match error phrases. */
 function withoutRemoteAddresses(output: string): string {
   return output
     .replace(/^(?:To|From)\s+\S+.*$/gmu, '')
     .replace(/\b(?:https?|ssh):\/\/[^\s'"<>]+/giu, '')
-    .replace(/\b[a-z0-9._-]+@[a-z0-9._-]+:[^\s'"<>]+/giu, '');
+    .replace(/\b[a-z0-9._-]+@[a-z0-9._-]+:[^\s'"<>]*/giu, '')
+    .replace(/(?:Could not|Couldn't) resolve (?:hostname|host|proxy)(?::\s+\S+|\s+\S+)/giu, '')
+    .replace(
+      /\b(?:Failed to connect to|Could not connect to(?:\s+proxy)?)\s+\S+(?:\s+port\s+\d+)?/giu,
+      '',
+    );
 }
 
 export function isAuthError(output: string): boolean {
@@ -646,8 +651,8 @@ const PUSH_PROTECTED_RULE =
 /** Classifies a failed push from Git's output without exposing raw server text or URLs. */
 export function classifyPushFailure(output: string): PushFailureKind {
   const sanitized = withoutRemoteAddresses(output);
-  const gitFatal = sanitized.match(/^fatal:.*$/gmu)?.join('\n') ?? '';
-  if (gitFatal && AUTH_FAILURE.test(gitFatal)) return 'auth_required';
+  const gitLines = sanitized.match(/^(?:fatal|error):.*$/gmu)?.join('\n') ?? '';
+  if (gitLines && AUTH_FAILURE.test(gitLines)) return 'auth_required';
   if (STALE_BASE_FAILURE.test(sanitized)) return 'stale_base';
   if (PROTECTED_FAILURE.test(sanitized)) return 'branch_protected';
   if (AUTH_FAILURE.test(sanitized)) return 'auth_required';
@@ -759,6 +764,9 @@ function httpsTransportDetail(stderr: string): string {
   return lines.join('\n');
 }
 
+const CURL_UNRESOLVED =
+  /^(?:Could not|Couldn't) resolve (host|proxy)(?::\s+['"]?([^\s;'"]+)['"]?(?:[\s;].*)?|\s+['"]([^'"\r\n]+)['"](?:[\s;].*)?|\b.*)$/iu;
+
 function unresolvedHost(origin: PushOrigin, detail: string): 'origin' | 'other' | null {
   const expected = normalizeHostName(origin.host);
   let sawOther = false;
@@ -775,26 +783,43 @@ function unresolvedHost(origin: PushOrigin, detail: string): 'origin' | 'other' 
     return sawOther ? 'other' : null;
   }
   for (const rawLine of detail.split(/\r?\n/u)) {
-    const match = /^Could not resolve host:\s+([^\s;]+)(?:\s*;.*)?$/iu.exec(rawLine.trim());
+    const match = CURL_UNRESOLVED.exec(rawLine.trim());
     if (!match) continue;
-    if (normalizeHostName(match[1]!) === expected) return 'origin';
+    const resolvedName = match[2] ?? match[3];
+    if (
+      match[1]!.toLowerCase() === 'host' &&
+      resolvedName !== undefined &&
+      normalizeHostName(resolvedName) === expected
+    )
+      return 'origin';
     sawOther = true;
   }
   return sawOther ? 'other' : null;
 }
 
 function certificateAdvice(detail: string, host: string): string | undefined {
-  if (CERTIFICATE_NAME_MISMATCH.test(detail))
+  const certDetail = detail
+    .split(/\r?\n/u)
+    .filter(
+      (line) =>
+        !/^(?:Failed to connect to|Could not connect to|error setting certificate)\b/iu.test(
+          line.trim(),
+        ),
+    )
+    .join('\n')
+    .replace(/\b(?:CAfile|CApath|CRLfile):\s+\S+/giu, '');
+  if (!certDetail) return undefined;
+  if (CERTIFICATE_NAME_MISMATCH.test(certDetail))
     return `The certificate does not match ${host}. Check the host name in the remote URL.`;
-  if (CERTIFICATE_TOO_EARLY.test(detail))
+  if (CERTIFICATE_TOO_EARLY.test(certDetail))
     return `The certificate for ${host} is not yet valid. Check your clock and the certificate dates.`;
-  if (CERTIFICATE_EXPIRED.test(detail))
+  if (CERTIFICATE_EXPIRED.test(certDetail))
     return `The certificate for ${host} has expired. Check your clock and the certificate dates.`;
-  if (CERTIFICATE_TIME_INVALID.test(detail))
+  if (CERTIFICATE_TIME_INVALID.test(certDetail))
     return `The certificate for ${host} has expired or is not yet valid. Check your clock and the certificate dates.`;
-  if (!UNTRUSTED_CHAIN.test(detail)) return undefined;
+  if (!UNTRUSTED_CHAIN.test(certDetail)) return undefined;
   const config = `git config --global http."https://${host}/"`;
-  const windows = /\bschannel:|\bSEC_E_/iu.test(detail)
+  const windows = /\bschannel:|\bSEC_E_/iu.test(certDetail)
     ? ` On Windows with Schannel, also run ${config}.sslBackend openssl.`
     : '';
   return `Git does not trust the certificate for ${host}. Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with ${config}.sslCAInfo <file>.${windows}`;
