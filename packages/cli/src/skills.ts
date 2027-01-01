@@ -301,7 +301,16 @@ const beforeAcceptance = define164.replace(
    its value (such as team Blue) in that statement, including the date if it is in the past.`,
 );
 
-const define = beforeAcceptance.replace('    ### M2.1', '    - [ ] accepted\n\n    ### M2.1');
+const define = beforeAcceptance
+  .replace('    ### M2.1', '    - [ ] accepted\n\n    ### M2.1')
+  .replace(
+    'Look at\nthe open pull requests first.',
+    'Look at\nthe open pull requests first (on another Git server, pushed branches).',
+  )
+  .replace(
+    'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
+    'Show the draft and stop. Tell the user the next step in a fresh conversation is `/temrax-ship <ID>`.\nOnly if you build this change in the same conversation, first run `temrax observe session --role implementer`.',
+  );
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
@@ -421,7 +430,7 @@ Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
 
 ## M2
 
-Updated default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
+Default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -429,24 +438,25 @@ stop. State both options below. Continue only if fresh and the user says single 
 
 Replay only failed and unplayed cases in scope. Initially:
 Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\`, \`PLAN.md\`'s \`Source:\` files, startup instructions.
-List every requirement and condition before opening plans, code, tests, reports.
+List every requirement before opening plans, code, tests, reports.
 Predict results, vary inputs, play through the interface, include refusals.
-Compare views, totals and exported rows, unfiltered and per filter.
-Missing features and discrepancies fail.
+Compare views, totals, exports, unfiltered and filtered.
+Gaps and mismatches fail.
 
 Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
-Per condition: steps, expected, actual (holds, does not hold, could not be played).
+Per item: steps, expected, actual (holds, fails, unplayed).
 Now open the plan. Name exclusions. Only owners drop requirements.
-Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
+Add an \`M2.md\` package per failure with reproducing \`Check\`. Fix nothing.
 Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
 Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
-Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
+Run \`temrax observe session --role implementer\`; follow \`not_marked\` once.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
-Read package, milestone, shared rules, decisions, sources. Tick only its \`delivered\` box.
+Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
+Read package, milestone, rules, decisions, sources. Tick only \`delivered\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).

@@ -147,7 +147,7 @@ test('the three commands are the same for every client and wait for the user', a
     if (handoff)
       assert.ok(
         text.includes(
-          'Show the draft and stop. If you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
+          'Show the draft and stop. Tell the user the next step in a fresh conversation is `/temrax-ship <ID>`. Only if you build this change in the same conversation, first run `temrax observe session --role implementer`.',
         ),
       );
     for (const stop of stops)

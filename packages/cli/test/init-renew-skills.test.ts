@@ -287,7 +287,7 @@ test('DEFINE and SHIP ask what changes for those who use it today, and DEFINE re
     assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
 });
 
-test('SPEC and DEFINE name the way on a Git server without pull requests', () => {
+test('SPEC, DEFINE and SHIP name the way on a Git server without pull requests, and DEFINE names /temrax-ship', () => {
   for (const command of ['temrax-spec', 'temrax-define']) {
     const texts = skillFiles.filter(({ name }) => name.endsWith(`/${command}/SKILL.md`));
     assert.equal(texts.length, 2);
@@ -296,6 +296,23 @@ test('SPEC and DEFINE name the way on a Git server without pull requests', () =>
         text.replace(/\s+/gu, ' '),
         /other than GitHub .{0,90}land (?:it|the list) with `temrax deliver`/u,
       );
+  }
+  for (const { text } of defineFiles) {
+    const flat = text.replace(/\s+/gu, ' ');
+    assert.match(flat, /open pull requests first \(on another Git server, pushed branches\)/u);
+    assert.match(
+      flat,
+      /next step in a fresh conversation is `\/temrax-ship <ID>`\. Only if you build this change in the same conversation, first run `temrax observe session --role implementer`\./u,
+    );
+  }
+  const ships = skillFiles.filter(({ name }) => name.endsWith('/temrax-ship/SKILL.md'));
+  assert.equal(ships.length, 2);
+  for (const { text } of ships) {
+    assert.match(
+      text.replace(/\s+/gu, ' '),
+      /Other Git servers: continue on the pushed draft branch and land with `temrax deliver`\./u,
+    );
+    assert.ok((text.match(/\S+/gu)?.length ?? 0) <= 500);
   }
 });
 
