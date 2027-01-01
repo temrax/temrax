@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { createOwnedFolder } from '@temrax/supervisor/host';
+import { CliRefusal } from './outcome.ts';
 import { rootState } from './observe-root.ts';
 
 // Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
@@ -96,6 +97,9 @@ function restrictToUser(
   windowsTool(environment, 'icacls.exe', path, '/inheritance:r', '/grant:r', `*${sid}:${rights}`);
 }
 
+export const windowsRuntimeAdvice = () =>
+  `The Windows helper requires the x64 runtime. Use x64 Node.js${process.arch === 'arm64' ? ' on Windows on ARM' : ''} and reinstall Temrax with optional dependencies.`;
+
 // Creates a folder that only the current user can write. On Windows a folder the CLI creates gets
 // an access list of its own with only the user (the supervisor refuses a job directory that others can
 // write); an existing folder keeps its access list, and the supervisor checks it.
@@ -111,6 +115,8 @@ export function createPrivateFolder(
   // Existing settings may inherit profile permissions. The caller checks existing work folders.
   if (!existsSync(path)) {
     // Refuse before publishing a folder if the host cannot set permissions on files inside it.
+    if (process.arch !== 'x64')
+      throw new CliRefusal('identity_unavailable', windowsRuntimeAdvice());
     windowsRoot(environment);
     createOwnedFolder(path);
   } else if (!lstatSync(path).isDirectory()) throw new Error('redirected-slot');

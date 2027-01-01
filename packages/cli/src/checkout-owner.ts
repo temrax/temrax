@@ -47,7 +47,7 @@ import type { Host } from './host.ts';
 import { deniedAccess, isSandboxPlatform, macAdvice } from './mac-advice.ts';
 import { live } from './native-slot.ts';
 import { CliRefusal } from './outcome.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { createPrivateFolder, placesOf, windowsRuntimeAdvice } from './places.ts';
 import { verifyPlaces, type OwnedPlaces } from './verify-plan.ts';
 
 /** The job directories of one verification, below its own folder. */
@@ -469,11 +469,8 @@ export async function ownCheckout<T>(
       throw new CliRefusal(code, macAdvice(host, 'helper'));
     if (isSandboxPlatform(host.platform) && deniedAccess(error))
       throw new CliRefusal(code, macAdvice(host, 'write'));
-    if (code === 'identity_unavailable' && host.platform === 'win32' && process.arch === 'arm64')
-      throw new CliRefusal(
-        code,
-        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
-      );
+    if (code === 'identity_unavailable' && host.platform === 'win32' && process.arch !== 'x64')
+      throw new CliRefusal(code, windowsRuntimeAdvice());
     throw new CliRefusal(
       code,
       `Temrax cannot read which verifications are running (${code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,

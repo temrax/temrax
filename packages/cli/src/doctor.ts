@@ -90,7 +90,7 @@ import {
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import { checkoutRoot, verifyJobDirectories } from './checkout-owner.ts';
-import { createPrivateFolder, placesOf } from './places.ts';
+import { createPrivateFolder, placesOf, windowsRuntimeAdvice } from './places.ts';
 import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
 import { probeAdapter, probeFolders, thrownCall } from './probe.ts';
@@ -328,11 +328,11 @@ export function workFolderStep(host: ClientHost, error: unknown, root: string): 
   if (error instanceof HelperFailure) return helperStep(error.record, host);
   if (
     host.platform === 'win32' &&
-    process.arch === 'arm64' &&
-    error instanceof Error &&
-    error.message === 'unsupported-windows-slot'
+    process.arch !== 'x64' &&
+    ((error instanceof Error && error.message === 'unsupported-windows-slot') ||
+      (error instanceof CliRefusal && error.code === 'identity_unavailable'))
   )
-    return 'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.';
+    return windowsRuntimeAdvice();
   if (
     error instanceof Error &&
     ['redirected-work-folder', 'redirected-slot'].includes(error.message)
