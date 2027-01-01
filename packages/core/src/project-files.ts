@@ -99,12 +99,14 @@ function dependencyRoots(roots: readonly string[]) {
 
 const globalPackages = /(?:^|[\\/])lib[\\/]node_modules(?:[\\/]|$)/iu;
 
-// On Unix, Node installs links in <prefix>/bin to programs in <prefix>/lib/node_modules.
-function globalLauncher(directory: string, file: string): boolean {
-  if (process.platform === 'win32' || path.basename(directory) !== 'bin') return false;
-  const modules = join(dirname(directory), 'lib', 'node_modules');
-  const target = relative(modules, file);
-  return isInside(modules, file) && !target.startsWith('.') && !packages.test(target);
+// On Unix, Node installs links in <prefix>/bin to programs in <prefix>/lib/node_modules. The entry on
+// PATH may itself be a link to such an installation: Homebrew's Cellar, a Nix store, Node below /opt.
+// So the installation that holds the file decides, by its own launcher of this name.
+function globalLauncher(name: string, file: string): boolean {
+  if (process.platform === 'win32') return false;
+  const [, prefix, target] = /^(.*?)\/lib\/node_modules\/(.+)$/isu.exec(file) ?? [];
+  if (!target || target.startsWith('.') || packages.test(target)) return false;
+  return realpathSync.native(join(prefix || '/', 'bin', name)) === file;
 }
 
 /** Check both the path used to launch the program and the file behind any links. */
@@ -136,7 +138,7 @@ export function programOnPath(
         const directory = realpathSync.native(folder);
         const file = realpathSync.native(found);
         if (excluded(directory) || globalPackages.test(directory) || excluded(file)) continue;
-        if (globalPackages.test(file) && !globalLauncher(directory, file)) continue;
+        if (globalPackages.test(file) && !globalLauncher(name, file)) continue;
         if (process.platform !== 'win32') accessSync(found, constants.X_OK);
         return { found, file };
       } catch {
