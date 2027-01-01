@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import fs, { mkdirSync, readdirSync } from 'node:fs';
+import childProcess, { execFile, execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { dirname, join } from 'node:path';
@@ -119,6 +126,101 @@ test(
   },
 );
 
+// Simulate a second writer just before Windows checks and publishes the staging folder.
+function duringPublication(t: test.TestContext, change: (staged: string) => void) {
+  const execFileSyncOriginal = execFileSync;
+  const mock = t.mock.method(
+    childProcess,
+    'execFileSync',
+    (file: string, args: string[], opts: object) => {
+      if (args[5] === 'publish') change(args[3]!);
+      return execFileSyncOriginal(file, args, opts);
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test(
+  'Windows stops if the staging directory changes between permission steps',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    const original = execFileSync;
+    let replacement = '';
+    let before = '';
+    const mock = t.mock.method(
+      childProcess,
+      'execFileSync',
+      (file: string, args: string[], options: object) => {
+        const result = original(file, args, options);
+        if (args[1] === '/reset' && !replacement) {
+          replacement = args[0]!;
+          renameSync(replacement, replacement + '-moved');
+          mkdirSync(replacement);
+          before = inspect(replacement).permissions;
+        }
+        return result;
+      },
+    );
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => createPrivateFolder(settings, process.platform, process.env),
+        /redirected-slot/u,
+      );
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(existsSync(settings), false);
+    assert.equal(inspect(replacement).permissions, before);
+  },
+);
+
+test(
+  'publishing a Windows folder never replaces a competing file',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    duringPublication(t, () => writeFileSync(settings, 'existing', { flag: 'wx' }));
+    assert.throws(
+      () => createPrivateFolder(settings, process.platform, process.env),
+      HelperFailure,
+    );
+    assert.equal(readFileSync(settings, 'utf8'), 'existing');
+    assert.deepEqual(
+      readdirSync(dirname(settings)).filter((name) => name.startsWith('.temrax')),
+      ['.temrax'],
+    );
+  },
+);
+
+test(
+  'Windows leaves a filled staging folder unpublished and intact',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    let entry = '';
+    duringPublication(t, (staged) => {
+      entry = join(staged, 'unexpected');
+      writeFileSync(entry, 'keep');
+    });
+    assert.throws(
+      () => createPrivateFolder(settings, process.platform, process.env),
+      HelperFailure,
+    );
+    assert.equal(existsSync(settings), false);
+    assert.equal(readFileSync(entry, 'utf8'), 'keep');
+  },
+);
+
 test(
   'a competing writable Windows folder is refused without replacing or repairing it',
   { skip: process.platform !== 'win32' },
@@ -127,27 +229,17 @@ test(
     const state = dirname(root);
     const settings = dirname(state);
     createPrivateFolder(settings, process.platform, process.env);
-    const rename = fs.renameSync;
     let unchanged: (() => void) | undefined;
-    const mock = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
-      if (to === state) {
-        const { owned, shared } = inspect(from);
-        assert.ok(owned && !shared);
-        mkdirSync(state);
-        unchanged = share(state);
-      }
-      rename(from, to);
+    duringPublication(t, (from) => {
+      const { owned, shared } = inspect(from);
+      assert.ok(owned && !shared);
+      mkdirSync(state);
+      unchanged = share(state);
     });
-    syncBuiltinESMExports();
-    try {
-      assert.throws(
-        () => createPrivateFolder(state, process.platform, process.env),
-        (error) => error instanceof HelperFailure && error.record.cause.call === 'owner-check',
-      );
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    assert.throws(
+      () => createPrivateFolder(state, process.platform, process.env),
+      (error) => error instanceof HelperFailure && error.record.cause.call === 'owner-check',
+    );
     assert.ok(unchanged);
     unchanged();
     assert.deepEqual(readdirSync(settings), ['state']);

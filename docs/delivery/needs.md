@@ -76,9 +76,9 @@ that need additional permissions.
   desktop. [Platform evidence](guarantees.md#platform-evidence) says what was shown on each system
   and [Known gaps](gaps.md) what was not.
 - On Windows, allow `cscript.exe` to run `check-storage.js` from the installation folder. It reads
-  the owner and the access list of Temrax's own folders during `init` and during helper provisioning
-  until the `python.exe` storage reader is active; without it setup, test runs and reviews cannot
-  verify those folders. Allow `python.exe` to run from `.temrax\helpers` in the user's folder, or
+  the owner and access list during setup and helper provisioning. It also checks each new private
+  folder is empty and renames it into place without replacing an existing file or folder.
+  Allow `python.exe` to run from `.temrax\helpers` in the user's folder, or
   name another folder with `TEMRAX_HELPER_STORE`; once active, a Node worker starts a `python.exe`
   child process running `check-storage.py` for subsequent folder checks in the same command. Under
   application control every program in [the table below](#which-programs-temrax-starts) needs a

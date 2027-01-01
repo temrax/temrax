@@ -3,22 +3,14 @@
 import { execFileSync } from 'node:child_process';
 import type { ExecFileSyncOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmdirSync,
-} from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callCause, classifyHelper, HelperFailure } from '../helper.ts';
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
-const DIRECTORY_CHECK_DIGEST = '598e74bddcb12639a75203618ad1c6405efb738bf2b9e486447967feee45f4d7';
+const DIRECTORY_CHECK_DIGEST = '6c630a3729f10d399f6b2cc6a5c669b158f9f371aa6af804659e6a57c481c9e3';
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
 const quiet = (windows: string) =>
   ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
@@ -82,11 +74,34 @@ export function currentUser(windows: string): string {
   return (user = sid);
 }
 
-// A Windows directory rename cannot replace another directory. Only publish a complete
-// private folder, even when a second process starts under the same home.
+// Publish by leaf name only. Node's rename can replace an existing file on Windows.
+function publishFolder(staged: string, folder: string, windows: string): boolean {
+  const since = Date.now();
+  verifyDirectoryCheck(since);
+  const answer = step(
+    'owner-check',
+    join(windows, 'System32', 'cscript.exe'),
+    [
+      '//nologo',
+      '//E:JScript',
+      directoryCheck,
+      staged,
+      currentUser(windows),
+      'publish',
+      basename(folder),
+    ],
+    quiet(windows),
+  );
+  if (answer === 'published\r\n') return true;
+  if (answer === 'competing\r\n') return false;
+  throw new Error('incomplete-folder-publication');
+}
+
+// Only a complete private folder becomes visible under its final name.
 export function createOwnedFolder(folder: string): void {
   const windows = systemRoot();
   if (existsSync(folder)) return checkOwnedFolder(folder);
+  folder = resolve(folder);
   const parent = dirname(folder);
   if (parent === folder) throw new Error('unsupported-windows-slot');
   if (!existsSync(parent)) createOwnedFolder(parent);
@@ -96,9 +111,15 @@ export function createOwnedFolder(folder: string): void {
     const now = lstatSync(path, { bigint: true });
     return now.isDirectory() && now.dev === fresh.dev && now.ino === fresh.ino;
   };
+  const checkStaged = () => {
+    if (!unchanged(staged) || canonicalFolder(staged) !== staged)
+      throw new Error('redirected-slot');
+  };
   let published = false;
   try {
+    checkStaged();
     ownFolder(staged);
+    checkStaged();
     // New directories under a shared temp root can carry explicit copies of parent grants.
     // Normalize only our empty staging directory before removing inherited grants.
     step(
@@ -107,22 +128,16 @@ export function createOwnedFolder(folder: string): void {
       [staged, '/reset'],
       quiet(windows),
     );
+    checkStaged();
     step(
       'owner-private',
       join(windows, 'System32', 'icacls.exe'),
       [staged, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
       quiet(windows),
     );
-    checkOwnedFolder(staged);
-    if (!unchanged(staged)) throw new Error('redirected-slot');
-    try {
-      renameSync(staged, folder);
-      published = true;
-    } catch (error) {
-      if (!existsSync(folder)) throw error;
-      // The winner may be another process. Never change its owner or permissions.
-      return checkOwnedFolder(folder);
-    }
+    checkStaged();
+    published = publishFolder(staged, folder, windows);
+    if (!published) return checkOwnedFolder(folder);
     if (!unchanged(folder)) throw new Error('redirected-slot');
   } finally {
     if (!published) {
@@ -168,6 +183,26 @@ export function checkOwnedFolder(folder: string): void {
   checkOwnedFolders([folder]);
 }
 
+function verifyDirectoryCheck(since: number): void {
+  try {
+    if (!lstatSync(directoryCheck).isFile()) throw new Error('storage-check-changed');
+    const scriptBytes = readFileSync(directoryCheck);
+    if (createHash('sha256').update(scriptBytes).digest('hex') !== DIRECTORY_CHECK_DIGEST)
+      throw new Error('storage-check-changed');
+  } catch (error) {
+    throw classifyHelper(
+      callCause(
+        'owner-check',
+        directoryCheck,
+        { error },
+        error instanceof Error && error.message === 'storage-check-changed'
+          ? 'storage-check-changed'
+          : null,
+      ),
+      since,
+    );
+  }
+}
 const refusedFolder = (folder: string) =>
   'not owned by the user alone, or writable by others: ' + folder;
 
@@ -187,24 +222,7 @@ export function checkOwnedFolders(folders: readonly string[]): void {
     if (allowed === false || index !== 0)
       throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
 
-    try {
-      if (!lstatSync(directoryCheck).isFile()) throw new Error('storage-check-changed');
-      const scriptBytes = readFileSync(directoryCheck);
-      if (createHash('sha256').update(scriptBytes).digest('hex') !== DIRECTORY_CHECK_DIGEST)
-        throw new Error('storage-check-changed');
-    } catch (error) {
-      throw classifyHelper(
-        callCause(
-          'owner-check',
-          directoryCheck,
-          { error },
-          error instanceof Error && error.message === 'storage-check-changed'
-            ? 'storage-check-changed'
-            : null,
-        ),
-        since,
-      );
-    }
+    verifyDirectoryCheck(since);
 
     const answer = step(
       'owner-check',
