@@ -206,6 +206,7 @@ Direct-delivery `git` (`init` and `deliver`) sees the proxy variables of the ter
 `~/.gitconfig`, while stripping `GIT_*` environment variables (such as `GIT_SSL_CAINFO`) so custom
 CA certificates for direct Git belong in `~/.gitconfig`.
 For a company CA, run `git config --global http."https://<host>/".sslCAInfo <file>` and, on Windows with Schannel, `git config --global http."https://<host>/".sslBackend openssl`.
+A `--global` setting counts for all your projects on that host.
 The isolated `git` fetch of published
 records in queue and team mode strips proxy variables, `GIT_*` and home configuration and connects
 directly. For Temrax's own connections Node.js needs `NODE_USE_ENV_PROXY=1` and, where the proxy
