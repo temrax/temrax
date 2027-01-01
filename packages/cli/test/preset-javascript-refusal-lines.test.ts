@@ -17,18 +17,17 @@ test('V1.419: the suggested npm command builds TypeScript and reports the compil
     'package.json': manifest({ test: 'node --test test/*.test.ts' }),
     'package-lock.json': NPM_LOCK_V3,
     'test/a.test.ts':
-      'import { test } from "node:test"; const name: string = "compiled suite"; test(name, () => {});',
+      'export {}; declare const require: any; const { test } = require("node:test"); const name: string = "compiled suite"; test(name, () => {});',
     '.gitignore': 'dist/\n',
   });
   assert.equal((await p.init()).exit, EXIT.passed);
   assert.equal(p.stack().adapter, 'node');
-  const scripts = { build: 'tsc', test: 'npm run build && node --test dist/test/*.test.js' };
-  commitAll(p.folder, {
-    'package.json': manifest(scripts),
-    'tsconfig.json': JSON.stringify({
-      compilerOptions: { rootDir: '.', outDir: 'dist', module: 'commonjs', noCheck: true },
-    }),
-  });
+  // Without a tsconfig.json the Node adapter runs no type check that the command could end.
+  const scripts = {
+    build: 'tsc --rootDir . --outDir dist --module commonjs test/a.test.ts',
+    test: 'npm run build && node --test dist/test/*.test.js',
+  };
+  commitAll(p.folder, { 'package.json': manifest(scripts) });
   const refused = await p.init();
   assert.equal(refused.exit, EXIT.refused);
   const message = String(refused.answer.message);

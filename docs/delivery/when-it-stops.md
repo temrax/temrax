@@ -78,6 +78,13 @@ and setup command. On the default branch, add the script to `package.json` for i
 and `temrax-report.xml` to `.gitignore`. Run the setup command and land those changes first.
 Then use the script with the build on your branch.
 
+Temrax prints no setup command when the switch would end a check that runs today, such as the type
+check of a `tsconfig.json`, or when `temrax.config.json` has settings of its own. The message names
+the reason. Then switch by hand on the default branch: add a script that runs the named checks, any
+build and then the tests with a JUnit XML report, and replace `evidence.stack` with the
+[`command` adapter](../design/test-commands.md#configuration) that starts this script. Use
+`schemaVersion` 10 or later and keep all other settings.
+
 | Words in the message                                                                  | Next step                                                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test` is a launcher of your own / is not a recognized test runner                    | Follow `package.json` to the underlying runner and keep your project's test paths and preparation steps. Plain-text or TAP runners (such as AVA or tap) need a JUnit XML reporter, adapter, or wrapper writing into `{reports}`. |

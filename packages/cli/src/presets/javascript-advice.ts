@@ -61,6 +61,7 @@ export interface RefusalAdviceInput {
   readonly rootDeps: ReadonlySet<string>;
   readonly pm: PackageManager | null;
   readonly pnpmConfigArgs: readonly string[];
+  readonly switchStop: () => string | null;
   readonly emitTarget: (
     target: PlannedTarget,
     member: WorkspaceMember | undefined,
@@ -984,7 +985,10 @@ function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
   return null;
 }
 
-/** The script, the ignored report and the setup for a build before `node --test`, or `null`. */
+/**
+ * The script, the ignored report and the setup for a build before `node --test`, or `null`. Ask
+ * `switchStop` before printing them: the setup command replaces what the built-in adapter checks.
+ */
 export function nodeBuildLines(
   scripts: Readonly<Record<string, string>>,
   manager: string,
@@ -1006,7 +1010,12 @@ export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
     input.refusal.startsWith('Script "test" in package.json ')
   ) {
     const manager = input.pm.startsWith('yarn') ? 'yarn' : input.pm;
-    const lines = nodeBuildLines(scriptsOf(input.root), manager);
+    const lines = nodeBuildLines(
+      scriptsOf(input.root),
+      [manager, ...input.pnpmConfigArgs].join(' '),
+    );
+    const stop = lines && input.switchStop();
+    if (stop) return stop;
     if (lines)
       return `${lines}\nLand this setup on the default branch first, keeping its current test script.`;
   }
