@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { inCommand } from '@temrax/core';
+import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
+import { ownershipDenied } from './adapter-diagnostic.ts';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { image } from './commands/image.ts';
@@ -19,6 +21,7 @@ import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
 import { route } from './route.ts';
+import { sayProgress } from './progress.ts';
 import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
 import { ui } from './ui.ts';
@@ -247,15 +250,8 @@ function progress(host: Host, name: string, rest: readonly string[]): (() => voi
     stop();
   });
   const say = (line: string) => {
-    if (broken) return false;
-    try {
-      host.output('stderr', Buffer.from(line));
-      return !broken;
-    } catch {
-      // Progress is advisory; a broken stderr sink stops reporting without failing the command.
-      broken = true;
-      return false;
-    }
+    if (!broken && !sayProgress(host, line)) broken = true;
+    return !broken;
   };
   if (!say(lines.start)) {
     stop();
@@ -358,6 +354,11 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
         ...(code ? { code } : {}),
+        ...(error instanceof HelperFailure &&
+          ownershipDenied(error.record) && {
+            cause: 'owner-check',
+            hint: 'Windows could not confirm private ownership and write permissions. Run "temrax doctor" in a regular terminal under the account that owns the Temrax folders.',
+          }),
       }),
     );
     return EXIT.failed;

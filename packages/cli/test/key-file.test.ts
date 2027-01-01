@@ -202,25 +202,31 @@ test('no program that Temrax starts gets the key, and on Windows a held file is 
 });
 
 test('a first call that fails takes nothing away that another one stored meanwhile', async (t) => {
-  const { host, home, root } = makeHost(t);
+  const { host, home } = makeHost(t);
   const folder = join(home, '.temrax');
   const file = join(folder, 'keys.env');
-  const environment = { ...host.environment, SystemRoot: root };
-  const windows = { ...host, platform: 'win32' as const, environment };
   rmSync(folder, { recursive: true });
+  const mkdir = mkdirSync;
   let isStored = false;
-  replaced(
-    t,
-    childProcess,
-    'execFileSync',
-    windowsTools((name) => {
-      if (name !== 'icacls.exe') return;
-      if (isStored) writeFileSync(file, 'TEMRAX_OTHER=x\n');
-      throw new Error('the tool took too long');
-    }),
-  );
+  const failCreation = () => {
+    // The competing writer publishes its own folder before this call can publish one.
+    if (isStored) {
+      mkdir(folder, { mode: 0o700 });
+      writeFileSync(file, 'TEMRAX_OTHER=x\n');
+    }
+    throw new Error('folder creation failed');
+  };
+  if (host.platform === 'win32') {
+    const run = execFileSync;
+    replaced(t, childProcess, 'execFileSync', (tool: string, args: string[], options: object) => {
+      if (basename(tool) === 'icacls.exe' && args[1] === '/reset') failCreation();
+      return run(tool, args, options);
+    });
+  } else {
+    replaced(t, fs, 'mkdirSync', failCreation);
+  }
   const fails = () =>
-    assert.rejects(changeKeyFile(windows, NAME, KEY_VALUE), refusal('key_file_unwritable'));
+    assert.rejects(changeKeyFile(host, NAME, KEY_VALUE), refusal('key_file_unwritable'));
   await fails();
   assert.equal(existsSync(folder), false);
   isStored = true;
