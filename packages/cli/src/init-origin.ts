@@ -1,10 +1,10 @@
 // A plain setup outside GitHub needs no platform client. A failed read is never a fresh tip.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
-import { disposableFolder } from '@temrax/supervisor/host';
+import { disposableFolder, helperRecordOf } from '@temrax/supervisor/host';
 import { isBranchName } from '@temrax/vcs-github';
 import { pinnedGithubHost, type InitSite } from './github-site.ts';
 import {
@@ -22,6 +22,7 @@ import type { Host } from './host.ts';
 import { baseBranchMessage, runGit } from './init-advice.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
+import { realHome } from './places.ts';
 import { transportEnvironment } from './records-fetch.ts';
 import { gitExecutable } from './settings.ts';
 
@@ -32,9 +33,30 @@ const supportNeedsRemote =
 const supportNeedsCleanUrl =
   'You can use setup, verify run, observe and ui here. Single-user deliver requires removing the password from the origin address; reviews on the request, team mode and a merge queue are not available on this host.';
 
+const OWNER_CHECK_REFUSED = 'not owned by the user alone, or writable by others: ';
+
 type RemoteTarget =
   | { readonly kind: 'push'; readonly origin: PushOrigin }
   | { readonly kind: 'local'; readonly path: string };
+
+type RemoteTipResult =
+  | { readonly kind: 'tip'; readonly tip: string }
+  | { readonly kind: 'unchecked' }
+  | { readonly kind: 'folder_denied'; readonly folder: string };
+
+function deniedWorkFolder(error: unknown, home: string): string {
+  const detail = helperRecordOf(error)?.cause.detail;
+  if (detail?.startsWith(OWNER_CHECK_REFUSED)) {
+    const folder = detail.slice(OWNER_CHECK_REFUSED.length);
+    if (folder !== '') return folder;
+  }
+  const base = realHome(home);
+  for (const parts of [['.temrax', 'state', 'tmp'], ['.temrax', 'state'], ['.temrax']] as const) {
+    const folder = join(base, ...parts);
+    if (existsSync(folder)) return folder;
+  }
+  return join(base, '.temrax');
+}
 
 function localBranch(host: Host, root: string): string | null {
   const originHead = runGit(host, root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
@@ -52,10 +74,14 @@ async function remoteBranchTip(
   git: string,
   branch: string,
   target: RemoteTarget,
-): Promise<string | null> {
-  let home: string | undefined;
+): Promise<RemoteTipResult> {
+  let home: string;
   try {
     home = realpathSync.native(disposableFolder('temrax-records-home', host.home));
+  } catch (error) {
+    return { kind: 'folder_denied', folder: deniedWorkFolder(error, host.home) };
+  }
+  try {
     if (target.kind === 'local') {
       const answer = execFileSync(
         git,
@@ -85,7 +111,8 @@ async function remoteBranchTip(
           encoding: 'utf8',
         },
       );
-      return parseExactRefTip(answer, branch);
+      const tip = parseExactRefTip(answer, branch);
+      return tip ? { kind: 'tip', tip } : { kind: 'unchecked' };
     }
     const room = join(home, 'room.git');
     mkdirSync(room, { recursive: true });
@@ -109,12 +136,13 @@ async function remoteBranchTip(
       env,
       timeoutMs: 5000,
     });
-    if (result.exit !== 0) return null;
-    return parseExactRefTip(result.stdout, branch);
+    if (result.exit !== 0) return { kind: 'unchecked' };
+    const tip = parseExactRefTip(result.stdout, branch);
+    return tip ? { kind: 'tip', tip } : { kind: 'unchecked' };
   } catch {
-    return null;
+    return { kind: 'unchecked' };
   } finally {
-    if (home) rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 }
 
@@ -168,18 +196,22 @@ export async function otherSetup(host: Host, root: string, site: InitSite, check
     checkRemote && branch !== null && target !== null
       ? (runGit(host, root, ['rev-parse', '--verify', `refs/heads/${branch}`])?.trim() ?? null)
       : null;
-  const tip =
+  const remote =
     localTip && branch !== null && target !== null
       ? await remoteBranchTip(host, git, branch, target)
-      : null;
-  if (tip && branch !== null && tip !== localTip)
+      : { kind: 'unchecked' as const };
+  if (remote.kind === 'tip' && branch !== null && remote.tip !== localTip)
     throw new CliRefusal('base_changed', baseBranchMessage(branch, branch));
   const unchecked =
     branch !== null
       ? ` Local ${branch} was not checked against origin/${branch}.`
       : ' The local checkout was not checked against origin.';
+  const folderNote =
+    remote.kind === 'folder_denied'
+      ? ` Temrax could not secure ${remote.folder}; setup finished and you can continue, but run temrax doctor before verification or deliver.`
+      : '';
   return {
-    checked: tip !== null,
-    note: tip ? support : support + unchecked,
+    checked: remote.kind === 'tip',
+    note: remote.kind === 'tip' ? support : support + unchecked + folderNote,
   };
 }

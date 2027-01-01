@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -671,4 +680,72 @@ test('plain setup names the real branch and checks reachable SSH and non-main or
     assert.ok(result.note.includes('The local checkout was not checked against origin.'));
     assert.doesNotMatch(result.note, /Local main/u);
   }
+});
+
+test('non-GitHub init names the work folder and says setup can continue when disposableFolder is refused', async (t) => {
+  const { root, home, host, lines } = makeHost(t);
+  const repo = join(root, 'folder-denied');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(repo, {
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'a.test.js': "import 'node:test';\n",
+  });
+  const upstream = join(root, 'upstream.git');
+  git(root, ['clone', '--bare', '--quiet', repo, upstream]);
+  git(repo, ['remote', 'add', 'origin', upstream]);
+
+  const state = join(realpathSync.native(home), '.temrax', 'state');
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const icacls =
+    process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32', 'icacls.exe') : '';
+  if (process.platform === 'win32') {
+    execFileSync(icacls, [state, '/grant', '*S-1-1-0:(W)'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    chmodSync(state, 0o777);
+  }
+
+  const shown: string[] = [];
+  const invoke = async () => {
+    lines.length = 0;
+    shown.length = 0;
+    const before = process.cwd();
+    try {
+      process.chdir(repo);
+      const exit = await run(['init'], {
+        ...host,
+        terminal: () => ({ show: (line) => shown.push(line), ask: async () => '' }),
+      });
+      return { exit, result: JSON.parse(lines.at(-1)!) };
+    } finally {
+      process.chdir(before);
+    }
+  };
+
+  try {
+    const refused = await invoke();
+    assert.equal(refused.exit, EXIT.passed, JSON.stringify(refused.result));
+    assert.equal(refused.result.hostChecked, false);
+    for (const text of [refused.result.note, shown.join('\n')]) {
+      assert.ok(text.includes(state), text);
+      assert.match(text, /setup finished and you can continue/iu);
+      assert.match(text, /temrax doctor/u);
+    }
+  } finally {
+    if (process.platform === 'win32') {
+      execFileSync(icacls, [state, '/remove:g', '*S-1-1-0'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else {
+      chmodSync(state, 0o700);
+    }
+    rmSync(join(realpathSync.native(home), '.temrax'), { recursive: true, force: true });
+  }
+
+  // Valid twin: once permissions are private again, origin/main is checked and no folder warning appears.
+  const valid = await invoke();
+  assert.equal(valid.exit, EXIT.passed, JSON.stringify(valid.result));
+  assert.equal(valid.result.hostChecked, true);
+  assert.doesNotMatch(valid.result.note, /could not secure/iu);
 });

@@ -36,10 +36,12 @@ import { executionDefaults } from '@temrax/core/execution';
 import { fileSlotBackend, openSlots, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
 import {
   helperRecordOf,
+  helperStore,
   hostSupervisor,
   identityProbe,
   jobProcesses,
   terminalStates,
+  type HelperCause,
 } from '@temrax/supervisor/host';
 import { folderAdvice, ownershipDenied } from './adapter-diagnostic.ts';
 import type { RunningStep } from './commands/leftovers.ts';
@@ -68,6 +70,18 @@ const BUSY =
 const BUSY_JOB =
   'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.';
 const OWNER_CHECK_REFUSED = 'not owned by the user alone, or writable by others: ';
+
+function helperFolder(cause: HelperCause): string | null {
+  if (cause.detail?.startsWith(OWNER_CHECK_REFUSED)) {
+    const folder = cause.detail.slice(OWNER_CHECK_REFUSED.length);
+    if (folder !== '') return folder;
+  }
+  try {
+    return helperStore();
+  } catch {
+    return null;
+  }
+}
 
 /** A checkout by its real path and by its folder's identity: either one alone names it. */
 interface Checkout {
@@ -456,11 +470,15 @@ export async function ownCheckout<T>(
       const timedOut =
         cause.code === 'ETIMEDOUT' ||
         (cause.call === 'storage-reader' && cause.detail === 'storage check timed out');
+      const folder = helperFolder(cause);
+      const where = folder ? ` for ${folder}` : '';
+      const advice =
+        'Run the command once more to rule out a one-off failure; if it ends the same way, run temrax doctor.';
       throw new CliRefusal(
         helper.outcome,
         timedOut
-          ? 'The Windows helper did not answer in time. Run the command again.'
-          : 'The Windows helper did not return a usable answer. Run the command again.',
+          ? `The Windows helper did not answer in time${where}. ${advice}`
+          : `The Windows helper did not return a usable answer${where}. ${advice}`,
       );
     }
     // A refusal of the record, or what the system says when its folder is none or is not ours.
