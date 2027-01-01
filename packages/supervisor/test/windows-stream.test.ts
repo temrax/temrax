@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { keeperArguments, prepare } from '../src/windows/provision.ts';
 import { start, inspect, cancel } from '../src/windows/index.ts';
+import { waitForJob } from './support/job-state.ts';
 import { wslRequest } from '../src/wsl.ts';
 import childProcess, { type SpawnOptions } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -234,6 +235,111 @@ test(
         else child.once('exit', () => resolve());
       });
       rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
+
+const idle = ['-e', 'setInterval(() => {}, 1000)'];
+// Copies of Node under the names of programs that a command leaves behind.
+function standIns(folder: string, names: readonly string[]) {
+  for (const name of names) copyFileSync(process.execPath, join(folder, name));
+}
+// Starts these programs, fails if one of them is gone while the command still runs, and ends with 7.
+const leaving = (names: readonly string[]) => [
+  '-e',
+  `const { spawn } = require('node:child_process');
+const options = { detached: true, stdio: 'ignore', windowsHide: true };
+const left = ${JSON.stringify(names)}.map((name) => spawn('./' + name, ${JSON.stringify(idle)}, options));
+setTimeout(() => {
+  for (const { pid } of left) process.kill(pid, 0);
+  require('node:fs').writeFileSync('left.json', JSON.stringify(left.map(({ pid }) => pid)));
+  process.exit(7);
+}, 1000);`,
+];
+
+test(
+  'Windows ends the helpers of the Microsoft compiler that a command left, and no others',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const folder = scratch();
+    const names = ['vctip.exe', 'mspdbsrv.exe'];
+    standIns(folder, names);
+    const outside = spawn(join(folder, 'vctip.exe'), idle, { stdio: 'ignore', windowsHide: true });
+    try {
+      const result = await nativeExecution(join(folder, 'slot'))({
+        executable: process.execPath,
+        cwd: folder,
+        args: leaving(names),
+        deadline: Date.now() + 30_000,
+        env: {},
+        input: '',
+        signal: t.signal,
+      });
+      assert.equal(result.confirmedEnd, true);
+      assert.equal(result.expired, false);
+      assert.equal(result.code, 7);
+      assert.equal(outside.exitCode ?? outside.signalCode, null);
+    } finally {
+      if (outside.exitCode === null && outside.signalCode === null) {
+        const gone = new Promise((resolve) => outside.once('exit', resolve));
+        outside.kill();
+        await gone;
+      }
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+);
+
+test(
+  'Windows waits for any other program a command left, and leaves the helpers beside it alone',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const folder = scratch();
+    const names = ['vctip.exe', 'other.exe'];
+    standIns(folder, names);
+    let ticket;
+    try {
+      ticket = await start(folder, {
+        executable: process.execPath,
+        cwd: folder,
+        args: leaving(names),
+      });
+      await waitForJob(ticket, 'running', () => existsSync(join(folder, 'left.json')));
+      await delay(2000);
+      assert.equal(inspect(ticket).state, 'running');
+      for (const pid of JSON.parse(readFileSync(join(folder, 'left.json'), 'utf8')) as number[])
+        process.kill(pid, 0);
+    } finally {
+      if (ticket) {
+        cancel(ticket);
+        await waitForJob(ticket, 'confirmed-end');
+      }
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+);
+
+test(
+  'Windows gives every command a debug server of its own',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const folder = scratch();
+    try {
+      const endpoint = async () => {
+        const { stdout } = await nativeExecution(folder)({
+          executable: process.execPath,
+          cwd: folder,
+          args: ['-p', 'process.env._MSPDBSRV_ENDPOINT_'],
+          env: { _MSPDBSRV_ENDPOINT_: 'shared' },
+          input: '',
+        });
+        return stdout.trim();
+      };
+      const first = await endpoint();
+      assert.match(first, /^[0-9a-f]{32}$/);
+      assert.notEqual(await endpoint(), first);
+    } finally {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
     }
   },
 );
