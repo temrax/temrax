@@ -107,6 +107,7 @@ import {
   usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
@@ -781,11 +782,18 @@ async function causeView(
     if (blocked?.reason === 'worktrees_unreadable')
       return { hint: cures.unknownWorktrees, ...red, ...answer };
   }
+  if (reason === 'dirty_tree' && !verification.gitFailed) {
+    const hint = lockedFileCure(planned.candidate.repository, {
+      git: planned.candidate.git,
+      candidates: dirty?.trackedOrStaged,
+    });
+    if (hint) return { hint, ...red, ...answer };
+  }
   const baseNotAncestor =
     verification.admission?.outcome === 'refused' &&
     verification.admission.reason === 'base_not_ancestor';
   const cure = verification.gitFailed
-    ? gitCure(planned.candidate.git)
+    ? gitCure(planned.candidate.git, planned.candidate.repository)
     : baseNotAncestor
       ? staleBaseHint()
       : staleTracked !== null
@@ -1257,7 +1265,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
     return confirmed ? EXIT.passed : EXIT.domainBlocked;
   } catch (error) {
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, git, 'the confirmation was not read');
+      throw refusedBy(error, git, 'the confirmation was not read', repository);
     throw error;
   }
 }
@@ -1625,7 +1633,7 @@ async function operateIn(
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-        throw refusedBy(error, candidate.git, 'verification refused');
+        throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
       throw error;
     }
     const view = planView(planned, request.contract);
@@ -1734,7 +1742,7 @@ async function operateIn(
         journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
-          throw refusedBy(error, candidate.git, 'the plan was not stored');
+          throw refusedBy(error, candidate.git, 'the plan was not stored', candidate.repository);
         throw error;
       }
     }

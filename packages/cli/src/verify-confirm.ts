@@ -80,7 +80,7 @@ export async function confirm<R extends ConfirmRequest>(
     outside = merge === null ? [] : await pathsOutsideScope(target, merge, request.contract);
   } catch (error) {
     if (error instanceof VerifyRefusal)
-      throw refusedBy(error, target.git, 'the predicted merge was not formed');
+      throw refusedBy(error, target.git, 'the predicted merge was not formed', target.repository);
     throw error;
   }
   if (merge === null)

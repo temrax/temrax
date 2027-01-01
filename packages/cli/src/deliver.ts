@@ -82,6 +82,7 @@ import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
@@ -1059,8 +1060,13 @@ async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Pr
     hint = treeDifferenceHint(difference, null);
   } else {
     const dirty = await safeDirtyTreeStatus(repo);
+    const lockedHint = lockedFileCure(repo.repository, {
+      git: repo.git,
+      candidates: dirty?.trackedOrStaged,
+    });
     const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
     hint =
+      lockedHint ??
       (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
       treeDifferenceHint(difference, dirty);
   }
@@ -1169,7 +1175,7 @@ async function deliverToRemote(
   if (localTarget === null) throw missingBaseRefusal(repo, remote.target, origin.displayHost);
 
   const configuration = await checkedBase(repo, remote.targetTip).catch((error: unknown) => {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git, repo.repository));
     if (
       error instanceof PlanStopped &&
       (error.stop === 'commands_unsupported' || error.stop === 'format_unknown')
@@ -1490,7 +1496,7 @@ async function decide(
   await fetchMovedMain(target, pull);
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git, repo.repository));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&

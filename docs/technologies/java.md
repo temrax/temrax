@@ -145,7 +145,7 @@ To run them as well, let `verify` or `check` start them, or configure explicit c
 [Project test commands](../design/test-commands.md)):
 
 ```sh
-npx temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
+npx temrax init --test-command "mvn --batch-mode --no-transfer-progress verify" --test-reports "**/target/*-reports/TEST-*.xml" --test-environment JAVA_HOME --test-environment MAVEN_USER_HOME
 ```
 
 If no other test is left, `temrax init` stops and says why.
