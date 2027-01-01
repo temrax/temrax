@@ -1112,6 +1112,12 @@ Use a linked branch under `codex/` or `antigravity/` respectively. Review the
 The router commits eligible changes through the project hooks. A continuation uses
 a new job and the previous conversation. The subscription charge stays unknown.
 
+While a work job runs, use `temrax route status --job <uuid>` with the job ID printed
+on standard error. The JSON response includes the state, elapsed time, completed steps,
+reported tokens and last event kind. The token count stays `null` until available.
+A job without an unambiguous progress marker has no readable status. Use the work
+result and the report for completion.
+
 ## Turn on review
 
 With review on, `temrax deliver` merges a change only after a model of another family has
