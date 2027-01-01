@@ -11,6 +11,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
+import { staleBaseHint } from '../src/gate.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { hasDispatchedAttempt, safeDirtyTreeStatus } from '../src/verify.ts';
@@ -378,4 +379,65 @@ test('T13 acceptance-5 safeguards: submodule filter is never entered, untrusted 
   assert.equal(timedOut, null);
   assert.ok(Date.now() - started < 5_000, 'timed-out git status must return promptly');
   rmSync(subWitness, { force: true });
+});
+
+test('V1.459 base_not_ancestor prints staleBaseHint on an outdated branch, while an up-to-date branch passes without it', async (t) => {
+  const w = verifyWorld(t, { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } });
+  const git = (args: readonly string[]) =>
+    execFileSync(gitPath(), ['-C', w.repository, ...args], { encoding: 'utf8' }).trim();
+  const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  git(['checkout', '--quiet', '-b', 'moved-base', w.base]);
+  writeFileSync(join(w.repository, 'base-only.txt'), 'moved base\n');
+  git(['add', 'base-only.txt']);
+  git([
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Advance base',
+  ]);
+  const movedBase = git(['rev-parse', 'HEAD']);
+  git(['checkout', '--quiet', branch]);
+
+  const argsWithMovedBase = [
+    'verify',
+    'run',
+    '--repository',
+    w.repository,
+    '--base',
+    movedBase,
+    '--contract',
+    w.contract,
+    '--git',
+    gitPath(),
+  ];
+
+  // Outdated branch: base is not an ancestor of HEAD -> blocked with staleBaseHint().
+  const blockedExit = await run(argsWithMovedBase, w.host);
+  assert.equal(blockedExit, EXIT.domainBlocked);
+  const blocked = w.line();
+  assert.equal(blocked.admission?.outcome, 'refused', JSON.stringify(blocked));
+  assert.equal(blocked.admission?.reason, 'base_not_ancestor', JSON.stringify(blocked));
+  assert.equal(blocked.hint, staleBaseHint());
+
+  // Up-to-date branch: merging the moved base lets verification pass without a stale-base hint.
+  git([
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'merge',
+    '--quiet',
+    '--no-edit',
+    movedBase,
+  ]);
+  const passedExit = await run(argsWithMovedBase, w.host);
+  assert.equal(passedExit, EXIT.passed);
+  const passed = w.line();
+  assert.equal(passed.outcome, 'passed', JSON.stringify(passed));
+  assert.equal(passed.reason, null, JSON.stringify(passed));
+  assert.equal(passed.hint, undefined, JSON.stringify(passed));
 });

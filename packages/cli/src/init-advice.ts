@@ -11,6 +11,7 @@ import { CliRefusal } from './outcome.ts';
 import type { TestsNotRun } from './presets/index.ts';
 import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { shellWord } from './shell-word.ts';
 
 export const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
@@ -269,7 +270,14 @@ export const SUBFOLDER_ADVICE =
 /** A nonempty prefix ends in a slash. The top itself can contain line breaks. */
 export function checkRepositoryRoot(host: Host, root: string): string {
   const location = runGit(host, root, ['rev-parse', '--show-toplevel', '--show-prefix']);
-  if (location === null) throw new CliRefusal('checkout_refused', notARepositoryAdvice());
+  if (location === null) {
+    // Distinguish missing Git from a project that Git refused.
+    const git = gitExecutable(host, parseOptions([], {}));
+    throw new CliRefusal(
+      'checkout_refused',
+      projectOwnerAdvice({ repository: root, git }) ?? notARepositoryAdvice(),
+    );
+  }
   if (/\/\r?\n$/u.test(location)) throw new CliRefusal('checkout_refused', subfolderAdvice());
   return location.trimEnd();
 }

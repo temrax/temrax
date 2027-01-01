@@ -571,6 +571,14 @@ export function gateCure(
   return review === undefined ? null : reviewAdvice(cures.reviewMissing(review.role, words));
 }
 
+/** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
+export function staleBaseHint(main?: string): string {
+  const deliver = temraxCommand('deliver');
+  if (main !== undefined)
+    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${deliver}" again.`;
+  return `The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "${deliver}" again.`;
+}
+
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
 export function runCure(
   reason: string | null,
