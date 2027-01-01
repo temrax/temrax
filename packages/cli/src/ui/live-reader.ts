@@ -49,8 +49,8 @@ parent.on('message', async (command) => {
             message = text;
           },
           warn: (text) => parent.postMessage({ kind: 'warning', text }),
-          beforeRead(repository, folder, ref) {
-            const store = { repository, folder, ref };
+          beforeRead(_repository, folder, ref) {
+            const store = { git: workerData.git, folder, ref };
             read = { ...store, position: positionOf(store) };
           },
         },

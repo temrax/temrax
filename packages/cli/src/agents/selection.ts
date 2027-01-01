@@ -5,7 +5,11 @@ import { cliCredentials } from '../keys.ts';
 import { parseOptions } from '../options.ts';
 import { EXIT } from '../outcome.ts';
 import { placesOf, realHome } from '../places.ts';
-import { refreshClientModels } from './client-models.ts';
+import {
+  clientRefreshProblem,
+  refreshClientModels,
+  type ClientRefreshEntry,
+} from './client-models.ts';
 import {
   availableModels,
   CLIENT_MODEL_SOURCES,
@@ -13,7 +17,6 @@ import {
   VENDOR_MODEL_SOURCES,
 } from './model-store.ts';
 import type {
-  AvailableModelsResult,
   ClientModelSource,
   ModelSourceKey,
   SourceAvailability,
@@ -22,7 +25,9 @@ import type {
 import { checkout } from './read.ts';
 import { refreshVendorModels } from './vendor-models.ts';
 
-export type Lists = AvailableModelsResult['sources'];
+export type Lists = Partial<
+  Record<ModelSourceKey, SourceAvailability & { readonly refreshProblem?: string }>
+>;
 export const clientProviders: Record<ClientModelSource, VendorModelSource> = {
   'claude-code': 'anthropic',
   codex: 'openai',
@@ -47,6 +52,32 @@ export function sourceLabel(source: ModelSourceKey, list?: SourceAvailability, l
 
 export function localLists(host: Host): Lists {
   return availableModels(host, host.now?.().getTime()).sources;
+}
+
+export function withRefreshHints(lists: Lists, host: Host, repository: string): Lists {
+  const result = { ...lists };
+  for (const source of CLIENT_MODEL_SOURCES) {
+    const list = lists[source];
+    if (!list) continue;
+    const refreshProblem = clientRefreshProblem(host, source, repository);
+    if (refreshProblem) result[source] = { ...list, refreshProblem };
+  }
+  return result;
+}
+
+function clientNotice({ source, status, detail }: ClientRefreshEntry): string | undefined {
+  if (!detail || status === 'not_installed') return detail;
+  const found = `${labels[source]} found.`;
+  const refresh = 'run temrax agents models --refresh.';
+  if (status === 'store_failed')
+    return `${found} ${detail} Check write access to the local store, then ${refresh}`;
+  const step =
+    status === 'not_signed_in'
+      ? 'Sign in to the client'
+      : status === 'timeout' || status === 'partial_page'
+        ? 'Check the connection'
+        : 'Check for a client update';
+  return `${found} Temrax could not read its model list. ${detail} ${step}, then ${refresh}`;
 }
 
 /** Only an explicit refresh or the first edit for a missing source can start a lookup. */
@@ -84,7 +115,8 @@ export async function lookUpModels(
     }
   }
   for (const entry of answers[0]) {
-    if (entry.detail) details.set(entry.source, entry.detail);
+    const notice = clientNotice(entry);
+    if (notice) details.set(entry.source, notice);
   }
   return { lists, status, details };
 }
@@ -161,7 +193,7 @@ export async function listModels(argv: readonly string[], host: Host) {
       );
     }
   }
-  host.write([...lines, 'Look up again with temrax agents models --refresh.'].join('\n'));
+  host.write(lines.join('\n'));
   return EXIT.passed;
 }
 

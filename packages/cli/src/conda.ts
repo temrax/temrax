@@ -1,27 +1,46 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
+import { once } from '@temrax/core';
 import { CliRefusal } from './outcome.ts';
 
 // Node reports uid 0 for every Windows folder. Compare SIDs without interpolating the path
 // in the script or starting a program from the environment being checked.
-export function ownsCondaFolder(folder: string): boolean {
+export function ownsCondaFolder(folder: string): boolean | 'timeout' {
   if (process.platform !== 'win32') return statSync(folder).uid === process.getuid?.();
+  const path = realpathSync.native(folder);
+  const { dev, ino, ctimeNs } = statSync(path, { bigint: true });
+  // Share only this folder's owner answer. Interpreter and package checks still run per command.
+  return once(
+    'lasting',
+    ['conda-owner', path, String(dev), String(ino), String(ctimeNs)],
+    () => windowsOwner(path),
+    () => true,
+  );
+}
+
+function windowsOwner(folder: string): boolean | 'timeout' {
   const SystemRoot = process.env['SystemRoot'] ?? 'C:\\Windows';
   const shell = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const query =
     '[IO.Directory]::GetAccessControl($env:Folder).GetOwner([Security.Principal.SecurityIdentifier])' +
     '.Equals([Security.Principal.WindowsIdentity]::GetCurrent().User)';
-  return (
-    execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', query], {
-      cwd: SystemRoot,
-      env: { SystemRoot, Folder: realpathSync.native(folder) },
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim() === 'True'
-  );
+  try {
+    return (
+      execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', query], {
+        cwd: SystemRoot,
+        env: { SystemRoot, Folder: folder },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim() === 'True'
+    );
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT'
+      ? 'timeout'
+      : false;
+  }
 }
 
 const versionedPython = /^python3\.\d+t?$/u;

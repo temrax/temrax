@@ -667,43 +667,35 @@ export function mochaCovers(
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
 
-/** A separate script can keep the build and insert Node's reporters before the file arguments. */
-export function nodeBuildScript(scripts: Readonly<Record<string, string>>): string | null {
-  const test = scripts['test'];
-  if (
-    !test ||
-    scripts['posttest'] ||
-    ['test:temrax', 'pretest:temrax', 'posttest:temrax'].some((key) => Object.hasOwn(scripts, key))
-  )
-    return null;
-  const pretest = scripts['pretest'];
-  const steps = splitAndChain(pretest ? `${pretest} && ${test}` : test);
-  if (!steps || steps.length < 2) return null;
-  const last = steps.pop()!;
-  const parsed = inspectScriptLink(last);
-  if (
-    parsed.kind !== 'runner' ||
-    parsed.runner !== 'node' ||
-    parsed.wrapped ||
-    parsed.conflict ||
-    !parsed.nodePositional ||
-    hasDanglingValueFlag(parsed.args) ||
-    !/^node\s/u.test(last) ||
-    !steps.every((step) => !step.includes('#') && isBuildOrCheckScript(step, 'test', scripts)) ||
-    steps.every((step) => isPureCheckLink(step, 'test', scripts))
-  )
-    return null;
-
-  // Keep the original quoting, including quoted globs. Never insert inside an option value.
-  const flag = /\s--test(?=\s|$)/u;
-  const index = last.search(flag);
-  if (index < 0 || !commandWords(last.slice(0, index))) return null;
-  const reported = last.replace(
-    flag,
-    '$& --test-reporter=junit --test-reporter-destination=temrax-report.xml',
+/** One `node --test` command that is read completely, with no hook around it. */
+function isPlainNodeTest({ pretest, test = '', posttest }: Readonly<Record<string, string>>) {
+  const link = splitAndChain(test);
+  if (pretest || posttest || link?.length !== 1 || !/^node\s/u.test(link[0]!)) return false;
+  const parsed = inspectScriptLink(link[0]!);
+  return (
+    parsed.kind === 'runner' &&
+    parsed.runner === 'node' &&
+    !parsed.wrapped &&
+    !parsed.conflict &&
+    !hasDanglingValueFlag(parsed.args) &&
+    commandWords(link[0]!)?.every((word) => !word.startsWith('#')) === true
   );
-  return [...steps, reported].join(' && ');
 }
+
+/**
+ * Whether the scripts run `node --test` in any way but the plain one. Then something else can stand
+ * beside it, such as a build or a type check, and no command may be printed for the tests alone.
+ */
+export const hasStepsBesideNodeTest = (
+  scripts: Readonly<Record<string, string>>,
+  /** The scripts of the workspace members, which a file behind "test" can start. */
+  members: readonly Readonly<Record<string, string>>[] = [],
+): boolean =>
+  Boolean(scripts['test']) &&
+  !isPlainNodeTest(scripts) &&
+  [scripts, ...members].some((all) =>
+    Object.values(all).some((text) => /--test(?![\w-])/u.test(text)),
+  );
 
 /** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */
 export function isBuildOrCheckScript(

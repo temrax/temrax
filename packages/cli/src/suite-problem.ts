@@ -1,11 +1,12 @@
 // Why the adapter of a language finds no tests to plan, for the user: the protocol answers only
 // `unavailable`. It reads the files as the adapter reads them and decides nothing.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkSteps, projectLockfile, projectWorkspaces, type CheckKind } from '@temrax/stack-node';
 import { cures } from './cures.ts';
 import { readManifest, scriptsOf } from './presets/javascript-project.ts';
-import { nodeBuildLines } from './presets/javascript-advice.ts';
+import { NODE_BUILD_ADVICE } from './presets/javascript-advice.ts';
+import { hasStepsBesideNodeTest } from './presets/javascript-scripts.ts';
 import { languageRunners, type LanguageStack } from './stacks.ts';
 
 export interface SuiteProblem {
@@ -14,16 +15,17 @@ export interface SuiteProblem {
   readonly hint: string;
 }
 
-// A build inside "test" makes it unreadable. A pretest build can leave the glob with no matches.
-// The default branch still has the old script, so `init` there would not show these lines.
+// Another step inside "test" makes it unreadable. A pretest build can leave the glob with no matches.
 function nodeSetupHint(root: string, fallback: string): string {
-  const manifest = readManifest((path) => readFileSync(join(root, path), 'utf8'), 'package.json');
-  // The Node adapter reads projects of npm and pnpm only.
-  const manager = existsSync(join(root, 'pnpm-lock.yaml')) ? 'pnpm' : 'npm';
-  const lines = nodeBuildLines(scriptsOf(manifest), manager);
-  return lines === null
-    ? fallback
-    : `Temrax reads no build step before "node --test". ${lines}\nThe default branch decides how a change is tested, so land this setup there first, with "test:temrax" running the tests it has today. Then use the entry above in this branch.`;
+  const scripts = (folder: string) =>
+    scriptsOf(
+      readManifest((path) => readFileSync(join(root, folder, path), 'utf8'), 'package.json'),
+    );
+  const workspaces = projectWorkspaces(root);
+  const members = workspaces.outcome === 'found' ? workspaces.folders : [];
+  return hasStepsBesideNodeTest(scripts('.'), members.map(scripts))
+    ? `Temrax reads only a plain "node --test" script, without a build or another step. ${NODE_BUILD_ADVICE}`
+    : fallback;
 }
 
 /** `null` when the runners read the project and found a test. */
@@ -39,8 +41,10 @@ export function suiteProblem(adapter: LanguageStack, root: string): SuiteProblem
     if (runners.some(({ reason }) => reason === 'script_unread'))
       return { runners, hint: nodeSetupHint(root, cures.scriptUnread) };
     const missing = runners.filter(({ reason }) => reason === 'launcher_missing');
+    const unread = () =>
+      adapter === 'node' ? nodeSetupHint(root, cures.testsUnread) : cures.testsUnread;
     const hint =
-      missing.length > 0 ? cures.notFound(missing.map(({ runner }) => runner)) : cures.testsUnread;
+      missing.length > 0 ? cures.notFound(missing.map(({ runner }) => runner)) : unread();
     return { runners, hint };
   }
   if (found.some(({ tests }) => tests.outcome === 'found' && tests.files.length > 0)) return null;
