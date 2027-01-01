@@ -22,6 +22,7 @@ import {
   gitEnvironment,
   gitSettings,
   isAncestor,
+  sshLeadsToGithub,
   type GitRepository,
 } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
@@ -248,6 +249,10 @@ export function resolveSshConfigHost(home: string, alias: string): string | null
 
   return walk(join(sshDir, 'config'), 0);
 }
+
+/** Where an SSH name leads: GitHub when SSH itself says so, else what the settings file names. */
+export const sshHosts = (target: GitRepository, home: string) => (alias: string) =>
+  sshLeadsToGithub(target, alias, true) ? 'github.com' : resolveSshConfigHost(home, alias);
 
 /**
  * Classifies a single `remote.origin.url` without echoing credentials.

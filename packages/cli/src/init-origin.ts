@@ -15,7 +15,7 @@ import {
   pushTransportArgs,
   pushTransportEnvironment,
   readUserSshCommand,
-  resolveSshConfigHost,
+  sshHosts,
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
@@ -136,7 +136,7 @@ export async function otherSetup(host: Host, root: string, site: InitSite, check
   ]);
   const address = raw && /^([^\0\r\n]+)\0$/u.exec(raw)?.[1];
   if (!address) return null;
-  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias));
+  const parsed = parsePushOrigin(address, sshHosts({ repository: root, git }, host.home));
   if (parsed.kind === 'github') return null;
   let target: RemoteTarget | null = null;
   if (parsed.kind === 'push') {

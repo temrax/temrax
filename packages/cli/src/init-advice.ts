@@ -4,7 +4,7 @@ import { join, posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { temraxCommand, temraxInvocation } from './cli-name.ts';
 import { commandWords } from './commands/command-line.ts';
-import { checkSubmodules, parseGithubOrigin } from '@temrax/verify';
+import { checkSubmodules, readGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -299,7 +299,8 @@ export function diagnoseCheckoutRefusal(
   if (remote === null || remote.trim() === '')
     return `This repository has no "origin" remote. Connect it with "git remote add origin <repository-url>" and push the default branch, then run "${temraxCommand('init')}".`;
   // Never echo a remote that may contain credentials.
-  if (!parseGithubOrigin(remote.trim()))
+  const repo = { repository: root, git: gitExecutable(host, parseOptions([], {})) };
+  if (!readGithubOrigin(repo, remote.trim()))
     return `Check the address of the "origin" remote or run "${temraxCommand('init')} --repository <absolute-path>" for local setup.`;
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
     return baseBranchMessage(null, 'main', { host, root });

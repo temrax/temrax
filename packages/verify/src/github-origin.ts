@@ -11,7 +11,8 @@ export function parseGithubOrigin(url: string) {
   if (url.includes('\0')) return null;
   if (isAbsolute(url) || /^(?:file|http):\/\//u.test(url)) return null;
   const match =
-    /^(?:https:\/\/([^/]+)\/|git@([^:]+):|ssh:\/\/git@([^/]+)\/)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u.exec(
+    // With two accounts on GitHub the address over HTTPS often names one of them, never a password.
+    /^(?:https:\/\/(?:[^/@:\\?#%\s]+@(?=github\.com\/))?([^/]+)\/|git@([^:]+):|ssh:\/\/git@([^/]+)\/)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u.exec(
       url,
     );
   if (!match || ['.', '..'].includes(match[4]!.split('/')[1]!)) return null;

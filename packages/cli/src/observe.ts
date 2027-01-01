@@ -151,7 +151,7 @@ import {
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { githubSite, pinnedGithubHost } from './github-site.ts';
-import { parsePushOrigin, resolveSshConfigHost, type PushOrigin } from './git-push.ts';
+import { parsePushOrigin, sshHosts, type PushOrigin } from './git-push.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { cures, NEWER_RECORD } from './cures.ts';
@@ -2194,7 +2194,7 @@ async function nonGithubFetchOrigin(
 ): Promise<PushOrigin | null> {
   const address = readSingleOriginUrl(repository, git);
   if (address === null) return null;
-  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias));
+  const parsed = parsePushOrigin(address, sshHosts({ repository, git }, host.home));
   if (parsed.kind === 'push') return parsed.origin;
   if (parsed.kind === 'refused' && parsed.reason === 'credentials_in_url')
     throw new CliRefusal(

@@ -59,7 +59,7 @@ import {
   inspectRemoteBranches,
   parsePushOrigin,
   pushConditionally,
-  resolveSshConfigHost,
+  sshHosts,
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
@@ -342,9 +342,7 @@ export async function project(host: Host, root: string, providedGh?: string, ini
     if (keys.length === 0) {
       const address = readSingleOriginUrl(repo);
       const isGithubOrigin =
-        address !== null &&
-        parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias)).kind ===
-          'github';
+        address !== null && parsePushOrigin(address, sshHosts(repo, host.home)).kind === 'github';
       const resolvedGh = isGithubOrigin ? resolveGh() : undefined;
       const { host: githubHost, hostBranch, name } = await githubSite(repo, init ?? 'checkout');
       matchedOrigin = name !== null;
@@ -888,7 +886,7 @@ async function nonGithubOrigin(host: Host, root: string): Promise<PushOrigin | n
       throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
     return null;
   }
-  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias));
+  const parsed = parsePushOrigin(address, sshHosts(repo, host.home));
   if (parsed.kind === 'github') return null;
   // Never steal a configured GitHub Enterprise checkout from the GitHub path.
   if ((await pinnedGithubHost(repo)) !== null) return null;

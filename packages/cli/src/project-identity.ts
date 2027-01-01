@@ -34,7 +34,8 @@ export async function observedSite(repository: string, git = observerProgram(rep
   });
   if (!site) return { host: publicHost, name: null };
   return site.host === publicHost
-    ? { host: publicHost, name: await githubOrigin(repository, git) }
+    ? // The stricter reader does not know a name of the SSH settings, the site does.
+      { host: publicHost, name: (await githubOrigin(repository, git)) ?? site.name }
     : site;
 }
 

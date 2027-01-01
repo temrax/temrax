@@ -19,7 +19,7 @@ import {
   githubCheckout,
   isAncestor,
   isWorkingTreeClean,
-  parseGithubOrigin,
+  readGithubOrigin,
   resolveCommit,
   ruleKindOf,
   treeOf,
@@ -157,7 +157,8 @@ type BranchGit = typeof branchGit;
 
 function checkDestination(git: BranchGit, target: Project) {
   const read = (...args: string[]) => git(target.repo, args);
-  const destination = parseGithubOrigin(
+  const destination = readGithubOrigin(
+    target.repo,
     read('remote', 'get-url', '--push', '--all', 'origin') ?? '',
   );
   if (

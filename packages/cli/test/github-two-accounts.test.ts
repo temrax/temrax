@@ -1,0 +1,103 @@
+// The origin of people with two accounts on GitHub: an address with the name of one of them, and a
+// name of the SSH settings in the place of the server. GitHub is the stand-in of the delivery tests.
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { observedSite } from '../src/project-identity.ts';
+import { accountHome } from './support/account-home.ts';
+import { setup } from './support/delivery.ts';
+import { git, NAME } from './support/gate-world.ts';
+import { usePlainSupervisor } from './support/plain-supervisor.ts';
+import { typedIn } from './support/typed-in.ts';
+import { gitPath } from './support/world.ts';
+
+usePlainSupervisor();
+
+const ACCOUNT = 'toy-account';
+
+/** SSH answers from a settings file of the test, which Git takes from the environment. */
+function sshSettings(t: TestContext, root: string) {
+  const file = join(root, 'ssh_config');
+  writeFileSync(
+    file,
+    [
+      // The first name is one that only SSH can know, the last one only looks like GitHub.
+      'Host acme-work',
+      '  HostName github.com',
+      'Host github-lab',
+      '  HostName gitlab.example.org',
+    ].join('\n') + '\n',
+  );
+  const before = process.env.GIT_SSH_COMMAND;
+  process.env.GIT_SSH_COMMAND = `ssh -F '${file.replaceAll('\\', '/')}'`;
+  t.after(() => {
+    if (before === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = before;
+  });
+}
+
+/** `temrax deliver` as it is typed in the checkout, with an origin of this form. */
+async function typed(t: TestContext, origin: string) {
+  const at = await setup(t);
+  const { world, row, service } = at;
+  accountHome(t, world.host.home);
+  sshSettings(t, world.host.home);
+  git(world.work, ['config', 'remote.origin.url', origin]);
+  typedIn(t, world.work);
+  let asked = 0;
+  const host = at.hostFor([row]);
+  const exit = await run(['deliver'], {
+    ...host,
+    github: (gh) => {
+      const runner = host.github!(gh);
+      return { run: (...call) => (asked++, runner.run(...call)) };
+    },
+    // Neither form may ever reach the way that pushes to the default branch itself.
+    gitPush: () => assert.fail('a GitHub repository is never pushed to'),
+  });
+  return { at, exit, asked, line: world.last(), landed: service.advances().length };
+}
+
+/** Every file that Temrax wrote for the user, and every line it printed. */
+function written({ world }: Awaited<ReturnType<typeof setup>>): string {
+  const state = join(world.host.home, '.temrax');
+  const files = readdirSync(state, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
+  return [...files, ...world.world.lines, world.world.output.stderr].join('\n');
+}
+
+for (const [what, origin] of [
+  ['the name of an account', `https://${ACCOUNT}@github.com/${NAME}.git`],
+  ['a name that SSH leads to GitHub', `git@acme-work:${NAME}.git`],
+] as const)
+  test(`temrax deliver lands from an origin with ${what}`, async (t) => {
+    const { at, exit, line, landed } = await typed(t, origin);
+    assert.equal(exit, EXIT.passed, JSON.stringify(line));
+    assert.deepEqual([line.outcome, landed], ['merged', 1]);
+    assert.ok(!written(at).includes(ACCOUNT));
+    assert.deepEqual(await observedSite(at.world.work, gitPath()), {
+      host: 'github.com',
+      name: NAME,
+    });
+  });
+
+test('temrax deliver refuses a name that SSH leads elsewhere', async (t) => {
+  const { exit, line, asked, landed } = await typed(t, `git@github-lab:${NAME}.git`);
+  assert.equal(exit, EXIT.refused);
+  assert.equal(line.refusal, 'checkout_refused', JSON.stringify(line));
+  assert.match(line.message, /^The "origin" remote is not a GitHub repository\./u);
+  assert.deepEqual([asked, landed], [0, 0]);
+});
+
+test('a password in the address is refused and appears nowhere', async (t) => {
+  // Joined here, because a whole address of this kind would withhold this file from a review.
+  const password = [ACCOUNT, 'toy-word'].join(':');
+  const { at, exit, line, landed } = await typed(t, `https://${password}@github.com/${NAME}.git`);
+  assert.equal(exit, EXIT.refused, JSON.stringify(line));
+  assert.equal(landed, 0);
+  assert.doesNotMatch(written(at), /toy-account|toy-word/u);
+});

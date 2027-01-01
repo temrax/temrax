@@ -1,0 +1,86 @@
+// Where a name of the SSH settings leads, as in `git@github-work:owner/name.git`. SSH itself says so,
+// asked through the SSH command that Git takes for this checkout. Nothing connects anywhere.
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
+import type { GitRepository } from './git.ts';
+import { parseGithubOrigin } from './github-origin.ts';
+
+// An address over SSH. Only Git's own account is one that GitHub knows.
+const OVER_SSH =
+  /^(?:ssh:\/\/(git@)?([A-Za-z0-9][\w.-]*)(?::\d{1,5})?\/|(git@)?([A-Za-z0-9][\w.-]+):(?!\/))([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
+
+/** The user's environment, without what would point Git at another repository. */
+function userEnvironment(repository: string): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  );
+  // No `ssh` that lies in the checkout is ever started.
+  const isOutside = (folder: string) => {
+    const path = relative(repository, resolve(folder));
+    return isAbsolute(folder) && (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path));
+  };
+  for (const key of Object.keys(env))
+    if (key.toUpperCase() === 'PATH')
+      env[key] = env[key]?.split(delimiter).filter(isOutside).join(delimiter);
+  return env;
+}
+
+/** The SSH command that Git takes here. The settings of the checkout itself never name a program. */
+function sshCommand({ git, repository }: GitRepository, env: NodeJS.ProcessEnv): string {
+  if (process.env.GIT_SSH_COMMAND) return process.env.GIT_SSH_COMMAND;
+  // With `-C` an `includeIf` for the folder of this project counts, as it does for a push.
+  for (const scope of ['--global', '--system']) {
+    try {
+      const found = execFileSync(
+        git,
+        ['-C', repository, 'config', '--includes', scope, '--get', 'core.sshCommand'],
+        { env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+      ).trim();
+      if (found) return found;
+    } catch {
+      /* Not set in this scope. */
+    }
+  }
+  const program = process.env.GIT_SSH;
+  return program ? `'${program.replaceAll("'", "'\\''")}'` : 'ssh';
+}
+
+/** Whether SSH says that `host` leads to GitHub. Without a clear answer it does not. */
+export function sshLeadsToGithub(target: GitRepository, host: string, isGit: boolean): boolean {
+  if (!/^[A-Za-z0-9][\w.-]*$/u.test(host)) return false;
+  try {
+    const env = userEnvironment(target.repository);
+    // An alias of Git with "!" runs in the shell and with the PATH of Git, as SSH does for a push.
+    const alias = `alias.temrax-ssh=!${sshCommand(target, env)} -G`;
+    const answer = execFileSync(
+      target.git,
+      ['-c', alias, 'temrax-ssh', `${isGit ? 'git@' : ''}${host}`],
+      {
+        cwd: homedir(),
+        env,
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10_000,
+      },
+    );
+    return /^hostname (?:ssh\.)?github\.com\.?\r?$/imu.test(answer);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The host and repository that an origin names. A name of the SSH settings that leads to GitHub is
+ * one of github.com; every other address keeps what its own text says.
+ */
+export function readGithubOrigin(target: GitRepository, url: string) {
+  const written = parseGithubOrigin(url);
+  if (written?.host === 'github.com') return written;
+  const [, urlUser, urlHost, shortUser, shortHost, name] = OVER_SSH.exec(url) ?? [];
+  if (!name || ['.', '..'].includes(name.split('/')[1]!)) return written;
+  return sshLeadsToGithub(target, urlHost ?? shortHost!, Boolean(urlUser ?? shortUser))
+    ? { host: 'github.com', name }
+    : written;
+}

@@ -17,7 +17,7 @@ import {
   resolveCommit,
 } from '@temrax/verify';
 import { readSingleOriginUrl } from '../collection.ts';
-import { parsePushOrigin, resolveSshConfigHost } from '../git-push.ts';
+import { parsePushOrigin, sshHosts } from '../git-push.ts';
 import { pinnedGithubHost } from '../github-site.ts';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
@@ -222,7 +222,7 @@ export async function isNonGithubOrigin(
   if (address === null) return false;
   if (isAbsolute(address) || /^[a-z]:[\\/]/iu.test(address) || address.startsWith('.'))
     return false;
-  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(home, alias));
+  const parsed = parsePushOrigin(address, sshHosts({ repository, git }, home));
   if (parsed.kind === 'github') return false;
   if ((await pinnedGithubHost({ repository, git })) !== null) return false;
   return true;

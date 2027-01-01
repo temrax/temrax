@@ -4,7 +4,7 @@
 // or transport. Only the read of the two checkout settings sees user and system configuration.
 // Admission checks repository configuration before anything else. Only keys that
 // start no program and move no path are allowed.
-import { parseGithubOrigin } from './github-origin.ts';
+import { readGithubOrigin } from './ssh-alias.ts';
 import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
@@ -2306,7 +2306,7 @@ export async function githubRemote(target: GitRepository) {
   if (read.code === 1) return undefined;
   if (read.code !== 0) throw new VerifyRefusal('git_failed');
   const url = decodeText(read.stdout);
-  return url.endsWith('\0') ? parseGithubOrigin(url.slice(0, -1)) : null;
+  return url.endsWith('\0') ? readGithubOrigin(target, url.slice(0, -1)) : null;
 }
 
 /** Read a single checkout's branch and GitHub origin. Never return an arbitrary remote URL. */
