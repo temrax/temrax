@@ -2757,3 +2757,9 @@ export function aboutScript(keys: readonly string[], note: NotRun): NotRun {
 export function keysOfNote(note: NotRun): readonly string[] {
   return scriptsOfNote.get(note) ?? [];
 }
+
+/** True whether or not a configured command calls the script, so nobody has to find that out. */
+export const NO_COMMAND_OF_ITS_OWN =
+  'without a configured command. What a configured command already calls is not missing';
+/** Notes that only name scripts of a folder in which a command runs. */
+export const onlyNames = new WeakSet<NotRun>();

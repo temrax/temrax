@@ -110,7 +110,12 @@ import { javascriptExternalNote } from './presets/javascript.ts';
 import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
-import { readManifest, scriptsOf } from './presets/javascript-project.ts';
+import {
+  NO_COMMAND_OF_ITS_OWN,
+  onlyNames,
+  readManifest,
+  scriptsOf,
+} from './presets/javascript-project.ts';
 import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
 import {
   buildTeamWorkflow,
@@ -1011,7 +1016,7 @@ function notRunLines(items: readonly TestsNotRun[], refused = false) {
     .filter((item) => !isLockNotice(item))
     .map(
       ({ technology, folder, file, reason }) =>
-        `${technology} tests in "${folder}" do not run: "${file}" ${reason}${reason.endsWith('.') ? '' : '.'}`,
+        `${technology} ${reason.endsWith(NO_COMMAND_OF_ITS_OWN) ? `in "${folder}":` : `tests in "${folder}" do not run:`} "${file}" ${reason}${reason.endsWith('.') ? '' : '.'}`,
     );
   if (refused && locks.length > 1) lines.push(`Found ${locks.length} competing lockfiles.`);
   else if (locks.length === 1)
@@ -2096,7 +2101,7 @@ export async function init(
     !mixedChoice &&
     commandNotes.length === 0 &&
     presetNotes.length === 0 &&
-    total === 0;
+    total === allNotRun.filter((item) => onlyNames.has(item)).length;
   const firstCheck = readyToCheck ? cures.checkSetup : null;
   const advice = [
     ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,

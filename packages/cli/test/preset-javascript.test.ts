@@ -1869,7 +1869,8 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
     technology: 'JavaScript',
     folder: '.',
     file: 'package.json',
-    reason: 'has a separate "playwright" script that Temrax does not run automatically',
+    reason:
+      'has a separate "playwright" script without a configured command. What a configured command already calls is not missing',
   });
   assert.equal(floatRes.answer.notRun[0].technology, 'JavaScript');
   assert.equal(floatRes.answer.notRun[0].folder, 'packages/dom');
@@ -2082,7 +2083,8 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
       technology: 'JavaScript',
       folder: '.',
       file: 'package.json',
-      reason: 'has a separate "vitest" script that Temrax does not run automatically',
+      reason:
+        'has a separate "vitest" script without a configured command. What a configured command already calls is not missing',
     },
   ]);
 

@@ -1062,7 +1062,8 @@ test('V1.148 Cause A & B: side-preset refusals still run the account, partial no
         technology: 'JavaScript',
         folder: '.',
         file: 'package.json',
-        reason: 'has a separate "postinstall" script that Temrax does not run automatically',
+        reason:
+          'has a separate "postinstall" script without a configured command. What a configured command already calls is not missing',
       },
       {
         technology: 'JavaScript',

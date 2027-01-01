@@ -1261,7 +1261,7 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
     euNotRun.some(
       (r) =>
         r ===
-        'has separate scripts that Temrax does not run automatically: "test:integration", "test:ui"',
+        'has separate "test:integration", "test:ui" scripts without a configured command. What a configured command already calls is not missing',
     ),
     JSON.stringify(euNotRun),
   );
@@ -3557,7 +3557,9 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   // V1.484: the planned command is "test", so the inner script has its name, once.
   assert.deepEqual(
     plannedBuildPrep.notRun?.map(({ reason }) => reason),
-    ['has a separate "test:unit" script that Temrax does not run automatically'],
+    [
+      'has a separate "test:unit" script without a configured command. What a configured command already calls is not missing',
+    ],
   );
 
   const plannedExtraBuildPrep = planPure({
@@ -3579,7 +3581,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   assert.deepEqual(
     plannedExtraBuildPrep.notRun?.map(({ reason }) => reason),
     [
-      'has separate scripts that Temrax does not run automatically: "test:alpha", "test:regressions:run"',
+      'has separate "test:alpha", "test:regressions:run" scripts without a configured command. What a configured command already calls is not missing',
     ],
   );
 
@@ -5372,7 +5374,7 @@ test('JavaScript preset deduplicates subset and mergeConfig Vitest configuration
       folder: '.',
       file: 'package.json',
       reason:
-        'has separate scripts that Temrax does not run automatically: "test:core", "test:unit"',
+        'has separate "test:core", "test:unit" scripts without a configured command. What a configured command already calls is not missing',
     },
   ]);
 

@@ -214,7 +214,9 @@ test('V1.484: a flag counts as the same words only for the tool to which Temrax 
       {},
       { [tool]: '3.0.0' },
     ).notRun?.map(({ reason }) => reason);
-  const named = ['has a separate "test:unit" script that Temrax does not run automatically'];
+  const named = [
+    'has a separate "test:unit" script without a configured command. What a configured command already calls is not missing',
+  ];
   assert.deepEqual(inner('jest', '--run'), named);
   assert.deepEqual(inner('jest', '--runInBand'), named);
   assert.equal(inner('vitest', '--run'), undefined);
@@ -242,7 +244,7 @@ test('V1.484: a member that the root does not select keeps the names of its othe
   assert.match(folder[1], /^is a workspace member not selected by the root "test" script/u);
   assert.deepEqual(scripts, [
     'packages/b',
-    'has separate "test:api", "test:other" scripts that Temrax does not run automatically',
+    'has separate "test:api", "test:other" scripts without a configured command. What a configured command already calls is not missing',
   ]);
   assert.deepEqual(rest, []);
 });
@@ -277,7 +279,8 @@ test('V1.484: a watch script keeps its sentence, and two scripts share one', () 
     {
       folder: '.',
       file: 'package.json',
-      reason: 'has separate "test:a", "test:b" scripts that Temrax does not run automatically',
+      reason:
+        'has separate "test:a", "test:b" scripts without a configured command. What a configured command already calls is not missing',
     },
   ]);
   const settings = plan({

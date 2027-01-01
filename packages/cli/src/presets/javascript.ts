@@ -12,7 +12,9 @@ import { workspaceBuildNotes } from './javascript-build.ts';
 import { isWorkspaceRootEchoPlaceholder } from './javascript-dispatch.ts';
 import {
   aboutScript,
+  NO_COMMAND_OF_ITS_OWN,
   keysOfNote,
+  onlyNames,
   GENERIC_EXAMPLE,
   IGNORED_DIR,
   JEST_CONFIG,
@@ -1186,7 +1188,7 @@ function scanExtraScripts(
           notRun,
           scope,
           key,
-          `has a separate local "${key}" script that Temrax does not run automatically`,
+          `has a separate local "${key}" script ${NO_COMMAND_OF_ITS_OWN}`,
         );
         continue;
       }
@@ -3986,10 +3988,14 @@ function accountForTests(
         links.every((part) => isPureCheckLink(part, key, scripts, 0))
       )
         note(`runs check tools in its separate "${key}" script, not in unit tests`);
-      else note(`has a separate "${key}" script that Temrax does not run automatically`);
+      else note(`has a separate "${key}" script ${NO_COMMAND_OF_ITS_OWN}`);
     }
   }
   shareSentences(notRun);
+  // Beside a command in the same folder, a name is no gap that keeps the first check waiting.
+  for (const entry of notRun)
+    if (keysOfNote(entry).length > 0 && planned.some(({ scope }) => scope === entry.folder))
+      onlyNames.add(entry);
 
   // 2. Account for every project of a completely parsed Vitest configuration.
   if (rootVitestConfig && rootVitestInfo.complete) {
