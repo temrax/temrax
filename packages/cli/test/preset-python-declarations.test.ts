@@ -82,23 +82,12 @@ commands =
   return answer;
 }
 
-test('the nested Poetry example retains the literal settings and ignore path together', () => {
+test('the nested Poetry refusal names the literal settings and ignore path, and no example for one run', () => {
   const message = toxRefusal('--ds=one.settings --ignore=tests/slow');
-  const example = message.match(/--test-command .*?(?=\.$)/u)?.[0];
-  assert.ok(example, message);
-  const options = commandWords(example);
-  assert.ok(options);
-  assert.deepEqual(options.slice(-2), ['--test-folder', 'api']);
-  assert.deepEqual(commandWords(options[1]!)?.slice(0, 8), [
-    'poetry',
-    'run',
-    'python',
-    '-B',
-    '-m',
-    'pytest',
-    '--ds=one.settings',
-    '--ignore=tests/slow',
-  ]);
+  assert.match(message, /a: --ds=one\.settings --ignore=tests\/slow/u);
+  // An example for one environment would leave out the tests of the other.
+  assert.match(message, /Name one command that runs them all/u);
+  assert.doesNotMatch(message, /--test-command "/u);
 });
 
 test('an unresolved tox factor prevents a command example even beside a literal factor', () => {

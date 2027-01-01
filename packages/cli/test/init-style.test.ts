@@ -340,24 +340,75 @@ test('init matches CRLF only when tracked root text files agree, preserves exist
   }
 });
 
-test('init matches tracked Prettier, Biome and EditorConfig indentation and stays quiet after reformatting', async (t) => {
+function checkPrettier(dir: string, files: readonly string[]) {
   const prettierBin = createRequire(import.meta.url).resolve('prettier/bin/prettier.cjs');
-  const checkPrettier = (dir: string, files: readonly string[]) => {
-    // `#674` adds `.gitignore` to every project; Prettier has no parser for `.gitignore`, so verify it directly.
-    const formattable = files.filter((file) => file !== '.gitignore');
-    if (files.includes('.gitignore')) {
-      assert.equal(
-        readFileSync(join(dir, '.gitignore'), 'utf8'),
-        '**/.claude/settings.local.json\n',
-      );
-    }
-    return execFileSync(process.execPath, [prettierBin, '--check', ...formattable], {
-      cwd: dir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  };
+  // `#674` adds `.gitignore` to every project; Prettier has no parser for `.gitignore`, so verify it directly.
+  const formattable = files.filter((file) => file !== '.gitignore');
+  if (files.includes('.gitignore')) {
+    assert.equal(readFileSync(join(dir, '.gitignore'), 'utf8'), '**/.claude/settings.local.json\n');
+  }
+  return execFileSync(process.execPath, [prettierBin, '--check', ...formattable], {
+    cwd: dir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
 
+test('init passes default Prettier in five projects without reformatting existing settings', async (t) => {
+  const examples: Record<string, Record<string, string>> = {
+    node: {
+      'package.json': '{"name":"demo","scripts":{"test":"node --test"}}\n',
+      'test/example.test.js': '',
+    },
+    python: {
+      'pyproject.toml': '[tool.pytest.ini_options]\n',
+      'test_example.py': 'def test_one(): assert True\n',
+    },
+    vitest: {
+      'package.json':
+        '{"name":"demo","scripts":{"test":"vitest run --config vitest.config.ts"},"devDependencies":{"vitest":"4.1.10"}}\n',
+      'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n',
+      'test/example.test.ts': '',
+      'vitest.config.ts': 'export default {};\n',
+    },
+    go: {
+      'go.mod': 'module example.org/demo\n\ngo 1.23\n',
+      'example_test.go': 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n',
+    },
+    playwright: {
+      'package.json':
+        '{"name":"demo","scripts":{"test:e2e":"playwright test"},"devDependencies":{"@playwright/test":"1.50.0"}}\n',
+      'package-lock.json':
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"@playwright/test":"1.50.0"}}}}\n',
+      'playwright.config.ts':
+        'export default {testDir:"./e2e",webServer:{command:"npm run dev",port:3000}};\n',
+      'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
+    },
+  };
+  for (const [name, files] of Object.entries(examples)) {
+    const { dir, client, lines } = makeRepo(t, name, files);
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const { changed } = JSON.parse(lines.at(-1)!) as { changed: string[] };
+    assert.ok(changed.includes('temrax.config.json'));
+    assert.match(
+      readFileSync(join(dir, '.gitignore'), 'utf8'),
+      /^\*\*\/\.claude\/settings\.local\.json$/mu,
+    );
+    checkPrettier(
+      dir,
+      changed.filter((file) => file !== '.gitignore'),
+    );
+    if (name === 'vitest') {
+      const file = join(dir, 'temrax.config.json');
+      const existing = JSON.stringify(JSON.parse(readFileSync(file, 'utf8')), null, 4) + '\n';
+      writeFileSync(file, existing);
+      assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+      assert.equal(readFileSync(file, 'utf8'), existing);
+    }
+  }
+});
+
+test('init matches tracked Prettier, Biome and EditorConfig indentation and stays quiet after reformatting', async (t) => {
   // 1. Prettier tabWidth: 4 with solo Playwright (inline "environment": ["PLAYWRIGHT_BROWSERS_PATH"]).
   {
     const { dir, client, lines } = makeRepo(t, 'prettier-tab4-playwright', {

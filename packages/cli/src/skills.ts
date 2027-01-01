@@ -228,7 +228,7 @@ const spec163 = spec162
     'land it like any change. While the default\n   branch has no `temrax.config.json`, nothing can land: settle the technology with the owner,\n   commit the smallest project with one running test to the default branch, run `temrax init` there\n   and commit its files. Then bring the branch of the plan up to date and land it. Next is DEFINE\n   for the first open milestone.',
   );
 
-const spec = spec163
+const spec164 = spec163
   .replace(
     '   milestone at a time, at the code as it stands then.\n',
     '   milestone at a time, at the code as it stands then. If the source numbers its points, such as\n   `FR-012`, list all numbers with a search, not from memory, and check that each one stands in the\n   plan, goals included. One without a place goes to the remainder with its reason. Say the count to\n   the owner: `12 of 12 points have a place`.\n',
@@ -237,6 +237,18 @@ const spec = spec163
     'open it as a ready one and\n   go on in the same way. Then run\n',
     'open it as a ready one and\n   go on in the same way. A Git server other than GitHub has no draft for Temrax: push the branch\n   instead, and after the yes land it with `temrax deliver`. Then run\n',
   );
+
+// Two people or orders with the same name are one record until somebody says what tells them apart.
+const spec = [
+  [
+    'Record each decision that had a real alternative. A decision is the\n   owner\'s if it drops or weakens a promise, adds notable cost or is listed under "Owner\n   decisions" in `AGENTS.md`.',
+    'Record each decision that had a real alternative. What tells two\n   people, orders or things with the same name apart is one, if the source does not say it. A\n   decision is the owner\'s if it drops or weakens a promise, adds notable cost or is listed under\n   "Owner decisions" in `AGENTS.md`.',
+  ],
+  [
+    ' It notes whose work this is, so that its cost has\na name. Without a local copy use `npx temrax`. If it answers `not_marked`, follow its hint once.\nThen go on, whatever it answers.',
+    ' Without a local copy\nuse `npx temrax`. On `not_marked`, follow its hint once. Always go on.',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), spec164);
 
 const spec120 = spec162.replace(
   '   Keep product requirements, priorities and limits. Leave out separate instructions for running\n   this session, such as who opens the pull request.\n',
@@ -514,7 +526,8 @@ const commands = [
     'temrax-spec',
     `Turn raw requirements into a milestone plan in docs/plan/. ${runs}`,
     spec,
-    [spec120, previousSpec, spec162, spec163],
+    // The renewal test reads 1.6.3 from the last entry.
+    [spec120, previousSpec, spec162, spec164, spec163],
   ],
   [
     'temrax-define',

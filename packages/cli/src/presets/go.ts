@@ -8,12 +8,12 @@ export const markers = ['go.mod', 'go.work'];
 
 const environment = ['GOPATH', 'GOMODCACHE', 'GOCACHE', 'GOPRIVATE', 'XDG_CACHE_HOME', 'APPDATA'];
 
-// Go test functions executed by `go test -run=.`: Test* (except TestMain), Fuzz*, and Example*
-// carrying an `// Output:` or `// Unordered output:` comment (outputless Examples only compile).
+// TestMain with *testing.M is a harness. With *testing.T it is an ordinary test.
+const testMainWithT = /^[ \t]*func\s+TestMain\s*\(\s*(?:\w+\s*)?\*\s*(?:\w+\s*\.\s*)?T\s*,?\s*\)/mu;
 const runnableGoTest =
   /^[ \t]*func[ \t]+(?:Test(?!Main\b)(?:[^a-z(\s][^(\s]*)?|Fuzz(?:[^a-z(\s][^(\s]*)?)[ \t]*\(/mu;
 const runnableGoExample = /^[ \t]*func[ \t]+Example(?:[^a-z(\s][^(\s]*)?[ \t]*\(/mu;
-const goExampleOutput = /^[ \t]*\/\/[ \t]*(?:Unordered[ \t]+)?Output:/imu;
+const goExampleOutput = /^\s*(?:Unordered[ \t]+)?Output:/iu;
 
 const STANDARD_BUILD_TAGS = new Set([
   'aix',
@@ -62,22 +62,30 @@ const STANDARD_BUILD_TAGS = new Set([
 const isStandardTag = (tag: string) =>
   STANDARD_BUILD_TAGS.has(tag) || /^go1\.\d+$/u.test(tag) || tag.startsWith('goexperiment.');
 
-function stripGoCommentsAndStrings(source: string, keepQuotedStrings = false): string {
+function stripGoCommentsAndStrings(
+  source: string,
+  keepQuotedStrings = false,
+  comment?: (text: string) => void,
+): string {
   let out = '';
   let i = 0;
   while (i < source.length) {
     const ch = source[i]!;
     if (ch === '/' && source[i + 1] === '/') {
       i += 2;
+      const start = i;
       while (i < source.length && source[i] !== '\n') i += 1;
+      comment?.(source.slice(start, i));
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {
       i += 2;
+      const start = i;
       while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
         if (source[i] === '\n') out += '\n';
         i += 1;
       }
+      comment?.(source.slice(start, i));
       i += 2;
       continue;
     }
@@ -109,10 +117,14 @@ function stripGoCommentsAndStrings(source: string, keepQuotedStrings = false): s
 }
 
 const hasRunnableGoTest = (source: string) => {
-  const stripped = stripGoCommentsAndStrings(source);
+  let hasOutput = false;
+  const stripped = stripGoCommentsAndStrings(source, false, (text) => {
+    if (goExampleOutput.test(text)) hasOutput = true;
+  });
   return (
     runnableGoTest.test(stripped) ||
-    (runnableGoExample.test(stripped) && goExampleOutput.test(source))
+    testMainWithT.test(stripped) ||
+    (hasOutput && runnableGoExample.test(stripped))
   );
 };
 
