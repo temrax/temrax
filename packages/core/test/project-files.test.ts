@@ -9,6 +9,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -124,14 +125,28 @@ test(
     assert.equal(programOnPath([work], ['npm-cli.js'], dirname(file)), null);
     const other = join(root, 'bin');
     mkdirSync(other);
-    symlinkSync(file, join(other, 'npm'));
-    assert.equal(programOnPath([work], ['npm'], other), null);
+    // The program behind a link belongs to the installation that holds it, not to the linking folder.
+    for (const [name, target] of [
+      ['npm', file],
+      ['npm', found],
+    ] as const) {
+      const link = join(other, name);
+      symlinkSync(target, link);
+      assert.deepEqual(programOnPath([work], [name], other), { found: link, file });
+      assert.equal(programOnPath([prefix], [name], other), null);
+      unlinkSync(link);
+    }
+    // Without a launcher of that name in its own installation a file there is no global program.
+    symlinkSync(file, join(other, 'unnamed'));
+    assert.equal(programOnPath([work], ['unnamed'], other), null);
     for (const target of ['.bin/local', 'npm/node_modules/nested/tool']) {
       const local = join(prefix, 'lib/node_modules', target);
       chmodSync(local, 0o755);
       symlinkSync(local, join(bin, basename(local)));
     }
     assert.equal(programOnPath([work], ['local', 'tool'], bin), null);
+    for (const name of ['local', 'tool']) symlinkSync(join(bin, name), join(other, name));
+    assert.equal(programOnPath([work], ['local', 'tool'], other), null);
   },
 );
 
