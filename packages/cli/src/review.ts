@@ -77,6 +77,7 @@ import type {
 import {
   countFindings,
   findingLines,
+  findingPlace,
   readPersonalHost,
   refusedResult,
   resultText as textOfResult,
@@ -1206,15 +1207,6 @@ async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kin
   };
 }
 
-/** The place of a finding in either form: the second field, or the word after the severity. */
-function placeOf(line: string): string | undefined {
-  const place = /^\W*FINDING\b/iu.test(line)
-    ? line.split('|')[1]?.trim()
-    : /(?:blocker|major|minor)\]?(?:\*\*|__)?:?\s+(\S+)/iu.exec(line)?.[1];
-  // A path may hold brackets itself; only a whole Markdown link gives way to its text.
-  return (/^\[(\S+)\]\([^\s)]+\)$/u.exec(place ?? '')?.[1] ?? place)?.replace(/^`+|`+$/gu, '');
-}
-
 /**
  * The next request with the findings of the last round. The router refuses a request with a diff
  * header or secret-like text, and a finding may quote one. Such a finding goes along without its
@@ -1231,7 +1223,7 @@ function askWithFindings(
   const withoutPlace = ({ severity }: Found) =>
     `${severity} | (Temrax cannot repeat the place and the text of this finding.)`;
   const withoutText = (finding: Found) => {
-    const place = placeOf(finding.line);
+    const place = findingPlace(finding.line);
     const named = `${finding.severity} | ${place} | (Temrax cannot repeat the text of this finding. Read this place again.)`;
     return place && allowed(named) ? named : withoutPlace(finding);
   };

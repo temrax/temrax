@@ -160,7 +160,7 @@ const FIELD_FINDING =
 const LOCATION =
   '(?:`[^\\s`]+(?::\\d+(?:-\\d+)?|\\.(?:png|jpe?g|webp))`|\\[[^\\s\\]]+(?::\\d+(?:-\\d+)?|\\.(?:png|jpe?g|webp))\\]\\([^\\s)]+\\)|[^\\s`]+(?::\\d+(?:-\\d+)?|\\.(?:png|jpe?g|webp),?))';
 const FINDING = new RegExp(
-  `^\\s*(?:(?:[-*+]|\\d{1,3}[.)])\\s+)?(?:\\*\\*|__)?\\[?(blocker|major|minor)\\]?(?:\\*\\*|__)?:?\\s+${LOCATION}(?=\\s|$)`,
+  `^\\s*(?:(?:[-*+]|\\d{1,3}[.)])\\s+)?(?:\\*\\*|__)?\\[?(blocker|major|minor)\\]?(?:\\*\\*|__)?:?\\s+(${LOCATION})(?=\\s|$)`,
   'iu',
 );
 
@@ -181,6 +181,17 @@ export function findingLines(text: string | null): FindingLine[] {
     if (severity) found.push({ severity, line });
   }
   return found;
+}
+
+/** The place a finding line names, read by the same rule; `null` when it names none. */
+export function findingPlace(line: string): string | null {
+  const field = FIELD_FINDING.exec(line);
+  const place = field
+    ? line.slice(field[0].length).split('|')[0]!.trim()
+    : (FINDING.exec(line)?.[2] ?? '');
+  // A path may hold brackets itself; only a whole Markdown link gives way to its text.
+  const text = /^\[(\S+)\]\([^\s)]+\)$/u.exec(place)?.[1] ?? place;
+  return text.replace(/^`+|`*,?$/gu, '') || null;
 }
 
 export function countFindings(text: string | null): FindingCounts {
