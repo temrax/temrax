@@ -57,6 +57,10 @@ exits 3. Only `temrax observe hook` stays silent and exits 0.
 Help, `agents apply`, `agents review`, `agents set` and `agents models` print plain text.
 So do `agents` and `keys` without `--json`. Every other command, and every refusal, writes one
 JSON line to standard output.
+
+In an interactive terminal, `init`, `doctor`, `observe` and `deliver` announce their first step
+on standard error. This start message stays off for agent calls, CI and redirected streams.
+
 Options are an allow-list: `--name value` or `--name` for a flag; positional arguments but for the vendor
 of `keys set` and `keys remove`, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
