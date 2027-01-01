@@ -409,22 +409,22 @@ Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
 
 ## M2
 
-Updated default branch: inspect only \`docs/plan/M2.md\` package IDs, delivery boxes and authors.
+Updated default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
-stop. State both options below.
+stop. State both options below. Continue only if fresh and the user says single provider.
 
 Replay only failed and unplayed cases in scope. Initially:
-Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\` and startup instructions.
-List every requirement and condition before opening plans, code, tests or reports.
-Predict results. Vary inputs. Play through the interface, including refusals.
-Compare views, totals and exported row counts before and after changing each filter separately.
+Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\`, \`PLAN.md\`'s \`Source:\` files, startup instructions.
+List every requirement and condition before opening plans, code, tests, reports.
+Predict results, vary inputs, play through the interface, include refusals.
+Compare views, totals and exported rows, unfiltered and per filter.
 Missing features and discrepancies fail.
 
 Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
-Per condition: steps, expected, actual, verdict (holds, does not hold, could not be played).
-Now open the plan. Name deliberate exclusions. Only owners may drop requirements.
+Per condition: steps, expected, actual (holds, does not hold, could not be played).
+Now open the plan. Name exclusions. Only owners drop requirements.
 Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
 Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
 Land with \`Criterion none: only the plan\`.
@@ -434,7 +434,7 @@ Land with \`Criterion none: only the plan\`.
 Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
-Read package, milestone, shared rules, decisions and sources. Tick only its \`delivered\` box.
+Read package, milestone, shared rules, decisions, sources. Tick only its \`delivered\` box.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).

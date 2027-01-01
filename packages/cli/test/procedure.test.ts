@@ -21,12 +21,20 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.match(text, /Accept milestones independently with `\/temrax-ship M2`/u);
   assert.match(skill, /first open package/u);
   assert.match(skill, /If your provider built any package,\s+stop/u);
-  assert.match(skill, /stop\. State both options below\./u);
+  assert.match(
+    skill,
+    /stop\. State both options below\. Continue only if fresh and the user says single provider\./u,
+  );
   assert.match(
     skill,
     /Always say: .*another provider's fresh session\.\nSingle provider\? Fresh session, record "same provider"/u,
   );
   assert.match(skill, /SOURCE\*\.md[\s\S]+Now open the plan/u);
+  // SPEC links a request that is already in the repository, so there may be no SOURCE.md.
+  assert.match(
+    skill,
+    /Read only `docs\/plan\/SOURCE\*\.md`, `PLAN\.md`'s `Source:` files, startup/u,
+  );
   assert.match(skill, /M2-ACCEPTANCE\.md/u);
   assert.match(skill, /Criterion none: only the plan/u);
   assert.match(skill, /Unless replaying, ship the first open package/u);

@@ -174,8 +174,8 @@ criterion, test and code. A separate acceptance checks the running program again
 
 Run `/temrax-ship M1` to ship the first open package. Once the last package lands, open a fresh
 session with a provider that built none of the packages and run `/temrax-ship M1` there. If you
-only have one provider, start a fresh session and record “same provider”. If the builders are
-unknown, the agent asks you once.
+only have one provider, say so there in a fresh session, and the record says “same provider”. If the
+builders are unknown, the agent asks you once.
 
 The agent reads the original request, later changes and startup instructions first. It finishes
 its list before opening the plan, code, tests or reports. It records the commit, provider, date,
