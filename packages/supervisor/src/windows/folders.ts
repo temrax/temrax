@@ -3,8 +3,16 @@
 import { execFileSync } from 'node:child_process';
 import type { ExecFileSyncOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callCause, classifyHelper, HelperFailure } from '../helper.ts';
 import { storageCheck } from './storage-reader.ts';
@@ -74,21 +82,57 @@ export function currentUser(windows: string): string {
   return (user = sid);
 }
 
-/**
- * Creates a missing folder so that only the user may write it: the first folder created gets an
- * access list of its own with only the user (an existing folder keeps its list and is checked).
- */
+// A Windows directory rename cannot replace another directory. Only publish a complete
+// private folder, even when a second process starts under the same home.
 export function createOwnedFolder(folder: string): void {
-  const created = mkdirSync(folder, { recursive: true });
-  if (created === undefined) return;
-  ownFolder(created);
   const windows = systemRoot();
-  step(
-    'owner-private',
-    join(windows, 'System32', 'icacls.exe'),
-    [created, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
-    quiet(windows),
-  );
+  if (existsSync(folder)) return checkOwnedFolder(folder);
+  const parent = dirname(folder);
+  if (parent === folder) throw new Error('unsupported-windows-slot');
+  if (!existsSync(parent)) createOwnedFolder(parent);
+  const staged = mkdtempSync(join(canonicalFolder(parent), '.temrax-'));
+  const fresh = lstatSync(staged, { bigint: true });
+  const unchanged = (path: string) => {
+    const now = lstatSync(path, { bigint: true });
+    return now.isDirectory() && now.dev === fresh.dev && now.ino === fresh.ino;
+  };
+  let published = false;
+  try {
+    ownFolder(staged);
+    // New directories under a shared temp root can carry explicit copies of parent grants.
+    // Normalize only our empty staging directory before removing inherited grants.
+    step(
+      'owner-private',
+      join(windows, 'System32', 'icacls.exe'),
+      [staged, '/reset'],
+      quiet(windows),
+    );
+    step(
+      'owner-private',
+      join(windows, 'System32', 'icacls.exe'),
+      [staged, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
+      quiet(windows),
+    );
+    checkOwnedFolder(staged);
+    if (!unchanged(staged)) throw new Error('redirected-slot');
+    try {
+      renameSync(staged, folder);
+      published = true;
+    } catch (error) {
+      if (!existsSync(folder)) throw error;
+      // The winner may be another process. Never change its owner or permissions.
+      return checkOwnedFolder(folder);
+    }
+    if (!unchanged(folder)) throw new Error('redirected-slot');
+  } finally {
+    if (!published) {
+      try {
+        if (unchanged(staged)) rmdirSync(staged);
+      } catch {
+        // Leave a changed or nonempty folder alone. Preserve the original failure.
+      }
+    }
+  }
 }
 
 /**

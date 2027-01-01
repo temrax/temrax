@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmdirSync } from 'node:fs';
-import { dirname, join, relative, sep, toNamespacedPath } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { createOwnedFolder } from '@temrax/supervisor/host';
 import { rootState } from './observe-root.ts';
 
 // Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
@@ -96,31 +97,15 @@ function restrictToUser(
 export function createPrivateFolder(
   path: string,
   platform: NodeJS.Platform,
-  environment: Environment,
+  _environment: Environment,
 ): void {
-  // An elevated Windows process gives new folders to Administrators. Create missing parents
-  // separately so that each new folder, including state, has the user as its owner.
-  if (platform === 'win32') {
-    const parent = dirname(path);
-    if (parent !== path && !existsSync(parent)) createPrivateFolder(parent, platform, environment);
+  if (platform !== 'win32') {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    return;
   }
-  const created = mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (created === undefined || platform !== 'win32') return;
-  try {
-    const user = windowsUser(environment);
-    restrictToUser(created, 'folder', environment, user);
-    windowsTool(environment, 'icacls.exe', created, '/setowner', `*${user.sid}`);
-  } catch (error) {
-    // Left there, a later call would take it for a folder with a list of its own. Only empty folders
-    // go: another call may have stored something in it by now.
-    try {
-      for (let at = toNamespacedPath(path); at.length >= created.length; at = dirname(at))
-        rmdirSync(at);
-    } catch {
-      // It stays with what it holds.
-    }
-    throw error;
-  }
+  // Existing settings may inherit profile permissions. The caller checks existing work folders.
+  if (!existsSync(path)) createOwnedFolder(path);
+  else if (!lstatSync(path).isDirectory()) throw new Error('redirected-slot');
 }
 
 /** On macOS a list of further rights stands beside the mode, and new files inherit it. */
