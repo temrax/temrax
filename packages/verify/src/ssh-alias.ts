@@ -12,7 +12,7 @@ import { parseGithubOrigin } from './github-origin.ts';
 // An address over SSH. Only Git's own account is one that GitHub knows. Without it a single letter
 // before the colon stays a Windows drive.
 const OVER_SSH =
-  /^(?:ssh:\/\/(git@)?([A-Za-z0-9][\w.-]*)(?::(\d{1,5}))?\/|(git@)?((?<=git@)[A-Za-z0-9][\w.-]*|[A-Za-z0-9][\w.-]+):(?!\/))([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
+  /^(?:ssh:\/\/(git@)?([A-Za-z0-9][\w.-]*)(?::(\d{1,5}))?(?=\/)|(git@)?((?<=git@)[A-Za-z0-9][\w.-]*|[A-Za-z0-9][\w.-]+):(?!\/))(\/?([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?)$/u;
 
 const SSH_NAME = /^[A-Za-z0-9][\w.-]*$/u;
 
@@ -116,35 +116,41 @@ function sharedSsh(target: GitRepository) {
   return held && /^ssh(?:\.exe)?$/iu.test(command!) ? null : { command: command!, env };
 }
 
-/** The account and the port of an address, as far as it names them. */
-export interface SshAddress {
-  readonly user?: string | undefined;
-  readonly port?: string | undefined;
-}
-
-/** Whether this SSH command names GitHub for `host`. Without a clear answer it does not. */
-export function sshCommandLeadsToGithub(
+/**
+ * Whether SSH says that `host` leads to GitHub, for the push of a branch and for the user's own Git.
+ * Without a clear answer it does not. `path` is the repository as a push names it to the server.
+ */
+export function sshLeadsToGithub(
   target: GitRepository,
-  command: string,
-  environment: NodeJS.ProcessEnv,
   host: string,
-  { user, port }: SshAddress,
+  {
+    user,
+    port,
+    path,
+  }: { user?: string | undefined; port?: string | undefined; path?: string | undefined } = {},
 ): boolean {
   if (![host, user ?? 'git'].every((name) => SSH_NAME.test(name))) return false;
   if (port !== undefined && !/^\d{1,5}$/u.test(port)) return false;
-  // PuTTY's programs cannot answer, and TortoisePlink would open a window to say so.
-  if (/plink/iu.test(command)) return false;
   try {
-    // An alias of Git with "!" runs in the shell and with the PATH of Git, as SSH does for a push.
-    const alias = `alias.temrax-ssh=!${command} -G`;
-    const address = [...(port ? ['-p', port] : []), user ? `${user}@${host}` : host];
+    const ssh = sharedSsh(target);
+    if (!ssh) return false;
+    // An alias of Git with "!" runs in the shell, with the PATH of Git and in the top folder of the
+    // checkout, as SSH does for a push.
+    const alias = `alias.temrax-ssh=!${ssh.command} -G`;
     const answer = execFileSync(
       target.git,
-      // The command of a push, so that a rule of the SSH settings for it answers the same.
-      ['-c', alias, 'temrax-ssh', ...address, 'git-receive-pack'],
+      [
+        '-c',
+        alias,
+        'temrax-ssh',
+        ...(port ? ['-p', port] : []),
+        user ? `${user}@${host}` : host,
+        // The command of the push, so that a rule of the SSH settings for it answers the same.
+        path === undefined ? 'git-receive-pack' : `git-receive-pack '${path}'`,
+      ],
       {
-        cwd: homedir(),
-        env: withoutCheckout(target.repository, environment).env,
+        cwd: target.repository,
+        env: ssh.env,
         encoding: 'utf8',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -157,20 +163,6 @@ export function sshCommandLeadsToGithub(
   }
 }
 
-/** Whether the push of a branch reaches GitHub under this name, and the user's own Git with it. */
-export function sshLeadsToGithub(
-  target: GitRepository,
-  host: string,
-  address: SshAddress = {},
-): boolean {
-  try {
-    const ssh = sharedSsh(target);
-    return ssh !== null && sshCommandLeadsToGithub(target, ssh.command, ssh.env, host, address);
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The host and repository that an origin names. A name of the SSH settings that leads to GitHub is
  * one of github.com; every other address keeps what its own text says.
@@ -178,10 +170,10 @@ export function sshLeadsToGithub(
 export function readGithubOrigin(target: GitRepository, url: string) {
   const written = parseGithubOrigin(url);
   if (written?.host === 'github.com') return written;
-  const [, urlUser, urlHost, port, shortUser, shortHost, name] = OVER_SSH.exec(url) ?? [];
+  const [, urlUser, urlHost, port, shortUser, shortHost, path, name] = OVER_SSH.exec(url) ?? [];
   if (!name || ['.', '..'].includes(name.split('/')[1]!)) return written;
   const user = (urlUser ?? shortUser)?.slice(0, -1);
-  return sshLeadsToGithub(target, urlHost ?? shortHost!, { user, port })
+  return sshLeadsToGithub(target, urlHost ?? shortHost!, { user, port, path })
     ? { host: 'github.com', name }
     : written;
 }

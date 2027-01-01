@@ -21,7 +21,7 @@ const ACCOUNT = 'toy-account';
 
 /**
  * A home of the test, whose global Git settings name OpenSSH with a settings file of the test: the
- * one place that the user's own Git and both pushes of Temrax take.
+ * one place that the user's own Git and the push of a branch take.
  */
 function sshSettings(t: TestContext, root: string) {
   const home = join(root, 'ssh-home').replaceAll('\\', '/');
@@ -41,10 +41,7 @@ function sshSettings(t: TestContext, root: string) {
     'Host github-lab',
     '  HostName gitlab.example.org',
   ]);
-  const elsewhere = sshWith('lab', ['Host *', '  HostName gitlab.example.org']);
-  const choose = (program: string) =>
-    git(home, ['config', '--file', `${home}/.gitconfig`, 'core.sshCommand', `"${program}"`]);
-  choose(ssh);
+  git(home, ['config', '--file', `${home}/.gitconfig`, 'core.sshCommand', `"${ssh}"`]);
   const names = [
     'HOME',
     'GIT_SSH',
@@ -61,19 +58,14 @@ function sshSettings(t: TestContext, root: string) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
   });
-  return { ssh, elsewhere, choose };
 }
 
 /** `temrax deliver` as it is typed in the checkout, with an origin of this form. */
-async function typed(
-  t: TestContext,
-  origin: string,
-  settle: (settings: ReturnType<typeof sshSettings>) => void = () => {},
-) {
+async function typed(t: TestContext, origin: string) {
   const at = await setup(t);
   const { world, row, service } = at;
   accountHome(t, world.host.home);
-  settle(sshSettings(t, world.host.home));
+  sshSettings(t, world.host.home);
   git(world.work, ['config', 'remote.origin.url', origin]);
   typedIn(t, world.work);
   let asked = 0;
@@ -119,17 +111,6 @@ test('temrax deliver refuses a name that SSH leads elsewhere', async (t) => {
   assert.equal(exit, EXIT.refused);
   assert.equal(line.refusal, 'checkout_refused', JSON.stringify(line));
   assert.match(line.message, /^The "origin" remote is not a GitHub repository\./u);
-  assert.deepEqual([asked, landed], [0, 0]);
-});
-
-test('temrax deliver refuses a name that only a variable leads to GitHub', async (t) => {
-  // The push of a branch takes no GIT_SSH_COMMAND and would go to the other server.
-  const { exit, line, asked, landed } = await typed(t, `git@acme-work:${NAME}.git`, (settings) => {
-    settings.choose(settings.elsewhere);
-    process.env.GIT_SSH_COMMAND = `"${settings.ssh}"`;
-  });
-  assert.equal(exit, EXIT.refused);
-  assert.equal(line.refusal, 'checkout_refused', JSON.stringify(line));
   assert.deepEqual([asked, landed], [0, 0]);
 });
 

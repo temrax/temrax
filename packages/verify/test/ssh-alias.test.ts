@@ -1,12 +1,17 @@
 // Which repository an origin of somebody with two accounts names. SSH itself says where an alias
 // leads: the tests give it settings files of their own, so the answer is OpenSSH's and not ours.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { parseGithubOrigin, readGithubOrigin, sshLeadsToGithub } from '@temrax/verify';
+import {
+  parseGithubOrigin,
+  pushEnvironment,
+  readGithubOrigin,
+  sshLeadsToGithub,
+} from '@temrax/verify';
 import { realGitBehind } from '../../supervisor/test/support/real-git.ts';
 
 const NAME = 'toy-org/toy.repo-1';
@@ -60,6 +65,11 @@ function world(t: TestContext) {
     'Match originalhost ported exec "test %p = 2222"',
     '  HostName gitlab.example.org',
     'Host ported',
+    '  HostName github.com',
+    // A rule that answers by the folder in which SSH runs.
+    'Match originalhost here exec "test -f .use-work-server"',
+    '  HostName gitlab.example.org',
+    'Host here',
     '  HostName github.com',
   ]);
   const elsewhere = sshWith('lab', ['Host *', '  HostName gitlab.example.org']);
@@ -231,4 +241,41 @@ test('no program of the checkout answers for SSH, also when asked from a subfold
   assert.deepEqual(answers(), [true, true]);
   assert.ok(existsSync(join(root, 'own')));
   assert.ok(!existsSync(join(root, 'planted')));
+});
+
+test('SSH is asked in the folder in which the push runs', (t) => {
+  const { target, recognised, refused } = world(t);
+  const url = `git@here:${NAME}.git`;
+  recognised(url);
+  writeFileSync(join(target.repository, '.use-work-server'), '');
+  refused(url);
+});
+
+test('the question is the one that git push puts to SSH', (t) => {
+  const { root, target, choose } = world(t);
+  const log = forward(join(root, 'asked'));
+  // Writes down where it runs and what it is asked, and answers a question as for GitHub.
+  mkdirSync(join(root, 'record'));
+  const program = forward(join(root, 'record', 'ssh'));
+  const script = `#!/bin/sh\nprintf '%s\\n' "$PWD" "$@" >> '${log}'\n[ "$1" = -G ] && echo 'hostname github.com'\n`;
+  writeFileSync(program, script, { mode: 0o755 });
+  choose(`"${program}"`);
+  const who = ['-c', 'user.name=Toy', '-c', 'user.email=toy@example.invalid'];
+  execFileSync(git, ['-C', target.repository, ...who, 'commit', '-qm', 'x', '--allow-empty']);
+  const subfolder = join(target.repository, 'packages');
+  mkdirSync(subfolder);
+  const written = () => {
+    const lines = readFileSync(log, 'utf8').trimEnd().split('\n');
+    rmSync(log);
+    return lines;
+  };
+  for (const url of [`git@acme-work:${NAME}.git`, `ssh://git@acme-work:2222/${NAME}`]) {
+    const push = ['-C', subfolder, 'push', '-q', url, 'HEAD:refs/heads/x'];
+    spawnSync(git, push, { env: pushEnvironment(), stdio: 'ignore' });
+    const [folder, ...words] = written();
+    assert.ok(words.join(' ').includes('git-receive-pack'), words.join(' '));
+    readGithubOrigin({ ...target, repository: subfolder }, url);
+    // The same folder and the same words, asked with `-G` instead of connecting.
+    assert.deepEqual(written(), [folder, '-G', ...words], url);
+  }
 });
