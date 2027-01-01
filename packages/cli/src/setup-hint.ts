@@ -7,6 +7,7 @@ import { COMMAND_STACK } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
+import { runsPytest, usesConda } from './python-env.ts';
 import { findJsTestFile, readManifest, scriptsOf } from './presets/javascript-project.ts';
 import { inspectScriptLink } from './presets/javascript-scripts.ts';
 import type { PresetProject } from './presets/types.ts';
@@ -70,16 +71,18 @@ function hasCommandTool(
   host: Pick<Host, 'platform' | 'environment'>,
   root: string,
   path: string | undefined,
-  tool: string,
-  cwd: string | undefined,
+  { tool, cwd, args }: TestCommandConfig,
   pythonLookup: InitPythonLookup,
 ): boolean {
   const pythonTool = pythonToolKind(host.platform, tool);
   if (pythonTool !== null) {
     const resolvedCwd = cwd ?? '.';
-    const checked = pythonLookup.resolve(pythonTool, resolvedCwd, true);
+    const checked = pythonLookup.resolve(pythonTool, resolvedCwd, runsPytest(args));
     if (checked.outcome === 'resolved') {
       if (checked.environment !== null) return true;
+    } else if (usesConda(host.environment)) {
+      // pythonInProjectVenvNote reports the Conda refusal. PATH cannot override it.
+      return true;
     } else if (
       checked.error instanceof CliRefusal &&
       checked.error.code === 'python_env_unignored' &&
@@ -106,8 +109,8 @@ export function setupHint(
   if (stack === COMMAND_STACK) {
     const path = stepEnvironment(host.platform, host.environment)?.['PATH'];
     const missing = commands.find(
-      ({ tool, cwd }) =>
-        !tool.startsWith('./') && !hasCommandTool(host, root, path, tool, cwd, pythonLookup),
+      (command) =>
+        !command.tool.startsWith('./') && !hasCommandTool(host, root, path, command, pythonLookup),
     );
     return missing ? cures.notOnPath(missing.tool) : missingScriptTests(project, commands);
   }

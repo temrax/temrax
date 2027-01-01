@@ -5,6 +5,9 @@ This page describes how to set up Temrax's required GitHub Actions check with
 test commands from `main` on a fresh runner for every pull request or merge group. No Temrax
 server, GitHub App or external account is needed.
 
+The single steps of this setup are tested. The whole path with real GitHub protection rules has not
+been played through yet.
+
 ## What holds once the rules are in place
 
 Once the rules are in place, `main` only receives a state on which the project's test commands ran

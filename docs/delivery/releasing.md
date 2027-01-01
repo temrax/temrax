@@ -28,7 +28,8 @@ Packing leaves out the OpenSSL and SQLite files `_hashlib.pyd`, `_ssl.pyd`,
 If a checkout still has the 39-file package runtime, move that generated folder aside before
 installing again. Leave the helper store of running jobs alone. After a rollback to the
 39-file release, use a fresh job directory if the previous job used the 33-file release.
-The older release cannot verify the newer helper.
+The older release cannot verify the newer helper. Security advisories for Python packages and the
+bundled Python runtime are not covered by npm audit.
 
 The supervisor selects `@temrax/keeper-darwin-arm64` or `@temrax/keeper-darwin-x64` on
 macOS. For each platform package the macOS packer checks `os`, `cpu` and the target-specific SHA-256 of

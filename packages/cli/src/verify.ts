@@ -104,6 +104,7 @@ import {
   checkedPythonEnvironment,
   resolveOptionalPythonEnvironment,
   resolvePythonEnvironment,
+  usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
@@ -1360,7 +1361,9 @@ export async function verifyMerge(
       checkout.git,
       '--base',
       base,
-      ...(python ? ['--python', python] : []),
+      // A Conda version link has no pyvenv.cfg. Resolve its activation again in the checkout
+      // instead of treating it as an explicit standalone interpreter.
+      ...(python && !usesConda(host.environment) ? ['--python', python] : []),
     ],
     VERIFY_OPERATIONS.run!,
   );
