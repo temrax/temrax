@@ -111,9 +111,32 @@ test('a nested worktree reached through a link is refused, while unresolvable pa
   assert.equal(checkDirect(root, ['dangling']), 'unreadable');
   assert.equal(checkDirect(dangling, ['one.test.ts']), 'unreadable');
   assert.equal(checkDirect(root, ['one.test.ts/child.test.ts']), 'unreadable');
+  assert.equal(checkDirect(root, ['one.test.ts/']), 'unreadable');
+  assert.equal(checkDirect(root, ['one.test.ts/.']), 'unreadable');
+  assert.equal(checkDirect(root, ['one.test.ts/..']), 'unreadable');
+  if (process.platform === 'win32') {
+    assert.equal(checkDirect(root, ['one.test.ts\\']), 'unreadable');
+    assert.equal(checkDirect(root, ['one.test.ts\\.']), 'unreadable');
+  }
 
-  // Valid counterpart: the project's own test passes directly and through the project link.
+  // A linked command folder inside a nested worktree pointing back to an ordinary folder
+  // still refuses `../one.test.ts` (Windows collapses `..` before following junctions).
+  const ownSub = join(root, 'own-sub');
+  mkdirSync(ownSub);
+  writeFileSync(join(ownSub, 'sub.test.ts'), '// sub\n');
+  const linkedCwd = join(root, 'peer tree', 'cwd');
+  symlinkSync(ownSub, linkedCwd, dirLinkType);
+  assert.equal(checkDirect(linkedCwd, ['../one.test.ts']), true);
+  assert.equal(checkDirect(join(linkRepo, 'peer tree', 'cwd'), ['../one.test.ts']), true);
+  if (process.platform === 'win32') {
+    assert.equal(checkDirect(linkedCwd, ['..\\one.test.ts']), true);
+  }
+
+  // Valid counterpart: the project's own test passes directly, from a command folder, and via a link.
   assert.equal(checkDirect(root, ['one.test.ts']), false);
+  assert.equal(checkDirect(ownSub, ['sub.test.ts']), false);
+  assert.equal(checkDirect(ownSub, ['../one.test.ts']), false);
+  assert.equal(checkDirect(join(linkRepo, 'own-sub'), ['../one.test.ts']), false);
   assert.equal(checkDirect(linkRepo, ['one.test.ts']), false);
   assert.equal(checkDirect(root, [join(linkRepo, 'one.test.ts')]), false);
   assert.equal(checkLinked(linkRepo, ['one.test.ts']), false);

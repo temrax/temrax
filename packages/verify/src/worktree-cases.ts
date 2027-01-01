@@ -86,6 +86,8 @@ function canonicalPosixRaw(base: string, source: string): string | null {
 
 type CaseCheck = (cwd: string, sources: Iterable<string>) => boolean | 'unreadable';
 
+const FOLDER_ENDING = process.platform === 'win32' ? /(?:^|[\\/])\.{0,2}$/u : /(?:^|\/)\.{0,2}$/u;
+
 /**
  * Check counted sources against Git's other worktrees beneath this checkout.
  * Without nested roots callers can avoid a second reading of the command reports.
@@ -119,24 +121,36 @@ export function worktreeCaseCheck({
     }
     if (!folders.length) return null;
     const foreign = (path: string) => folders.some((folder) => below(folder, path));
+    const checkCandidate = (candidate: string): boolean | 'unreadable' => {
+      if (foreign(candidate)) return true;
+      const real = canonicalPath(candidate);
+      if (real === null) return 'unreadable';
+      return foreign(real);
+    };
     return (cwd, sources) => {
-      let base: string | undefined;
+      let base: string | null | undefined;
       for (const source of sources) {
-        if (base === undefined) {
-          const resolvedCwd = canonicalPath(resolve(cwd));
-          if (resolvedCwd === null) return 'unreadable';
-          base = resolvedCwd;
-        }
+        if (FOLDER_ENDING.test(source)) return 'unreadable';
+        // Check from the reported cwd before canonicalizing it (Windows collapses `..` before
+        // following junctions) as well as from the canonical cwd; if either is foreign, it is foreign.
+        const logical = resolve(cwd, source);
+        const fromReported = checkCandidate(logical);
+        if (fromReported === true) return true;
+        if (base === undefined) base = canonicalPath(resolve(cwd));
+        if (base === null) return 'unreadable';
         const path = resolve(base, source);
-        if (foreign(path)) return true;
-        // On POSIX, `link/../file` follows `link` before ascending, whereas `resolve` collapses `..`
-        // lexically. Resolve segment by segment so deleted files behind `link/..` stay caught.
-        const real =
+        const fromBase =
           process.platform !== 'win32' && /(?:^|\/)\.\.(?:\/|$)/u.test(source)
-            ? canonicalPosixRaw(base, source)
-            : canonicalPath(path);
-        if (real === null) return 'unreadable';
-        if (foreign(real)) return true;
+            ? (() => {
+                if (foreign(path)) return true;
+                const real = canonicalPosixRaw(base, source);
+                return real === null ? 'unreadable' : foreign(real);
+              })()
+            : path === logical
+              ? fromReported
+              : checkCandidate(path);
+        if (fromBase === true) return true;
+        if (fromReported === 'unreadable' || fromBase === 'unreadable') return 'unreadable';
       }
       return false;
     };
