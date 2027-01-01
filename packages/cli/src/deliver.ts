@@ -1257,7 +1257,7 @@ async function deliverToRemote(
   let line = '{}';
   const verification = await verifyMerge(
     host,
-    { ...repo, reusable: proof.reusable },
+    { ...repo, delivery: true, reusable: proof.reusable },
     remote.targetTip,
     repositoryHead(),
     python,
@@ -1668,7 +1668,12 @@ async function verifyAndDeliver(
   let line = '{}';
   const verification = await verifyMerge(
     host,
-    { ...repo, ...(refresh && { places: refresh.places }), reusable: proof.reusable },
+    {
+      ...repo,
+      ...(refresh && { places: refresh.places }),
+      delivery: true,
+      reusable: proof.reusable,
+    },
     base,
     repositoryHead(),
     python,

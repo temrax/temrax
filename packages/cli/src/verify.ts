@@ -117,6 +117,7 @@ import {
   unmatchedPytestCase,
   type VerifiedCases,
 } from './red-steps.ts';
+import { previousDelivery, rememberDelivery } from './previous-delivery.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -251,6 +252,7 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  readonly delivery?: boolean;
   /** A delivery may need observations not collected by an older green run. */
   readonly reusable?: ((digest: string) => Promise<boolean>) | undefined;
   readonly teamCommit?: string;
@@ -1344,7 +1346,10 @@ async function profileOf(
 /** Only the gate writes to its output. The digest comes from verification, never from job output. */
 export async function verifyMerge(
   host: Host,
-  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places' | 'moduleSource' | 'reusable'>,
+  checkout: Pick<
+    VerifyRequest,
+    'repository' | 'git' | 'places' | 'moduleSource' | 'reusable' | 'delivery'
+  >,
   base: string,
   contract: ContractHead,
   python?: string,
@@ -1375,6 +1380,7 @@ export async function verifyMerge(
       ...request,
       moduleSource: checkout.moduleSource,
       reusable: checkout.reusable,
+      delivery: checkout.delivery === true,
       ...(checkout.places && { places: checkout.places }),
       contract,
       fullSelection: true,
@@ -1565,6 +1571,10 @@ async function operateIn(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    if (request.delivery) {
+      const previous = previousDelivery(places, planned);
+      if (previous) host.output('stderr', Buffer.from(previous + '\n'));
+    }
     const skipped = planned.commands.skipped;
     const omissions = skipped.length ? { skippedCommands: skipped } : {};
     const configured = commandsOf(planned.configuration.settings.stack);
@@ -1807,6 +1817,7 @@ async function operateIn(
             verification.green,
           );
     const file = writeResultFile(places, verification);
+    if (request.delivery && file) rememberDelivery(places, planned, verification.result, cause);
     const refresh =
       window &&
       check &&

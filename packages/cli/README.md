@@ -333,6 +333,12 @@ default branch. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
 
+If you missed the result of a delivery check, run `temrax deliver` again. When verification
+starts for the same checkout, commit, tree and base, Temrax prints the previous recorded
+outcome and the first failed test if known on standard error. This local reminder in
+`~/.temrax/state/verify/` starts no tests and grants no approval. Normal verification and
+gate checks still apply.
+
 Temrax reads the name of the default branch from GitHub before it looks at the pull
 request. A pull request to another branch stops with `pull_refused`. If the repository's
 default branch is renamed or replaced during the delivery, the delivery stops with
