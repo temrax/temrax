@@ -17,8 +17,13 @@ export interface SuiteProblem {
 
 // Another step inside "test" makes it unreadable. A pretest build can leave the glob with no matches.
 function nodeSetupHint(root: string, fallback: string): string {
-  const manifest = readManifest((path) => readFileSync(join(root, path), 'utf8'), 'package.json');
-  return hasStepsBesideNodeTest(scriptsOf(manifest))
+  const scripts = (folder: string) =>
+    scriptsOf(
+      readManifest((path) => readFileSync(join(root, folder, path), 'utf8'), 'package.json'),
+    );
+  const workspaces = projectWorkspaces(root);
+  const members = workspaces.outcome === 'found' ? workspaces.folders : [];
+  return hasStepsBesideNodeTest(scripts('.'), members.map(scripts))
     ? `Temrax reads only a plain "node --test" script, without a build or another step. ${NODE_BUILD_ADVICE}`
     : fallback;
 }
@@ -36,8 +41,10 @@ export function suiteProblem(adapter: LanguageStack, root: string): SuiteProblem
     if (runners.some(({ reason }) => reason === 'script_unread'))
       return { runners, hint: nodeSetupHint(root, cures.scriptUnread) };
     const missing = runners.filter(({ reason }) => reason === 'launcher_missing');
+    const unread = () =>
+      adapter === 'node' ? nodeSetupHint(root, cures.testsUnread) : cures.testsUnread;
     const hint =
-      missing.length > 0 ? cures.notFound(missing.map(({ runner }) => runner)) : cures.testsUnread;
+      missing.length > 0 ? cures.notFound(missing.map(({ runner }) => runner)) : unread();
     return { runners, hint };
   }
   if (found.some(({ tests }) => tests.outcome === 'found' && tests.files.length > 0)) return null;

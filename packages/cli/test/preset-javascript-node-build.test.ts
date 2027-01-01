@@ -139,9 +139,16 @@ test('V1.461: node --test in a workspace behind a script of the root gets the ad
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'packages/a'), { recursive: true });
   for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
-  // Verification stops for another reason, and its answer names every check as well.
+  // Verification stops at the workspace and says the same.
+  const workspace = suiteProblem('node', root)!;
+  assert.deepEqual(workspace.runners, [{ runner: 'node', reason: 'member_tests' }]);
+  isAdvice(workspace.hint);
+  // A workspace that never names --test keeps its text.
+  writeFileSync(
+    join(root, 'packages/a/package.json'),
+    JSON.stringify({ name: 'a', scripts: { test: 'node cart.js' } }),
+  );
   assert.equal(suiteProblem('node', root)!.hint, cures.testsUnread);
-  assert.match(cures.testsUnread, /every check that runs today, such as the type check/u);
 });
 
 test('V1.419: plain Node keeps its adapter and Vitest still forwards through npm', () => {
