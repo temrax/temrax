@@ -115,9 +115,10 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   const reasons = formatFailureReasons(manyFailures);
   const totalChars = reasons.reduce((sum, entry) => sum + entry.reason.length, 0);
   assert.ok(totalChars <= MAX_TOTAL_MESSAGE_CHARS, `totalChars ${totalChars} exceeded limit`);
+  assert.equal(reasons.length, 20, 'every shown failure keeps the beginning of its message');
   assert.ok(
-    reasons.length < manyFailures.length,
-    'total budget must stop before all 20 full entries',
+    reasons.some((entry) => entry.reason.length < 362),
+    'the total budget cannot hold all 20 in full',
   );
 
   // 5. lastLinesBounded keeps the end cut at a line boundary, strips ANSI, and withholds secrets.
@@ -899,7 +900,7 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
     formatFailureReasons([{ index: 0, name: 't', message: twelve100 }])[0]?.reason ?? '';
   assert.equal(cutTwelve.split('\n').length, 9);
   assert.ok(cutTwelve.length <= 1000);
-  // Independent aggregate cap check: six 1000-character messages fill 6000; a 7th is dropped.
+  // Independent aggregate cap check: six 1000-character messages fill 6000; a 7th still gets its own.
   const six1000 = Array.from({ length: 6 }, (_, i) => ({
     index: i,
     name: `T${i}`,
@@ -911,8 +912,23 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
     sixOut.reduce((n, e) => n + e.reason.length, 0),
     6000,
   );
-  const sevenPast = formatFailureReasons([...six1000, { index: 6, name: 'T6', message: 'z' }]);
-  assert.equal(sevenPast.length, 6);
+  const short = { index: 6, name: 'T6', message: 'expected 12 got 3' };
+  const sevenPast = formatFailureReasons([...six1000, short]);
+  assert.deepEqual(
+    sevenPast.map((entry) => entry.reason.length),
+    [1000, 1000, 1000, 1000, 1000, 800, 17],
+  );
+  assert.equal(sevenPast[6]?.reason, 'expected 12 got 3');
+  // Twenty long ones, the most an answer shows: each begins, and the total still holds.
+  const twenty = Array.from({ length: 20 }, (_, i) => ({
+    index: i,
+    name: `T${i}`,
+    message: 'y'.repeat(5000),
+  }));
+  assert.deepEqual(
+    formatFailureReasons(twenty).map((entry) => entry.reason.length),
+    [1000, 1000, 600, ...Array.from({ length: 17 }, () => 200)],
+  );
 
   // R6: compile-tail exact-fit 20 lines, 30-line overflow, 15x150 char overflow, independent 1600/1601 char twin, empty/ANSI-only.
   const exact20 = Array.from({ length: 20 }, (_, i) => `row ${i + 1}`).join('\n');

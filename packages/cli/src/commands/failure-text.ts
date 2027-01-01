@@ -15,6 +15,8 @@ export const MAX_TEST_NAME_CHARS = 500;
 export const MAX_TEST_MESSAGE_LINES = 16;
 export const MAX_TEST_MESSAGE_CHARS = 1000;
 export const MAX_TOTAL_MESSAGE_CHARS = 6000;
+/** Kept free for each later failed test, so long messages cannot leave it without its own. */
+const LATER_MESSAGE_CHARS = 200;
 export const MAX_COMPILE_TAIL_LINES = 20;
 export const MAX_COMPILE_TAIL_CHARS = 1600;
 const RAW_TAIL_BYTES = 32 * 1024;
@@ -189,11 +191,18 @@ export function formatFailureReasons(
   const maxLines = options.maxLinesPerTest ?? MAX_TEST_MESSAGE_LINES;
   const maxPerTest = options.maxCharsPerTest ?? MAX_TEST_MESSAGE_CHARS;
   let remaining = options.maxTotalChars ?? MAX_TOTAL_MESSAGE_CHARS;
+  const told = entries
+    .filter(
+      ({ index, message }) =>
+        (index === undefined || (index >= 0 && index < maxEntries)) &&
+        firstLinesBounded(message, maxLines, maxPerTest).length > 0,
+    )
+    .slice(0, maxEntries);
+  const share = Math.min(LATER_MESSAGE_CHARS, Math.floor(remaining / told.length));
   const out: FailedReason[] = [];
-  for (const { index, name, message } of entries) {
-    if (out.length >= maxEntries || remaining <= 0) break;
-    if (index !== undefined && (index < 0 || index >= maxEntries)) continue;
-    const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, remaining));
+  for (const [at, { index, name, message }] of told.entries()) {
+    const room = remaining - (told.length - 1 - at) * share;
+    const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, room));
     if (reason.length === 0) continue;
     remaining -= reason.length;
     out.push({ ...(index === undefined ? {} : { index }), name: cleanName(name), reason });
