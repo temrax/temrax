@@ -1,6 +1,7 @@
 // What the caller learns about the reviews left for a change, including on a replacing pull request.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -369,6 +370,31 @@ test('a finding without field marks, and a pattern across two findings, never st
     );
     assert.equal(body.includes(withheld), false);
   }
+});
+
+test('a long finding beside a long order goes along with its place only', async (t) => {
+  const p = onPlatform(t, {
+    ...CONFIG,
+    review: {
+      familyPolicy: CONFIG.review.familyPolicy,
+      required: [{ role: 'code-review', paths: ['example.ts'] }],
+    },
+  });
+  const order = 'Read the change. '.repeat(58_000);
+  const invoke = () => {
+    const args = p.args('run');
+    writeFileSync(args[args.indexOf('--prompt-file') + 1]!, order);
+    return run(args, p.host);
+  };
+  p.api.answer = `FINDING: major | example.ts:1 | ${'long '.repeat(20_000)}\nVERDICT: REQUEST_CHANGES`;
+  assert.equal(await invoke(), EXIT.domainBlocked);
+  p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+  p.api.answer = APPROVE;
+  assert.equal(await invoke(), EXIT.passed);
+  assert.match(
+    p.api.body,
+    /- major \| example\.ts:1 \| \(Temrax cannot repeat the text of this finding\. Read this place again\.\)/u,
+  );
 });
 
 for (const first of ['changes', 'approval'] as const) {

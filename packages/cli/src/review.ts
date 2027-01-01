@@ -1209,11 +1209,13 @@ async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kin
 
 /**
  * The next request with the findings of the last round. The router refuses a request with a diff
- * header or secret-like text, and a finding may quote one. Such a finding goes along without its
- * text, and at worst without its place: the reviewer hears of it, and the round is not lost.
+ * header or secret-like text, and a finding may quote one. It also refuses one that is too long.
+ * Such a finding goes along without its text, and at worst without its place: the reviewer hears
+ * of it, and the round is not lost.
  */
 function askWithFindings(
   view: ReviewView,
+  promptBytes: number,
   found: ReturnType<typeof findingLines>,
   ask: (lines: readonly string[]) => string,
 ): string {
@@ -1229,10 +1231,10 @@ function askWithFindings(
   };
   const each = (finding: Found) =>
     allowed(whole(finding)) ? whole(finding) : withoutText(finding);
-  // A pattern can match across lines, so the whole request decides.
+  // A pattern can match across lines and the length adds up, so the whole request decides.
   for (const words of [each, withoutText]) {
     const text = ask(found.map(words));
-    if (allowed(text)) return text;
+    if (Buffer.byteLength(text, 'utf8') <= promptBytes && allowed(text)) return text;
   }
   return ask(found.map(withoutPlace));
 }
@@ -2420,7 +2422,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found)),
       target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT,
     );
-  const prompt = follows ? askWithFindings(jobRead.view, before.findingLines ?? [], ask) : ask();
+  const prompt = follows
+    ? askWithFindings(
+        jobRead.view,
+        routerLimits(config.router).limits.promptBytes,
+        before.findingLines ?? [],
+        ask,
+      )
+    : ask();
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
