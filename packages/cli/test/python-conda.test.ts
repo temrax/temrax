@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { dropLive, inCommand } from '@temrax/core';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
 import { toolFindings } from '../src/doctor.ts';
 import { resolvePythonEnvironment } from '../src/python-env.ts';
@@ -35,12 +36,19 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
   const python = join(prefix, platform === 'win32' ? 'python.exe' : 'bin/python');
   const environment = { CONDA_PREFIX: prefix, CONDA_DEFAULT_ENV: 'trial', PATH: '' };
   const host = { platform, environment, node: process.execPath };
-  let owned = true;
+  let owned: boolean | 'timeout' = true;
+  const timeouts: number[] = [];
   if (process.platform === 'win32') {
-    t.mock.method(child, 'execFileSync', (file: string) => {
-      assert.match(file, /powershell\.exe$/iu);
-      return owned ? 'True' : 'False';
-    });
+    t.mock.method(
+      child,
+      'execFileSync',
+      (file: string, _args: string[], options: { timeout: number }) => {
+        assert.match(file, /powershell\.exe$/iu);
+        timeouts.push(options.timeout);
+        if (owned === 'timeout') throw Object.assign(new Error(prefix), { code: 'ETIMEDOUT' });
+        return owned ? 'True' : 'False';
+      },
+    );
     syncBuiltinESMExports();
     t.after(() => {
       t.mock.restoreAll();
@@ -71,7 +79,8 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
     python,
     select,
     configured,
-    ownership(value: boolean) {
+    timeouts,
+    ownership(value: boolean | 'timeout') {
       owned = value;
     },
   };
@@ -169,6 +178,44 @@ test('a checkout prefix cannot fall back to a different Python on PATH', (t) => 
   installFixturePytest(prefix);
   assert.equal(JSON.parse(configured().args[1]!).start, python);
 });
+
+test(
+  'Windows asks once per Conda folder per run and a timeout never authorizes Python',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { prefix, python, configured, select, ownership, timeouts } = fixture(t);
+    executable(python);
+    installFixturePytest(prefix);
+    ownership('timeout');
+    const timeout = {
+      code: 'missing_python',
+      message:
+        'Temrax could not determine in time who owns the Conda folder. Run the command again.',
+    };
+    await inCommand(async () => {
+      assert.throws(() => configured({ PATH: dirname(python) }), timeout);
+      dropLive();
+      assert.throws(() => select(), timeout);
+      assert.deepEqual(timeouts, [15_000]);
+    });
+    ownership(true);
+    await inCommand(async () => {
+      assert.equal(select().executable, python);
+      assert.equal(JSON.parse(configured().args[1]!).start, python);
+      const other = join(dirname(prefix), 'other');
+      const next = executable(join(other, 'python.exe'));
+      installFixturePytest(other);
+      assert.equal(select({ CONDA_PREFIX: other }).executable, next);
+      assert.deepEqual(timeouts, [15_000, 15_000, 15_000]);
+    });
+    ownership(false);
+    await inCommand(async () => {
+      assert.throws(() => select(), /folder you own/);
+      assert.throws(() => configured(), /folder you own/);
+      assert.equal(timeouts.length, 4);
+    });
+  },
+);
 
 test('a foreign-owned Conda folder is refused before using its Python', (t) => {
   const { prefix, python, configured, select, ownership } = fixture(t);
