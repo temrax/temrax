@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { executePlan, worktreeCaseCheck } from '../src/index.ts';
@@ -117,4 +117,27 @@ test('a nested worktree reached through a link is refused, while unresolvable pa
   assert.equal(checkDirect(linkRepo, ['one.test.ts']), false);
   assert.equal(checkDirect(root, [join(linkRepo, 'one.test.ts')]), false);
   assert.equal(checkLinked(linkRepo, ['one.test.ts']), false);
+
+  if (process.platform !== 'win32') {
+    const nestedSub = join(root, 'peer tree', 'sub');
+    mkdirSync(nestedSub, { recursive: true });
+    symlinkSync(nestedSub, join(root, 'subdir'), 'dir');
+    const generated = join(root, 'peer tree', 'generated.js');
+    writeFileSync(generated, '// generated\n');
+    for (const check of [checkDirect, checkLinked]) {
+      assert.equal(check(root, ['subdir/../generated.js']), true);
+      assert.equal(check(linkRepo, ['subdir/../generated.js']), true);
+    }
+    rmSync(generated);
+    for (const check of [checkDirect, checkLinked]) {
+      assert.equal(check(root, ['subdir/../generated.js']), true);
+      assert.equal(check(linkRepo, ['subdir/../generated.js']), true);
+      assert.equal(check(root, [`${linkRepo}/subdir/../generated.js`]), true);
+    }
+    assert.equal(checkDirect(root, ['gone-dir/../own.js']), 'unreadable');
+    const appDir = join(root, 'app');
+    mkdirSync(appDir);
+    assert.equal(checkDirect(appDir, ['../own-missing.js']), false);
+    assert.equal(checkDirect(root, ['own-missing.js']), false);
+  }
 });

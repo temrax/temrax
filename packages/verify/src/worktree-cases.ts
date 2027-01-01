@@ -46,6 +46,44 @@ function canonicalPath(target: string): string | null {
   }
 }
 
+/**
+ * Resolves a POSIX path containing `..` segment by segment so symlinks before `..` are followed
+ * before ascending, even when the trailing file no longer exists. Any `..` after an absent segment,
+ * broken link, non-directory traversal, or unreadable entry returns `null`.
+ */
+function canonicalPosixRaw(base: string, source: string): string | null {
+  let current = isAbsolute(source) ? '/' : base;
+  const segments = source.split('/').filter((segment) => segment !== '' && segment !== '.');
+  let missing: string[] | null = null;
+  for (const segment of segments) {
+    if (missing !== null) {
+      if (segment === '..') return null;
+      missing.push(segment);
+      continue;
+    }
+    const next = current === '/' ? '/' + segment : current + '/' + segment;
+    try {
+      current = realpathSync.native(next);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') return null;
+      try {
+        lstatSync(next);
+        return null;
+      } catch (statError) {
+        if (errorCode(statError) !== 'ENOENT') return null;
+      }
+      try {
+        if (!statSync(current).isDirectory()) return null;
+      } catch {
+        return null;
+      }
+      if (segment === '..') return null;
+      missing = [segment];
+    }
+  }
+  return missing === null ? current : join(current, ...missing);
+}
+
 type CaseCheck = (cwd: string, sources: Iterable<string>) => boolean | 'unreadable';
 
 /**
@@ -92,16 +130,11 @@ export function worktreeCaseCheck({
         const path = resolve(base, source);
         if (foreign(path)) return true;
         // On POSIX, `link/../file` follows `link` before ascending, whereas `resolve` collapses `..`
-        // lexically. Check the uncollapsed path when `source` contains `..`.
-        if (process.platform !== 'win32' && /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(source)) {
-          const raw = isAbsolute(source) ? source : base + sep + source;
-          try {
-            if (foreign(realpathSync.native(raw))) return true;
-          } catch (error) {
-            if (errorCode(error) !== 'ENOENT') return 'unreadable';
-          }
-        }
-        const real = canonicalPath(path);
+        // lexically. Resolve segment by segment so deleted files behind `link/..` stay caught.
+        const real =
+          process.platform !== 'win32' && /(?:^|\/)\.\.(?:\/|$)/u.test(source)
+            ? canonicalPosixRaw(base, source)
+            : canonicalPath(path);
         if (real === null) return 'unreadable';
         if (foreign(real)) return true;
       }
