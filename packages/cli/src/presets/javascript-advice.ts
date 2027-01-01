@@ -249,56 +249,6 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
     return `Name its test command, for example ${formatted.options}.`;
   }
 
-  // Case 1b: Direct `node --test` refused for `--test-reporter=...` (e.g. jaydenseric/graphql-upload).
-  if (words[0] === 'node' && words.includes('--test')) {
-    const parsed = inspectScriptLink(links[0]!);
-    if (parsed.kind !== 'runner' || parsed.runner !== 'node' || !parsed.conflict) return null;
-    if (!/^--test-reporter(?:-destination)?(?:=|$)/u.test(parsed.conflict)) return null;
-    const rawArgs = words.slice(1);
-    const hasGlobCoverage = rawArgs.some(
-      (arg) => /^--test-coverage-/u.test(arg) && /[*?[\]]/u.test(arg),
-    );
-    const cleaned: string[] = [];
-    let droppedCoverage = false;
-    for (let i = 0; i < rawArgs.length; i += 1) {
-      const arg = rawArgs[i]!;
-      const [flag, inline] = splitFlag(arg);
-      if (flag === '--test-reporter' || flag === '--test-reporter-destination') {
-        if (inline === undefined) i += 1;
-        continue;
-      }
-      if (
-        hasGlobCoverage &&
-        (flag === '--experimental-test-coverage' || flag.startsWith('--test-coverage-'))
-      ) {
-        if (inline === undefined && flag !== '--experimental-test-coverage') i += 1;
-        droppedCoverage = true;
-        continue;
-      }
-      cleaned.push(arg);
-    }
-    // Put `--test` first, then report flags (via emitTarget's direct node runner), then remaining args.
-    const withoutTest = cleaned.filter((arg) => arg !== '--test');
-    const emitted = emitTarget(
-      { runner: 'node', scope: '.', args: ['--test', ...withoutTest] },
-      undefined,
-      new Set(),
-    );
-    if (typeof emitted === 'string') return null;
-    // `emitTarget` for node puts `--test-reporter=junit --test-reporter-destination=...` before `args`.
-    // Move `--test` before `--test-reporter=junit` for clean standard CLI ordering.
-    const reordered: PresetCommand = {
-      ...emitted,
-      args: ['--test', ...(emitted.args ?? []).filter((arg) => arg !== '--test')],
-    };
-    const formatted = formatCommandOptions([reordered]);
-    if ('value' in formatted) return null;
-    const note = droppedCoverage
-      ? ' Coverage flags with glob patterns are omitted so the line stays shell-safe.'
-      : '';
-    return `Name its test command, for example ${formatted.options}.${note}`;
-  }
-
   return null;
 }
 

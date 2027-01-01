@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { inCommand } from '@temrax/core';
+import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
+import { ownershipDenied } from './adapter-diagnostic.ts';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { image } from './commands/image.ts';
@@ -352,6 +354,11 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
         ...(code ? { code } : {}),
+        ...(error instanceof HelperFailure &&
+          ownershipDenied(error.record) && {
+            cause: 'owner-check',
+            hint: 'Windows could not confirm private ownership and write permissions. Run "temrax doctor" in a regular terminal under the account that owns the Temrax folders.',
+          }),
       }),
     );
     return EXIT.failed;

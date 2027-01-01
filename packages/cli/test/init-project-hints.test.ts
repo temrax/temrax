@@ -7,7 +7,10 @@ import { detectFormatterIndentation } from '../src/init-style.ts';
 import { commands as dart } from '../src/presets/dart.ts';
 import { commands as java } from '../src/presets/java.ts';
 import { pythonInProjectVenvNote } from '../src/python-init-note.ts';
-import { wrapperModeNotes } from '../src/wrapper-mode-note.ts';
+import { nonExecutableWrapperNotes, wrapperModeNotes } from '../src/wrapper-mode-note.ts';
+import { git } from './support/gate-world.ts';
+import { makeRepository } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
 function temporaryFolder(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'temrax-init-'));
@@ -86,6 +89,27 @@ test('Flutter checks the Android debug unit sources and skips device tests', () 
     'android/src/androidTest/java/App.java': 'class App {}',
   });
   assert.equal(typeof dart(device), 'object');
+});
+
+test('Wrapper advice leaves a partly staged gradlew alone', (t) => {
+  const { root, host } = makeHost(t);
+  const folder = makeRepository(root, { gradlew: 'original\n' });
+  const note = () =>
+    nonExecutableWrapperNotes(
+      host,
+      folder,
+      [{ name: 'gradle', tool: './gradlew', format: 'junit-xml', reports: 'stdout' }],
+      true,
+    ).join('\n');
+  assert.match(note(), /git update-index --chmod=\+x gradlew \(index only\)/u);
+  writeFileSync(join(folder, 'gradlew'), 'selected change\n');
+  git(folder, ['add', 'gradlew']);
+  assert.doesNotMatch(note(), /update-index/u);
+  writeFileSync(join(folder, 'gradlew'), 'later edit\n');
+  const advice = note();
+  assert.match(advice, /gradlew.*100644/u);
+  assert.doesNotMatch(advice, /update-index/u);
+  assert.equal(git(folder, ['show', ':gradlew']).trim(), 'selected change');
 });
 
 test('Wrapper advice covers the working file even after the index is executable', (t) => {

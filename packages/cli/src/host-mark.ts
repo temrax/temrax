@@ -106,7 +106,9 @@ async function markPersonal(argv: readonly string[], host: Host): Promise<ExitCo
   if (isCiEnvironment(host.environment))
     throw new CliRefusal('host_in_ci', 'a CI run is never a personal host; no mark was written');
   const location = markLocation(host);
-  createPrivateFolder(dirname(location.file), host.platform, host.environment);
+  // Refuse links before creating anything below them. Check the actual folders again before writing.
+  if (realFolders(location) === null)
+    createPrivateFolder(dirname(location.file), host.platform, host.environment);
   const folders = realFolders(location);
   if (folders === null)
     throw new CliRefusal('mark_unwritable', 'the folders of the mark could not be created');

@@ -297,6 +297,10 @@ If you installed Temrax both globally and in this project, compare `temrax --ver
 `npx temrax --version` in the same terminal before saving settings because 1.5.0 refuses
 configuration version 11, which 1.6.0 and newer versions write.
 
+When the configured commands are ready, `temrax init` suggests `temrax verify check` first
+and includes the same advice in the JSON field `next`. This runs the commands on the current
+checkout, even with uncommitted setup files. A passing check gives no proof for a delivery.
+
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
 An instruction section from an earlier version (between `<!-- temrax:start -->` and
