@@ -1,13 +1,13 @@
 // The command owns the lifetime. A browser request can read a publication but cannot start work.
 import { startedByClient } from '@temrax/telemetry';
 import { isCiEnvironment } from '@temrax/router';
-import { observerProgram } from '@temrax/observer';
+import { liveGitFolders, observerProgram } from '@temrax/observer';
 import { type FSWatcher, lstatSync, watch } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
-import { linkedGitFolder, mainCheckoutFolder, rootState } from '../observe-root.ts';
+import { rootState } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
 import { placesOf, realHome } from '../places.ts';
 import { agentsModel, DEFAULT_CREDENTIAL_NAMES } from './agents-model.ts';
@@ -17,6 +17,7 @@ import type { PageSnapshot, PreviousPage } from './last-page.ts';
 import { liveShell, type PageData } from './page.ts';
 import {
   coversCurrentInput,
+  positionOf,
   projectPosition,
   stopRequested,
   type ReadPosition,
@@ -28,6 +29,7 @@ import { createVerifiedKeyStore, type VerifiedKeyStore } from './verified-keys.t
 
 type OpenBrowser = (address: string, consumed: AbortSignal) => Promise<boolean>;
 type Choice = { readonly open: OpenBrowser } | { readonly reason: string };
+type GitFolders = Awaited<ReturnType<typeof liveGitFolders>>;
 
 export function displayFor(host: Host, repository: string): Choice {
   const env = host.environment;
@@ -87,6 +89,7 @@ type ReaderNotice =
 /** Watch the target and its proofs, not the UI output or the collector's own report files. */
 function watchProject(
   repository: string,
+  folders: GitFolders | undefined,
   configDir: string | undefined,
   changed: (store: boolean) => void,
   lockChanged: () => void,
@@ -114,8 +117,8 @@ function watchProject(
       // Absent Git metadata in an uninitialised project does not prevent displaying its status.
     }
   }
-  const git = join(mainCheckoutFolder(repository), '.git');
-  const local = linkedGitFolder(repository) ?? git;
+  const git = folders?.common ?? join(repository, '.git');
+  const local = folders?.local ?? git;
   const files = new Map<string, string[]>();
   function include(folder: string, ...names: string[]) {
     files.set(folder, [...(files.get(folder) ?? []), ...names]);
@@ -125,6 +128,7 @@ function watchProject(
   include(git, 'HEAD', 'config');
   if (local !== git) include(local, 'HEAD');
   include(local, 'config.worktree');
+  if (folders && !folders.files) include(join(git, 'reftable'), 'tables.list');
   for (const [folder, names] of files)
     observe(folder, folder === git ? [...names, 'packed-refs'] : names);
   observe(
@@ -197,6 +201,7 @@ export function windowsReaderEnvironment(environment: NodeJS.ProcessEnv) {
 function watchPublications(
   argv: readonly string[],
   repository: string,
+  folders: GitFolders | undefined,
   host: Host,
   page: LivePage,
   announce: (result: Result) => void,
@@ -216,7 +221,7 @@ function watchPublications(
   let deferred = false;
   const reader = new Worker(new URL(module, import.meta.url), {
     ...(process.platform === 'win32' && { env: windowsReaderEnvironment(process.env) }),
-    workerData: { argv, flag, published },
+    workerData: { argv, flag, published, git: folders?.files ? folders.common : null },
     stdout: true,
     stderr: true,
   });
@@ -226,7 +231,8 @@ function watchPublications(
   let pending = false;
   let busy = false;
   let lockMoved = false;
-  let projectAtStart: string | null = null;
+  // Undefined forces a read. A null position is unknown and cannot dismiss a notification.
+  let projectAtStart: string | null | undefined;
   let checkProject = true;
   let collectAgentsEpoch = 0;
   const retries = [2_000, 5_000, 10_000];
@@ -238,14 +244,20 @@ function watchPublications(
   function refresh() {
     scheduled = undefined;
     if (stopped || running) return;
+    const notified = pending;
     pending = false;
     if (page.isConnected?.() === false) return;
-    const covered = projectAtStart !== null && read && coversCurrentInput(read);
+    const position = read && positionOf(read);
+    const covered =
+      typeof projectAtStart === 'string' && read && coversCurrentInput(read, position);
     if (covered && !checkProject) return;
     // Take the baseline before collection. A missed edit during the read must remain visible.
     const current = watchers.position();
     checkProject = false;
-    if (covered && current === projectAtStart) return;
+    // A timer needs evidence of movement. A retained inbox entry or unreadable
+    // position alone must not restart the collector every minute.
+    if (current === projectAtStart && (covered || (!notified && position === read?.position)))
+      return;
     projectAtStart = current;
     collectAgentsEpoch = page.agentsEpoch?.() ?? 0;
     running = Promise.withResolvers<void>();
@@ -255,13 +267,17 @@ function watchPublications(
   }
   function changed(store: boolean) {
     if (stopped || page.isConnected?.() === false) return;
-    if (!store) checkProject = true;
+    if (!store) {
+      checkProject = true;
+      // The reader may have seen a transient edit even when it has since been undone.
+      if (running) projectAtStart = undefined;
+    }
     pending = true;
     if (running) return;
     clearTimeout(scheduled);
     scheduled = setTimeout(refresh, 500);
   }
-  const watchers = watchProject(repository, configDir, changed, () => {
+  const watchers = watchProject(repository, folders, configDir, changed, () => {
     // The other collector may finish before its busy reply reaches us. Our own successful
     // collection also moves the lock and must never schedule another collection.
     if (running) lockMoved = true;
@@ -310,7 +326,7 @@ function watchPublications(
           collectAgentsEpoch,
         ) === true;
       if (message.phase === 'fresh' && preservedAgents) {
-        projectAtStart = null;
+        projectAtStart = undefined;
         pending = true;
       }
       if (message.phase === 'prior') page.refreshing();
@@ -328,7 +344,7 @@ function watchPublications(
     if (message.kind === 'failed') {
       failed(message.result, message.message);
       // A failed attempt never proves we caught up, even if the journal did not move.
-      projectAtStart = null;
+      projectAtStart = undefined;
       const delay = retries[failures++] ?? 30_000;
       if (busy && lockMoved) changed(true);
       else scheduled = setTimeout(refresh, delay);
@@ -336,6 +352,7 @@ function watchPublications(
     }
     failures = 0;
     if (pending) changed(true);
+    else if (checkProject) refresh();
   });
   // The tab keeps its last figures and tells the user to restart when the reader dies.
   function lostReader() {
@@ -354,8 +371,7 @@ function watchPublications(
   return {
     checkInputs() {
       checkProject = true;
-      if (running) pending = true;
-      else if (!scheduled) refresh();
+      if (!running && !scheduled) refresh();
     },
     get collecting() {
       return running?.promise;
@@ -548,9 +564,11 @@ export async function runLivePage(
       page.readerStopped(reason);
     };
     try {
+      const folders = await liveGitFolders(repository, gitOption).catch(() => undefined);
       reader = watchPublications(
         argv,
         repository,
+        folders,
         host,
         page,
         announce,
