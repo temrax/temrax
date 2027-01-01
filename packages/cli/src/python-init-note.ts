@@ -9,7 +9,6 @@ import { CliRefusal } from './outcome.ts';
 import {
   resolveOptionalPythonEnvironment,
   runsPytest,
-  usesConda,
   type CheckedPythonEnvironment,
 } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
@@ -74,7 +73,13 @@ export function createInitPythonLookup(
   resolveEnv: typeof resolveOptionalPythonEnvironment = resolveOptionalPythonEnvironment,
 ): InitPythonLookup {
   const cache = new Map<string, PythonLookupResult>();
-  let git: string | null = null;
+  let git: string | undefined;
+  const candidate = {
+    repository: root,
+    get git() {
+      return (git ??= gitExecutable(host, parseOptions([], {})));
+    },
+  };
   return {
     resolve(toolName, cwd, requiresPytest) {
       const hasOverride = Boolean(host.environment['TEMRAX_PYTHON']);
@@ -85,11 +90,9 @@ export function createInitPythonLookup(
       if (cached !== undefined) return cached;
       let result: PythonLookupResult;
       try {
-        const external = hasOverride || usesConda(host.environment);
-        git ??= external ? '' : gitExecutable(host, parseOptions([], {}));
         result = {
           outcome: 'resolved',
-          environment: resolveEnv({ repository: root, git }, host.environment, host.platform, {
+          environment: resolveEnv(candidate, host.environment, host.platform, {
             allowFlagHint: false,
             requiresPytest,
             cwd,
@@ -216,7 +219,7 @@ export function pythonInProjectVenvNote(
   if (VIRTUAL_ENV) {
     inProject = inside(VIRTUAL_ENV);
     if (inProject === null) return null;
-  } else if (!CONDA_PREFIX) {
+  } else {
     const folders = new Set<string>(['.']);
     for (const command of commands) {
       if (
