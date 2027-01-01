@@ -59,13 +59,17 @@ test('after a red run that nobody heard of, the next start says it and runs as a
   assert.equal(second.exit, EXIT.domainBlocked);
   assert.equal(second.answer.reason, 'red_evidence');
 
-  // A damaged file, the record of another commit and one that cannot be a record say nothing.
+  // A damaged file, the record of another commit and one that cannot be a record say nothing. No
+  // earlier run ended at a time that does not exist, or one second after now.
   const ended = { ended: '2027-01-02T02:24:14.000Z', passed: true, failed: [], more: 0 };
   for (const damaged of [
     '{"ended":',
     'null',
     JSON.stringify({ ...ended, commit: world.base }),
     JSON.stringify({ ...ended, commit: world.head, ended: 'yesterday' }),
+    JSON.stringify({ ...ended, commit: world.head, ended: '2027-99-90T55:87:00.000Z' }),
+    JSON.stringify({ ...ended, commit: world.head, ended: '2027-02-30T02:24:14.000Z' }),
+    JSON.stringify({ ...ended, commit: world.head, ended: '2027-01-02T02:24:15.000Z' }),
   ]) {
     writeFileSync(record(world.head), damaged);
     const result = await again();

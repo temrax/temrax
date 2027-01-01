@@ -50,15 +50,17 @@ export function rememberRun(
   }
 }
 
-function earlierRun(home: string, commit: string): string | null {
+function earlierRun(home: string, commit: string, now: Date): string | null {
   try {
     const file = fileOf(home, commit);
     const stats = lstatSync(file);
     if (!stats.isFile() || stats.size > LIMIT_BYTES) return null;
     const record = JSON.parse(readFileSync(file, 'utf8'));
     const { ended, passed, failed, more } = record;
-    const when = typeof ended === 'string' ? /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d):/u.exec(ended) : null;
-    if (record.commit !== commit || when === null || typeof passed !== 'boolean') return null;
+    if (record.commit !== commit || typeof passed !== 'boolean') return null;
+    // Only a moment that exists and has passed, written as this program writes it.
+    const at = typeof ended === 'string' ? Date.parse(ended) : NaN;
+    if (!(at <= now.getTime()) || new Date(at).toISOString() !== ended) return null;
     const name = Array.isArray(failed) && typeof failed[0] === 'string' ? failed[0] : null;
     const others = Number.isSafeInteger(more) && more > 0 ? `, and ${more} more` : '';
     const how = passed
@@ -66,7 +68,7 @@ function earlierRun(home: string, commit: string): string | null {
       : name === null
         ? 'the checks did not pass'
         : `a test failed (${cleanName(name)}${others})`;
-    return `An earlier run for this commit ended ${when[1]} ${when[2]} UTC: ${how}.`;
+    return `An earlier run for this commit ended ${ended.slice(0, 10)} ${ended.slice(11, 16)} UTC: ${how}.`;
   } catch {
     return null;
   }
@@ -74,10 +76,10 @@ function earlierRun(home: string, commit: string): string | null {
 
 /** Says how the last run for this commit ended, where the progress of `deliver` is said. */
 export function sayEarlierRun(
-  host: Pick<Host, 'home' | 'terminal' | 'output'>,
+  host: Pick<Host, 'home' | 'now' | 'terminal' | 'output'>,
   commit: string,
 ): void {
-  const sentence = earlierRun(host.home, commit);
+  const sentence = earlierRun(host.home, commit, host.now?.() ?? new Date());
   if (sentence === null) return;
   try {
     const terminal = host.terminal?.();
