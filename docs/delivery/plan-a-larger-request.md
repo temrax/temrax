@@ -12,6 +12,7 @@ raw request
   -> temrax-define M1     maps promises and shared rules to checks, existing behavior or the remainder
   -> temrax-define M1.1   records observable acceptance in a pull request or empty commit
   -> temrax-ship M1.1     builds, proves each claim, ticks the package and delivers
+  -> temrax-ship M1       ships the first open package or runs independent acceptance
 ```
 
 Only `temrax-spec` asks you to confirm the plan. The agent records routine choices and rejected
@@ -50,6 +51,7 @@ signals a Python project.
 | `docs/plan/SOURCE.md`, `SOURCE-2.md`, ... | `temrax-spec`                  | Pasted text, verbatim. Never overwrite it. Number later inputs and link files already in the repository. |
 | `docs/plan/PLAN.md`                       | `temrax-spec`                  | Outcome, contexts, milestones (`M1`..`Mn`), decisions, `Already there` and `Remainder`. No live status.  |
 | `docs/plan/M<n>.md`                       | `temrax-define`, `temrax-ship` | One file per milestone. Each delivery ticks its own package `- [x] delivered` in the same change.        |
+| `docs/plan/M<n>-ACCEPTANCE.md`            | `temrax-ship`                  | Independent results by requirement. Keep the original observations when recording a replay.              |
 
 - **Never renumber or reuse IDs.** Pull requests and commits point to `M1` or `M1.1`. A dropped
   milestone keeps its ID with `- Dropped: <reason>`. A dropped package keeps its ID with
@@ -131,6 +133,8 @@ doesn't count. Here is part of `docs/plan/M1.md`.
 
 Plan: [PLAN.md](PLAN.md) · Base: `4f2a91c`
 
+- [ ] accepted
+
 ### M1.1 Staff see all gear from the spreadsheet
 
 - [ ] delivered
@@ -165,10 +169,28 @@ Tick `docs/plan/M1.md` and run `npx temrax deliver`.
 
 ## When a milestone is finished
 
-Temrax checks each package, not yet the finished milestone as a whole. Often one agent wrote the
-criterion, the test and the code. If it misread the request, all three can agree and be wrong.
+“Verified” applies to a package. The same agent may have misunderstood the request in its
+criterion, test and code. A separate acceptance checks the running program against the request.
 
-So let a stranger accept the milestone:
+Run `/temrax-ship M1` to ship the first open package. Once the last package lands, open a fresh
+session with a provider that built none of the packages and run `/temrax-ship M1` there. If you
+only have one provider, start a fresh session and record “same provider”. If the builders are
+unknown, the agent asks you once.
+
+The agent reads the original request, later changes and startup instructions first. It finishes
+its list before opening the plan, code, tests or reports. It records the commit, provider, date,
+number played, steps, expected and observed values and verdicts in `docs/plan/M1-ACCEPTANCE.md`.
+Each failed case becomes a new package in `docs/plan/M1.md` with that case as its `Check`.
+The agent records deliberate exclusions. Dropping a requirement needs your approval. An unplayed
+requirement stays open. Land the plan changes with `Criterion none: only the plan`.
+
+After the fixes land, have a fresh independent session run `/temrax-ship M1` again. It replays
+only the failed cases and adds the new observations to the record. When every required case holds, replace the milestone's open box with
+`- [x] accepted: <provider>, <commit>, <n> of <m> played`.
+
+### Without the installed commands
+
+Use this order to run the same check manually.
 
 1. Open a fresh session with an agent of another provider, in an empty folder outside your
    repository.

@@ -183,6 +183,30 @@ test('init renews the published SHIP files and procedure of 1.6.4', async (t) =>
 
 const defineFiles = skillFiles.filter(({ name }) => name.endsWith('/temrax-define/SKILL.md'));
 
+test('init renews both complete pre-acceptance methods and keeps the package box separate', async (t) => {
+  const old = new Set([
+    '5b1955493bc34866aee249bfe58cf0576f6880a0677acf8a6b536c3fff75654a',
+    '96472a092b9ecc87826d6fdc294e87a9805d83f29f5de0eec386350321dce978',
+  ]);
+  const methods = skillFiles.filter((file) => /temrax-(define|ship)\/SKILL\.md$/u.test(file.name));
+  assert.equal(methods.length, 4);
+  const earlier = methods.map(({ name, previous }) => {
+    const text = previous.find((entry) =>
+      old.has(createHash('sha256').update(entry).digest('hex')),
+    );
+    assert.ok(text, name);
+    return [name, text] as const;
+  });
+  const p = project(t, { ...files, ...Object.fromEntries(earlier) });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const { name, text } of methods) {
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+    if (name.includes('define'))
+      assert.match(text, /- \[ \] accepted[\s\S]+### M2\.1[\s\S]+- \[ \] delivered/u);
+    else assert.match(text, /M2-ACCEPTANCE\.md/u);
+  }
+});
+
 test('both DEFINE files ask for agreement across places for one choice, including a past date', () => {
   assert.equal(defineFiles.length, 2);
   for (const { name, text } of defineFiles) {

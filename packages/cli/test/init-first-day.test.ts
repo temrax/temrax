@@ -192,7 +192,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 13);
+  assert.equal(previousProcedures.length, 14);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);
