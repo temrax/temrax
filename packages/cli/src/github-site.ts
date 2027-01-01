@@ -312,7 +312,7 @@ export async function pinnedGithubHost(
   try {
     return (await findPinnedInSnapshot(site.refs, site.readConfig))?.host ?? null;
   } catch (error) {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git, repo.repository));
     throw error;
   }
 }
@@ -382,7 +382,7 @@ export async function checkTipHost(repo: GitRepository, tip: string, expected: s
   try {
     pinned = (await hostAt(repo, tip)) ?? publicHost;
   } catch (error) {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git, repo.repository));
     if (error instanceof ConfigRefusal) {
       const message = baseCure('configuration_refused', { code: error.code });
       if (message) throw new CliRefusal('base_changed', message, error.issue);

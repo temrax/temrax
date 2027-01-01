@@ -107,6 +107,7 @@ import {
   usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
@@ -696,6 +697,7 @@ function runView(
   verification: Verification,
   planned: PlannedChange,
   dirty: DirtyTreeStatus | null,
+  lockedHint: string | null,
 ) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
@@ -718,7 +720,7 @@ function runView(
     ...(verification.result.reason === 'dirty_tree_line_endings' ||
     verification.result.reason === 'dirty_tree'
       ? {
-          hint: treeDifferenceHint(verification.result.reason, dirty),
+          hint: lockedHint ?? treeDifferenceHint(verification.result.reason, dirty),
         }
       : {}),
     counts: verification.result.counts,
@@ -752,6 +754,7 @@ async function causeView(
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
   dirty: DirtyTreeStatus | null,
+  lockedHint: string | null,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -782,34 +785,36 @@ async function causeView(
       return { hint: cures.unknownWorktrees, ...red, ...answer };
   }
   const cure = verification.gitFailed
-    ? gitCure(planned.candidate.git)
-    : staleTracked !== null
-      ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
-      : // A command that leaves files behind makes its own plan stale.
-        onlyUntrackedDirty || reason === 'stale_plan'
-        ? await untrackedCure(planned.candidate, candidate)
-        : runCure(
-            reason,
-            launchers
-              .filter(({ outcome }) => outcome !== 'bound')
-              .map((entry) => entry.package ?? entry.tool),
-            answer.commands,
-            red.failures,
-            run?.outcome === 'executed' ? run.unread : [],
-            (await timeWasUp(verification, places.evidence))
-              ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-              : null,
-            reason === 'no_results'
-              ? await unmatchedPytestCase(
-                  verification,
-                  basePlan.steps,
-                  places.evidence,
-                  planned.reportRoot,
-                )
-              : null,
-            process.platform,
-            commands.firstFailed,
-          );
+    ? gitCure(planned.candidate.git, planned.candidate.repository)
+    : lockedHint !== null
+      ? lockedHint
+      : staleTracked !== null
+        ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
+        : // A command that leaves files behind makes its own plan stale.
+          onlyUntrackedDirty || reason === 'stale_plan'
+          ? await untrackedCure(planned.candidate, candidate)
+          : runCure(
+              reason,
+              launchers
+                .filter(({ outcome }) => outcome !== 'bound')
+                .map((entry) => entry.package ?? entry.tool),
+              answer.commands,
+              red.failures,
+              run?.outcome === 'executed' ? run.unread : [],
+              (await timeWasUp(verification, places.evidence))
+                ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+                : null,
+              reason === 'no_results'
+                ? await unmatchedPytestCase(
+                    verification,
+                    basePlan.steps,
+                    places.evidence,
+                    planned.reportRoot,
+                  )
+                : null,
+              process.platform,
+              commands.firstFailed,
+            );
   return {
     ...(cure === null
       ? {}
@@ -851,7 +856,8 @@ async function defaultVerification(host: Host, operation: 'plan' | 'run'): Promi
     if (keys.length > 0) throw new CliRefusal('unsafe_git_configuration', cures.gitSettings(keys));
     target = await originDefault(repository, git);
   } catch (error) {
-    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
+    if (error instanceof VerifyRefusal)
+      throw refusedBy(error, git, 'verification refused', repository);
     throw error;
   }
   if (target === null) {
@@ -1017,7 +1023,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           error.issue,
         );
       if (error instanceof VerifyRefusal)
-        throw refusedBy(error, request.git, 'verification refused');
+        throw refusedBy(error, request.git, 'verification refused', request.repository);
       throw error;
     }
   }
@@ -1251,7 +1257,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
     return confirmed ? EXIT.passed : EXIT.domainBlocked;
   } catch (error) {
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, git, 'the confirmation was not read');
+      throw refusedBy(error, git, 'the confirmation was not read', repository);
     throw error;
   }
 }
@@ -1551,7 +1557,7 @@ async function operateIn(
       return EXIT.domainBlocked;
     }
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, candidate.git, 'verification refused');
+      throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
     throw error;
   }
   // Keep the report directory alive through the last adapter read.
@@ -1619,7 +1625,7 @@ async function operateIn(
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-        throw refusedBy(error, candidate.git, 'verification refused');
+        throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
       throw error;
     }
     const view = planView(planned, request.contract);
@@ -1728,7 +1734,7 @@ async function operateIn(
         journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
-          throw refusedBy(error, candidate.git, 'the plan was not stored');
+          throw refusedBy(error, candidate.git, 'the plan was not stored', candidate.repository);
         throw error;
       }
     }
@@ -1766,7 +1772,22 @@ async function operateIn(
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
-    const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
+    const lockedHint =
+      !verification.gitFailed && verification.result.reason === 'dirty_tree'
+        ? lockedFileCure(request.repository, {
+            git: request.git,
+            candidates: dirty?.trackedOrStaged,
+          })
+        : null;
+    const cause = await causeView(
+      verification,
+      planned,
+      places,
+      bound.report,
+      commands,
+      dirty,
+      lockedHint,
+    );
     let imageChecks = 0;
     if (images) {
       images.invalidate();
@@ -1826,7 +1847,7 @@ async function operateIn(
         outcome: verification.result.verdict,
         submodules: planned.submodules,
         plan: view,
-        ...runView(verification, planned, dirty),
+        ...runView(verification, planned, dirty, lockedHint),
         imageChecks,
         ...cause,
         ...omissions,
