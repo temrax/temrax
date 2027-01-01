@@ -851,7 +851,8 @@ async function defaultVerification(host: Host, operation: 'plan' | 'run'): Promi
     if (keys.length > 0) throw new CliRefusal('unsafe_git_configuration', cures.gitSettings(keys));
     target = await originDefault(repository, git);
   } catch (error) {
-    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
+    if (error instanceof VerifyRefusal)
+      throw refusedBy(error, git, 'verification refused', repository);
     throw error;
   }
   if (target === null) {
@@ -1017,7 +1018,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           error.issue,
         );
       if (error instanceof VerifyRefusal)
-        throw refusedBy(error, request.git, 'verification refused');
+        throw refusedBy(error, request.git, 'verification refused', request.repository);
       throw error;
     }
   }
@@ -1551,7 +1552,7 @@ async function operateIn(
       return EXIT.domainBlocked;
     }
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, candidate.git, 'verification refused');
+      throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
     throw error;
   }
   // Keep the report directory alive through the last adapter read.

@@ -85,6 +85,7 @@ import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { safeDirtyTreeStatus, treeDifferenceHint, verifyMerge } from './verify.ts';
 import { postMergeNext } from './deliver-next.ts';
@@ -252,6 +253,8 @@ function readCheckedGit(repo: GitRepository, args: readonly string[]): string | 
 }
 
 function notCheckoutMessage(repo: GitRepository): string {
+  const advice = projectOwnerAdvice(repo);
+  if (advice) return advice;
   const deliver = temraxCommand('deliver');
   return readCheckedGit(repo, ['rev-parse', '--is-bare-repository'])?.trim() === 'true'
     ? `This folder is a bare Git repository, not a working checkout. Clone it first, then run "${deliver}" in the clone's root folder.`
