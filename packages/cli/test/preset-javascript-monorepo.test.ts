@@ -5308,10 +5308,40 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
   assert.deepEqual(optionalEnvE2e.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
 });
 
-test('JavaScript preset deduplicates subset and mergeConfig Vitest configurations without dropping distinct suites', () => {
-  // 1. SubBoost/subboost shape: no root "test" script; default vitest.config.ts covers
-  //    vitest.core.config.ts, and vitest.coverage.ts extends vitest.config.ts via mergeConfig
-  //    with coverage thresholds -> emit only test:coverage once (not 3 overlapping runs).
+test('Vitest scripts with the same files need the same configuration to run once', () => {
+  const base = "export default { test: { include: ['test/*.test.ts'] } };";
+  const scripts = (second: string, selection = '') => {
+    const plan = planPure({
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'vitest run' + selection,
+          'test:second': 'vitest run --config vitest.extra.config.ts' + selection,
+        },
+        devDependencies: { vitest: '4.1.10' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'vitest.config.ts': base,
+      'vitest.extra.config.ts': second,
+      'setup.ts': 'globalThis.extra = true;',
+      'test/a.test.ts': '',
+    });
+    assert.ok(typeof plan !== 'string', String(plan));
+    return plan.commands.map(scriptKeyOfCommand);
+  };
+  assert.deepEqual(scripts(base.replace('include:', "setupFiles: ['./setup.ts'], include:")), [
+    'test',
+    'test:second',
+  ]);
+  assert.deepEqual(scripts(base.replace('test:', "define: { FLAG: 'true' }, test:")), [
+    'test',
+    'test:second',
+  ]);
+  assert.deepEqual(scripts(base), ['test']);
+  assert.deepEqual(scripts(base, ' --project unit'), ['test']);
+});
+
+test('Vitest subsets and merged configurations each keep their own script', () => {
+  // The unit, core and coverage scripts use three different configurations.
   const subboost = planPure({
     'package.json': JSON.stringify({
       name: 'subboost',
@@ -5369,7 +5399,10 @@ test('JavaScript preset deduplicates subset and mergeConfig Vitest configuration
     'test/extra.test.ts': '',
   });
   assert.ok(typeof subboost !== 'string', String(subboost));
-  assert.deepEqual(subboost.commands.map(scriptKeyOfCommand), ['test:coverage']);
+  const [unit, ...extra] = subboost.commands;
+  assert.equal(unit?.tool, 'npx');
+  assert.deepEqual(unit?.args?.slice(0, 3), ['--no-install', 'vitest', 'run']);
+  assert.deepEqual(extra.map(scriptKeyOfCommand).sort(), ['test:core', 'test:coverage']);
   assert.equal(subboost.notRun, undefined, JSON.stringify(subboost.notRun));
 
   // 2. Negative twin A: disjoint Vitest include globs both run.

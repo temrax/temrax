@@ -47,8 +47,7 @@ import {
   targetBuildsScope,
   vitestBrowserConfigState,
   vitestBrowserProvider,
-  vitestConfigCovers,
-  vitestConfigExtends,
+  sameVitestConfig,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
   vitestModeArg,
@@ -937,20 +936,12 @@ function isTargetCovered(
     }
     if (runner === 'node' && nodeFilesCovered(existing, target, paths)) return true;
     if ((!coverage || existing.coverage) && coversExclusions(existing, target)) return true;
-    if (filtered || hasSuiteFilter(existingArgs)) {
-      return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
-    }
-    if (coverage && !sameTestSelection(existing, target)) return false;
-    const existingCfg = existing.config ?? configArgFrom(existingArgs);
-    const sameConfig = cfg
-      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
-      : !configArgFrom(existingArgs);
     if (
       runner === 'vitest' &&
       !existing.projects &&
       existing.scope === scope &&
-      testSelection(existing, { ignoreConfig: true }) === '' &&
-      testSelection(target, { ignoreConfig: true }) === ''
+      testSelection(existing, { ignoreConfig: true }) ===
+        testSelection(target, { ignoreConfig: true })
     ) {
       const existingVitestCfg = effectiveVitestConfigPath(
         existing.scope,
@@ -959,15 +950,29 @@ function isTargetCovered(
         paths,
         memberMap,
       );
-      const targetVitestCfg = effectiveVitestConfigPath(scope, args, undefined, paths, memberMap);
+      const targetVitestCfg = effectiveVitestConfigPath(
+        scope,
+        args,
+        target.config,
+        paths,
+        memberMap,
+      );
       if (
         existingVitestCfg &&
         targetVitestCfg &&
-        vitestConfigCovers(existingVitestCfg, targetVitestCfg, paths, read)
+        sameVitestConfig(existingVitestCfg, targetVitestCfg, read)
       ) {
         return true;
       }
     }
+    if (filtered || hasSuiteFilter(existingArgs)) {
+      return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
+    }
+    if (coverage && !sameTestSelection(existing, target)) return false;
+    const existingCfg = existing.config ?? configArgFrom(existingArgs);
+    const sameConfig = cfg
+      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
+      : !configArgFrom(existingArgs);
     // Two non-Mocha commands prove the same tests only when their configs match and their
     // selections are identical after stripping the few non-selecting execution flags (or an
     // unfiltered whole-suite Jest/Vitest run covers a plain positional path subset with no flags).
@@ -1521,53 +1526,9 @@ function scanExtraScripts(
             }
             break;
           }
-          let upgradeIndex = target.coverage
+          const upgradeIndex = target.coverage
             ? planned.findIndex((entry) => sameTestSelection(entry, target))
             : -1;
-          const isSpecialVitestKey =
-            /^test[:_-](?:e2e|browser|visual|dts|types?)(?:[:_-]|$)/iu.test(key);
-          if (
-            upgradeIndex < 0 &&
-            target.runner === 'vitest' &&
-            !isSpecialVitestKey &&
-            !hasSuiteFilter(target.args ?? []) &&
-            !hasRunnerPositionals(target.args ?? []) &&
-            vitestProjectArgs(target.args ?? []).length === 0
-          ) {
-            const targetVitestCfg = effectiveVitestConfigPath(
-              target.scope,
-              target.args ?? [],
-              target.config,
-              paths,
-              memberMap,
-            );
-            if (targetVitestCfg && testSelection(target, { ignoreConfig: true }) === '') {
-              upgradeIndex = planned.findIndex((entry) => {
-                if (
-                  entry.runner !== 'vitest' ||
-                  entry.scope !== target.scope ||
-                  entry.projects ||
-                  (entry.wrapped && !target.wrapped) ||
-                  hasSuiteFilter(entry.args ?? []) ||
-                  hasRunnerPositionals(entry.args ?? []) ||
-                  vitestProjectArgs(entry.args ?? []).length > 0 ||
-                  testSelection(entry, { ignoreConfig: true }) !== ''
-                ) {
-                  return false;
-                }
-                const entryCfg = effectiveVitestConfigPath(
-                  entry.scope,
-                  entry.args ?? [],
-                  entry.config,
-                  paths,
-                  memberMap,
-                );
-                return (
-                  entryCfg !== null && vitestConfigExtends(targetVitestCfg, entryCfg, paths, read)
-                );
-              });
-            }
-          }
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
           if (nestedDirs.has(target.scope)) ctx.coveredNested?.add(target.scope);

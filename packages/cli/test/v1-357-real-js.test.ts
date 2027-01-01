@@ -678,7 +678,8 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
     }),
     'package-lock.json': '{"lockfileVersion":3}\n',
     'configs/node.ts': 'export default { test: { projects: [{ test: { name: "unit" } }] } };\n',
-    'configs/dom.ts': 'export default { test: { projects: [{ test: { name: "unit" } }] } };\n',
+    'configs/dom.ts':
+      'export default { test: { projects: [{ test: { name: "unit", environment: "jsdom" } }] } };\n',
     'test/a.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
   };
   const vitestCfgPlan = jsCommands({
