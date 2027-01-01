@@ -47,5 +47,22 @@ function check(number, path) {
 
 if (folders < 1) WScript.Quit(1);
 check(1, WScript.Arguments(0));
+// A rename by leaf name cannot move the source into an existing directory.
+// The FileSystemObject refuses an existing name, including a regular file.
+if (folders === 3 && WScript.Arguments(2) === 'publish') {
+  var staged = fs.GetFolder(WScript.Arguments(0));
+  var name = WScript.Arguments(3);
+  if (!name || name !== fs.GetFileName(name) || staged.Files.Count || staged.SubFolders.Count)
+    WScript.Quit(1);
+  try {
+    staged.Name = name;
+  } catch (error) {
+    if (!fs.FolderExists(fs.BuildPath(staged.ParentFolder.Path, name))) WScript.Quit(1);
+    WScript.StdOut.WriteLine('competing');
+    WScript.Quit(0);
+  }
+  WScript.StdOut.WriteLine('published');
+  WScript.Quit(0);
+}
 for (var next = 2; next <= folders; next++) check(next, WScript.Arguments(next));
 WScript.StdOut.WriteLine('checked ' + folders);
