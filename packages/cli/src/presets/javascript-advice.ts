@@ -30,6 +30,7 @@ import {
 } from './javascript-project.ts';
 import {
   DEV_FLAG,
+  hasStepsBesideNodeTest,
   expandRunAll,
   followScriptHop,
   followWrappedScriptHop,
@@ -37,7 +38,6 @@ import {
   hasUnitRunnerInScript,
   inspectScriptLink,
   isArglessHelperScript,
-  nodeBuildScript,
   resolveScript,
   splitAndChain,
   stripCoverageWrapper,
@@ -247,56 +247,6 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
     const formatted = formatCommandOptions([emitted]);
     if ('value' in formatted) return null;
     return `Name its test command, for example ${formatted.options}.`;
-  }
-
-  // Case 1b: Direct `node --test` refused for `--test-reporter=...` (e.g. jaydenseric/graphql-upload).
-  if (words[0] === 'node' && words.includes('--test')) {
-    const parsed = inspectScriptLink(links[0]!);
-    if (parsed.kind !== 'runner' || parsed.runner !== 'node' || !parsed.conflict) return null;
-    if (!/^--test-reporter(?:-destination)?(?:=|$)/u.test(parsed.conflict)) return null;
-    const rawArgs = words.slice(1);
-    const hasGlobCoverage = rawArgs.some(
-      (arg) => /^--test-coverage-/u.test(arg) && /[*?[\]]/u.test(arg),
-    );
-    const cleaned: string[] = [];
-    let droppedCoverage = false;
-    for (let i = 0; i < rawArgs.length; i += 1) {
-      const arg = rawArgs[i]!;
-      const [flag, inline] = splitFlag(arg);
-      if (flag === '--test-reporter' || flag === '--test-reporter-destination') {
-        if (inline === undefined) i += 1;
-        continue;
-      }
-      if (
-        hasGlobCoverage &&
-        (flag === '--experimental-test-coverage' || flag.startsWith('--test-coverage-'))
-      ) {
-        if (inline === undefined && flag !== '--experimental-test-coverage') i += 1;
-        droppedCoverage = true;
-        continue;
-      }
-      cleaned.push(arg);
-    }
-    // Put `--test` first, then report flags (via emitTarget's direct node runner), then remaining args.
-    const withoutTest = cleaned.filter((arg) => arg !== '--test');
-    const emitted = emitTarget(
-      { runner: 'node', scope: '.', args: ['--test', ...withoutTest] },
-      undefined,
-      new Set(),
-    );
-    if (typeof emitted === 'string') return null;
-    // `emitTarget` for node puts `--test-reporter=junit --test-reporter-destination=...` before `args`.
-    // Move `--test` before `--test-reporter=junit` for clean standard CLI ordering.
-    const reordered: PresetCommand = {
-      ...emitted,
-      args: ['--test', ...(emitted.args ?? []).filter((arg) => arg !== '--test')],
-    };
-    const formatted = formatCommandOptions([reordered]);
-    if ('value' in formatted) return null;
-    const note = droppedCoverage
-      ? ' Coverage flags with glob patterns are omitted so the line stays shell-safe.'
-      : '';
-    return `Name its test command, for example ${formatted.options}.${note}`;
   }
 
   return null;
@@ -984,32 +934,19 @@ function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
   return null;
 }
 
-/** The script, the ignored report and the setup for a build before `node --test`, or `null`. */
-export function nodeBuildLines(
-  scripts: Readonly<Record<string, string>>,
-  manager: string,
-): string | null {
-  const script = nodeBuildScript(scripts);
-  return script === null
-    ? null
-    : `Add this entry to "scripts" in package.json.\n"test:temrax": ${JSON.stringify(script)}\n` +
-        'Add temrax-report.xml to .gitignore and run\n' +
-        `temrax init --test-command "${manager} run test:temrax" --test-reports "temrax-report.xml"`;
-}
+/**
+ * For a build or another step beside `node --test`. It holds no ready command: a new test command ends the checks
+ * that the Node adapter runs, and only the default branch shows which they are.
+ */
+export const NODE_BUILD_ADVICE =
+  'Change the setup on the default branch, because it decides how a change is tested: name one script of your own in "evidence.stack" of temrax.config.json, with the "command" adapter and schemaVersion 10 or later. ' +
+  'Join with && in this script all that has to stay checked: the build, the type check (tsc --noEmit -p) for every tsconfig.json of this branch and of the default branch, every other check, and all tests with a JUnit XML report.';
 
 export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
   if (/Plug'n'Play/u.test(input.refusal)) return null;
 
-  if (
-    input.pm &&
-    input.pm !== 'bun' &&
-    input.refusal.startsWith('Script "test" in package.json ')
-  ) {
-    const manager = input.pm.startsWith('yarn') ? 'yarn' : input.pm;
-    const lines = nodeBuildLines(scriptsOf(input.root), manager);
-    if (lines)
-      return `${lines}\nLand this setup on the default branch first, keeping its current test script.`;
-  }
+  const members = input.members.map(({ manifest }) => scriptsOf(manifest));
+  if (hasStepsBesideNodeTest(scriptsOf(input.root), members)) return NODE_BUILD_ADVICE;
 
   // 0. Refused nested subproject `&&` chain with a clean runner step (e.g. frontend `vitest && tsx`).
   const nestedAdvice = buildNestedSubprojectAdvice(input);

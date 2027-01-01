@@ -321,23 +321,12 @@ const procedure164 = [
   ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), namedCriteriaProcedure);
 
-export const previousProcedures = [
-  ...earlierProcedures,
-  versionOneOne,
-  sandboxProcedure,
-  targetBranchProcedure,
-  criteriaProcedure,
-  promptFirstProcedure,
-  namedCriteriaProcedure,
-  procedure164,
-];
-
 export const reviewOrder =
   'With reviews enabled (`temrax agents`), start reviews requested by `temrax review status` alongside tests and await approval before `temrax deliver`.';
 // Agents ran the whole suite, and the delivery ran it again.
 export const testOrder = 'Run only affected tests: `temrax deliver` runs all.';
 
-export const procedure = procedure164
+const packageProcedure = procedure164
   .replace(
     'Assert each value before reporting it under that name (`temrax deliver --help` shows examples). Report what the test measured, never the expected text itself.',
     'Assert each value, then report the measurement by name, never the expected text (see `temrax deliver --help`).',
@@ -356,4 +345,27 @@ Only if delivery asks for a review, use \`temrax review run\`,
 with \`--author <family>\` if it asks who wrote, its files outside the checkout.
 Fix blockers and majors, then retry delivery. Limit follow-ups to fixes.`,
     '',
+  );
+
+export const previousProcedures = [
+  ...earlierProcedures,
+  // Keep the published versions at the end for upgrade checks.
+  packageProcedure,
+  versionOneOne,
+  sandboxProcedure,
+  targetBranchProcedure,
+  criteriaProcedure,
+  promptFirstProcedure,
+  namedCriteriaProcedure,
+  procedure164,
+];
+
+export const procedure = packageProcedure
+  .replace(
+    'If blocked, request permission for this `temrax` command alone outside the sandbox.',
+    'Request permission per blocked `temrax` command outside sandbox.',
+  )
+  .replace(
+    "A QA plan's expected values are the oracle.",
+    "A QA plan's expected values are the oracle.\nAccept milestones independently with `/temrax-ship M2`.",
   );

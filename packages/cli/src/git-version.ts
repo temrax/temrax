@@ -6,6 +6,7 @@ import type { ConfigIssue } from '@temrax/schema/config';
 import { gitEnvironment, VerifyRefusal } from '@temrax/verify';
 import { clientAdvice, type ClientHost } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 
 /** `git --attr-source` came with it. A checkout with other line ends than its commit needs it. */
 const TO_VERIFY = [2, 41] as const;
@@ -85,9 +86,13 @@ export const refusedBy = (
   { code, issue }: { readonly code: string; readonly issue?: ConfigIssue },
   git: string,
   what: string,
+  repository?: string,
 ) =>
   code === 'git_failed'
-    ? new CliRefusal(code, gitCure(git))
+    ? new CliRefusal(
+        code,
+        (repository ? projectOwnerAdvice({ git, repository }) : null) ?? gitCure(git),
+      )
     : new CliRefusal('verify_refused', `${what}: ${code}`, issue);
 
 export const isGitFailure = (error: unknown) =>

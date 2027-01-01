@@ -84,9 +84,14 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
   return [...folders].filter((folder) => !isAbsolute(folder) && !/^\.{1,2}(?:\/|$)/u.test(folder));
 }
 
-/** A path as a line of the `.gitignore` in the root. */
-const lineOf = (folder: string) =>
-  folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
+/** A trailing slash alone does not anchor a rule to the project root. */
+export function localLine(path: string): string {
+  const prefix = path.replace(/\/$/u, '').includes('/') ? '' : '/';
+  return literal(prefix + path);
+}
+
+const lineOf = (folder: string) => literal(folder) + '/';
+const literal = (folder: string) => folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&');
 
 export const GITIGNORE = '.gitignore';
 const NAMED_FOLDERS: ReadonlySet<string> = new Set([...TOOL_FOLDERS, ...JVM_FOLDERS]);
@@ -97,7 +102,7 @@ const BESIDE = [...OTHERS, '--directory'];
 const HIDDEN = 'it hides itself with a .gitignore of its own';
 
 /** What Claude Code saves when somebody allows a command for good. It ignores the file for this one person only. */
-const CLAUDE_FILE = '.claude/settings.local.json';
+export const CLAUDE_FILE = '.claude/settings.local.json';
 /** Files and folders in the root that belong to one person or one computer. They get a line where they lie. */
 const OWN_FILES = ['.claude/scheduled_tasks.lock', 'CLAUDE.local.md'];
 const OWN_FOLDERS = ['.claude/agent-memory-local', '.bundle', 'vendor/bundle'];
@@ -125,10 +130,10 @@ function leftovers(
     ])
       lines.set(folder, lineOf(posix.basename(folder)));
   // Git may list only the folder above, so they are looked for by name.
-  for (const file of OWN_FILES) if (isFile(join(root, file))) lines.set(file, file);
+  for (const file of OWN_FILES) if (isFile(join(root, file))) lines.set(file, localLine(file));
   for (const folder of OWN_FOLDERS)
     if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
-      lines.set(folder, lineOf(folder));
+      lines.set(folder, localLine(folder + '/'));
   for (const entry of beside) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
@@ -139,7 +144,7 @@ function leftovers(
       (name === '_' && isFile(join(root, folder, 'husky.sh'))) ||
       (folder !== '' && isFile(join(root, folder, 'meson-private', 'coredata.dat')))
     )
-      lines.set(folder, `/${lineOf(folder)}`.replace(/^\/(?=.*\/.)/u, ''));
+      lines.set(folder, localLine(folder + '/'));
   }
   return lines;
 }
@@ -258,6 +263,7 @@ export function toolFolders(
     // A line that would cover a tracked file is the project's own decision.
     const wanted = [...new Set(before.map((folder) => lineAt.get(folder)!))].filter(
       (line) =>
+        !/\p{Cc}/u.test(line) &&
         runGit(host, root, ['ls-files', '--cached', '--ignored', `--exclude=${line}`]) === '',
     );
     const inTrial = join(trial, GITIGNORE);
@@ -374,7 +380,7 @@ export function toolNotes({ lines, open }: ToolFolders, reason: string | null): 
     ...(hidden.length === 0
       ? []
       : [
-          `A verification stops at ${hidden.join(', ')}. Such a folder hides itself with a ${GITIGNORE} of its own, so git status does not show it. Add it to the ${GITIGNORE} of the project and commit that, or delete it when nobody needs it.`,
+          `A verification stops at ${hidden.join(', ')}. Such a folder hides itself with a ${GITIGNORE} of its own, so git status does not show it. Check what it holds first, including any worktrees listed by git worktree list.`,
         ]),
   ];
 }

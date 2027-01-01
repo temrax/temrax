@@ -865,7 +865,9 @@ test('V1.114 N5 and _vendored/: refuses Django manage.py without pytest, reads t
   assert.match(String(invRes.answer.message), /--ds=test_settings/u);
   assert.match(String(invRes.answer.message), /--ds=test_allauth_settings/u);
   assert.match(String(invRes.answer.message), /--ignore=tests\/allauth/u);
-  assert.match(String(invRes.answer.message), /--test-command "poetry run python -B -m pytest/u);
+  // An example for the first environment would leave out the tests of the second.
+  assert.match(String(invRes.answer.message), /Name one command that runs them all/u);
+  assert.doesNotMatch(String(invRes.answer.message), /--test-command "/u);
 
   // Single unambiguous tox.ini --ds and --ignore -> passes them to pytest and names ignored folder.
   const singleTox = project(t, {

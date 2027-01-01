@@ -1,5 +1,10 @@
 # When the first check stops
 
+After `temrax init`, run `temrax verify check` to try the configured commands on the current checkout.
+You can do this on the default branch before committing the setup files. If `temrax verify run`
+stops with `no_change`, use the same check. It writes no delivery proof. Use `temrax verify run`
+when you have a change to verify against the base.
+
 Temrax usually answers in one JSON line. Read `message` or `hint` in it: the sentence names the
 cause, and your agent can often act on it. None of these stops merges anything. The most common come
 first.

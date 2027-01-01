@@ -163,12 +163,15 @@ test('verify check passes on uncommitted init setup (built-in node) and writes z
   const committed = git(repository, ['rev-parse', 'HEAD']).trim();
   assert.notEqual(committed, head);
   assert.equal(
-    await run(['verify', 'run', '--repository', repository, '--base', committed], host),
+    await run(['verify', 'run', '--repository', repository, '--base', committed], initHost),
     EXIT.domainBlocked,
   );
   const stopped = lastJson();
   assert.equal(stopped.reason, 'no_change');
-  assert.match(String((stopped.detail as { hint?: string })?.hint ?? ''), /verify check/u);
+  const hint = String((stopped.detail as { hint?: string })?.hint ?? '');
+  assert.match(hint, /^Run "temrax verify check" /u);
+  assert.match(hint, /branch of its own/u);
+  assert.equal(shown.at(-1), hint);
 
   await inDir(join(repository, 'test'), async () => {
     assert.equal(await run(['verify', 'check'], host), EXIT.passed);

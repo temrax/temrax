@@ -15,6 +15,7 @@ import * as elixir from './elixir.ts';
 import * as go from './go.ts';
 import * as java from './java.ts';
 import * as javascript from './javascript.ts';
+import { onlyNames } from './javascript-project.ts';
 import * as php from './php.ts';
 import * as python from './python.ts';
 import * as ruby from './ruby.ts';
@@ -251,7 +252,8 @@ export function notingNotRun(
       if (typeof answer === 'string') {
         refusedPresets.push({ folder, technology: preset.title, reason: answer });
       } else {
-        for (const { folder: module, file, reason } of answer.notRun ?? []) {
+        for (const note of answer.notRun ?? []) {
+          const { folder: module, file, reason } = note;
           const entry: TestsNotRun = {
             technology: preset.title,
             folder: posix.join(folder, module),
@@ -268,6 +270,7 @@ export function notingNotRun(
             )
           ) {
             notRun.push(entry);
+            if (onlyNames.has(note)) onlyNames.add(entry);
           }
         }
         observed.push({

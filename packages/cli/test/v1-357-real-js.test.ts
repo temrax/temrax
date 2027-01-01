@@ -716,8 +716,9 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
   if (typeof dedupPlan === 'string') assert.fail(dedupPlan);
   assert.equal(dedupPlan.commands.length, 1);
   assert.equal(
-    dedupPlan.notRun?.some((entry) => entry.reason.includes('"test:cov"')) ?? false,
-    false,
+    // V1.484: the script that does not run keeps its name.
+    dedupPlan.notRun?.filter((entry) => entry.reason.includes('"test:cov"')).length,
+    1,
   );
 
   // 5. Vitest mergeConfig upgrade must require empty non-config selections (never overwrite
@@ -1099,9 +1100,9 @@ test('V1.357 T8: AVA, tap, and node --test fallback refusals mention test paths 
   if (typeof nodePlan !== 'string')
     assert.fail(`expected refusal, got: ${JSON.stringify(nodePlan)}`);
   assert.match(nodePlan, /posttest/u);
-  assert.match(nodePlan, /--test-reporter=junit/u);
-  assert.match(nodePlan, /test paths/u);
-  assert.match(nodePlan, /usual tests/u);
+  // A command for the tests alone would end the lint of "posttest".
+  assert.match(nodePlan, /every other check, and all tests with a JUnit XML report/u);
+  assert.doesNotMatch(nodePlan, /--test-command/u);
 
   // Valid twin: plain node --test without build/posttest hook plans cleanly without refusal.
   const plainNodeFiles: Record<string, string> = {

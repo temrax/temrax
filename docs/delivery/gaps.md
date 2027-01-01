@@ -40,9 +40,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
     integrity protection off. The [Mac desktop trial](#qualification) used a standard account
     with protection on.
   - **Windows:** Windows 11 x64 upgrade and installation runs passed with Smart App Control on.
-    PowerShell may refuse `npx` until the execution policy allows scripts (use `npx.cmd`). Visual
-    Studio C++ builds can hang on `vctip.exe` without `vctip.exe -unstable:mark`. Windows arm64 is
-    unsupported.
+    PowerShell may refuse `npx` until the execution policy allows scripts (use `npx.cmd`). Windows
+    arm64 is unsupported.
 
 ## Verified
 

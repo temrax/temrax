@@ -63,7 +63,7 @@ test('unittest counts only loaded modules and pytest keeps its own patterns', ()
   );
 });
 
-function copyExample(files: Files) {
+function refusal(files: Files): string {
   const paths = Object.keys(files).sort();
   const projects = notingNotRun(findProjects(paths), []);
   assert.equal(projects.length, 1);
@@ -73,13 +73,18 @@ function copyExample(files: Files) {
     read: (path) => files[posix.join(folder, path)] ?? null,
   });
   assert.equal(typeof message, 'string');
-  const example = /--test-command .*?(?=\.$)/u.exec(String(message))?.[0];
-  assert.ok(example, String(message));
+  return String(message);
+}
+
+function copyExample(files: Files) {
+  const message = refusal(files);
+  const example = /--test-command .*?(?=\.$)/u.exec(message)?.[0];
+  assert.ok(example, message);
   const words = commandWords(example);
   assert.ok(words, example);
   const setup = namedCommands(parseOptions(words, COMMAND_OPTIONS), {
     committed: true,
-    paths,
+    paths: Object.keys(files).sort(),
   });
   assert.ok(setup?.commands[0]);
   return setup.commands[0];
@@ -110,7 +115,7 @@ for (const manager of ['uv', 'poetry']) {
     assert.equal(command.args![command.args!.indexOf('pytest') + 1], "app's tests/tests/unit");
   });
 
-  test(`a copied ${manager} tox example runs in the locked project`, () => {
+  test(`a ${manager} tox refusal names both runs and prints no command for one of them`, () => {
     const files = {
       'my api/pyproject.toml': '[project]\ndependencies = ["pytest"]',
       [`my api/${manager}.lock`]: '',
@@ -119,11 +124,10 @@ for (const manager of ['uv', 'poetry']) {
         '[testenv]\ncommands =\n    a: pytest --ds=one --ignore="slow tests"\n    b: pytest --ds=two',
     };
     for (const project of [files, { ...files, 'pyproject.toml': '' }]) {
-      const command = copyExample(project);
-      assert.equal(command.tool, manager);
-      assert.equal(command.cwd, 'my api');
-      assert.ok(command.args!.includes('--ds=one'));
-      assert.ok(command.args!.includes('--ignore=slow tests'));
+      const message = refusal(project);
+      assert.match(message, /a: --ds=one --ignore=slow tests; b: --ds=two/u);
+      assert.match(message, /Name one command that runs them all/u);
+      assert.doesNotMatch(message, /--test-command "/u);
     }
   });
 }

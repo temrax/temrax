@@ -1263,16 +1263,12 @@ test('V1.114 Round 2 READING-602: pure-check rule (M1/M2), combined notRun (S1),
   const euRes = await extraUnknown.init();
   assert.equal(euRes.exit, EXIT.passed, JSON.stringify(euRes.answer));
   const euNotRun = (euRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
+  // V1.484: the scripts of one package share one sentence.
   assert.ok(
     euNotRun.some(
       (r) =>
-        r === 'has a separate "test:integration" script that Temrax does not run automatically',
-    ),
-    JSON.stringify(euNotRun),
-  );
-  assert.ok(
-    euNotRun.some(
-      (r) => r === 'has a separate "test:ui" script that Temrax does not run automatically',
+        r ===
+        'has separate "test:integration", "test:ui" scripts without a configured command. What a configured command already calls is not missing',
     ),
     JSON.stringify(euNotRun),
   );
@@ -3545,12 +3541,13 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     JSON.stringify(jsdomShape.notRun),
   );
   assert.ok(
-    !jsdomShape.notRun?.some((e) => e.reason.includes('"test:unit"')),
+    // V1.484: "test" runs it with a variable of its own, so "test:unit" alone does not run.
+    jsdomShape.notRun?.some((e) => e.reason.startsWith('has a separate "test:unit" script')),
     JSON.stringify(jsdomShape.notRun),
   );
 
   // 5. READING-629 Should 1: a build-prep test script that IS planned (root `test` or extra `test:*`,
-  //    in either alphabetical order) does not mark its called inner script in notRun.
+  //    in either alphabetical order) does not plan its called inner script a second time.
   const plannedBuildPrep = planPure({
     'package.json': JSON.stringify({
       scripts: {
@@ -3564,9 +3561,12 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   });
   assert.ok(typeof plannedBuildPrep !== 'string', String(plannedBuildPrep));
   assert.equal(plannedBuildPrep.commands.length, 1);
-  assert.ok(
-    !plannedBuildPrep.notRun?.some((e) => e.reason.includes('"test:unit"')),
-    JSON.stringify(plannedBuildPrep.notRun),
+  // V1.484: the planned command is "test", so the inner script has its name, once.
+  assert.deepEqual(
+    plannedBuildPrep.notRun?.map(({ reason }) => reason),
+    [
+      'has a separate "test:unit" script without a configured command. What a configured command already calls is not missing',
+    ],
   );
 
   const plannedExtraBuildPrep = planPure({
@@ -3585,13 +3585,11 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
   });
   assert.ok(typeof plannedExtraBuildPrep !== 'string', String(plannedExtraBuildPrep));
   assert.equal(plannedExtraBuildPrep.commands.length, 3, JSON.stringify(plannedExtraBuildPrep));
-  assert.ok(
-    !plannedExtraBuildPrep.notRun?.some((e) => e.reason.includes('"test:regressions:run"')),
-    JSON.stringify(plannedExtraBuildPrep.notRun),
-  );
-  assert.ok(
-    !plannedExtraBuildPrep.notRun?.some((e) => e.reason.includes('"test:alpha"')),
-    JSON.stringify(plannedExtraBuildPrep.notRun),
+  assert.deepEqual(
+    plannedExtraBuildPrep.notRun?.map(({ reason }) => reason),
+    [
+      'has separate "test:alpha", "test:regressions:run" scripts without a configured command. What a configured command already calls is not missing',
+    ],
   );
 
   // 6. READING-629 Should 2: wrapped hop handing on arguments does not start the inner script a second time.
@@ -5377,7 +5375,15 @@ test('JavaScript preset deduplicates subset and mergeConfig Vitest configuration
   });
   assert.ok(typeof subboost !== 'string', String(subboost));
   assert.deepEqual(subboost.commands.map(scriptKeyOfCommand), ['test:coverage']);
-  assert.equal(subboost.notRun, undefined, JSON.stringify(subboost.notRun));
+  // V1.484: the scripts that do not run keep their names.
+  assert.deepEqual(subboost.notRun, [
+    {
+      folder: '.',
+      file: 'package.json',
+      reason:
+        'has separate "test:core", "test:unit" scripts without a configured command. What a configured command already calls is not missing',
+    },
+  ]);
 
   // 2. Negative twin A: disjoint Vitest include globs both run.
   const disjoint = planPure({

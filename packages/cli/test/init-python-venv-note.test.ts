@@ -61,6 +61,27 @@ const PLAIN_PYTHON: Files = {
   'tests/test_demo.py': 'def test_ok():\n    assert True\n',
 };
 
+test('a refused Python environment comes before the first check in both outputs', async (t) => {
+  for (const args of [[], ['--json']]) {
+    for (const refused of [true, false]) {
+      const one = setupProject(t, PLAIN_PYTHON, {
+        extraEnv: () => ({ CONDA_PREFIX: refused ? 'relative-env' : undefined }),
+      });
+      const { exit, answer } = await one.init(...args);
+      assert.equal(exit, EXIT.passed);
+      const first = one.shown.join('\n').split('\n')[0]!;
+      if (refused) {
+        assert.equal(answer.next, undefined);
+        assert.match(answer.notes[0], /Activate a trusted Conda environment/u);
+      } else {
+        assert.match(answer.next, /^Run "temrax verify check"/u);
+      }
+      if (args.length) assert.equal(first, '');
+      else assert.equal(first, refused ? answer.notes[0] : answer.next);
+    }
+  }
+});
+
 test('init accepts an ignored project environment and gives usable advice for an unignored one', async (t) => {
   for (const [ignored, active] of [
     [true, true],

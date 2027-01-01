@@ -2,16 +2,13 @@
 // `--test-command` / `--test-reports` line grounded in the project's tracked files (and refuse
 // without a fabricated line when no JUnit/Jest-JSON runner can be proven).
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { NPM_LOCK_V3, PNPM_LOCK_V9, project } from './support/preset-javascript.ts';
 import { commitAll } from './support/test-command.ts';
 
-test('V1.419: the suggested npm command builds TypeScript and reports the compiled test', async (t) => {
+test('V1.461: a TypeScript build before the tests gets advice and no command', async (t) => {
   const manifest = (scripts: Record<string, string>) => JSON.stringify({ name: 'sample', scripts });
   const p = project(t, {
     'package.json': manifest({ test: 'node --test test/*.test.ts' }),
@@ -26,42 +23,16 @@ test('V1.419: the suggested npm command builds TypeScript and reports the compil
   commitAll(p.folder, {
     'package.json': manifest(scripts),
     'tsconfig.json': JSON.stringify({
-      compilerOptions: { rootDir: '.', outDir: 'dist', module: 'commonjs', noCheck: true },
+      compilerOptions: { rootDir: '.', outDir: 'dist', module: 'commonjs' },
     }),
   });
   const refused = await p.init();
   assert.equal(refused.exit, EXIT.refused);
   const message = String(refused.answer.message);
-  const lines = message.split('\n');
-  const entry = lines.find((line) => line.startsWith('"test:temrax"'));
-  const command = lines.find((line) => line.startsWith('temrax init '));
-  assert.ok(entry && command, message);
-  commitAll(p.folder, {
-    'package.json': manifest({ ...scripts, ...JSON.parse(`{${entry}}`) }),
-    '.gitignore': readFileSync(join(p.folder, '.gitignore'), 'utf8') + '\ntemrax-report.xml\n',
-  });
-  const applied = await p.init(...extractCopyableFlags(command));
-  assert.equal(applied.exit, EXIT.passed, JSON.stringify(applied.answer));
-  const stack = p.stack();
-  assert.equal(stack.adapter, 'command');
-  assert.deepEqual(stack.commands?.[0]?.args, ['run', 'test:temrax']);
-  assert.deepEqual(stack.commands?.[0]?.reports, [{ files: 'temrax-report.xml' }]);
-  execSync('npm run test:temrax', {
-    cwd: p.folder,
-    env: {
-      SystemRoot: process.env.SystemRoot,
-      HOME: p.folder,
-      USERPROFILE: p.folder,
-      PATH:
-        resolve(import.meta.dirname, '../../../node_modules/.bin') + delimiter + process.env.PATH,
-      npm_config_offline: 'true',
-      npm_config_cache: join(p.folder, 'cache'),
-    },
-  });
-  assert.match(
-    readFileSync(join(p.folder, 'temrax-report.xml'), 'utf8'),
-    /<testcase [^>]*name="compiled suite"/u,
-  );
+  assert.match(message, /type check .*tsconfig\.json/u);
+  assert.doesNotMatch(message, /--test-command|temrax init/u);
+  // The saved setup stays as it is.
+  assert.equal(p.stack().adapter, 'node');
 });
 
 function extractCopyableFlags(message: string): string[] {
@@ -109,7 +80,7 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   const dockApplied = await customReporterMocha.init(...extractCopyableFlags(dockMsg));
   assert.equal(dockApplied.exit, EXIT.passed, JSON.stringify(dockApplied.answer));
 
-  // 2. Conflicting `--test-reporter=./custom.mjs` with `--test-timeout=10000` stays refused and emits clean advice
+  // 2. Conflicting `--test-reporter=./custom.mjs` with a coverage threshold stays refused and gets advice, no line
   const customNode = project(t, {
     'package.json': JSON.stringify({
       name: 'custom-node-reporter-shape',
@@ -123,12 +94,9 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   assert.equal(gqlRefused.exit, EXIT.refused);
   const gqlMsg = String(gqlRefused.answer.message);
   assert.match(gqlMsg, /--test-reporter=\.\/custom\.mjs/u);
-  assert.match(
-    gqlMsg,
-    /--test-command "node --test --test-reporter=junit --test-reporter-destination=\{reports\}\/node\.xml --test-timeout=10000" --test-reports "\{reports\}\/node\.xml"/u,
-  );
-  const gqlApplied = await customNode.init(...extractCopyableFlags(gqlMsg));
-  assert.equal(gqlApplied.exit, EXIT.passed, JSON.stringify(gqlApplied.answer));
+  // A line for the tests would leave out the coverage threshold of this script.
+  assert.match(gqlMsg, /Change the setup on the default branch.*every other check, and all tests/u);
+  assert.doesNotMatch(gqlMsg, /--test-command "/u);
 });
 
 test('V1.300: refused launcher chains emit exact working lines while non-forwarding or multi-phase launchers stay without a fabricated line', async (t) => {
@@ -649,9 +617,9 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const piRefused = await piShape.init();
   assert.equal(piRefused.exit, EXIT.refused);
   const piMsg = String(piRefused.answer.message);
-  assert.match(piMsg, /--workspace=packages\/agent run test -- --reporter=junit/u);
-  const piApplied = await piShape.init(...extractCopyableFlags(piMsg));
-  assert.equal(piApplied.exit, EXIT.passed, JSON.stringify(piApplied.answer));
+  // The launcher of the root can check more than the packages, so there is no line for one of them.
+  assert.match(piMsg, /Change the setup on the default branch.*every other check, and all tests/u);
+  assert.doesNotMatch(piMsg, /--test-command "/u);
 
   // 6. Workspace members with unbuilt compiled targets (`out/*.test.js`) are never emitted;
   //    live-server wrappers (`start-server-and-test`) do not emit unserved workspace tests.

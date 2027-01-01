@@ -22,6 +22,7 @@ import { EXIT } from '../src/outcome.ts';
 import { previousProcedures, procedure } from '../src/procedure.ts';
 import { skillFiles } from '../src/skills.ts';
 import { git } from './support/gate-world.ts';
+import { project } from './support/init-project.ts';
 import { makeHost } from './support/world.ts';
 
 const START = '<!-- temrax:start -->';
@@ -59,6 +60,99 @@ function repository(t: TestContext, name = 'project') {
     },
   };
 }
+
+test('the first check waits for an executable wrapper in both outputs', async (t) => {
+  for (const args of [[], ['--json']]) {
+    const one = project(t, {
+      'pom.xml': '<project/>\n',
+      mvnw: '#!/bin/sh\nexec mvn "$@"\n',
+      'mvnw.cmd': '@mvn %*\r\n',
+      'src/test/java/AppTest.java': 'class AppTest {}\n',
+    });
+    git(one.folder, ['update-index', '--chmod=-x', 'mvnw']);
+    git(one.folder, ['commit', '--quiet', '--allow-empty', '-m', 'Track a non-executable wrapper']);
+    const blocked = await one.init(...args);
+    assert.equal(blocked.exit, EXIT.passed);
+    assert.equal(blocked.answer.next, undefined);
+    assert.match(blocked.answer.notes[0], /tool_not_executable/u);
+    assert.equal(one.shown().split('\n')[0], args.length ? '' : blocked.answer.notes[0]);
+    chmodSync(join(one.folder, 'mvnw'), 0o755);
+    git(one.folder, ['update-index', '--chmod=+x', 'mvnw']);
+    git(one.folder, ['commit', '--quiet', '-m', 'Make the wrapper executable']);
+    const ready = await one.init(...args);
+    assert.equal(ready.exit, EXIT.passed);
+    assert.match(ready.answer.next, /^Run "temrax verify check"/u);
+    assert.equal(one.shown().split('\n')[0], args.length ? '' : ready.answer.next);
+  }
+});
+
+const vitest = (scripts: Record<string, string>, more: Record<string, unknown> = {}) =>
+  JSON.stringify({ name: 'demo', scripts, devDependencies: { vitest: '3.0.0' }, ...more }) + '\n';
+const base = {
+  'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n',
+  'node_modules/vitest/package.json': '{"name":"vitest","version":"3.0.0"}\n',
+  'test/a.test.ts': 'export {};\n',
+};
+const called = 'What a configured command already calls is not missing.';
+for (const { name, files, ready, note } of [
+  {
+    name: 'an inner script of the configured one',
+    files: {
+      'package.json': vitest({
+        test: 'npm run build && npm run test:unit',
+        build: 'node b.js',
+        'test:unit': 'vitest run',
+      }),
+    },
+    ready: true,
+    note: `JavaScript in ".": "package.json" has a separate "test:unit" script without a configured command. ${called}`,
+  },
+  {
+    name: 'a watch script',
+    files: { 'package.json': vitest({ test: 'vitest run', 'test:watch': 'vitest --watch' }) },
+    ready: true,
+    note: 'JavaScript tests in "." do not run: "package.json" runs interactive or debug mode in its separate "test:watch" script, not in automated tests.',
+  },
+  {
+    name: 'a second suite that is not configured',
+    files: {
+      'package.json': vitest({
+        test: 'vitest run',
+        'test:second': 'vitest run --config vitest.extra.config.ts',
+      }),
+      'vitest.config.ts': "export default { test: { include: ['test/*.test.ts'] } };\n",
+      'vitest.extra.config.ts':
+        "export default { test: { include: ['test/*.test.ts'], setupFiles: ['./setup.ts'] } };\n",
+      'setup.ts': 'globalThis.extra = true;\n',
+    },
+    ready: true,
+    note: `JavaScript in ".": "package.json" has a separate "test:second" script without a configured command. ${called}`,
+  },
+  {
+    name: 'a member folder without any configured command',
+    files: {
+      'package.json': vitest({ test: 'npm test --workspace=a' }, { workspaces: ['packages/*'] }),
+      'packages/a/package.json': '{"name":"a","scripts":{"test":"vitest run"}}\n',
+      'packages/a/a.test.ts': 'export {};\n',
+      'packages/b/package.json': '{"name":"b","scripts":{"test:api":"vitest run api"}}\n',
+    },
+    ready: false,
+    note: `JavaScript in "packages/b": "packages/b/package.json" has a separate "test:api" script without a configured command. ${called}`,
+  },
+])
+  test(`V1.484: the first check and ${name}, in both outputs`, async (t) => {
+    for (const args of [[], ['--json']]) {
+      const one = project(t, { ...base, ...files });
+      const { exit, answer } = await one.init(...args);
+      assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+      assert.equal(/^Run "temrax verify check"/u.test(answer.next ?? ''), ready, answer.next);
+      if (args.length > 0) continue;
+      const lines = one.shown().split('\n');
+      assert.equal(lines[0] === answer.next, ready, lines[0]);
+      assert.equal(lines.indexOf(note) > 0, ready, lines.join('\n'));
+      assert.ok(lines.includes(note), lines.join('\n'));
+    }
+  });
 
 /** Runs `act` in `folder` with a GitHub CLI that setup accepts as installed. */
 async function inFolder(folder: string, act: () => Promise<void>) {
@@ -192,7 +286,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 13);
+  assert.equal(previousProcedures.length, 14);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);
@@ -637,6 +731,8 @@ test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot r
   const pkgTerminal = missingPkgs.shown.join('\n');
   assert.match(pkgTerminal, /^Setup is in place\. The tests cannot run yet: /u);
   assert.match(pkgTerminal, /typescript.*npm ci/u);
+  assert.equal(missingPkgs.answer().next, undefined);
+  assert.doesNotMatch(pkgTerminal, /verify check/u);
   assert.doesNotMatch(pkgTerminal, /Setup wrote its files|Temrax cannot verify this project yet/u);
   assert.doesNotMatch(pkgTerminal, /schemaVersion|collectAfterDelivery/u);
 
@@ -677,6 +773,18 @@ test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot r
   ready.commit('Add runnable Node project with test file');
   assert.equal(await ready.init(), EXIT.passed, JSON.stringify(ready.answer()));
   const readyTerminal = ready.shown.join('\n');
+  const first = readyTerminal.split('\n')[0]!;
+  assert.match(first, /^Run "temrax verify check" /u);
+  assert.equal(ready.answer().next, first);
+  assert.doesNotMatch(readyTerminal, /Verified/u);
+  ready.commit('Set up on main');
+  ready.shown.length = 0;
+  assert.equal(await ready.init('--json'), EXIT.passed);
+  assert.deepEqual(ready.answer().changed, []);
+  assert.equal(ready.answer().next, first);
+  assert.deepEqual(ready.shown, []);
+  assert.equal(await ready.init(), EXIT.passed);
+  assert.equal(ready.shown.join('\n').split('\n')[0], first);
   assert.doesNotMatch(readyTerminal, /Setup is in place\. The tests cannot run yet:/u);
   assert.doesNotMatch(
     readyTerminal,
