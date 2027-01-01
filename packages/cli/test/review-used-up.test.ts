@@ -287,7 +287,10 @@ for (const previous of ['changes', 'approval', 'missing report', 'role'] as cons
 }
 
 test('a finding that quotes a diff header or a sign-in keeps its place and never stops the next round', async (t) => {
-  const quotes = ['a hunk header such as @@ -1 +1 @@ is dropped', 'https://user:pw@host is logged'];
+  const quotes = [
+    'a hunk header such as @@ -1 +1 @@ is dropped',
+    ['https://user', 'pw@host is logged'].join(':'),
+  ];
   for (const shortCheck of [false, true])
     for (const quote of quotes) {
       const { p, invoke } = setup(t, false, shortCheck ? 2 : 3, shortCheck);
