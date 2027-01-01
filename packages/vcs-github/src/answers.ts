@@ -132,6 +132,16 @@ export const QUEUE_QUERY =
   'headCommit { oid parents(first: 2) { nodes { oid } } } ' +
   'pullRequest { number headRefOid state } } } } } }';
 
+/** The status checks on one commit and the required status checks of the default branch. */
+export const HEAD_CHECKS_QUERY =
+  'query($owner: String!, $name: String!, $oid: GitObjectID!) { ' +
+  'repository(owner: $owner, name: $name) { ' +
+  'defaultBranchRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } ' +
+  'rules(first: 100) { nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } } ' +
+  'object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: 100) { nodes { ' +
+  '__typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } ' +
+  '} } } } } } }';
+
 /** The largest answer the adapter reads, in characters. */
 export const ANSWER_LIMIT = 1 << 20;
 
@@ -632,6 +642,85 @@ export function readQueueAnswer(document: Json): PlatformQueue {
   const read = nodes.map(entryOf);
   if (new Set(read.map((entry) => entry.id)).size !== read.length) throw invalid();
   return { target, tip, entries: read };
+}
+
+const RED_CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
+  'FAILURE',
+  'TIMED_OUT',
+  'ACTION_REQUIRED',
+  'STARTUP_FAILURE',
+]);
+const RED_STATUS_STATES: ReadonlySet<string> = new Set(['FAILURE', 'ERROR']);
+
+/**
+ * Names of red status checks on a commit that are not required by the default branch.
+ * Best-effort reader: any missing, partial or malformed field yields an empty list rather than
+ * refusing or stopping delivery.
+ */
+export function readNonRequiredRedChecks(document: Json | null): readonly string[] {
+  if (document === null || !isObject(document.data) || !isObject(document.data.repository))
+    return [];
+  const repo = document.data.repository;
+  const required = new Set<string>();
+  const ref = isObject(repo.defaultBranchRef) ? repo.defaultBranchRef : null;
+  if (ref !== null) {
+    const classic = isObject(ref.branchProtectionRule) ? ref.branchProtectionRule : null;
+    if (
+      classic !== null &&
+      classic.requiresStatusChecks === true &&
+      Array.isArray(classic.requiredStatusCheckContexts)
+    ) {
+      for (const context of classic.requiredStatusCheckContexts) {
+        if (typeof context === 'string' && context.length > 0) required.add(context);
+      }
+    }
+    const rules = isObject(ref.rules) && Array.isArray(ref.rules.nodes) ? ref.rules.nodes : [];
+    for (const rule of rules) {
+      if (!isObject(rule) || rule.type !== 'REQUIRED_STATUS_CHECKS' || !isObject(rule.parameters))
+        continue;
+      const checks = rule.parameters.requiredStatusChecks;
+      if (!Array.isArray(checks)) continue;
+      for (const entry of checks) {
+        if (isObject(entry) && typeof entry.context === 'string' && entry.context.length > 0)
+          required.add(entry.context);
+      }
+    }
+  }
+  const commit = isObject(repo.object) ? repo.object : null;
+  const rollup =
+    commit !== null && isObject(commit.statusCheckRollup) ? commit.statusCheckRollup : null;
+  const contexts = rollup !== null && isObject(rollup.contexts) ? rollup.contexts : null;
+  const nodes = contexts !== null && Array.isArray(contexts.nodes) ? contexts.nodes : [];
+  const red: string[] = [];
+  const seen = new Set<string>();
+  const record = (raw: string) => {
+    if (required.has(raw)) return;
+    const clean = raw.replaceAll(/\p{Cc}/gu, '?').trim();
+    if (clean.length === 0 || seen.has(clean)) return;
+    seen.add(clean);
+    red.push(clean);
+  };
+  for (const node of nodes) {
+    if (!isObject(node)) continue;
+    const kind = node.__typename;
+    if (
+      (kind === 'CheckRun' || (kind === undefined && 'conclusion' in node)) &&
+      node.status === 'COMPLETED' &&
+      typeof node.conclusion === 'string' &&
+      RED_CHECK_CONCLUSIONS.has(node.conclusion) &&
+      typeof node.name === 'string'
+    ) {
+      record(node.name);
+    } else if (
+      (kind === 'StatusContext' || (kind === undefined && 'context' in node)) &&
+      typeof node.state === 'string' &&
+      RED_STATUS_STATES.has(node.state) &&
+      typeof node.context === 'string'
+    ) {
+      record(node.context);
+    }
+  }
+  return red;
 }
 
 export const PERSONAL_QUERY =

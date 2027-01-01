@@ -33,11 +33,13 @@ import {
   DEFAULT_BRANCH_QUERY,
   ENQUEUE_MUTATION,
   enqueuedEntry,
+  HEAD_CHECKS_QUERY,
   isMissingPull,
   isMissingRepository,
   PlatformUnavailable,
   READ_QUERY,
   readDefaultBranch,
+  readNonRequiredRedChecks,
   readOrderAnswer,
   readPullAnswer,
   type PlatformPull,
@@ -182,6 +184,33 @@ export async function githubDefaultBranch(
     throw new PlatformUnavailable('the GitHub default branch read failed', failure, retryAfter);
   if (document === null) throw new AdapterRefusal('invalid_record');
   return readDefaultBranch(document);
+}
+
+/**
+ * Reads red GitHub status checks for `head` that are not required by the default branch.
+ * Never throws and never stops delivery: any failure or unreadable answer returns `[]`.
+ */
+export async function githubHeadRedChecks(
+  options: Pick<GitHubVcsOptions, 'repository' | 'host' | 'runner'> & { readonly head: string },
+): Promise<readonly string[]> {
+  if (!objectId.test(options.head)) return [];
+  try {
+    const { owner, name, host } = platformTarget(adapterOptions(options));
+    const { exit, document, failure } = await graphqlCall(options.runner, host, [
+      '-f',
+      `query=${HEAD_CHECKS_QUERY}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${name}`,
+      '-f',
+      `oid=${options.head}`,
+    ]);
+    if (exit !== 0 || failure !== undefined || document === null) return [];
+    return readNonRequiredRedChecks(document);
+  } catch {
+    return [];
+  }
 }
 
 /** The same target matrix for a pull request read and doctor's active branch rules. */

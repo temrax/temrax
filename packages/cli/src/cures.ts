@@ -58,6 +58,17 @@ function formatPassedTests(
   return passed === 1 ? '1 test passed' : `All ${passed} tests passed`;
 }
 
+/** One-sentence note naming red GitHub checks that are not required by the default branch. */
+export function nonRequiredRedChecksNote(checks: readonly string[]): string | null {
+  const names = [
+    ...new Set(checks.map((name) => name.replaceAll(/\p{Cc}/gu, '?').trim()).filter(Boolean)),
+  ];
+  if (names.length === 0) return null;
+  return names.length === 1
+    ? `GitHub check ${someOf(names)} is red on this commit (not required by the default branch).`
+    : `GitHub checks ${someOf(names)} are red on this commit (not required by the default branch).`;
+}
+
 /** One-sentence summary placed first in a merged delivery answer. */
 export function deliveryMergedMessage({
   cases,

@@ -217,6 +217,7 @@ export async function setup(
     merges?: object;
     name?: string;
     missing?: boolean;
+    checks?: { readonly exit: number | null; readonly stdout: string };
   } = { main };
   let lastMerge = '';
   let advanced = false;
@@ -287,6 +288,7 @@ export async function setup(
       remote.missing
         ? { exit: 1, stdout: MISSING_REPOSITORY }
         : ok(defaultBranchAnswer(remote.main, remote.tip ?? row.base, remote.name ?? NAME)),
+    ...(true && { checks: () => remote.checks ?? { exit: 1, stdout: '' } }),
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
