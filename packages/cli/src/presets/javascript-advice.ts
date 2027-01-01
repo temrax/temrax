@@ -30,7 +30,7 @@ import {
 } from './javascript-project.ts';
 import {
   DEV_FLAG,
-  buildsBeforeNodeTest,
+  hasStepsBesideNodeTest,
   expandRunAll,
   followScriptHop,
   followWrappedScriptHop,
@@ -985,7 +985,7 @@ function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
 }
 
 /**
- * For a build before `node --test`. It holds no ready command: a new test command ends the checks
+ * For a build or another step beside `node --test`. It holds no ready command: a new test command ends the checks
  * that the Node adapter runs, and only the default branch shows which they are.
  */
 export const NODE_BUILD_ADVICE =
@@ -999,7 +999,7 @@ export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
     input.pm &&
     input.pm !== 'bun' &&
     input.refusal.startsWith('Script "test" in package.json ') &&
-    buildsBeforeNodeTest(scriptsOf(input.root))
+    hasStepsBesideNodeTest(scriptsOf(input.root))
   )
     return NODE_BUILD_ADVICE;
 

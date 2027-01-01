@@ -904,7 +904,7 @@ test('a project that cannot be planned hears what to add or to change', () => {
   assert.equal(new Set([...before, ...after]).size, 11);
   assert.match(
     cures.scriptUnread,
-    /"test" script in package\.json: use "node --test" .* --test-command/u,
+    /"test" script in package\.json: use "node --test" .* evidence\.stack .*every check that runs today, such as the type check/u,
   );
   assert.match(
     cures.noNodeTest,

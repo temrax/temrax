@@ -6,7 +6,7 @@ import { checkSteps, projectLockfile, projectWorkspaces, type CheckKind } from '
 import { cures } from './cures.ts';
 import { readManifest, scriptsOf } from './presets/javascript-project.ts';
 import { NODE_BUILD_ADVICE } from './presets/javascript-advice.ts';
-import { buildsBeforeNodeTest } from './presets/javascript-scripts.ts';
+import { hasStepsBesideNodeTest } from './presets/javascript-scripts.ts';
 import { languageRunners, type LanguageStack } from './stacks.ts';
 
 export interface SuiteProblem {
@@ -15,11 +15,11 @@ export interface SuiteProblem {
   readonly hint: string;
 }
 
-// A build inside "test" makes it unreadable. A pretest build can leave the glob with no matches.
+// Another step inside "test" makes it unreadable. A pretest build can leave the glob with no matches.
 function nodeSetupHint(root: string, fallback: string): string {
   const manifest = readManifest((path) => readFileSync(join(root, path), 'utf8'), 'package.json');
-  return buildsBeforeNodeTest(scriptsOf(manifest))
-    ? `Temrax reads no build step before "node --test". ${NODE_BUILD_ADVICE}`
+  return hasStepsBesideNodeTest(scriptsOf(manifest))
+    ? `Temrax reads no build and no other step beside "node --test". ${NODE_BUILD_ADVICE}`
     : fallback;
 }
 

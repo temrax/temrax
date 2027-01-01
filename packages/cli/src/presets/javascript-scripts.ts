@@ -667,25 +667,12 @@ export function mochaCovers(
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
 
-/** Whether "test", with its "pretest", builds first and then runs files with `node --test`. */
-export function buildsBeforeNodeTest(scripts: Readonly<Record<string, string>>): boolean {
-  const test = scripts['test'];
-  if (!test) return false;
-  const pretest = scripts['pretest'];
-  const steps = splitAndChain(pretest ? `${pretest} && ${test}` : test);
-  if (!steps || steps.length < 2) return false;
-  const last = steps.pop()!;
-  const parsed = inspectScriptLink(last);
+/** Whether "test", with its hooks, runs `node --test` and anything else, such as a build. */
+export function hasStepsBesideNodeTest(scripts: Readonly<Record<string, string>>): boolean {
+  const steps = [scripts['pretest'], scripts['test'], scripts['posttest']].filter(Boolean);
   return (
-    parsed.kind === 'runner' &&
-    parsed.runner === 'node' &&
-    !parsed.wrapped &&
-    !parsed.conflict &&
-    Boolean(parsed.nodePositional) &&
-    !hasDanglingValueFlag(parsed.args) &&
-    /^node\s/u.test(last) &&
-    steps.every((step) => !step.includes('#') && isBuildOrCheckScript(step, 'test', scripts)) &&
-    !steps.every((step) => isPureCheckLink(step, 'test', scripts))
+    /\bnode(?:\.exe)?\s(?:.*\s)?--test(?=\s|$)/u.test(scripts['test'] ?? '') &&
+    /&&|[|;#\r\n]/u.test(steps.join(' && '))
   );
 }
 
