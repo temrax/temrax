@@ -8,6 +8,7 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename } from 'node:path';
+import type { Host } from '../../packages/cli/src/host.ts';
 import type { CommandStats, Measurement } from './types.ts';
 
 interface MutableCommandStats {
@@ -33,7 +34,9 @@ let fsTextReads = 0;
 const byCommand = new Map<string, MutableCommandStats>();
 
 function commandKey(file: unknown, args: unknown): string {
-  const name = basename(String(file)).replace(/\.exe$/iu, '');
+  const name = basename(String(file))
+    .replace(/\.exe$/iu, '')
+    .toLowerCase();
   if (name !== 'git' || !Array.isArray(args)) return name;
   let index = 0;
   while (index < args.length && String(args[index]).startsWith('-')) {
@@ -218,6 +221,29 @@ const controller: ProbeController = {
   markEnd() {
     active = false;
     const wallMs = performance.now() - t0;
+    const nested = readers;
+    if (nested) {
+      readers = undefined;
+      const rows = fs.readFileSync(nested.log, 'utf8').trim().split('\n');
+      if (rows.length !== nested.started) throw new Error('Incomplete supervised reader counts');
+      for (const row of rows) {
+        const reader = JSON.parse(row) as Measurement;
+        if (!reader.gitStarts) throw new Error('Git reader reported no Git starts');
+        starts += 1 + reader.starts;
+        childStdoutBytes += reader.childStdoutBytes;
+        fsReadBytes += reader.fsReadBytes;
+        jsonParses += reader.jsonParses;
+        fsTextReads += reader.fsTextReads;
+        for (const [key, stats] of Object.entries(reader.byCommand)) {
+          const entry = byCommand.get(key) ?? { count: 0, ms: 0, stdoutBytes: 0 };
+          entry.count += stats.count;
+          entry.ms += stats.ms;
+          entry.stdoutBytes += stats.stdoutBytes;
+          byCommand.set(key, entry);
+        }
+      }
+      byCommand.set('supervised node', { count: rows.length, ms: 0, stdoutBytes: 0 });
+    }
     const sorted: Record<string, CommandStats> = {};
     for (const [key, value] of [...byCommand.entries()].sort((a, b) => b[1].count - a[1].count)) {
       sorted[key] = {
@@ -228,6 +254,10 @@ const controller: ProbeController = {
     }
     const measurement: Measurement = {
       starts,
+      gitStarts: [...byCommand].reduce(
+        (total, [key, stats]) => total + (key.startsWith('git ') ? stats.count : 0),
+        0,
+      ),
       byCommand: sorted,
       bytes: childStdoutBytes + fsReadBytes,
       childStdoutBytes,
@@ -238,8 +268,6 @@ const controller: ProbeController = {
       peakRssMB: process.resourceUsage().maxRSS / 1024,
       wallMs,
     };
-    const outPath = process.env.TEMRAX_AGE_PROBE_OUT;
-    if (outPath) fs.writeFileSync(outPath, JSON.stringify(measurement, null, 2));
     return measurement;
   },
 };
@@ -250,4 +278,34 @@ export function probeController(): ProbeController {
   const found = (globalThis as Record<PropertyKey, unknown>)[PROBE_SYMBOL];
   if (!found) throw new Error('Age probe preload hook is not installed');
   return found as ProbeController;
+}
+
+// readView launches Git inside supervised Node readers. Preload the same counter
+// there, since a hook in the worker alone sees only the supervisor.
+let readers: { log: string; started: number } | undefined;
+export function traceReaders(host: Host, log: string): Host {
+  const nested = { log, started: 0 };
+  readers = nested;
+  return {
+    ...host,
+    execution(slot) {
+      const execute = host.execution(slot);
+      return (command) => {
+        nested.started++;
+        return execute({
+          ...command,
+          args: ['--import', import.meta.url, ...command.args],
+          env: { ...command.env, TEMRAX_AGE_READER_LOG: log },
+        });
+      };
+    },
+  };
+}
+
+const nestedLog = process.env.TEMRAX_AGE_READER_LOG;
+if (nestedLog) {
+  controller.markBegin();
+  process.once('exit', () =>
+    fs.appendFileSync(nestedLog, JSON.stringify(controller.markEnd()) + '\n'),
+  );
 }
