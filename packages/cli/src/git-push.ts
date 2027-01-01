@@ -752,7 +752,7 @@ function unresolvedHostMatchesOrigin(origin: PushOrigin, detail: string): boolea
   if (origin.protocol === 'ssh') {
     for (const rawLine of detail.split(/\r?\n/u)) {
       const match =
-        /^(?:[^\s:]*[/\\])?ssh(?:\.exe)?:\s+Could not resolve hostname\s+(\[[^\]]+\]|[^\s:]+):/iu.exec(
+        /^(?:[^\s]*[/\\])?ssh(?:\.exe)?:\s+Could not resolve hostname\s+(.+?):\s+\S/iu.exec(
           rawLine.trim(),
         );
       if (match && normalizeHostName(match[1]!) === expected) return true;
@@ -760,7 +760,7 @@ function unresolvedHostMatchesOrigin(origin: PushOrigin, detail: string): boolea
     return false;
   }
   for (const rawLine of detail.split(/\r?\n/u)) {
-    const match = /^Could not resolve host:\s+(\S+)/iu.exec(rawLine.trim());
+    const match = /^Could not resolve host:\s+([^\s;]+)(?:\s*;.*)?$/iu.exec(rawLine.trim());
     if (match && normalizeHostName(match[1]!) === expected) return true;
   }
   return false;

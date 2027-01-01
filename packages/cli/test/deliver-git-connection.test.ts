@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import {
   remoteFailure,
   type GitPushRunner,
 } from '../src/git-push.ts';
+import { gitPath } from './support/world.ts';
 
 const parsed = parsePushOrigin('https://git.example:8443/team/app.git');
 assert.equal(parsed.kind, 'push');
@@ -20,24 +21,19 @@ const failed = (detail: string) => ({
   stdout: '',
   stderr: `fatal: unable to access '${['https:', '//user', ':CANARY', '@'].join('')}other.example/private/': ${detail}\n`,
 });
-const noDisable = 'Temrax does not turn off certificate checks.';
 const ca =
-  `${noDisable} If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>.`;
+  'Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>.';
 const windows =
   ' On Windows with Schannel, also run git config --global http."https://git.example:8443/".sslBackend openssl.';
 const trust = 'Git does not trust the certificate for git.example:8443. ' + ca;
 const expired =
-  'The certificate for git.example:8443 has expired. Check your clock and the certificate dates. ' +
-  noDisable;
+  'The certificate for git.example:8443 has expired. Check your clock and the certificate dates.';
 const early =
-  'The certificate for git.example:8443 is not yet valid. Check your clock and the certificate dates. ' +
-  noDisable;
+  'The certificate for git.example:8443 is not yet valid. Check your clock and the certificate dates.';
 const timeInvalid =
-  'The certificate for git.example:8443 has expired or is not yet valid. Check your clock and the certificate dates. ' +
-  noDisable;
+  'The certificate for git.example:8443 has expired or is not yet valid. Check your clock and the certificate dates.';
 const name =
-  'The certificate does not match git.example:8443. Check the host name in the remote URL. ' +
-  noDisable;
+  'The certificate does not match git.example:8443. Check the host name in the remote URL.';
 const proxy =
   'The proxy requires sign-in to reach git.example:8443 (HTTP 407). Check your proxy credentials in HTTPS_PROXY or ~/.gitconfig.';
 const dns =
@@ -68,20 +64,14 @@ for (const [detail, message] of [
     trust + windows,
   ],
   // From memory (Windows Schannel): expired and wrong-host never advise sslCAInfo or sslBackend.
-  [
-    'schannel: next InitializeSecurityContext failed: SEC_E_CERT_EXPIRED (0x80090328)',
-    expired,
-  ],
+  ['schannel: next InitializeSecurityContext failed: SEC_E_CERT_EXPIRED (0x80090328)', expired],
   ['schannel: CertGetCertificateChain trust error CERT_TRUST_IS_UNTRUSTED_ROOT', trust + windows],
   ['schannel: CertGetCertificateChain trust error CERT_TRUST_IS_PARTIAL_CHAIN', trust + windows],
   ['schannel: CertGetCertificateChain trust error CERT_TRUST_IS_NOT_TIME_VALID', timeInvalid],
   ['schannel: SEC_E_WRONG_PRINCIPAL (0x80090322)', name],
   // Captured with git 2.50.1.windows.1 (http.sslBackend=openssl).
   ['SSL certificate problem: self-signed certificate', trust],
-  [
-    "SSL: no alternative certificate subject name matches target ipv4 address '127.0.0.1'",
-    name,
-  ],
+  ["SSL: no alternative certificate subject name matches target ipv4 address '127.0.0.1'", name],
   // From memory (OpenSSL / libcurl).
   ['SSL certificate problem: unable to get local issuer certificate', trust],
   ['SSL certificate problem: self-signed certificate in certificate chain', trust],
@@ -98,6 +88,7 @@ for (const [detail, message] of [
   ['server certificate verification failed. CAfile: /private/CANARY CApath: none', trust],
   ['server certificate expiration date has passed.', expired],
   ['server certificate activation date not yet reached.', early],
+  ["The certificate owner does not match hostname 'CANARY'", name],
   // From memory (SecureTransport / LibreSSL).
   ['SSL certificate problem: Invalid certificate chain', trust],
   ['SSL certificate problem: certificate is not trusted', trust],
@@ -111,6 +102,8 @@ for (const [detail, message] of [
   ['Received HTTP code 407 from proxy after CONNECT', proxy],
   // Captured shape with git 2.50.1.windows.1: matching remote host resolves to DNS advice.
   ['Could not resolve host: git.example', dns],
+  // From memory (older libcurl DNS format with trailing reason after semicolon).
+  ['Could not resolve host: git.example; Unknown error', dns],
   // Unresolved host that is not the remote host stays neutral.
   ['Could not resolve host: CANARY', network],
   ['Could not resolve host: redirect.corp', network],
@@ -201,25 +194,30 @@ test('pushConditionally keeps auth_required when a helper prints a certificate e
   const root = mkdtempSync(join(tmpdir(), 'temrax-git-conn-'));
   const repoDir = join(root, 'repo');
   const homeDir = join(root, 'home');
+  mkdirSync(homeDir, { recursive: true });
   try {
+    const git = gitPath();
     const env = gitEnvironment();
-    execFileSync('git', ['init', '-b', 'main', repoDir], { env, stdio: 'ignore' });
-    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'], { env, stdio: 'ignore' });
-    execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'], {
+    execFileSync(git, ['init', '-b', 'main', repoDir], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'config', 'user.name', 'Test'], {
+      env,
+      stdio: 'ignore',
+    });
+    execFileSync(git, ['-C', repoDir, 'config', 'user.email', 'test@example.com'], {
       env,
       stdio: 'ignore',
     });
     writeFileSync(join(repoDir, 'a.txt'), 'one\n', 'utf8');
-    execFileSync('git', ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
-    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'base'], { env, stdio: 'ignore' });
-    const base = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+    execFileSync(git, ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'commit', '-m', 'base'], { env, stdio: 'ignore' });
+    const base = execFileSync(git, ['-C', repoDir, 'rev-parse', 'HEAD'], {
       env,
       encoding: 'utf8',
     }).trim();
     writeFileSync(join(repoDir, 'a.txt'), 'two\n', 'utf8');
-    execFileSync('git', ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
-    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'head'], { env, stdio: 'ignore' });
-    const head = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+    execFileSync(git, ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'commit', '-m', 'head'], { env, stdio: 'ignore' });
+    const head = execFileSync(git, ['-C', repoDir, 'rev-parse', 'HEAD'], {
       env,
       encoding: 'utf8',
     }).trim();
@@ -240,9 +238,8 @@ test('pushConditionally keeps auth_required when a helper prints a certificate e
         home: homeDir,
         environment: {},
         gitPush: () => runner,
-        writeNote: () => undefined,
       },
-      { repository: repoDir, git: 'git' },
+      { repository: repoDir, git },
       origin,
       { target: 'main', base, head },
     );
