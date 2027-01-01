@@ -28,7 +28,7 @@ test('the SDK templates use VSTest by default, including the MSTest package', as
       .stack;
     assert.deepEqual(commands, [
       {
-        name: 'dotnet-1',
+        name: 'demo',
         tool: 'dotnet',
         format: 'trx',
         args: [
@@ -41,9 +41,9 @@ test('the SDK templates use VSTest by default, including the MSTest package', as
           '--results-directory',
           '{reports}',
           '--logger',
-          'trx;LogFileName=dotnet-1.trx',
+          'trx;LogFileName=demo.trx',
         ],
-        reports: [{ files: '{reports}/dotnet-1.trx' }],
+        reports: [{ files: '{reports}/demo.trx' }],
       },
     ]);
   }
@@ -59,9 +59,13 @@ test('a C# pass cannot stand in for F# or Visual Basic tests in the same solutio
   };
   const { commands } = JSON.parse(await initialize(t, files)).evidence.stack;
   assert.equal(commands.length, 3);
-  for (const [index, path] of ['A/A.csproj', 'B/B.fsproj', 'C/C.vbproj'].entries()) {
+  for (const [index, [path, report]] of [
+    ['A/A.csproj', 'a.trx'],
+    ['B/B.fsproj', 'b.trx'],
+    ['C/C.vbproj', 'c.trx'],
+  ].entries()) {
     assert.equal(commands[index].args[1], './tests/' + path);
-    assert.deepEqual(commands[index].reports, [{ files: `{reports}/dotnet-${index + 1}.trx` }]);
+    assert.deepEqual(commands[index].reports, [{ files: `{reports}/${report}` }]);
   }
   const unsupported = setup({ ...files, 'tests/B/B.fsproj': project('native') });
   assert.ok(typeof unsupported === 'string' && unsupported.includes('tests/B/B.fsproj'));
@@ -200,11 +204,13 @@ test('a shared test package reference counts beside directly declared SDK projec
     commands.map((command) => command.args?.[1]),
     ['./tests/A.csproj', './tests/B/B.fsproj', './tests/C.vbproj'],
   );
+  const names = ['a', 'b', 'c'];
   for (const [index, command] of commands.entries()) {
+    assert.equal(command.name, names[index]);
     assert.equal(command.tool, 'dotnet');
     assert.equal(command.format, 'trx');
     assert.equal(command.wrapper, undefined);
-    assert.deepEqual(command.reports, [{ files: `{reports}/dotnet-${index + 1}.trx` }]);
+    assert.deepEqual(command.reports, [{ files: `{reports}/${names[index]}.trx` }]);
   }
 });
 
@@ -243,11 +249,11 @@ test('only explicit native platform selection with a TRX extension gets platform
     '{reports}',
     '--report-trx',
     '--report-trx-filename',
-    'dotnet-1.trx',
+    'demo.trx',
   ];
   const [command] = JSON.parse(await initialize(t, files)).evidence.stack.commands;
   assert.deepEqual(command.args, args);
-  assert.deepEqual(command.reports, [{ files: '{reports}/dotnet-1.trx' }]);
+  assert.deepEqual(command.reports, [{ files: '{reports}/demo.trx' }]);
   const addReference = project('mstest').replace(
     '</ItemGroup>',
     '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport"/></ItemGroup>',
@@ -2040,7 +2046,7 @@ test('nested unknown condition inside an inactive IsOSPlatform branch is ignored
         '--results-directory',
         '{reports}',
         '--logger',
-        'trx;LogFileName=dotnet-1.trx',
+        'trx;LogFileName=app-tests.trx',
       ],
     ],
   );

@@ -1,5 +1,6 @@
 // `temrax init` for JavaScript and TypeScript: workspaces, task runners, `&&` chains, and monorepo cases.
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -459,6 +460,7 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
 
   // svelte: pnpm-workspace.yaml monorepo does not keep legacy single-package node adapter.
   const svelteShape = project(t, {
+    '.gitignore': 'node_modules/\n',
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.1.11' },
@@ -467,6 +469,11 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
     'pnpm-lock.yaml': PNPM_LOCK_V9,
     'packages/svelte/package.json': JSON.stringify({ name: 'svelte' }),
   });
+  mkdirSync(join(svelteShape.folder, 'node_modules', 'vitest'), { recursive: true });
+  writeFileSync(
+    join(svelteShape.folder, 'node_modules', 'vitest', 'package.json'),
+    '{"name":"vitest"}\n',
+  );
   const svRes = await svelteShape.init();
   assert.equal(svRes.exit, EXIT.passed, JSON.stringify(svRes.answer));
   assert.equal(svelteShape.stack().adapter, 'command');
