@@ -21,8 +21,9 @@ export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax 
 
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
-const OWN_COMMAND =
-  'or configure your test commands and reports in evidence.stack on the default branch. Use schemaVersion 10 or later and the command adapter. Keep all review rules and other settings.';
+const CONFIGURE =
+  'configure your test commands and reports in evidence.stack on the default branch, with every check that runs today, such as the type check. Use schemaVersion 10 or later and the command adapter. Keep all review rules and other settings.';
+const OWN_COMMAND = 'or ' + CONFIGURE;
 
 /** What an operating system writes into a folder by itself. */
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
@@ -241,7 +242,8 @@ export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json. To test the configured commands without a change, run "temrax verify check".',
   scriptUnread:
-    'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, specify --test-command and --test-reports during setup.',
+    'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, ' +
+    CONFIGURE,
   testsUnread:
     'Temrax cannot read which tests this project has: check the project file and the configuration of its test tool, ' +
     OWN_COMMAND,
