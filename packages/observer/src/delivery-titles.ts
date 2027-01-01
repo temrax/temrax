@@ -12,6 +12,11 @@ export interface TitleLanding {
   readonly pullRequest: number | null;
 }
 
+export interface PageTitles extends ReadonlyMap<string, string> {
+  /** Available for the text filter when the plan supplies display titles. */
+  readonly subjects?: ReadonlyMap<string, string>;
+}
+
 const MERGE_SUBJECT = /^Merge pull request #[1-9][0-9]{0,8} from \S/u;
 const UNSAFE = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu;
 const LENGTH = 120;
@@ -34,6 +39,8 @@ export function hasPlanId(titles: ReadonlyMap<string, string>): boolean {
 
 function* headings(file: string) {
   let fence = '';
+  let heading: string | undefined;
+  let delivered: boolean | undefined;
   for (const line of file.split(/\r?\n/u)) {
     const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
     if (marker) {
@@ -43,35 +50,49 @@ function* headings(file: string) {
     }
     if (fence) continue;
     const prefix = /^ {0,3}#{1,6}[ \t]+/u.exec(line);
-    if (prefix)
-      yield line
+    if (prefix) {
+      if (heading) yield { heading, delivered };
+      heading = line
         .slice(prefix[0].length)
         .trimEnd()
         .replace(/[ \t]#+$/u, '');
+      delivered = undefined;
+      continue;
+    }
+    const tick = /^ {0,3}-[ \t]+\[([ xX])\][ \t]+(delivered|dropped:.*)[ \t]*$/u.exec(line);
+    if (tick) delivered = delivered === undefined && tick[1] !== ' ' && tick[2] === 'delivered';
   }
+  if (heading) yield { heading, delivered };
 }
 
-/** Count even empty or repeated headings. Neither can establish a unique name. */
+/** The plan and the chapter can both name a milestone. A package needs its
+ * own unambiguous delivery tick, and only its first landing gets the name. */
 export function planTitles(
   subjects: ReadonlyMap<string, string>,
   files: readonly string[],
-): ReadonlyMap<string, string> {
+): PageTitles {
   const names = new Map<string, string | undefined>();
   for (const file of files) {
-    for (const heading of headings(file)) {
+    for (const { heading, delivered } of headings(file)) {
       const id = PLAN_ID.exec(heading)?.[0];
       if (!id) continue;
-      const title = shown(heading);
-      names.set(id, names.has(id) || title === id ? undefined : title);
+      const milestone = !id.includes('.');
+      if (milestone && names.get(id) === heading) continue;
+      const eligible = !names.has(id) && shown(heading) !== id && (milestone || delivered);
+      names.set(id, eligible ? heading : undefined);
     }
   }
   const titles = new Map(subjects);
   for (const [commit, subject] of subjects) {
     const id = PLAN_ID.exec(subject)?.[0];
-    const title = id && names.get(id);
+    if (!id) continue;
+    const heading = names.get(id);
+    if (!heading) continue;
+    names.delete(id);
+    const title = shown(heading);
     if (title) titles.set(commit, title);
   }
-  return titles;
+  return Object.assign(titles, { subjects });
 }
 
 /**
