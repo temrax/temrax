@@ -230,6 +230,7 @@ export type { WorkAttempt, WorkResult } from '@temrax/schema/work-result';
 export {
   countFindings,
   findingLines,
+  findingPlace,
   parseReportState,
   parseVerdict,
   STATE_FORMAT,

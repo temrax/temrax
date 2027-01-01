@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { countFindings, findingLines } from '../src/index.ts';
+import { countFindings, findingLines, findingPlace } from '../src/index.ts';
 import type { FindingCounts } from '../src/index.ts';
 
 // ---- The reference: the counting rule before `findingLines`, copied unchanged ----
@@ -118,4 +118,27 @@ test('findingLines names each finding with its severity and line, in answer orde
     { severity: 'blocker', line: '**BLOCKER** src/a.ts:12 x - y' },
   ]);
   assert.deepEqual(countFindings(answer), { blocker: 1, major: 1, minor: 1 });
+});
+
+test('every form of a finding names its place by the rule that recognizes the finding', () => {
+  const places = [
+    ['FINDING: major | example.ts:1 | reason | more', 'example.ts:1'],
+    [
+      '- **FINDING**: **[blocker]** | app/[id]/(shop)/page.ts:12 | reason',
+      'app/[id]/(shop)/page.ts:12',
+    ],
+    ['__FINDING__: __minor__|`src/a b.ts:3`| reason', 'src/a b.ts:3'],
+    ['FINDING: major | [src/a.ts:4](src/a.ts) | reason', 'src/a.ts:4'],
+    ['finding: minor | the whole change | reason', 'the whole change'],
+    ['FINDING: major |', null],
+    ['major app/[id]/page.ts:3-9 reason | more', 'app/[id]/page.ts:3-9'],
+    ['2. [major]: `src/b.ts:5` reason', 'src/b.ts:5'],
+    ['* __minor__ [src/a.ts:4](src/a.ts) reason', 'src/a.ts:4'],
+    ['minor shots/page.png, reason', 'shots/page.png'],
+  ] as const;
+  for (const [line, place] of places) {
+    assert.equal(findingLines(line).length, 1, line);
+    assert.equal(findingPlace(line), place, line);
+  }
+  assert.equal(findingPlace('Major: none'), null);
 });

@@ -20,7 +20,7 @@ export const edit = (n: number) => ({
 export const author = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
 export const ref = 'refs/temrax/review-rounds';
 
-export function setup(t: TestContext, team = false, rounds = 2) {
+export function setup(t: TestContext, team = false, rounds = 2, shortCheck = false) {
   const config = {
     ...CONFIG,
     ...(team ? teamProject : {}),
@@ -28,7 +28,7 @@ export function setup(t: TestContext, team = false, rounds = 2) {
     review: {
       ...CONFIG.review,
       rounds,
-      shortCheck: false,
+      shortCheck,
       required: [{ role: 'code-review', paths: [file, other, dependency] }],
     },
   };

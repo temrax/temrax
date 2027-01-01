@@ -1,6 +1,7 @@
 // What the caller learns about the reviews left for a change, including on a replacing pull request.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -283,6 +284,193 @@ for (const previous of ['changes', 'approval', 'missing report', 'role'] as cons
         '',
       ].join('\n'),
     );
+  });
+}
+
+test('a finding that quotes a diff header or a sign-in keeps its place and never stops the next round', async (t) => {
+  const quotes = [
+    'a hunk header such as @@ -1 +1 @@ is dropped',
+    ['https://user', 'pw@host is logged'].join(':'),
+  ];
+  for (const shortCheck of [false, true])
+    for (const quote of quotes) {
+      const { p, invoke } = setup(t, false, shortCheck ? 2 : 3, shortCheck);
+      p.api.answer =
+        `FINDING: major | example.ts:1 | ${quote}\nFINDING: minor | example.ts:2 | a plain reason\n` +
+        'VERDICT: REQUEST_CHANGES';
+      await invoke('run', EXIT.domainBlocked);
+      p.head = p.commitOn(p.head, edit(2));
+      p.api.answer = APPROVE;
+      const answer = await invoke('run', EXIT.passed);
+      assert.equal(answer.record.round, 2, quote);
+      const sent = p.api.body.replaceAll('\\n', '\n');
+      assert.ok(
+        sent.includes(
+          'Findings of round 1:\n- major | example.ts:1 | (Temrax cannot repeat the text of this finding. Read this place again.)\n- minor | example.ts:2 | a plain reason\n',
+        ),
+        sent.slice(sent.indexOf('## Review scope'), sent.indexOf('## Answer format')),
+      );
+      assert.equal(sent.includes(quote), false);
+    }
+});
+
+test('a finding without field marks, and a pattern across two findings, never stop the next round', async (t) => {
+  const marked = ' | (Temrax cannot repeat the text of this finding. Read this place again.)';
+  const cases = [
+    {
+      answer: 'major example.ts:1 a header such as @@ -1 +1 @@ is dropped',
+      sent: ['major | example.ts:1' + marked],
+      withheld: '-1 +1',
+      patterns: [],
+    },
+    {
+      answer:
+        'FINDING: blocker | app/[id]/(shop)/page.ts:12 | @@ -1 +1 @@\n' +
+        'major app/[id]/page.ts:3-9 drops @@ -1 +1 @@ | always\n' +
+        '__FINDING__: [major] | src/c.ts:6 | drops @@ -1 +1 @@\n' +
+        '- **minor** [src/a.ts:4](src/a.ts) drops @@ -1 +1 @@\n' +
+        '2. major: `src/b.ts:5` drops @@ -1 +1 @@',
+      sent: [
+        'blocker | app/[id]/(shop)/page.ts:12' + marked,
+        'major | app/[id]/page.ts:3-9' + marked,
+        'major | src/c.ts:6' + marked,
+        // The report keeps the findings in the order of their severity.
+        'major | src/b.ts:5' + marked,
+        'minor | src/a.ts:4' + marked,
+      ],
+      withheld: '-1 +1',
+      patterns: [],
+    },
+    {
+      answer: 'FINDING: blocker | one.ts:1 | first\nFINDING: major | two.ts:2 | second',
+      sent: [
+        'blocker | 1 in all (Temrax cannot repeat them.)',
+        'major | 1 in all (Temrax cannot repeat them.)',
+      ],
+      withheld: 'one.ts:1',
+      patterns: ['one\\.ts:1[\\s\\S]*two\\.ts:2'],
+    },
+  ];
+  for (const { answer, sent, withheld, patterns } of cases) {
+    const p = onPlatform(t, {
+      ...CONFIG,
+      security: { ...CONFIG.security, secretPatterns: patterns },
+      review: {
+        familyPolicy: CONFIG.review.familyPolicy,
+        required: [{ role: 'code-review', paths: ['example.ts'] }],
+      },
+    });
+    p.api.answer = answer + '\nVERDICT: REQUEST_CHANGES';
+    assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked);
+    p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+    p.api.answer = APPROVE;
+    assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+    const body = p.api.body.replaceAll('\\n', '\n');
+    assert.ok(
+      body.includes(`Findings of round 1:\n${sent.map((line) => '- ' + line).join('\n')}\n`),
+      body.slice(body.indexOf('## Review scope'), body.indexOf('## Answer format')),
+    );
+    assert.equal(body.includes(withheld), false);
+  }
+});
+
+for (const [what, findings, sent] of [
+  [
+    'a long finding',
+    [`major | example.ts:1 | ${'long '.repeat(20_000)}`],
+    'major | example.ts:1 | (Temrax cannot repeat the text of this finding. Read this place again.)',
+  ],
+  [
+    'a great many findings',
+    Array.from({ length: 1000 }, (_, i) => `minor | example.ts:${i + 1} | ${'x'.repeat(60)}`),
+    'minor | 1000 in all (Temrax cannot repeat them.)',
+  ],
+] as const)
+  test(`${what} beside a long order never stop the next round`, async (t) => {
+    const p = onPlatform(t, {
+      ...CONFIG,
+      review: {
+        familyPolicy: CONFIG.review.familyPolicy,
+        required: [{ role: 'code-review', paths: ['example.ts'] }],
+      },
+    });
+    const order = 'Read the change. '.repeat(58_000);
+    const invoke = () => {
+      const args = p.args('run');
+      writeFileSync(args[args.indexOf('--prompt-file') + 1]!, order);
+      return run(args, p.host);
+    };
+    p.api.answer =
+      ['blocker | one.ts:1 | first', ...findings].map((line) => 'FINDING: ' + line).join('\n') +
+      '\nVERDICT: REQUEST_CHANGES';
+    assert.equal(await invoke(), EXIT.domainBlocked);
+    p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+    p.api.answer = APPROVE;
+    assert.equal(await invoke(), EXIT.passed);
+    assert.ok(p.api.body.includes('- ' + sent), what);
+    assert.match(p.api.body, /- blocker \| (?:one\.ts:1|1 in all)/u);
+  });
+
+test('a request with room for everything but the findings is refused before a reviewer starts', async (t) => {
+  const limit = 1_048_576;
+  // The last words of the answer format, after which the view begins.
+  const END = 'else on it. State no verdict anywhere else.';
+  const second = async (previous: 'approval' | 'changes', orderBytes: number) => {
+    const p = onPlatform(t, {
+      ...CONFIG,
+      review: {
+        familyPolicy: CONFIG.review.familyPolicy,
+        required: [{ role: 'code-review', paths: ['example.ts'] }],
+      },
+    });
+    const invoke = async (order: string) => {
+      const args = p.args('run');
+      writeFileSync(args[args.indexOf('--prompt-file') + 1]!, order);
+      await run(args, p.host);
+    };
+    p.api.answer = previous === 'changes' ? FINDING : APPROVE;
+    await invoke('Read the change.');
+    assert.equal(p.api.requests, 1);
+    p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+    p.api.answer = APPROVE;
+    await invoke('x'.repeat(orderBytes));
+    return { requests: p.api.requests as number, body: p.api.body };
+  };
+  // What Temrax adds to the order without any finding, measured once.
+  const { body } = await second('approval', 1000);
+  const text = JSON.parse(body)
+    .input.map((part: unknown) => JSON.stringify(part))
+    .join('');
+  const rest = JSON.parse(`"${/x{1000}((?:[^"\\]|\\.)*)"/u.exec(text)![1]}"`) as string;
+  const asked = rest.slice(0, rest.indexOf(END) + END.length);
+  const room = limit - Buffer.byteLength(asked) - 20;
+  assert.equal((await second('approval', room)).requests, 2);
+  assert.equal((await second('changes', room)).requests, 1);
+});
+
+for (const first of ['changes', 'approval'] as const) {
+  test(`a follow-up gets the findings of its own last round after ${first}, never those of another pull request`, async (t) => {
+    const { p, invoke, state } = setup(t, false, 4);
+    const own = 'FINDING: blocker | own.ts:3 | the own reason\nVERDICT: REQUEST_CHANGES';
+    const foreign =
+      'FINDING: blocker | foreign.ts:9 | the foreign reason\nVERDICT: REQUEST_CHANGES';
+    const start = p.head;
+    p.api.answer = first === 'changes' ? own : APPROVE;
+    await invoke('run', first === 'changes' ? EXIT.domainBlocked : EXIT.passed);
+    const mine = p.head;
+    // Another open pull request changes the same file and is reviewed in between.
+    state.number = 8;
+    p.head = p.commitOn(start, edit(5));
+    p.api.answer = first === 'changes' ? APPROVE : foreign;
+    await invoke('run', first === 'changes' ? EXIT.passed : EXIT.domainBlocked);
+    state.number = 7;
+    p.head = p.commitOn(mine, edit(3));
+    p.api.answer = APPROVE;
+    assert.equal((await invoke('run', EXIT.passed)).record.round, 2);
+    const sent = p.api.body.replaceAll('\\n', '\n');
+    assert.equal(sent.includes('- blocker | own.ts:3 | the own reason'), first === 'changes');
+    assert.equal(sent.includes('the foreign reason'), false);
+    assert.equal(p.api.requests, 3);
   });
 }
 

@@ -34,6 +34,7 @@ import {
   providerDataOf,
   releaseFor,
   releaseRules,
+  requestObjection,
   rulesDigest,
 } from '@temrax/router';
 import {
@@ -76,6 +77,7 @@ import type {
 import {
   countFindings,
   findingLines,
+  findingPlace,
   readPersonalHost,
   refusedResult,
   resultText as textOfResult,
@@ -1191,17 +1193,57 @@ function withLinkedRounds({ roundsUsed, config, linkedRounds }: Planned, hint: s
 
 /** The findings of the newest review that counted, to show to the user. */
 async function lastFindings(target: PullTarget, { newest, counted }: Planned) {
-  const stored = counted ?? newest;
+  return findingsOf(target, counted ?? newest);
+}
+
+async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kind> | null) {
   if (stored?.record.kind !== 'verdict') return {};
-  const kept = await localReport(
-    await commonFolder(git(target)),
-    stored.record.binding.pullRequest,
-    stored.digest,
-  ).catch(() => null);
+  const { pullRequest } = stored.record.binding;
+  const kept = await commonFolder(git(target))
+    .then((folder) => localReport(folder, pullRequest, stored.digest))
+    .catch(() => null);
   return {
     findings: stored.record.findings,
     ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
   };
+}
+
+/**
+ * The next request with the findings of the last round. The router refuses a request with a diff
+ * header or secret-like text, and a finding may quote one. It also refuses one that is too long.
+ * Such a finding goes along without its text or its place. At worst the reviewer hears how many of
+ * each severity there were, in a few words. A request without room even for that stays refused:
+ * a reviewer who does not hear of an open blocker could approve it.
+ */
+function askWithFindings(
+  view: ReviewView,
+  promptBytes: number,
+  found: ReturnType<typeof findingLines>,
+  ask: (lines: readonly string[]) => string,
+): string {
+  type Found = (typeof found)[number];
+  const allowed = (text: string) => requestObjection(view, text) === null;
+  const whole = ({ line }: Found) => line.replace(/^FINDING:\s*/u, '');
+  const withoutPlace = ({ severity }: Found) =>
+    `${severity} | (Temrax cannot repeat the place and the text of this finding.)`;
+  const withoutText = (finding: Found) => {
+    const place = findingPlace(finding.line);
+    const named = `${finding.severity} | ${place} | (Temrax cannot repeat the text of this finding. Read this place again.)`;
+    return place && allowed(named) ? named : withoutPlace(finding);
+  };
+  const each = (finding: Found) =>
+    allowed(whole(finding)) ? whole(finding) : withoutText(finding);
+  // A pattern can match across lines and the length adds up, so the whole request decides.
+  for (const words of [each, withoutText]) {
+    const text = ask(found.map(words));
+    if (Buffer.byteLength(text, 'utf8') <= promptBytes && allowed(text)) return text;
+  }
+  return ask(
+    (['blocker', 'major', 'minor'] as const).flatMap((severity) => {
+      const count = found.filter((finding) => finding.severity === severity).length;
+      return count ? `${severity} | ${count} in all (Temrax cannot repeat them.)` : [];
+    }),
+  );
 }
 
 /**
@@ -2376,18 +2418,25 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   }
   const withPlans = await withQa(host, target, planned, brief, profiles[0]?.provider);
   // Only a review has findings. What was kept of the last round goes along, so that it can be checked;
-  // the findings of an approval need no cure.
+  // the findings of an approval need no cure. The last round is the one the delta starts from, never
+  // a newer review of another pull request that shares a file.
   const follows = target.operation === 'review' && plan.round > 1;
-  const last = planned.counted ?? planned.newest;
+  const last = planned.newest;
   const before: { readonly findingLines?: ReturnType<typeof findingLines> | null } =
-    follows && last && asksForChanges(last.record, config)
-      ? await lastFindings(target, planned)
-      : {};
-  const found = follows
-    ? (before.findingLines ?? []).map(({ line }) => line.replace(/^FINDING:\s*/u, ''))
-    : undefined;
-  const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found));
-  const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
+    follows && last && asksForChanges(last.record, config) ? await findingsOf(target, last) : {};
+  const ask = (found?: readonly string[]) =>
+    scopedPrompt(
+      scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found)),
+      target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT,
+    );
+  const prompt = follows
+    ? askWithFindings(
+        jobRead.view,
+        routerLimits(config.router).limits.promptBytes,
+        before.findingLines ?? [],
+        ask,
+      )
+    : ask();
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
