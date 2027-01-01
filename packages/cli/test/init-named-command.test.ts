@@ -172,6 +172,22 @@ const cases: readonly {
     replaced: [],
     found: [['Bazel', '.']],
   },
+  {
+    // run.js checks something of its own and then starts the workspaces.
+    name: '11 a launcher of the root in front of a workspace',
+    files: {
+      'package.json': '{ "workspaces": ["packages/*"], "scripts": { "test": "node run.js" } }\n',
+      'package-lock.json': '{ "lockfileVersion": 3, "packages": {} }\n',
+      'run.js':
+        'require("./check.cjs");\nrequire("node:child_process").execSync("npm test --workspaces");\n',
+      'check.cjs': 'require("node:assert").equal(1, 2, "totals disagree");\n',
+      'packages/a/package.json': '{ "name": "a", "scripts": { "test": "node --test" } }\n',
+      'packages/a/cart.test.js': 'require("node:test")("cart", () => {});\n',
+    },
+    options:
+      '--test-command "npm --workspace=packages/a run test -- --test-reporter=junit --test-reporter-destination={reports}/node-packages-a.xml" --test-reports "{reports}/node-packages-a.xml"',
+    replaced: [['the script "test"', '.']],
+  },
 ];
 
 for (const { name, files, options, replaced, found = [], covered } of cases)
