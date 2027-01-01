@@ -1473,7 +1473,9 @@ export function clientRefreshProblem(host: Host, source: ClientModelSource, repo
   const location = locateClientExecutable(host, source, undefined, repository);
   if (location.executable) return;
   const reason = location.reason ?? pathDiscovery(host, program, repository);
-  if (reason === 'missing' || reason === 'path_only') return;
+  if (reason === 'missing') return `${CLIENT_LABELS[source]} is not installed.`;
+  if (reason === 'path_only')
+    return `${CLIENT_LABELS[source]} was found only on PATH. Temrax cannot ask it for models there.`;
   return reason === 'inside_checkout'
     ? `${CLIENT_LABELS[source]} is inside the checkout. Temrax never starts clients there.`
     : `Temrax could not verify that ${CLIENT_LABELS[source]} is outside the checkout.`;

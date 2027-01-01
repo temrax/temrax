@@ -193,7 +193,7 @@ export async function listModels(argv: readonly string[], host: Host) {
       );
     }
   }
-  host.write([...lines, 'Look up again with temrax agents models --refresh.'].join('\n'));
+  host.write(lines.join('\n'));
   return EXIT.passed;
 }
 

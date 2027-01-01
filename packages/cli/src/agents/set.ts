@@ -501,7 +501,7 @@ export function checkChoice(
     selection?.messages.add(
       client
         ? `Model names are not checked for ${label}.`
-        : `${label} has no list. Model names are not checked. Look up again with temrax agents models --refresh.`,
+        : `${label} has no list. Model names are not checked.`,
     );
   const confirmed = offered ? list?.efforts[model] : null;
   const efforts = confirmed ?? effortsOf(provider, model, client ? 'subscription' : payment);

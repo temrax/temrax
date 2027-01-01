@@ -68,7 +68,10 @@ test('refresh explains a PATH-only client without running it or printing its loc
   const here = { ...host, platform: process.platform };
   assert.equal(await listModels(['--refresh', '--repository', repository], here), EXIT.passed);
   assert.match(lines.join('\n'), /Codex found on PATH\. Temrax could not read its model list/u);
-  assert.doesNotMatch(lines.join('\n'), /private-name|version-manager|Codex is not installed/u);
+  assert.doesNotMatch(
+    lines.join('\n'),
+    /private-name|version-manager|Codex is not installed|--refresh/u,
+  );
 });
 
 test('Look up again explains the same PATH-only client without exposing private paths', async (t) => {
@@ -154,7 +157,7 @@ test('Antigravity on PATH has no trusted installation folder outside Windows', a
 
 test('the page gives a manual alternative for a saved Antigravity list on macOS', (t) => {
   const { host, repository } = computer(t);
-  assert.equal(clientRefreshProblem(host, 'antigravity', repository), undefined);
+  assert.match(clientRefreshProblem(host, 'antigravity', repository)!, /not installed/u);
   const mac = { ...host, platform: 'darwin' as const };
   const refreshProblem = clientRefreshProblem(mac, 'antigravity', repository);
   const modelLists = { antigravity: { names: [], label: 'Antigravity', refreshProblem } };

@@ -71,7 +71,13 @@ function installedCodex(t: TestContext) {
   mkdirSync(dirname(executable), { recursive: true });
   writeFileSync(executable, 'stub', { mode: 0o755 });
   const args = ['--standard', '--repository', project.folder, '--git', gitPath()];
-  return { project, lines, executable, runStandard: () => setAgents(args, computer) };
+  return {
+    project,
+    lines,
+    host: computer,
+    executable,
+    runStandard: () => setAgents(args, computer),
+  };
 }
 
 test('first --standard asks Codex once and writes only the cells its list offers', async (t) => {
@@ -175,9 +181,53 @@ test('a saved Antigravity list still limits Unix edits without offering a local 
   assert.equal(await setAgents([...edit, '--unchecked'], host), EXIT.passed);
 });
 
+for (const available of [true, false]) {
+  test(
+    'a saved list without a trusted installation keeps its checks, PATH=' + available,
+    async (t) => {
+      const project = makeProject(t, verifyOnly);
+      const { host, lines } = withInstalledClients(t, project, available ? ['codex'] : []);
+      writeModelSnapshot(host, {
+        schemaVersion: 1,
+        source: 'codex',
+        fetchedAt: '2026-12-01T00:00:00.000Z',
+        models: [],
+      });
+      const options = ['--repository', project.folder, '--git', gitPath()];
+      const edit = ['--agent', 'architect', '--client', 'codex', '--models', 'gpt-6.1-sol:medium'];
+      const reason = available ? /only on PATH/u : /not installed/u;
+      if (available) {
+        assert.equal(await setAgents(['--standard', ...options], host), EXIT.passed);
+        const notice = lines.join('\n');
+        assert.match(notice, /Skipped architect in Codex/u);
+        assert.match(notice, reason);
+        assert.match(
+          notice,
+          /temrax agents set --agent <name> --client codex --models <model>:<effort> --unchecked/u,
+        );
+        assert.doesNotMatch(notice, /--refresh/u);
+      }
+      const page = await agentsModel({ repository: project.folder, git: gitPath() }, host);
+      const script = readFileSync(new URL('../src/ui/page/agents.js', import.meta.url), 'utf8');
+      const hint = runInNewContext(
+        script + "; agChoiceProblem(page, 'codex', {model:'gpt-6.1-sol'})",
+        { page },
+      );
+      assert.match(hint, reason);
+      assert.match(hint, /--unchecked/u);
+      assert.doesNotMatch(hint, /--refresh/u);
+      await assert.rejects(
+        () => setAgents([...edit, ...options], host),
+        /^(?!.*--refresh).*--unchecked/u,
+      );
+      assert.equal(await setAgents([...edit, '--unchecked', ...options], host), EXIT.passed);
+      assert.match(textOf(project), /"gpt-6\.1-sol"/u);
+    },
+  );
+}
+
 test('a skipped standard cell calls for a refresh, never an add command the client would refuse', async (t) => {
-  const project = makeProject(t, verifyOnly);
-  const { host, lines } = withInstalledClients(t, project, ['codex']);
+  const { project, host, lines } = installedCodex(t);
   const offer = (efforts: string[]) =>
     writeModelSnapshot(host, {
       schemaVersion: 1,
