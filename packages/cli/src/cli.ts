@@ -21,6 +21,7 @@ import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
 import { route } from './route.ts';
+import { sayProgress } from './progress.ts';
 import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
 import { ui } from './ui.ts';
@@ -249,15 +250,8 @@ function progress(host: Host, name: string, rest: readonly string[]): (() => voi
     stop();
   });
   const say = (line: string) => {
-    if (broken) return false;
-    try {
-      host.output('stderr', Buffer.from(line));
-      return !broken;
-    } catch {
-      // Progress is advisory; a broken stderr sink stops reporting without failing the command.
-      broken = true;
-      return false;
-    }
+    if (!broken && !sayProgress(host, line)) broken = true;
+    return !broken;
   };
   if (!say(lines.start)) {
     stop();
