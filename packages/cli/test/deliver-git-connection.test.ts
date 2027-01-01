@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { parsePushOrigin, remoteFailure } from '../src/git-push.ts';
+import { gitEnvironment } from '@temrax/verify';
+import {
+  parsePushOrigin,
+  pushConditionally,
+  remoteFailure,
+  type GitPushRunner,
+} from '../src/git-push.ts';
 
 const parsed = parsePushOrigin('https://git.example:8443/team/app.git');
 assert.equal(parsed.kind, 'push');
@@ -10,64 +20,101 @@ const failed = (detail: string) => ({
   stdout: '',
   stderr: `fatal: unable to access '${['https:', '//user', ':CANARY', '@'].join('')}other.example/private/': ${detail}\n`,
 });
+const noDisable = 'Temrax does not turn off certificate checks.';
 const ca =
-  'Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>.';
+  `${noDisable} If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>.`;
 const windows =
   ' On Windows with Schannel, also run git config --global http."https://git.example:8443/".sslBackend openssl.';
 const trust = 'Git does not trust the certificate for git.example:8443. ' + ca;
 const expired =
   'The certificate for git.example:8443 has expired. Check your clock and the certificate dates. ' +
-  ca;
+  noDisable;
 const early =
   'The certificate for git.example:8443 is not yet valid. Check your clock and the certificate dates. ' +
-  ca;
+  noDisable;
+const timeInvalid =
+  'The certificate for git.example:8443 has expired or is not yet valid. Check your clock and the certificate dates. ' +
+  noDisable;
 const name =
-  'The certificate does not match git.example:8443. Check the host name in the remote URL. ' + ca;
+  'The certificate does not match git.example:8443. Check the host name in the remote URL. ' +
+  noDisable;
 const proxy =
   'The proxy requires sign-in to reach git.example:8443 (HTTP 407). Check your proxy credentials in HTTPS_PROXY or ~/.gitconfig.';
+const dns =
+  'Git could not resolve the host name git.example:8443. Check the remote URL and your DNS settings.';
 const network =
   'Cannot reach git.example:8443 over Git. Check your network connection and repository access, then run "temrax deliver" again.';
 
+// Message provenance:
+// - Captured directly with git 2.50.1.windows.1 on Windows against a local test HTTPS server or
+//   .invalid host:
+//     * schannel SEC_E_UNTRUSTED_ROOT (0x80090325)
+//     * SSL certificate problem: self-signed certificate
+//     * SSL: no alternative certificate subject name matches target ipv4 address '127.0.0.1'
+//     * Could not resolve host: <host>
+//     * fatal: unable to get password from user
+// - Captured directly with OpenSSH_for_Windows_9.5p2 against a .invalid host:
+//     * ssh: Could not resolve hostname <host>: <OS error>
+// - From memory / tool knowledge (not captured live on this host):
+//     * Debian 13 / newer libcurl-GnuTLS: server verification failed: certificate signer not trusted.
+//     * Older libcurl-GnuTLS (e.g. Ubuntu 22.04): server certificate verification failed / expiration / activation
+//     * Schannel SEC_E_CERT_EXPIRED, SEC_E_WRONG_PRINCIPAL, CERT_TRUST_IS_*
+//     * OpenSSL / LibreSSL / SecureTransport variants, libcurl HTTP 407, Linux OpenSSH gai_strerror
+//     * Python urllib3 credential-helper TLS output + Git non-interactive sign-in refusal
 for (const [detail, message] of [
+  // Captured with git 2.50.1.windows.1 (http.sslBackend=schannel).
   [
     'schannel: SEC_E_UNTRUSTED_ROOT (0x80090325) - Die Zertifikatkette wurde von einer nicht vertrauenswürdigen Zertifizierungsstelle ausgestellt.',
     trust + windows,
   ],
+  // From memory (Windows Schannel): expired and wrong-host never advise sslCAInfo or sslBackend.
   [
     'schannel: next InitializeSecurityContext failed: SEC_E_CERT_EXPIRED (0x80090328)',
-    expired + windows,
+    expired,
   ],
   ['schannel: CertGetCertificateChain trust error CERT_TRUST_IS_UNTRUSTED_ROOT', trust + windows],
   ['schannel: CertGetCertificateChain trust error CERT_TRUST_IS_PARTIAL_CHAIN', trust + windows],
+  ['schannel: CertGetCertificateChain trust error CERT_TRUST_IS_NOT_TIME_VALID', timeInvalid],
+  ['schannel: SEC_E_WRONG_PRINCIPAL (0x80090322)', name],
+  // Captured with git 2.50.1.windows.1 (http.sslBackend=openssl).
+  ['SSL certificate problem: self-signed certificate', trust],
   [
-    'schannel: CertGetCertificateChain trust error CERT_TRUST_IS_NOT_TIME_VALID',
-    'The certificate for git.example:8443 has expired or is not yet valid. Check your clock and the certificate dates. ' +
-      ca +
-      windows,
+    "SSL: no alternative certificate subject name matches target ipv4 address '127.0.0.1'",
+    name,
   ],
-  ['schannel: SEC_E_WRONG_PRINCIPAL (0x80090322)', name + windows],
+  // From memory (OpenSSL / libcurl).
   ['SSL certificate problem: unable to get local issuer certificate', trust],
   ['SSL certificate problem: self-signed certificate in certificate chain', trust],
   ['SSL certificate problem: certificate has expired', expired],
   ['SSL certificate problem: certificate is not yet valid', early],
   ["SSL: no alternative certificate subject name matches target hostname 'CANARY'", name],
   ["SSL: certificate subject name 'CANARY' does not match target host name 'other.example'", name],
+  // From memory (Debian 13 / newer libcurl-GnuTLS): untrusted company CA.
+  [
+    'server verification failed: certificate signer not trusted. (CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none)',
+    trust,
+  ],
+  // From memory (older libcurl-GnuTLS, e.g. Ubuntu 22.04).
   ['server certificate verification failed. CAfile: /private/CANARY CApath: none', trust],
   ['server certificate expiration date has passed.', expired],
   ['server certificate activation date not yet reached.', early],
+  // From memory (SecureTransport / LibreSSL).
   ['SSL certificate problem: Invalid certificate chain', trust],
   ['SSL certificate problem: certificate is not trusted', trust],
   [
     'LibreSSL: error:14090086:SSL routines:ssl3_get_server_certificate:certificate verify failed',
     trust,
   ],
+  // From memory (libcurl HTTP 407 proxy sign-in).
   ['CONNECT tunnel failed, response 407', proxy],
   ['The requested URL returned error: 407', proxy],
   ['Received HTTP code 407 from proxy after CONNECT', proxy],
-  [
-    'Could not resolve host: CANARY',
-    'Git could not resolve the host name git.example:8443. Check the remote URL and your DNS settings.',
-  ],
+  // Captured shape with git 2.50.1.windows.1: matching remote host resolves to DNS advice.
+  ['Could not resolve host: git.example', dns],
+  // Unresolved host that is not the remote host stays neutral.
+  ['Could not resolve host: CANARY', network],
+  ['Could not resolve host: redirect.corp', network],
+  // From memory (libcurl non-certificate / proxy DNS errors stay neutral).
   ['Failed to connect to other.example port 407 after 40 ms: Connection refused', network],
   ['SSL connection timeout', network],
   ['Could not resolve proxy: CANARY', network],
@@ -77,12 +124,39 @@ for (const [detail, message] of [
     const refusal = remoteFailure(origin, failed(detail));
     assert.equal(refusal.code, 'remote_unavailable');
     assert.equal(refusal.message, message);
+    assert.doesNotMatch(refusal.message, /CANARY|other\.example|redirect\.corp/u);
   });
 }
+
+test('expired certificate and wrong host name never advise setting sslCAInfo or sslBackend', () => {
+  for (const detail of [
+    'schannel: next InitializeSecurityContext failed: SEC_E_CERT_EXPIRED (0x80090328)',
+    'schannel: CertGetCertificateChain trust error CERT_TRUST_IS_NOT_TIME_VALID',
+    'schannel: SEC_E_WRONG_PRINCIPAL (0x80090322)',
+    'SSL certificate problem: certificate has expired',
+    'SSL certificate problem: certificate is not yet valid',
+    "SSL: no alternative certificate subject name matches target ipv4 address '127.0.0.1'",
+    "SSL: no alternative certificate subject name matches target hostname 'CANARY'",
+    'server certificate expiration date has passed.',
+  ]) {
+    const refusal = remoteFailure(origin, failed(detail));
+    assert.equal(refusal.code, 'remote_unavailable');
+    assert.doesNotMatch(refusal.message, /sslCAInfo|sslBackend|company issued/iu);
+  }
+});
 
 test('a repository sign-in failure still asks for Git credentials', () => {
   assert.equal(
     remoteFailure(origin, failed('The requested URL returned error: 401')).code,
+    'auth_required',
+  );
+  // Captured with git 2.50.1.windows.1 when HTTP 401 occurs without an interactive helper.
+  assert.equal(
+    remoteFailure(origin, {
+      exit: 128,
+      stdout: '',
+      stderr: 'fatal: unable to get password from user\n',
+    }).code,
     'auth_required',
   );
 });
@@ -96,16 +170,113 @@ test('a remote message about certificates cannot override Git authentication fai
   assert.equal(remoteFailure(origin, result).code, 'auth_required');
 });
 
-test('SSH reports DNS failure without echoing the SSH user or suggesting HTTPS settings', () => {
-  const ssh = parsePushOrigin('git@git.example:team/app.git');
-  assert.equal(ssh.kind, 'push');
+test('a credential helper certificate error before Git sign-in failure stays auth_required', () => {
+  // From memory (Python urllib3 credential helper + Git non-interactive prompt refusal).
   const result = {
     exit: 128,
     stdout: '',
-    stderr: 'ssh: Could not resolve hostname CANARY: Name or service not known',
+    stderr:
+      '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate\n' +
+      "fatal: could not read Username for 'https://git.example:8443': terminal prompts disabled\n",
   };
+  const refusal = remoteFailure(origin, result);
+  assert.equal(refusal.code, 'auth_required');
+  assert.doesNotMatch(refusal.message, /sslCAInfo|certificate/iu);
+});
+
+test('a credential helper certificate error alone does not trigger Git certificate advice', () => {
+  const result = {
+    exit: 128,
+    stdout: '',
+    stderr:
+      '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate\n' +
+      "fatal: unable to access 'https://git.example:8443/team/app.git/': The requested URL returned error: 500\n",
+  };
+  const refusal = remoteFailure(origin, result);
+  assert.equal(refusal.code, 'remote_unavailable');
+  assert.equal(refusal.message, network);
+});
+
+test('pushConditionally keeps auth_required when a helper prints a certificate error before Git sign-in failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'temrax-git-conn-'));
+  const repoDir = join(root, 'repo');
+  const homeDir = join(root, 'home');
+  try {
+    const env = gitEnvironment();
+    execFileSync('git', ['init', '-b', 'main', repoDir], { env, stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'], { env, stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'], {
+      env,
+      stdio: 'ignore',
+    });
+    writeFileSync(join(repoDir, 'a.txt'), 'one\n', 'utf8');
+    execFileSync('git', ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'base'], { env, stdio: 'ignore' });
+    const base = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+      env,
+      encoding: 'utf8',
+    }).trim();
+    writeFileSync(join(repoDir, 'a.txt'), 'two\n', 'utf8');
+    execFileSync('git', ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'head'], { env, stdio: 'ignore' });
+    const head = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+      env,
+      encoding: 'utf8',
+    }).trim();
+
+    const runner: GitPushRunner = {
+      async run() {
+        return {
+          exit: 128,
+          stdout: '',
+          stderr:
+            '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed\n' +
+            "fatal: could not read Username for 'https://git.example:8443': terminal prompts disabled\n",
+        };
+      },
+    };
+    const outcome = await pushConditionally(
+      {
+        home: homeDir,
+        environment: {},
+        gitPush: () => runner,
+        writeNote: () => undefined,
+      },
+      { repository: repoDir, git: 'git' },
+      origin,
+      { target: 'main', base, head },
+    );
+    assert.deepEqual(outcome, { outcome: 'refused', kind: 'auth_required' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('SSH reports DNS failure only when the unresolved host matches the remote host', () => {
+  const ssh = parsePushOrigin('git@git.example:team/app.git');
+  assert.equal(ssh.kind, 'push');
+  // From memory (Linux OpenSSH glibc) and captured shape (OpenSSH_for_Windows_9.5p2).
+  for (const stderr of [
+    'ssh: Could not resolve hostname git.example: Name or service not known\n',
+    'ssh: Could not resolve hostname git.example: Der angegebene Host ist unbekannt.\n',
+  ]) {
+    const refusal = remoteFailure(ssh.origin, { exit: 128, stdout: '', stderr });
+    assert.equal(refusal.code, 'remote_unavailable');
+    assert.equal(
+      refusal.message,
+      'Git could not resolve the host name git.example. Check the remote URL and your DNS settings.',
+    );
+  }
+  // ProxyJump bastion (from memory, OpenSSH): different host stays neutral and is not echoed.
+  const jump = remoteFailure(ssh.origin, {
+    exit: 128,
+    stdout: '',
+    stderr: 'ssh: Could not resolve hostname bastion.corp: Name or service not known\n',
+  });
+  assert.equal(jump.code, 'remote_unavailable');
   assert.equal(
-    remoteFailure(ssh.origin, result).message,
-    'Git could not resolve the host name git.example. Check the remote URL and your DNS settings.',
+    jump.message,
+    'Cannot reach git.example over Git. Check your network connection and repository access, then run "temrax deliver" again.',
   );
+  assert.doesNotMatch(jump.message, /bastion\.corp/u);
 });
