@@ -8,10 +8,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { resolveConfig } from '@temrax/core/config';
+import { defaultClientLookupRunner, type ClientLookupRunner } from '../src/agents/client-models.ts';
 import { writeModelSnapshot } from '../src/agents/model-store.ts';
 import { fingerprintOf } from '../src/agents/read.ts';
 import { setAgents } from '../src/agents/set.ts';
@@ -59,9 +60,174 @@ function withInstalledClients(
   return { host, lines, bin };
 }
 
-test('a skipped standard cell calls for a refresh, never an add command the client would refuse', async (t) => {
+function installedCodex(t: TestContext) {
   const project = makeProject(t, verifyOnly);
-  const { host, lines } = withInstalledClients(t, project, ['codex']);
+  const { host, lines } = withInstalledClients(t, project, []);
+  const computer = { ...host, programFolders: [host.home] };
+  const executable =
+    host.platform === 'win32'
+      ? join(host.home, 'AppData', 'Local', 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')
+      : join(host.home, 'codex');
+  mkdirSync(dirname(executable), { recursive: true });
+  writeFileSync(executable, 'stub', { mode: 0o755 });
+  const args = ['--standard', '--repository', project.folder, '--git', gitPath()];
+  return {
+    project,
+    lines,
+    host: computer,
+    executable,
+    runStandard: () => setAgents(args, computer),
+  };
+}
+
+test('first --standard asks Codex once and writes only the cells its list offers', async (t) => {
+  const { project, lines, executable, runStandard } = installedCodex(t);
+  const ok = { started: true, exitCode: 0, stdout: '', stderr: '', timedOut: false };
+  const run: ClientLookupRunner['run'] = async (call) => {
+    assert.equal(call.executable, executable);
+    assert.deepEqual(call.args, ['login', 'status']);
+    assert.ok(call.timeoutMs > 0 && call.timeoutMs <= 10_000);
+    return { ...ok, stdout: 'Logged in using ChatGPT' };
+  };
+  const runProtocol: ClientLookupRunner['runProtocol'] = async (call, _initial, onLine) => {
+    assert.equal(call.executable, executable);
+    assert.deepEqual(call.args, ['app-server', '--disable', 'hooks', '--stdio']);
+    assert.ok(call.timeoutMs > 0 && call.timeoutMs <= 10_000);
+    const data = [{ model: 'gpt-6.1-sol', supportedReasoningEfforts: ['medium'] }];
+    onLine(JSON.stringify({ id: 1, result: {} }));
+    onLine(JSON.stringify({ id: 2, result: { data } }));
+    return ok;
+  };
+  const login = t.mock.method(defaultClientLookupRunner, 'run', run);
+  t.mock.method(defaultClientLookupRunner, 'runProtocol', runProtocol);
+  assert.equal(await runStandard(), EXIT.passed);
+  assert.match(
+    lines.join('\n'),
+    /Skipped architect in Codex.*The list does not offer gpt-6\.3-astra:xhigh/u,
+  );
+  assert.deepEqual(
+    fileOf(project).agents.map(({ agent }: { agent: string }) => agent),
+    ['helper', 'runner'],
+  );
+  assert.doesNotMatch(textOf(project), /gpt-6\.3-astra/u);
+  assert.equal(await runStandard(), EXIT.passed);
+  assert.equal(login.mock.callCount(), 1);
+});
+
+test('first --standard explains a failed sign-in check and the unchecked fallback', async (t) => {
+  const { project, lines, runStandard } = installedCodex(t);
+  t.mock.method(defaultClientLookupRunner, 'run', async () => ({
+    started: true,
+    exitCode: 1,
+    stdout: '',
+    stderr: 'Not logged in',
+    timedOut: false,
+  }));
+  t.mock.method(defaultClientLookupRunner, 'runProtocol', () => assert.fail('signed out'));
+  assert.equal(await runStandard(), EXIT.passed);
+  const output = lines.join('\n');
+  assert.match(output, /Codex found.*could not read.*model list/iu);
+  assert.match(output, /is not signed in/u);
+  assert.match(output, /Sign in.*temrax agents models --refresh/u);
+  assert.match(output, /Model names are not checked/u);
+  assert.doesNotMatch(output, /not installed/u);
+  assert.equal(fileOf(project).agents.length, 8);
+});
+
+test('Antigravity on Unix accepts a manual model without directing either edit to refresh', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('The command needs Unix paths for the checkout and Git.');
+  const project = makeProject(t, verifyOnly);
+  const { host, lines } = withInstalledClients(t, project, ['agy']);
+  const options = ['--repository', project.folder, '--git', gitPath()];
+  for (const args of [
+    ['--standard'],
+    ['--agent', 'architect', '--client', 'antigravity', '--models', 'google/gemini-custom:high'],
+  ]) {
+    lines.length = 0;
+    assert.equal(await setAgents([...args, ...options], host), EXIT.passed);
+    const output = lines.join('\n');
+    assert.match(output, /Antigravity found on PATH.*no trusted installation folder.*--models/u);
+    assert.doesNotMatch(output, /--refresh|not installed/u);
+  }
+  assert.match(textOf(project), /"gemini-custom"/u);
+});
+
+test('a saved Antigravity list still limits Unix edits without offering a local refresh', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('Windows has an Antigravity installation folder.');
+  const project = makeProject(t, verifyOnly);
+  const { host, lines } = withInstalledClients(t, project, ['agy']);
+  writeModelSnapshot(host, {
+    schemaVersion: 1,
+    source: 'antigravity',
+    fetchedAt: '2026-12-01T00:00:00.000Z',
+    models: [],
+  });
+  const options = ['--repository', project.folder, '--git', gitPath()];
+  assert.equal(await setAgents(['--standard', ...options], host), EXIT.passed);
+  assert.match(lines.join('\n'), /Skipped architect.*Antigravity/u);
+  assert.doesNotMatch(lines.join('\n'), /--refresh/u);
+  const edit = [
+    '--agent',
+    'architect',
+    '--client',
+    'antigravity',
+    '--models',
+    'gemini-4-neon:xhigh',
+    ...options,
+  ];
+  await assert.rejects(() => setAgents(edit, host), /^(?!.*--refresh).*--unchecked/u);
+  assert.equal(await setAgents([...edit, '--unchecked'], host), EXIT.passed);
+});
+
+for (const available of [true, false]) {
+  test(
+    'a saved list without a trusted installation keeps its checks, PATH=' + available,
+    async (t) => {
+      const project = makeProject(t, verifyOnly);
+      const { host, lines } = withInstalledClients(t, project, available ? ['codex'] : []);
+      writeModelSnapshot(host, {
+        schemaVersion: 1,
+        source: 'codex',
+        fetchedAt: '2026-12-01T00:00:00.000Z',
+        models: [],
+      });
+      const options = ['--repository', project.folder, '--git', gitPath()];
+      const edit = ['--agent', 'architect', '--client', 'codex', '--models', 'gpt-6.1-sol:medium'];
+      const reason = available ? /only on PATH/u : /not installed/u;
+      if (available) {
+        assert.equal(await setAgents(['--standard', ...options], host), EXIT.passed);
+        const notice = lines.join('\n');
+        assert.match(notice, /Skipped architect in Codex/u);
+        assert.match(notice, reason);
+        assert.match(
+          notice,
+          /temrax agents set --agent <name> --client codex --models <model>:<effort> --unchecked/u,
+        );
+        assert.doesNotMatch(notice, /--refresh/u);
+      }
+      const page = await agentsModel({ repository: project.folder, git: gitPath() }, host);
+      const script = readFileSync(new URL('../src/ui/page/agents.js', import.meta.url), 'utf8');
+      const hint = runInNewContext(
+        script + "; agChoiceProblem(page, 'codex', {model:'gpt-6.1-sol'})",
+        { page },
+      );
+      assert.match(hint, reason);
+      assert.match(hint, /--unchecked/u);
+      assert.doesNotMatch(hint, /--refresh/u);
+      await assert.rejects(
+        () => setAgents([...edit, ...options], host),
+        /^(?!.*--refresh).*--unchecked/u,
+      );
+      assert.equal(await setAgents([...edit, '--unchecked', ...options], host), EXIT.passed);
+      assert.match(textOf(project), /"gpt-6\.1-sol"/u);
+    },
+  );
+}
+
+test('a skipped standard cell calls for a refresh, never an add command the client would refuse', async (t) => {
+  const { project, host, lines } = installedCodex(t);
   const offer = (efforts: string[]) =>
     writeModelSnapshot(host, {
       schemaVersion: 1,
@@ -140,13 +306,13 @@ test('temrax agents set --standard writes exact client cells for all 8 installed
     assert.equal(exit, EXIT.passed, lines.join('\n'));
     const output = lines.join('\n');
     assert.doesNotMatch(output, /is not installed/u);
-    assert.deepEqual(
-      output.split('\n').filter((line) => line.includes('No local model list')),
-      programs.map(
-        (program) =>
-          `  ${labels[program]} found. No local model list yet. Model names are not checked. Run temrax agents models --refresh.`,
-      ),
-    );
+    assert.doesNotMatch(output, /--refresh/u);
+    for (const program of programs) {
+      assert.ok(
+        output.includes(`${labels[program]} found on PATH. Temrax could not read its model list.`),
+      );
+      assert.ok(output.includes(`Model names are not checked for ${labels[program]}.`));
+    }
     const after = textOf(project);
     const resolved = resolveConfig({ project: after });
     const raw = fileOf(project);
