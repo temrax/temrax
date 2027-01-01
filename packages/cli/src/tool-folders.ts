@@ -87,7 +87,7 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
 /** A trailing slash alone does not anchor a rule to the project root. */
 export function localLine(path: string): string {
   const prefix = path.replace(/\/$/u, '').includes('/') ? '' : '/';
-  return prefix + literal(path);
+  return literal(prefix + path);
 }
 
 const lineOf = (folder: string) => literal(folder) + '/';

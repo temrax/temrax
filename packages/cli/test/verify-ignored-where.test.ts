@@ -175,7 +175,7 @@ test('following the advice leaves new source visible in a folder of the same nam
   const { folder } = project(t, { 'src/cart.js': '' });
   const target = { repository: folder, git: gitPath() };
   const hint = async () => (await untrackedCure(target, git(folder, ['rev-parse', 'HEAD'])))!;
-  for (const name of ['cache', 'cache[1]']) {
+  for (const name of ['#cache', 'cache', 'cache[1]']) {
     mkdirSync(join(folder, name));
     writeFileSync(join(folder, name, '.gitignore'), '*\n');
     writeFileSync(join(folder, name, 'item.tmp'), '');
@@ -188,12 +188,12 @@ test('following the advice leaves new source visible in a folder of the same nam
   const rules = lines.split(', ').map((line) => line.slice(1, -1));
   writeFileSync(join(folder, '.gitignore'), rules.join('\n') + '\n');
   git(folder, ['add', '.gitignore']);
-  git(folder, ['commit', '--quiet', '-m', 'Ignore the two caches']);
+  git(folder, ['commit', '--quiet', '-m', 'Ignore the three caches']);
   assert.equal(
     git(folder, ['status', '--porcelain', '--untracked-files=all']),
     '?? src/cache/store.js',
   );
-  assert.deepEqual(rules.sort(), ['/cache/', '/cache\\[1\\]/']);
+  assert.deepEqual(rules.sort(), ['/#cache/', '/cache/', '/cache\\[1\\]/']);
   const after = await hint();
   assert.match(after, /"src\/cache\//u);
   assert.doesNotMatch(after, /A tool fills/u);
