@@ -28,6 +28,9 @@ export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax 
 
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
+// Temrax ends the processes of a step. What another program runs for a test is not one of them.
+const LEFT_RUNNING =
+  'Containers or background services that the tests started may still be running; Temrax does not end them.';
 const CONFIGURE =
   'configure your test commands and reports in evidence.stack on the default branch, with every check that runs today, such as the type check. Use schemaVersion 10 or later and the command adapter. Keep all review rules and other settings.';
 const OWN_COMMAND = 'or ' + CONFIGURE;
@@ -402,24 +405,22 @@ export const cures = {
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
-    `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
+    `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. Running the same command again is allowed and can be enough when the tests usually finish within that time. If they need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json in a commit of its own on the default branch, the way your project changes that branch: a delivery of that change would still run under the old limit. ${LEFT_RUNNING}`,
   interruptedCommand: (firstFailed: readonly string[], hasOutput: boolean) => {
     const failedPart =
       firstFailed.length === 0 ? '' : ` after ${someOf(firstFailed)} failed on the first attempt`;
     const outputPart = hasOutput
       ? '; the file under "output" holds what it printed.'
       : ', and it printed nothing.';
-    return `The test command ended before its result could be read${failedPart}${outputPart}`.replaceAll(
-      /\p{Cc}/gu,
-      '?',
-    );
+    const ended = `The test command ended before its result could be read${failedPart}${outputPart}`;
+    return `${ended.replaceAll(/\p{Cc}/gu, '?')} ${LEFT_RUNNING}`;
   },
   deliveryStartNotice: 'Delivering this change. The answer will appear at the end.',
-  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
+  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN} ${LEFT_RUNNING}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
-  redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
-  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message in the files under "reports" if available. ${AGAIN}`,
+  redTestOfCommand: `A test failed; its name stands under "failed". Its message starts under "reasons" and stands whole in the files under "reports", where the answer has them; the file under "output" holds what the command printed. Nothing was merged. ${AGAIN} ${LEFT_RUNNING}`,
+  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message under "reasons" and in the files under "reports" if available. ${AGAIN} ${LEFT_RUNNING}`,
   redCheckOfCommand: `A required check failed; its name stands under "failed", and the file under "output" holds what it printed. Nothing was merged. ${AGAIN}`,
   redSilentCheckOfCommand: `A required check failed and printed nothing. Run it in this checkout to see why. Nothing was merged. ${AGAIN}`,
   otherHost: (host: string) =>

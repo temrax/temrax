@@ -12,9 +12,9 @@ export interface FailedReason {
 }
 
 export const MAX_TEST_NAME_CHARS = 500;
-export const MAX_TEST_MESSAGE_LINES = 6;
-export const MAX_TEST_MESSAGE_CHARS = 400;
-export const MAX_TOTAL_MESSAGE_CHARS = 2400;
+export const MAX_TEST_MESSAGE_LINES = 16;
+export const MAX_TEST_MESSAGE_CHARS = 1000;
+export const MAX_TOTAL_MESSAGE_CHARS = 6000;
 export const MAX_COMPILE_TAIL_LINES = 20;
 export const MAX_COMPILE_TAIL_CHARS = 1600;
 const RAW_TAIL_BYTES = 32 * 1024;

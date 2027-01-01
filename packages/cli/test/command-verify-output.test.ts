@@ -17,6 +17,7 @@ import {
   PASSED,
   suite,
   type ToolPlan,
+  writeFiles,
 } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -156,7 +157,7 @@ test('a command that is stopped leaves what it had printed until then', async (t
     [line.reason, line.hint],
     [
       'interrupted',
-      'The test command ended before its result could be read; the file under "output" holds what it printed.',
+      'The test command ended before its result could be read; the file under "output" holds what it printed. Containers or background services that the tests started may still be running; Temrax does not end them.',
     ],
   );
   const [{ output, ...answer }] = line.commands;
@@ -193,7 +194,7 @@ test('a command interrupted on its retry names the first attempt failure and out
   assert.equal(line.reason, 'interrupted');
   assert.equal(
     line.hint,
-    'The test command ended before its result could be read after "keeps" failed on the first attempt; the file under "output" holds what it printed.',
+    'The test command ended before its result could be read after "keeps" failed on the first attempt; the file under "output" holds what it printed. Containers or background services that the tests started may still be running; Temrax does not end them.',
   );
   const [{ output }] = line.commands;
   assert.equal(readFileSync(output, 'utf8'), 'Retrying\n');
@@ -697,4 +698,27 @@ test('V1.362: build-stop hint puts local environment prerequisite before branch 
   assert.equal(failingTest.line.reason, 'red_evidence');
   assert.equal(failingTest.line.hint, cures.redTestOfSilentCommand);
   assert.doesNotMatch(failingTest.line.hint, /If this computer lacks|no commit needed/u);
+});
+
+test('a run whose time was up says that it may be repeated and where a longer limit counts', async (t) => {
+  const limited = (runtimeLimitMs: number) => ({
+    ...own,
+    execution: { slots: { runtimeLimitMs, cancelWaitMs: 1000 } },
+  });
+  const world = commandWorld(t, plan({ hang: true }), limited(5000));
+  const timeUp = async () => {
+    const { line } = await world.verify();
+    assert.equal(line.reason, 'interrupted', JSON.stringify(line));
+    assert.match(
+      line.hint,
+      /one run may take 5 seconds\. Running the same command again is allowed/u,
+    );
+    assert.match(line.hint, /in a commit of its own on the default branch/u);
+    assert.match(line.hint, /may still be running; Temrax does not end them\./u);
+  };
+  await timeUp();
+  // What the hint says about a change that raises the limit: it is still held to the old one.
+  writeFiles(world.repository, { 'temrax.config.json': JSON.stringify(limited(600_000)) });
+  git(world.repository, ['commit', '--all', '--quiet', '--message', 'raise the limit']);
+  await timeUp();
 });
