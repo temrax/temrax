@@ -430,7 +430,7 @@ Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
 
 ## M2
 
-Default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
+Updated default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -438,25 +438,25 @@ stop. State both options below. Continue only if fresh and the user says single 
 
 Replay only failed and unplayed cases in scope. Initially:
 Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\`, \`PLAN.md\`'s \`Source:\` files, startup instructions.
-List every requirement before opening plans, code, tests, reports.
+List every requirement and condition before opening plans, code, tests, reports.
 Predict results, vary inputs, play through the interface, include refusals.
-Compare views, totals, exports, unfiltered and filtered.
-Gaps and mismatches fail.
+Compare views, totals and exported rows, unfiltered and per filter.
+Missing features and discrepancies fail.
 
 Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
-Per item: steps, expected, actual (holds, fails, unplayed).
+Per condition: steps, expected, actual (holds, does not hold, could not be played).
 Now open the plan. Name exclusions. Only owners drop requirements.
-Add an \`M2.md\` package per failure with reproducing \`Check\`. Fix nothing.
+Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
 Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
 Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
-Run \`temrax observe session --role implementer\`; follow \`not_marked\` once.
+Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
-Read package, milestone, rules, decisions, sources. Tick only \`delivered\`.
+Read package, milestone, shared rules, decisions, sources. Tick only its \`delivered\` box.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).

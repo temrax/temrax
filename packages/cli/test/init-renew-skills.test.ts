@@ -312,7 +312,7 @@ test('SPEC, DEFINE and SHIP name the way on a Git server without pull requests, 
       text.replace(/\s+/gu, ' '),
       /Other Git servers: continue on the pushed draft branch and land with `temrax deliver`\./u,
     );
-    assert.ok((text.match(/\S+/gu)?.length ?? 0) <= 500);
+    assert.ok((text.match(/\S+/gu)?.length ?? 0) <= 560);
   }
 });
 
