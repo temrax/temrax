@@ -41,6 +41,7 @@ NO_WINDOW = 0x8000000
 USE_STD_HANDLES = 0x100
 KILL_ON_CLOSE = 0x2000
 BASIC_ACCOUNTING = 1
+PROCESS_LIST = 3
 EXTENDED_LIMITS = 9
 ASSOCIATE_COMPLETION_PORT = 7
 ACTIVE_PROCESS_ZERO = 4
@@ -52,7 +53,13 @@ FILE_NOT_FOUND = 2
 INVALID_PARAMETER = 87
 WAIT_TIMEOUT = 258
 MOVE_WRITE_THROUGH = 8
+TERMINATE = 0x1
+QUERY_LIMITED = 0x1000
 INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+# The Microsoft compiler starts these two and leaves them running: one sends usage data, the other
+# writes debug information and waits for the next compilation.
+COMPILER_HELPERS = ("vctip.exe", "mspdbsrv.exe")
 
 
 class SecurityAttributes(ctypes.Structure):
@@ -133,6 +140,10 @@ class Counts(ctypes.Structure):
     ]
 
 
+class ProcessList(ctypes.Structure):
+    _fields_ = [("assigned", DWORD), ("listed", DWORD), ("pids", ULONG_PTR * 64)]
+
+
 class PortAssociation(ctypes.Structure):
     _fields_ = [("key", ctypes.c_void_p), ("port", HANDLE)]
 
@@ -200,6 +211,11 @@ GetProcessTimes = _declare(
 )
 GetExitCodeProcess = _declare("GetExitCodeProcess", BOOL, HANDLE, P(DWORD))
 OpenProcess = _declare("OpenProcess", HANDLE, DWORD, BOOL, DWORD)
+IsProcessInJob = _declare("IsProcessInJob", BOOL, HANDLE, HANDLE, P(BOOL))
+QueryFullProcessImageNameW = _declare(
+    "QueryFullProcessImageNameW", BOOL, HANDLE, DWORD, wintypes.LPWSTR, P(DWORD)
+)
+TerminateProcess = _declare("TerminateProcess", BOOL, HANDLE, wintypes.UINT)
 WriteFile = _declare("WriteFile", BOOL, HANDLE, ctypes.c_char_p, DWORD, P(DWORD), ctypes.c_void_p)
 ReadFile = _declare("ReadFile", BOOL, HANDLE, ctypes.c_void_p, DWORD, P(DWORD), ctypes.c_void_p)
 MoveFileExW = _declare("MoveFileExW", BOOL, wintypes.LPCWSTR, wintypes.LPCWSTR, DWORD)
@@ -301,6 +317,46 @@ def members(job):
         )
     )
     return counts
+
+
+def is_compiler_helper(process, job):
+    member, size = BOOL(), DWORD(32768)
+    image = ctypes.create_unicode_buffer(size.value)
+    return (
+        IsProcessInJob(process, job, ctypes.byref(member))
+        and member.value
+        and QueryFullProcessImageNameW(process, 0, image, ctypes.byref(size))
+        and os.path.basename(image.value).lower() in COMPILER_HELPERS
+    )
+
+
+def end_compiler_helpers(job):
+    """Ends the members of the job once nothing but helpers of the Microsoft compiler is left.
+
+    Any other member, or one that cannot be read, leaves all of them alone. An open handle keeps
+    its PID from being reused, so the process that is checked is the process that is ended.
+    """
+    found, handles = ProcessList(), []
+    # Leave a large or incomplete group alone.
+    if not QueryInformationJobObject(
+        job, PROCESS_LIST, ctypes.byref(found), ctypes.sizeof(found), None
+    ):
+        return
+    if found.listed != found.assigned or found.listed > len(found.pids):
+        return
+    try:
+        for pid in found.pids[: found.listed]:
+            process = OpenProcess(TERMINATE | QUERY_LIMITED, False, pid)
+            if not process:
+                return
+            handles.append(process)
+            if not is_compiler_helper(process, job):
+                return
+        for process in handles:
+            TerminateProcess(process, 0)
+    finally:
+        for process in handles:
+            CloseHandle(process)
 
 
 def input_and_pipe(streaming=False):
@@ -418,6 +474,8 @@ class Keeper:
             if self.streaming:
                 unused, error_reader, error_writer = input_and_pipe()
                 CloseHandle(unused)
+            # A debug server of its own, so that no build outside this job uses the one ended with it.
+            os.environ["_MSPDBSRV_ENDPOINT_"] = uuid.uuid4().hex
             self.record("intent", "launch")
             try:
                 root = launch_root(exe, args, cwd, job, source, writer, error_writer)
@@ -465,6 +523,8 @@ class Keeper:
                 ):
                     check(TerminateJobObject(job, 1))
                     cancelled = True
+                elif WaitForSingleObject(root.process, 0) == 0:
+                    end_compiler_helpers(job)
             self.record("empty", "zero-members")
             pump.join()
             if self.streaming:

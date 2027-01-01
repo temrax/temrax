@@ -236,7 +236,8 @@ contract, tools and environment must still match. This check applies only to loc
 
 A step ends only when every process it started has ended. A compiler or build daemon therefore holds
 it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the
-number of such a process in the terminal while it waits.
+number of such a process in the terminal while it waits. Two helpers of the Microsoft compiler,
+`vctip.exe` and `mspdbsrv.exe`, are ended when nothing else of the command is left.
 
 Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
 in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle. Every preset
