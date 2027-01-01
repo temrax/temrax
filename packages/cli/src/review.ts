@@ -1210,8 +1210,8 @@ async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kin
 /**
  * The next request with the findings of the last round. The router refuses a request with a diff
  * header or secret-like text, and a finding may quote one. It also refuses one that is too long.
- * Such a finding goes along without its text, and at worst without its place: the reviewer hears
- * of it, and the round is not lost.
+ * Such a finding goes along without its text or its place. At worst the reviewer hears how many of
+ * each severity there were, in a few words, and the round is not lost.
  */
 function askWithFindings(
   view: ReviewView,
@@ -1236,7 +1236,12 @@ function askWithFindings(
     const text = ask(found.map(words));
     if (Buffer.byteLength(text, 'utf8') <= promptBytes && allowed(text)) return text;
   }
-  return ask(found.map(withoutPlace));
+  return ask(
+    (['blocker', 'major', 'minor'] as const).flatMap((severity) => {
+      const count = found.filter((finding) => finding.severity === severity).length;
+      return count ? `${severity} | ${count} in all (Temrax cannot repeat them.)` : [];
+    }),
+  );
 }
 
 /**
