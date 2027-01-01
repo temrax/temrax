@@ -10,7 +10,7 @@ import { identifyStep } from '@temrax/core/evidence';
 import { pytestCommand } from '@temrax/runner-pytest';
 import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/verify';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { failedCases, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
@@ -56,7 +56,7 @@ test('a red step names its first twenty failed tests and the report with their m
     },
   );
   assert.equal(exit, EXIT.domainBlocked);
-  assert.deepEqual([line.reason, line.hint], ['red_evidence', cures.redTest]);
+  assert.deepEqual([line.reason, line.hint], ['red_evidence', withLeftRunning(cures.redTest)]);
   assert.equal(line.failures.length, 1);
   const [{ step, failed, details }] = line.failures;
   assert.equal(step, 'node');
@@ -69,7 +69,10 @@ test('a red step names its first twenty failed tests and the report with their m
 test('a run that found no test result says so', async (t) => {
   const skipped = "import test from 'node:test';\ntest.skip('adds', () => {});\n";
   const { exit, line } = await verified(t, {}, { 'sum.test.mjs': skipped });
-  assert.deepEqual([exit, line.reason, line.hint], [1, 'no_results', cures.noResult]);
+  assert.deepEqual(
+    [exit, line.reason, line.hint],
+    [1, 'no_results', withLeftRunning(cures.noResult)],
+  );
 });
 
 test('a failed test is named as its tool shows it, and a report of another form names none', () => {
@@ -164,7 +167,10 @@ test('a red type check is named alone, with the way to its message', async (t) =
   );
   assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
   assert.deepEqual(line.failures, [{ step: 'typecheck', failed: [] }]);
-  assert.deepEqual([line.reason, line.hint], ['red_evidence', cures.redStep(['typecheck'])]);
+  assert.deepEqual(
+    [line.reason, line.hint],
+    ['red_evidence', withLeftRunning(cures.redStep(['typecheck']))],
+  );
 });
 
 test('unmatchedPytestCase returns the first foreign test name without memory address, and null otherwise', async (t) => {

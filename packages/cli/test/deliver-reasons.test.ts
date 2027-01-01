@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup } from './support/delivery.ts';
@@ -38,7 +38,7 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   const { failures, ...red } = await stopped('red');
   assert.deepEqual(red, {
     ...{ command: 'deliver', exit: EXIT.domainBlocked, outcome: 'blocked' },
-    ...{ stage: 'execution', reason: 'red_evidence', hint: cures.redTest },
+    ...{ stage: 'execution', reason: 'red_evidence', hint: withLeftRunning(cures.redTest) },
   });
   assert.equal(failures.length, 1);
   assert.deepEqual(failures[0].failed, ['fails']);
@@ -126,7 +126,7 @@ test('V1.127 Part A: merged delivery starts with message, red delivery names no 
     EXIT.domainBlocked,
   );
   const envStopped = envWorld.world.last();
-  assert.equal(envStopped.hint, cures.redTest);
+  assert.equal(envStopped.hint, withLeftRunning(cures.redTest));
   assert.equal('environmentHint' in envStopped, false);
   assert.doesNotMatch(JSON.stringify(envStopped), /is merged into/u);
 });

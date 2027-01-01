@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
   command,
@@ -59,7 +59,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       const { exit, line } = await commandWorld(t, plan(tool), own).verify();
       assert.equal(exit, EXIT.domainBlocked);
       assert.equal(line.reason, reason);
-      assert.equal(line.hint, hint);
+      assert.equal(line.hint, withLeftRunning(hint));
       assert.equal(line.green, null);
       assert.partialDeepStrictEqual(line.commands[0], answer);
       // The run has removed its copies. Only the report with the failed test is kept, as it was written.
