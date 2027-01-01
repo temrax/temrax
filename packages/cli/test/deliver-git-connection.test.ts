@@ -23,7 +23,7 @@ const failed = (detail: string) => ({
   stderr: `fatal: unable to access '${['https:', '//user', ':CANARY', '@'].join('')}other.example/private/': ${detail}\n`,
 });
 const ca =
-  'Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>.';
+  'Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example:8443/".sslCAInfo <file>. A --global setting counts for all your projects on git.example:8443.';
 const windows =
   ' On Windows with Schannel, also run git config --global http."https://git.example:8443/".sslBackend openssl.';
 const trust = 'Git does not trust the certificate for git.example:8443. ' + ca;
@@ -298,7 +298,7 @@ test('repository or host named publickey does not turn DNS or CA failure into au
   assert.equal(caRefusal.code, 'remote_unavailable');
   assert.equal(
     caRefusal.message,
-    'Git does not trust the certificate for git.example. Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example/".sslCAInfo <file>.',
+    'Git does not trust the certificate for git.example. Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example/".sslCAInfo <file>. A --global setting counts for all your projects on git.example.',
   );
 
   // Hostname itself containing "publickey" also keeps DNS advice instead of auth_required.

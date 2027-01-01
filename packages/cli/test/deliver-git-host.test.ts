@@ -622,7 +622,7 @@ test('Requirement 4: github.com and configured GitHub Enterprise NEVER take the 
     ['https://github.com/example-org/example-repo.git', 'github_unavailable'],
     ['git@github.com:example-org/example-repo.git', 'github_unavailable'],
     ['ssh://git@github.com/example-org/example-repo.git', 'github_unavailable'],
-    ['https://alice@github.com/example-org/example-repo.git', 'checkout_refused'],
+    ['https://alice@github.com/example-org/example-repo.git', 'github_unavailable'],
   ] as const) {
     git(world.work, ['remote', 'set-url', 'origin', githubOrigin]);
     typedIn(t, world.work);
