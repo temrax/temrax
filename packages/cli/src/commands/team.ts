@@ -34,6 +34,16 @@ import {
 } from './team-summary.ts';
 
 const configPath = 'temrax.config.json';
+
+class ConfigurationBlocked extends TeamBlocked {
+  readonly issue: PlanStopped['issue'];
+
+  constructor(reason: string, issue: PlanStopped['issue'], detail?: string) {
+    super(reason, detail);
+    this.issue = issue;
+  }
+}
+
 const blocked = (reason: string): TeamResult => ({ outcome: 'blocked', reason });
 
 async function configuration(repo: GitRepository, commit: string, optional: boolean) {
@@ -53,10 +63,14 @@ async function configuration(repo: GitRepository, commit: string, optional: bool
       code === 'team_check_unknown' ||
       code === 'team_check_host'
     )
-      throw new TeamBlocked(code);
+      throw new ConfigurationBlocked(code, error.issue);
     if (error.stop === 'commands_unsupported' || error.stop === 'format_unknown')
       throw new TeamBlocked(error.stop, typeof code === 'string' ? code : error.stop);
-    throw new TeamBlocked('configuration_refused', typeof code === 'string' ? code : error.stop);
+    throw new ConfigurationBlocked(
+      'configuration_refused',
+      error.issue,
+      typeof code === 'string' ? code : error.stop,
+    );
   }
 }
 
@@ -222,7 +236,11 @@ export async function judgeTeam(
     } catch (error) {
       if (error instanceof TeamBlocked && error.reason === 'team_check_host') throw error;
       if (error instanceof TeamBlocked)
-        return { ...blocked('new_configuration_refused'), detail: error.detail ?? error.reason };
+        return {
+          ...blocked('new_configuration_refused'),
+          detail: error.detail ?? error.reason,
+          ...(error instanceof ConfigurationBlocked ? error.issue : undefined),
+        };
       throw error;
     }
     if (proposed && (policy || teamCheck(proposed.config))) {
@@ -329,7 +347,11 @@ export async function team(argv: readonly string[], host: Host) {
     } else result = await judgeTeam(host, repo, event, base);
   } catch (error) {
     if (!(error instanceof TeamBlocked)) throw error;
-    result = { ...blocked(error.reason), detail: error.detail };
+    result = {
+      ...blocked(error.reason),
+      detail: error.detail,
+      ...(error instanceof ConfigurationBlocked ? error.issue : undefined),
+    };
   }
   if (env.GITHUB_STEP_SUMMARY && (operation === 'check' || result.outcome === 'blocked'))
     summary(

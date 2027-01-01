@@ -787,7 +787,7 @@ async function observeSettings(
             : error.code === 'source_unavailable'
               ? `Could not find temrax.config.json on the default branch (${detail}). Run "${temraxCommand('init')}" and commit it, or pass --config-dir with a valid configuration folder.`
               : `Could not read temrax.config.json on the default branch (${detail}). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.`;
-      throw new Refusal('config_refused', message);
+      throw new Refusal('config_refused', message, error.issue);
     }
     throw error;
   }

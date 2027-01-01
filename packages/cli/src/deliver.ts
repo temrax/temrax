@@ -1165,7 +1165,6 @@ async function deliverToRemote(
   const localTarget = await resolveCommit(repo, remote.targetTip);
   if (localTarget === null) throw missingBaseRefusal(repo, remote.target, origin.displayHost);
 
-  let unusable: string | null = null;
   const configuration = await checkedBase(repo, remote.targetTip).catch((error: unknown) => {
     if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     if (
@@ -1176,12 +1175,13 @@ async function deliverToRemote(
         error.stop,
         `The configuration on ${remote.target} cannot be used: ${JSON.stringify(error.detail)}`,
       );
-    if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
-      unusable = baseCure(error.stop, error.detail);
+    if (error instanceof PlanStopped && error.stop !== 'base_unresolved') {
+      const message = baseCure(error.stop, error.detail);
+      if (message !== null) throw new CliRefusal('base_changed', message, error.issue);
+    }
     return null;
   });
   if (!configuration) {
-    if (unusable !== null) throw new CliRefusal('base_changed', unusable);
     throw new BranchAdvice(
       'base_changed',
       targetBranchMovedMessage(remote.target, origin.displayHost),
@@ -1485,7 +1485,6 @@ async function decide(
   const { repo, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
   await fetchMovedMain(target, pull);
-  let unusable: string | null = null;
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
     if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
@@ -1499,13 +1498,14 @@ async function decide(
         `The configuration on ${pull.main} cannot be used: ${JSON.stringify(error.detail)}`,
       );
     // A base that is not here yet has the sentence below. Every other stop names its own cause.
-    if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
-      unusable = baseCure(error.stop, error.detail);
+    if (error instanceof PlanStopped && error.stop !== 'base_unresolved') {
+      const message = baseCure(error.stop, error.detail);
+      if (message !== null) throw new CliRefusal('base_changed', message, error.issue);
+    }
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
   if (!configuration || !base) {
-    if (unusable !== null) throw new CliRefusal('base_changed', unusable);
     throw new BranchAdvice('base_changed', staleBaseHint(pull.main));
   }
   if (base === head) {

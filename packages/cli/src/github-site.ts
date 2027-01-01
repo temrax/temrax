@@ -385,7 +385,7 @@ export async function checkTipHost(repo: GitRepository, tip: string, expected: s
     if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     if (error instanceof ConfigRefusal) {
       const message = baseCure('configuration_refused', { code: error.code });
-      if (message) throw new CliRefusal('base_changed', message);
+      if (message) throw new CliRefusal('base_changed', message, error.issue);
     }
     throw error;
   }
@@ -506,6 +506,7 @@ export async function githubSite(
       throw new CliRefusal(
         'config_refused',
         baseCure('configuration_refused', { code: error.code }) ?? error.code,
+        error.issue,
       );
     if (
       init &&
@@ -516,6 +517,7 @@ export async function githubSite(
       throw new CliRefusal(
         'init_conflict',
         'Check temrax.config.json on the default branch before running temrax init again.',
+        error.issue,
       );
     throw new CliRefusal(
       'github_host_unavailable',

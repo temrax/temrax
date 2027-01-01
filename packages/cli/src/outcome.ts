@@ -1,3 +1,5 @@
+import type { ConfigIssue } from '@temrax/schema/config';
+
 // The exit codes of every command. A caller tells a technical completion apart from the domain
 // answer it carries: a finished review that requests changes is not a blocked job, and neither is
 // a refused command line.
@@ -24,8 +26,10 @@ export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 // input value that could hold a key.
 export class CliRefusal extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
+  readonly place?: string;
+  constructor(code: string, message: string, issue?: ConfigIssue) {
+    super(issue ? message + (message.endsWith('.') ? ' ' : '. ') + issue.message : message);
+    if (issue) this.place = issue.place;
     this.name = 'CliRefusal';
     this.code = code;
   }

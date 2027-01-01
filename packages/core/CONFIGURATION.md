@@ -58,7 +58,7 @@ None of the new fields comes from a per-run override: the override still changes
 
 ## Refusals and secret checks
 
-`ConfigRefusal` carries a fixed `code` and, for layer failures, `layer` (`defaults`, `project`, `override` or `effective`). It includes no input value, path, native parser message or underlying error. Codes distinguish invalid JSON, invalid documents, unsupported versions, secret-shaped content, invalid patterns, unresolved references, protected overrides, unsupported sources and unavailable sources.
+`ConfigRefusal` carries a fixed `code` and, for layer failures, `layer` (`defaults`, `project`, `override` or `effective`). Its optional `issue` gives the location in `place` (a configuration path or a JSON line and column) and explains the rule in `message`. Paths show only the length of keys that are not plain identifiers or look like secrets. The refusal includes no input value, filesystem path, native parser message or underlying error. Codes distinguish invalid JSON, invalid documents, unsupported versions, secret-shaped content, invalid patterns, unresolved references, protected overrides, unsupported sources and unavailable sources.
 
 Objects are closed. Duplicate decoded keys and prototype-related keys refuse before merging. JSON syntax is checked first, then duplicate/reserved keys and fixed secret shapes, then the exact version, structure and section semantics. Fixed scans inspect decoded keys and strings, including occurrences JSON would otherwise discard. Invalid JSON is refused without reporting its native parse error.
 

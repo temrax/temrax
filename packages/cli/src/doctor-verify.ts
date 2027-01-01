@@ -141,7 +141,10 @@ export async function configurationCheck(request: VerifyDoctorRequest): Promise<
   } catch (error) {
     const code = refusalCode(error);
     if (code === null) throw error;
-    return failed('configuration_refused', { code });
+    return failed('configuration_refused', {
+      code,
+      ...(error instanceof ConfigRefusal ? error.issue : undefined),
+    });
   }
 }
 
@@ -181,6 +184,11 @@ export async function verifyChecks(
       'The base commit has no temrax.config.json. Run "temrax init" and commit its files to the default branch.',
     );
   }
+  if (
+    configured.reason === 'configuration_refused' &&
+    typeof configured.detail.message === 'string'
+  )
+    steps.push(configured.detail.message);
   const result = () => ({ checks: [...checks, reuseCheck()], config: read?.config ?? null });
   const notRun = (reason: string) => [
     check('verify.adapter', 'not_run', reason),

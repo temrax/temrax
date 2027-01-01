@@ -119,6 +119,7 @@ async function configuration(host: Host, options: ParsedOptions): Promise<Config
       throw new CliRefusal(
         'config_refused',
         `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
+        error.issue,
       );
     throw error;
   }
@@ -177,7 +178,11 @@ function bindAdapters(
     return bindResources(settings, adapters);
   } catch (error) {
     if (error instanceof ConfigRefusal)
-      throw new CliRefusal('config_refused', `the configuration was refused: ${error.code}`);
+      throw new CliRefusal(
+        'config_refused',
+        `the configuration was refused: ${error.code}`,
+        error.issue,
+      );
     throw error;
   }
 }

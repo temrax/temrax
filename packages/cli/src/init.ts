@@ -203,12 +203,13 @@ function normalizeYamlText(text: string): string {
     .join('\n');
 }
 
-function conflict(name: string, detail?: string): never {
+function conflict(name: string, detail?: string, issue?: ConfigRefusal['issue']): never {
   throw new CliRefusal(
     'init_conflict',
     detail
       ? `cannot install without changing existing content in ${name}: ${detail}`
       : `cannot install without changing existing content in ${name}`,
+    issue,
   );
 }
 
@@ -1259,8 +1260,13 @@ function checkExistingConfiguration(root: string): void {
         'this version of Temrax does not support its schemaVersion; upgrade Temrax to the version this repository uses instead of editing or deleting the file',
       );
     }
-    const advice = error.code === 'invalid_document' ? ' Check for duplicate JSON keys.' : '';
-    conflict(CONFIGURATION, `Correct the configuration (${error.code}) and retry.${advice}`);
+    const advice =
+      !error.issue && error.code === 'invalid_document' ? ' Check for duplicate JSON keys.' : '';
+    conflict(
+      CONFIGURATION,
+      `Correct the configuration (${error.code}) and retry.${advice}`,
+      error.issue,
+    );
   }
 
   // The same settings checks as checkedBase, applied to the working copy before any writes.

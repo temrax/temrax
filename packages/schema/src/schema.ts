@@ -2,7 +2,18 @@ import document from '../result-v1.schema.json' with { type: 'json' };
 import google from '../result-v3.schema.json' with { type: 'json' };
 import { JsonDecimal } from './decimal.ts';
 
-type Check = (value: unknown) => boolean;
+// A caller can ask which assertion failed. Only the boolean result decides acceptance.
+export interface SchemaTrace {
+  failure?: {
+    readonly schema: Exclude<Schema, boolean>;
+    readonly keyword: string;
+    readonly key?: string;
+    readonly alternatives?: readonly SchemaTrace[];
+    readonly value: unknown;
+    readonly path: (string | number)[];
+  };
+}
+type Check = (value: unknown, trace?: SchemaTrace) => boolean;
 type Schema =
   | boolean
   | {
@@ -66,8 +77,18 @@ export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
     if (typeof schema === 'boolean') return () => schema;
     const previous = compiled.get(schema);
     if (previous) return previous;
-    const checks = Object.keys(schema).map((keyword) => assertion(schema, keyword));
-    const matches: Check = (value) => checks.every((check) => check(value));
+    const checks = Object.keys(schema).map((keyword) => ({
+      keyword,
+      check: assertion(schema, keyword),
+    }));
+    const matches: Check = (value, trace) => {
+      for (const { keyword, check } of checks) {
+        if (check(value, trace)) continue;
+        if (trace) trace.failure ??= { schema, keyword, value, path: [] };
+        return false;
+      }
+      return true;
+    };
     compiled.set(schema, matches);
     return matches;
   }
@@ -106,36 +127,62 @@ export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
       case 'maximum':
         return numericCheck(schema.maximum!, (order) => order <= 0, true);
       case 'required':
-        return (value) =>
-          !isRecord(value) || schema.required!.every((key) => Object.hasOwn(value, key));
+        return (value, trace) =>
+          !isRecord(value) ||
+          schema.required!.every((key) => {
+            if (Object.hasOwn(value, key)) return true;
+            if (trace) trace.failure = { schema, keyword, key, value, path: [] };
+            return false;
+          });
       case 'properties': {
         const fields = Object.entries(schema.properties!).map(
           ([key, child]) => [key, compile(child!)] as const,
         );
-        return (value) =>
+        return (value, trace) =>
           !isRecord(value) ||
-          fields.every(([key, check]) => !Object.hasOwn(value, key) || check(value[key]));
+          fields.every(([key, check]) => {
+            if (!Object.hasOwn(value, key) || check(value[key], trace)) return true;
+            trace?.failure?.path.unshift(key);
+            return false;
+          });
       }
       case 'additionalProperties': {
         if (schema.additionalProperties !== false) throw new Error('Unsupported object policy');
         const keys = new Set(Object.keys(schema.properties ?? {}));
-        return (value) => !isRecord(value) || Object.keys(value).every((key) => keys.has(key));
+        return (value, trace) =>
+          !isRecord(value) ||
+          Object.keys(value).every((key) => {
+            if (keys.has(key)) return true;
+            if (trace) trace.failure = { schema, keyword, key, value, path: [] };
+            return false;
+          });
       }
       case 'items': {
         const item = compile(schema.items!);
-        return (value) => !Array.isArray(value) || value.every(item);
+        return (value, trace) =>
+          !Array.isArray(value) ||
+          value.every((entry, index) => {
+            if (item(entry, trace)) return true;
+            trace?.failure?.path.unshift(index);
+            return false;
+          });
       }
       case 'minItems':
         return (value) => !Array.isArray(value) || value.length >= schema.minItems!;
       case 'maxItems':
         return (value) => !Array.isArray(value) || value.length <= schema.maxItems!;
-      case 'oneOf': {
-        const options = schema.oneOf!.map(compile);
-        return (value) => options.filter((check) => check(value)).length === 1;
-      }
+      case 'oneOf':
       case 'anyOf': {
-        const options = schema.anyOf!.map(compile);
-        return (value) => options.some((check) => check(value));
+        const options = schema[keyword]!.map(compile);
+        return (value, trace) => {
+          // A failed alternative must never explain a later, unrelated failure.
+          const alternatives = trace ? options.map((): SchemaTrace => ({})) : undefined;
+          const matches = (check: Check, index: number) => check(value, alternatives?.[index]);
+          const ok =
+            keyword === 'oneOf' ? options.filter(matches).length === 1 : options.some(matches);
+          if (!ok && trace) trace.failure = { schema, keyword, value, path: [], alternatives };
+          return ok;
+        };
       }
       default:
         throw new Error('Unsupported result schema keyword: ' + keyword);

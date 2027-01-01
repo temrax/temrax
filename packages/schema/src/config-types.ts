@@ -470,12 +470,20 @@ export type ConfigRefusalCode =
   | 'unsupported_source'
   | 'source_unavailable';
 
+export interface ConfigIssue {
+  readonly place: string;
+  readonly message: string;
+}
+
 export class ConfigRefusal extends Error {
   readonly code: ConfigRefusalCode;
   readonly layer: ConfigLayerName | undefined;
 
-  constructor(code: ConfigRefusalCode, layer?: ConfigLayerName) {
-    super(code);
+  readonly issue?: ConfigIssue;
+
+  constructor(code: ConfigRefusalCode, layer?: ConfigLayerName, issue?: ConfigIssue) {
+    super(issue ? `${code}: ${issue.message}` : code);
+    if (issue) this.issue = issue;
     this.name = 'ConfigRefusal';
     this.code = code;
     this.layer = layer;

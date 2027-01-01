@@ -153,6 +153,8 @@ export interface CommandToolFinding {
 }
 
 export interface DoctorReport {
+  readonly place?: string;
+  readonly message?: string;
   readonly procedure: ReturnType<typeof procedureState> | 'unreadable';
   /** What the observer cannot record of each client's work, and why. */
   readonly recording: ReturnType<typeof recordingOf>;
@@ -673,13 +675,14 @@ async function installationConfig(
         error.code === 'source_unavailable'
           ? `Could not find temrax.config.json in --config-dir (${error.code}). Check the folder path, or omit --config-dir to use the repository base.`
           : `Could not load temrax.config.json from --config-dir (${error.code}). Check the file syntax and settings, or omit --config-dir to use the repository base.`,
+        error.issue,
       );
     throw error;
   }
 }
 
 // Project configuration is read safely for informational findings; never crashes or blocks doctor.
-function readProjectConfig(directory: string): EffectiveConfig | null {
+function readProjectConfig(directory: string): EffectiveConfig | ConfigRefusal | null {
   try {
     const file = join(directory, 'temrax.config.json');
     const stat = lstatSync(file, { throwIfNoEntry: false });
@@ -692,7 +695,8 @@ function readProjectConfig(directory: string): EffectiveConfig | null {
     } finally {
       closeSync(fd);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigRefusal) return error;
     return null;
   }
 }
@@ -1120,7 +1124,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const projectConfig = verifyRequest
       ? (base?.read?.config ?? null)
       : (installed ?? readProjectConfig(projectDir));
-    const missingCommandTools = missingCommandToolsOf(host, projectConfig, projectDir);
+    const issue = projectConfig instanceof ConfigRefusal ? projectConfig.issue : undefined;
+    const missingCommandTools = missingCommandToolsOf(
+      host,
+      projectConfig instanceof ConfigRefusal ? null : projectConfig,
+      projectDir,
+    );
     const rateLimited = checks.find(
       (entry) =>
         (entry.id === VCS_SETTINGS_CHECK || entry.id === TEAM_CHECK) &&
@@ -1147,6 +1156,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
           ];
     const operatorSteps = [
       ...steps,
+      ...(issue ? [issue.message] : []),
       ...rateLimitStep,
       ...proxyAuthStep,
       ...missingCommandTools.map(
@@ -1156,6 +1166,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     ];
     const report: DoctorReport = {
       command: 'doctor',
+      ...issue,
       procedure: readProcedure(host.platform, projectDir),
       exit,
       host: { platform: host.platform, arch: process.arch, node: process.version },

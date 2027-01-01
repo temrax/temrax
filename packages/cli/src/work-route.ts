@@ -130,6 +130,7 @@ async function baseProject(request: ReturnType<typeof inputs>) {
     throw new CliRefusal(
       'config_refused',
       'the base must contain a readable project configuration',
+      error.issue,
     );
   }
 }

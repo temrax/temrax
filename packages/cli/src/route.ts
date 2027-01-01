@@ -196,6 +196,7 @@ async function routeConfig(request: RouteRequest) {
     throw new CliRefusal(
       'config_refused',
       `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
+      error.issue,
     );
   }
 }
