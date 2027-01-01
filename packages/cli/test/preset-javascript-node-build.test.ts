@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -115,6 +115,33 @@ test('V1.419: the adapter says what has to stay checked, and keeps unrelated hin
     );
     isAdvice(answer!.hint);
   }
+});
+
+test('V1.461: node --test in a workspace behind a script of the root gets the advice', (t) => {
+  // run.js can check more than the workspace, and a command for the workspace would end that.
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { test: 'node run.js' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
+    'run.js': '',
+    'packages/a/package.json': JSON.stringify({ name: 'a', scripts: { test: 'node --test' } }),
+    'packages/a/cart.test.js': '',
+  };
+  const answer = commands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  assert.ok(typeof answer === 'string');
+  isAdvice(answer);
+  const root = mkdtempSync(join(tmpdir(), 'temrax-node-build-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'packages/a'), { recursive: true });
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+  // Verification stops for another reason, and its answer names every check as well.
+  assert.equal(suiteProblem('node', root)!.hint, cures.testsUnread);
+  assert.match(cures.testsUnread, /every check that runs today, such as the type check/u);
 });
 
 test('V1.419: plain Node keeps its adapter and Vitest still forwards through npm', () => {

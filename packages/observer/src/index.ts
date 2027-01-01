@@ -80,6 +80,7 @@ export {
   checkedOutCommit,
   blobsAt,
   commonGitFolder,
+  liveGitFolders,
   mainWithoutPlan,
   githubOrigin,
   hostedOrigin,
@@ -100,6 +101,7 @@ export {
   storeRefExists,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
+export type { PageTitles } from './delivery-titles.ts';
 export {
   readDeliveryMerges,
   readMainLine,

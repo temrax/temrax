@@ -6,12 +6,11 @@ function setup(project: Readonly<Record<string, string>>) {
   const input = {
     paths: Object.keys(project).sort(),
     read: (path: string) => project[path] ?? null,
-    ignored: (path: string) =>
-      project['.gitignore'] === 'dist/\n' && path.startsWith('packages/tax/dist/'),
+    ignored: (path: string) => project['.gitignore'] === 'dist/\n' && path.includes('/dist/'),
   };
   const result = commands(input);
   if (typeof result === 'string') assert.fail(result);
-  return { commands: result.commands, shown: result.notes?.join('\n') ?? '' };
+  return { ...result, shown: result.notes?.join('\n') ?? '' };
 }
 
 const library = {
@@ -41,17 +40,53 @@ const files = {
   'packages/cart/cart.test.ts': "import {rate} from '@shop/tax';",
 };
 
-test('npm setup proposes building the imported workspace inside the selected test script', () => {
+const advice =
+  'Build dependencies, then this package, before testing. Keep a plain node --test script intact. ' +
+  'For evidence.stack.commands see https://github.com/temrax/temrax/blob/main/docs/technologies/javascript.md#building-workspace-packages';
+const taxNote =
+  'Workspace package "@shop/tax" is imported by the tests in "packages/cart". ' +
+  'Its entry point is "packages/tax/dist/index.js", which Git ignores. ' +
+  'No build step found. ' +
+  advice;
+
+test('the note names the ignored entry and leaves the test command alone', () => {
   const p = setup(files);
-  assert.match(
-    p.shown,
-    /packages\/cart\/package\.json.*"test".*npm run build --workspace=@shop\/tax && vitest run/u,
-  );
+  assert.equal(p.shown, taxNote);
+  assert.deepEqual(p.commands, setup({ ...files, '.gitignore': '' }).commands);
   assert.equal(p.commands.length, 1);
   assert.deepEqual(p.commands[0]?.args?.slice(0, 3), ['--workspace=packages/cart', 'run', 'test']);
 });
 
-test('pnpm setup proposes the producer build for a conditional export without running it', () => {
+test('an API that imports tax needs its dependencies built first, regardless of folder order', () => {
+  const p = setup({
+    ...files,
+    'packages/api/package.json': JSON.stringify({
+      ...library,
+      name: '@shop/api',
+      types: './dist/index.d.ts',
+      dependencies: { '@shop/tax': '*' },
+    }),
+    'packages/api/index.ts': "import {rate} from '@shop/tax';",
+    'packages/tax/package.json': JSON.stringify({ ...library, types: './dist/index.d.ts' }),
+    'packages/cart/cart.test.ts': "import '@shop/api';",
+  });
+  assert.equal(p.shown, taxNote.replaceAll('tax', 'api'));
+});
+
+test('a root build for web is never suggested for tax', () => {
+  const p = setup({
+    ...files,
+    'package.json': JSON.stringify({
+      ...root,
+      scripts: { build: 'npm run build --workspace=web' },
+    }),
+    'packages/web/package.json': JSON.stringify({ name: 'web', scripts: { build: 'tsc' } }),
+    'packages/tax/package.json': JSON.stringify({ ...library, scripts: { compile: 'tsc' } }),
+  });
+  assert.equal(p.shown, taxNote);
+});
+
+test('pnpm setup reports a conditional export without running the build', () => {
   const p = setup({
     ...files,
     'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
@@ -68,23 +103,24 @@ test('pnpm setup proposes the producer build for a conditional export without ru
     }),
     'packages/tax/build.js': "require('node:fs').writeFileSync('started','');",
   });
-  assert.match(p.shown, /pnpm --filter @shop\/tax run build && vitest run/u);
+  assert.equal(p.shown, taxNote);
 });
 
-test('Yarn proposes the named workspace build', () => {
+test('Yarn reports the same entry', () => {
   const { 'package-lock.json': _lock, ...workspace } = files;
   const p = setup({ ...workspace, 'yarn.lock': '# yarn lockfile v1\n' });
-  assert.match(p.shown, /yarn workspace @shop\/tax run build && vitest run/u);
+  assert.equal(p.shown, taxNote);
 });
 
-test('a root suite can use an existing workspace build for ignored declarations', () => {
+test('an unused root build does not hide ignored declarations', () => {
   const p = setup({
     ...files,
     'package.json': JSON.stringify({ ...root, scripts: { build: 'tsc -b', test: 'vitest run' } }),
     'packages/cart/package.json': JSON.stringify({ ...cart, scripts: {} }),
     'packages/tax/package.json': JSON.stringify({ name: library.name, types: './dist/index.d.ts' }),
   });
-  assert.match(p.shown, /npm run build && vitest run/u);
+  assert.match(p.shown, /packages\/tax\/dist\/index\.d\.ts/u);
+  assert.ok(p.shown.endsWith(advice));
 });
 
 test('an unknown producer gets one action and no invented command', () => {
@@ -92,9 +128,7 @@ test('an unknown producer gets one action and no invented command', () => {
     ...files,
     'packages/tax/package.json': JSON.stringify({ ...library, scripts: {} }),
   });
-  const shown = p.shown;
-  assert.match(shown, /@shop\/tax.*dist\/index\.js.*build.*before.*test/u);
-  assert.doesNotMatch(shown, /npm run build/u);
+  assert.equal(p.shown, taxNote);
 });
 
 test('a test can import a hoisted package through a local source file', () => {
@@ -104,7 +138,7 @@ test('a test can import a hoisted package through a local source file', () => {
     'packages/cart/cart.test.ts': "import './total.js';",
     'packages/cart/total.ts': "const tax = require('@shop/tax');",
   });
-  assert.match(p.shown, /npm run build --workspace=@shop\/tax && vitest run/u);
+  assert.equal(p.shown, taxNote);
 });
 
 test('a type check cannot supply missing JavaScript', () => {
@@ -112,11 +146,10 @@ test('a type check cannot supply missing JavaScript', () => {
     ...files,
     'packages/tax/package.json': JSON.stringify({ ...library, scripts: { build: 'tsc --noEmit' } }),
   });
-  assert.match(p.shown, /@shop\/tax.*dist\/index\.js.*build.*before.*test/u);
-  assert.doesNotMatch(p.shown, /npm run build/u);
+  assert.equal(p.shown, taxNote);
 });
 
-test('a direct Node command needs a wrapper, not a change to a bypassed test script', () => {
+test('a direct Node command gets no script replacement', () => {
   const p = setup({
     ...files,
     'packages/cart/package.json': JSON.stringify({
@@ -125,11 +158,110 @@ test('a direct Node command needs a wrapper, not a change to a bypassed test scr
     }),
   });
   assert.equal(p.commands[0]?.tool, 'node');
-  assert.match(
-    p.shown,
-    /npm run build --workspace=@shop\/tax.*before.*node-packages-cart.*temrax\.config\.json/u,
+  assert.equal(p.shown, taxNote);
+});
+
+const nodeFiles = {
+  ...files,
+  'package.json': JSON.stringify({ ...root, scripts: { test: 'node --test' } }),
+  'packages/cart/package.json': JSON.stringify({ ...cart, scripts: {} }),
+  'cart.test.js': "require('@shop/tax');",
+};
+
+test('an ignored entry leaves the built-in Node adapter and its commands intact', () => {
+  const plain = setup({ ...nodeFiles, '.gitignore': '' });
+  const p = setup(nodeFiles);
+  assert.equal(plain.keepAdapter, true);
+  assert.equal(p.keepAdapter, plain.keepAdapter);
+  assert.deepEqual(p.commands, plain.commands);
+  assert.ok(p.shown.endsWith(advice));
+});
+
+for (const scripts of [
+  { test: 'tsc -b && vitest run' },
+  { build: 'tsc -b', test: 'npm run build && vitest run' },
+  { build: 'tsc -b', pretest: 'npm run build', test: 'vitest run' },
+  { test: 'pnpm --filter @shop/tax build && vitest run' },
+  { test: 'turbo run build && vitest run' },
+  { pretest: 'node prep.js', test: 'vitest run' },
+  { test: 'lerna run build && vitest run' },
+]) {
+  test('no note after preparation in ' + JSON.stringify(scripts), () => {
+    const p = setup({
+      ...files,
+      'package.json': JSON.stringify({ ...root, scripts }),
+      'packages/cart/package.json': JSON.stringify({ ...cart, scripts: {} }),
+    });
+    assert.equal(p.commands.length, 1);
+    assert.equal(p.shown, '');
+  });
+}
+
+test('Jest can load source through moduleNameMapper', () => {
+  const jest = {
+    ...files,
+    'package.json': JSON.stringify({ ...root, devDependencies: { jest: '30.0.0' } }),
+    'packages/cart/package.json': JSON.stringify({ ...cart, scripts: { test: 'jest' } }),
+  };
+  assert.equal(
+    setup({
+      ...jest,
+      'packages/cart/jest.config.js':
+        "module.exports = {moduleNameMapper: {'^@shop/(.*)$': '<rootDir>/../$1/index.ts'}};",
+    }).shown,
+    '',
   );
-  assert.doesNotMatch(p.shown, /set "test"/u);
+  assert.equal(
+    setup({
+      ...jest,
+      'packages/cart/jest.config.js':
+        "module.exports = {moduleNameMapper: {'^@other/(.*)$': '<rootDir>/../$1/index.ts'}};",
+    }).shown,
+    taxNote,
+  );
+  assert.equal(
+    setup({
+      ...jest,
+      'packages/cart/package.json': JSON.stringify({
+        ...cart,
+        scripts: { test: 'jest' },
+        jest: { moduleNameMapper: { '^@shop/tax$': '<rootDir>/../tax/index.ts' } },
+      }),
+    }).shown,
+    '',
+  );
+});
+
+test('a type-only import never loads the ignored declarations at runtime', () => {
+  const p = setup({
+    ...files,
+    'packages/types/package.json': JSON.stringify({
+      name: '@shop/types',
+      types: './dist/index.d.ts',
+    }),
+    'packages/cart/cart.test.ts':
+      "import type { Cart } from '@shop/types';\nimport type Types = require('@shop/types');",
+  });
+  assert.equal(p.shown, '');
+});
+
+test('an erased import does not mask a runtime import in the same file', () => {
+  const p = setup({
+    ...files,
+    'packages/cart/cart.test.ts':
+      "import type { Rate } from '@shop/tax';\nimport { type Price, rate } from '@shop/tax';",
+  });
+  assert.equal(p.shown, taxNote);
+});
+
+test('type-only imports do not lead to source files that import tax', () => {
+  const p = setup({
+    ...files,
+    'packages/cart/cart.test.ts':
+      "import type { Cart } from './total.js';\nimport { type Rate } from '@shop/tax';",
+    'packages/cart/total.ts': "import '@shop/tax';",
+  });
+  assert.equal(p.shown, '');
 });
 
 test('a root command limited to a different workspace needs no build', () => {
@@ -149,7 +281,7 @@ test('a root command limited to a different workspace needs no build', () => {
   assert.equal(p.commands.length, 1);
 });
 
-test('the proposed script still forwards the same report flags on repeat setup', () => {
+test('a member build still forwards the same report flags on repeat setup', () => {
   const p = setup({
     ...files,
     'packages/cart/package.json': JSON.stringify({

@@ -612,11 +612,16 @@ export function instructionFile(
 }
 
 export function onPath(host: Pick<Host, 'environment' | 'platform'>, name: string) {
+  return programOnPath(host, name) !== undefined;
+}
+
+/** For discovery and diagnostics only. A project can supply this program. */
+export function programOnPath(host: Pick<Host, 'environment' | 'platform'>, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
   const names = host.platform === 'win32' ? [name + '.exe', name + '.cmd'] : [name];
-  return Boolean(installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file)))));
+  return installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file))));
 }
 
 const GEMINI_FILE = 'GEMINI.md';

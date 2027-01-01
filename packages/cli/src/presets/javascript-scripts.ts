@@ -686,10 +686,16 @@ function isPlainNodeTest({ pretest, test = '', posttest }: Readonly<Record<strin
  * Whether the scripts run `node --test` in any way but the plain one. Then something else can stand
  * beside it, such as a build or a type check, and no command may be printed for the tests alone.
  */
-export const hasStepsBesideNodeTest = (scripts: Readonly<Record<string, string>>): boolean =>
+export const hasStepsBesideNodeTest = (
+  scripts: Readonly<Record<string, string>>,
+  /** The scripts of the workspace members, which a file behind "test" can start. */
+  members: readonly Readonly<Record<string, string>>[] = [],
+): boolean =>
   Boolean(scripts['test']) &&
   !isPlainNodeTest(scripts) &&
-  Object.values(scripts).some((text) => /--test(?![\w-])/u.test(text));
+  [scripts, ...members].some((all) =>
+    Object.values(all).some((text) => /--test(?![\w-])/u.test(text)),
+  );
 
 /** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */
 export function isBuildOrCheckScript(

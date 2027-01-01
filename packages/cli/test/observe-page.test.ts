@@ -352,7 +352,7 @@ test('only the page lists the plan, once for all matching titles and only when n
   const plain = commitOn(head, { 'docs/plan/PLAN.md': '## M1 Find books' }, 'Open the shop (#1)');
   const books = commitOn(
     plain,
-    { 'docs/plan/M1.md': '### M1.1 Choose a book' },
+    { 'docs/plan/M1.md': '# M1 Find books\n### M1.1 Choose a book\n- [x] delivered' },
     'M1.1 Define acceptance (#2)',
   );
   const planned = commitOn(books, { cart: 'empty' }, 'M1 Write plan (#3)');
@@ -388,9 +388,13 @@ test('only the page lists the plan, once for all matching titles and only when n
   const page = async (tip: string, listings: number) => {
     assert.equal(await check(tip, ['ui', '--no-open']), listings);
     const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
-    return dataOf(html)
-      .cost!.outcomes.map((row) => row.title)
-      .sort();
+    const { outcomes } = dataOf(html).cost!;
+    if (tip === planned)
+      assert.equal(
+        outcomes.find((row) => row.pullRequest === 2)?.subject,
+        'M1.1 Define acceptance',
+      );
+    return outcomes.map((row) => row.title).sort();
   };
   assert.equal(await check(planned, ['observe']), 0);
   assert.deepEqual(await page(plain, 0), ['Open the shop']);
@@ -597,7 +601,9 @@ test('a refused or unconfirmed direct push never records a landing, even if the 
 test('a row shows the title of its delivery as text, and the search finds it', () => {
   const hostile = 'M1.1 <img src=x> </script>';
   const delivered = view([call(now, undefined, '1')], [landing(1, now)]);
-  const titles = new Map([['1'.repeat(40), hostile]]);
+  const titles = Object.assign(new Map([['1'.repeat(40), hostile]]), {
+    subjects: new Map([['1'.repeat(40), 'M1.1 Enable enrolment']]),
+  });
   const model = costModel(delivered, undefined, undefined, titles);
   assert.equal(model.outcomes[0]!.title, hostile);
   const column = "COLUMNS.find(column => column.key === 'outcome')";
@@ -607,7 +613,7 @@ test('a row shows the title of its delivery as text, and the search finds it', (
       model,
       `select(COST, {period:'all',result:'',implementer:'',reviewer:'',search:'${search}'}, 0).outcomes.length`,
     );
-  assert.deepEqual([found('m1.1 <IMG'), found('basket')], [1, 0]);
+  assert.deepEqual([found('m1.1 <IMG'), found('ENROLMENT'), found('basket')], [1, 1, 0]);
   const html = renderPage({
     format: 'temrax-ui/1',
     generatedAt: now,
