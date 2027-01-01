@@ -206,6 +206,22 @@ export const KEEPER_RUNTIME: RuntimePin = {
 /** The keeper script, as the platform package carries it beside the runtime. */
 export const KEEPER_SCRIPT: PinnedFile = {
   name: 'keeper.py',
-  sha256: '9836f9e5faf33989f627fb523ab34f7452cd4c2cac1eef4708f1c967553b09aa',
-  size: 23848,
+  sha256: 'f0b9a53e82a4f7eab21f7af73dea9185ce3adf8d88d695d75d2448389ac14963',
+  size: 26251,
 };
+
+// Only recovery uses these exact folder and manifest pairs. New jobs use the pins above.
+export const EARLIER_KEEPERS = [
+  {
+    // Through 1.0.0, the 3.15.2 runtime also shipped the six files omitted since 1.1.0.
+    folder: '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7',
+    digest: '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2',
+    extra: KEEPER_RUNTIME.omitted ?? [],
+  },
+  {
+    // 1.1.0 used the same 3.15.3 runtime with the previous keeper script.
+    folder: '7c44669b0a5531e35ec9398832586675c6c201b09db4cbdeadf2685a752ddebc',
+    digest: '18edf213322b1bbff64588c091993094911e5528bb48a231a6a6e812c2614661',
+    extra: [],
+  },
+] as const;
