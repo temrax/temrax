@@ -1062,7 +1062,8 @@ test('V1.148 Cause A & B: side-preset refusals still run the account, partial no
         technology: 'JavaScript',
         folder: '.',
         file: 'package.json',
-        reason: 'has a separate "postinstall" script that Temrax does not run automatically',
+        reason:
+          'has a separate "postinstall" script without a configured command. What a configured command already calls is not missing',
       },
       {
         technology: 'JavaScript',
@@ -2258,7 +2259,11 @@ test('repository test account merges base Vitest include arrays through mergeCon
   });
   assert.deepEqual(
     merged.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
-    [['JavaScript', 'other', 'other/unmatched.test.ts']],
+    [
+      // V1.484: "test:core" and "test:unit" do not run word for word.
+      ['JavaScript', '.', 'package.json'],
+      ['JavaScript', 'other', 'other/unmatched.test.ts'],
+    ],
   );
 
   // Negative twin A (devpush shape): post-merge mutation (`const config = mergeConfig(...); config.test = { ... }; export default config`)

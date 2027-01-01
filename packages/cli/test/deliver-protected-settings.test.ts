@@ -116,7 +116,7 @@ test('a clone that GitHub knows better is told what to do, before any test', asy
   remote.missing = true;
   assert.deepEqual(await refusal(), {
     code: 'github_unavailable',
-    message: `GitHub shows no repository ${NAME} to the account that GitHub CLI uses. "gh auth status" names the account, and "gh auth switch" takes another one.`,
+    message: `GitHub shows no repository ${NAME} to the account that GitHub CLI uses. "gh auth status" names the account, and "gh auth switch" takes another one for all your projects.`,
   });
   // A token that sees other repositories only, as people have one for private packages.
   assert.deepEqual(await refusal([row], { GITHUB_TOKEN: 'an invented word' }), {

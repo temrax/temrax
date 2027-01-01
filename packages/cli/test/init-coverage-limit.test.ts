@@ -96,8 +96,9 @@ test('init keeps refused side suites and distinct skipped technologies inside th
   // 1. Refused side technology behind >20 JS separate-script notices (Dify / AutoGPT shape):
   const extraScripts = Object.fromEntries(
     Array.from({ length: 22 }, (_, i) => [
-      'e2e:case' + String(i).padStart(2, '0'),
-      'node scripts/run-e2e.mjs',
+      // V1.484: each watch script has a sentence of its own, other scripts share one.
+      'test:case' + String(i).padStart(2, '0'),
+      'vitest --watch',
     ]),
   );
   const pRefused = project(t, {

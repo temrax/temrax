@@ -397,7 +397,7 @@ export const cures = {
   /** `variable` holds the token that GitHub CLI takes, or is `undefined` when it uses its own sign-in. */
   noSuchRepository: (repository: string, variable: string | undefined) =>
     variable === undefined
-      ? `GitHub shows no repository ${repository} to the account that GitHub CLI uses. "gh auth status" names the account, and "gh auth switch" takes another one.`
+      ? `GitHub shows no repository ${repository} to the account that GitHub CLI uses. "gh auth status" names the account, and "gh auth switch" takes another one for all your projects.`
       : `GitHub shows no repository ${repository} to the token in the variable ${variable} of this shell, and GitHub CLI takes it in place of your sign-in. Take the variable out of this shell, or use a token that can read the repository, and start again.`,
   tokenRefused: (variable: string) =>
     `GitHub does not accept the token in the variable ${variable} of this shell, and GitHub CLI takes it in place of your sign-in. Take the variable out of this shell and start again.`,

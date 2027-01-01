@@ -86,6 +86,74 @@ test('the first check waits for an executable wrapper in both outputs', async (t
   }
 });
 
+const vitest = (scripts: Record<string, string>, more: Record<string, unknown> = {}) =>
+  JSON.stringify({ name: 'demo', scripts, devDependencies: { vitest: '3.0.0' }, ...more }) + '\n';
+const base = {
+  'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n',
+  'node_modules/vitest/package.json': '{"name":"vitest","version":"3.0.0"}\n',
+  'test/a.test.ts': 'export {};\n',
+};
+const called = 'What a configured command already calls is not missing.';
+for (const { name, files, ready, note } of [
+  {
+    name: 'an inner script of the configured one',
+    files: {
+      'package.json': vitest({
+        test: 'npm run build && npm run test:unit',
+        build: 'node b.js',
+        'test:unit': 'vitest run',
+      }),
+    },
+    ready: true,
+    note: `JavaScript in ".": "package.json" has a separate "test:unit" script without a configured command. ${called}`,
+  },
+  {
+    name: 'a watch script',
+    files: { 'package.json': vitest({ test: 'vitest run', 'test:watch': 'vitest --watch' }) },
+    ready: true,
+    note: 'JavaScript tests in "." do not run: "package.json" runs interactive or debug mode in its separate "test:watch" script, not in automated tests.',
+  },
+  {
+    name: 'a second suite that is not configured',
+    files: {
+      'package.json': vitest({
+        test: 'vitest run',
+        'test:second': 'vitest run --config vitest.extra.config.ts',
+      }),
+      'vitest.config.ts': "export default { test: { include: ['test/*.test.ts'] } };\n",
+      'vitest.extra.config.ts':
+        "export default { test: { include: ['test/*.test.ts'], setupFiles: ['./setup.ts'] } };\n",
+      'setup.ts': 'globalThis.extra = true;\n',
+    },
+    ready: true,
+    note: `JavaScript in ".": "package.json" has a separate "test:second" script without a configured command. ${called}`,
+  },
+  {
+    name: 'a member folder without any configured command',
+    files: {
+      'package.json': vitest({ test: 'npm test --workspace=a' }, { workspaces: ['packages/*'] }),
+      'packages/a/package.json': '{"name":"a","scripts":{"test":"vitest run"}}\n',
+      'packages/a/a.test.ts': 'export {};\n',
+      'packages/b/package.json': '{"name":"b","scripts":{"test:api":"vitest run api"}}\n',
+    },
+    ready: false,
+    note: `JavaScript in "packages/b": "packages/b/package.json" has a separate "test:api" script without a configured command. ${called}`,
+  },
+])
+  test(`V1.484: the first check and ${name}, in both outputs`, async (t) => {
+    for (const args of [[], ['--json']]) {
+      const one = project(t, { ...base, ...files });
+      const { exit, answer } = await one.init(...args);
+      assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+      assert.equal(/^Run "temrax verify check"/u.test(answer.next ?? ''), ready, answer.next);
+      if (args.length > 0) continue;
+      const lines = one.shown().split('\n');
+      assert.equal(lines[0] === answer.next, ready, lines[0]);
+      assert.equal(lines.indexOf(note) > 0, ready, lines.join('\n'));
+      assert.ok(lines.includes(note), lines.join('\n'));
+    }
+  });
+
 /** Runs `act` in `folder` with a GitHub CLI that setup accepts as installed. */
 async function inFolder(folder: string, act: () => Promise<void>) {
   const program =
@@ -218,7 +286,7 @@ test('init renews untouched 1.6.1 instructions together and preserves an edited 
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 13);
+  assert.equal(previousProcedures.length, 14);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);

@@ -293,13 +293,15 @@ const define164 = define163
     'Account for every promise of the milestone and every rule under "For every milestone": a package\n   whose check proves it, existing behavior or the remainder with its reason. A numbered point that\n   stands only under "Source" is not covered.',
   );
 
-const define = define164.replace(
+const beforeAcceptance = define164.replace(
   'what it protects.',
   `what it protects.
    If the same number, list or state appears in several places (page, table, export, message,
    API), say in one statement of \`Check\` that they agree for the same choice. Name the choice and
    its value (such as team Blue) in that statement, including the date if it is in the past.`,
 );
+
+const define = beforeAcceptance.replace('    ### M2.1', '    - [ ] accepted\n\n    ### M2.1');
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
@@ -382,7 +384,7 @@ const ship164 = [
 ].reduce((text, [before, after]) => text.replace(before!, after!), ship163);
 
 // A review that starts after the tests costs a second run of them for every correction.
-const ship = [
+const packageShip = [
   [
     'Name in the pull request which existing output, interface or data changes for whom.\n',
     `Name in the pull request which existing output, interface or data changes for whom.
@@ -412,6 +414,58 @@ Edit other plan lines only for splits. Delivery requires a merged PR.
 The default branch overrules the plan.`,
   ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), ship164);
+
+const ship = `# SHIP: delivery
+
+Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
+
+## M2
+
+Updated default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
+Unless replaying, ship the first open package. Otherwise:
+
+Unknown builders? Ask once. If your provider built any package,
+stop. State both options below. Continue only if fresh and the user says single provider.
+
+Replay only failed and unplayed cases in scope. Initially:
+Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\`, \`PLAN.md\`'s \`Source:\` files, startup instructions.
+List every requirement and condition before opening plans, code, tests, reports.
+Predict results, vary inputs, play through the interface, include refusals.
+Compare views, totals and exported rows, unfiltered and per filter.
+Missing features and discrepancies fail.
+
+Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
+Per condition: steps, expected, actual (holds, does not hold, could not be played).
+Now open the plan. Name exclusions. Only owners drop requirements.
+Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
+Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
+Land with \`Criterion none: only the plan\`.
+
+## M2.1
+
+Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
+Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
+If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
+Read package, milestone, shared rules, decisions, sources. Tick only its \`delivered\` box.
+Name which existing output, interface or data changes for whom.
+Write one line per statement of its \`Check\`, refusals included.
+\`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).
+Copy a message or number the user gave exactly as written. Measure in the running program, not at a helper. To prove absence, first send it through.
+Let the test assert the result, then report the measured value under that name on its last line.
+Report what the test measured, never the expected text itself.
+Visual risks: \`temrax image check --image <file> --expect <claim>\`. QA: \`temrax image check --from-tests\`.
+${reviewOrder}
+Use \`temrax review run --request-file <file>\`.
+${testOrder}
+It selects checks required for this change and can reuse matching results.
+Give the command as long as the tests take.
+Confirm that the pull request has merged before reporting delivery.
+In Antigravity, or in any other sandbox, run this after the merge with the repository
+root as working directory: \`temrax observe\`. On GitHub run
+\`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
+Main may lag. Worktree remains. After the last package report M2 unfinished.
+Always say: \`/temrax-ship M2\` in another provider's fresh session.
+Single provider? Fresh session, record "same provider".`;
 
 const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
@@ -480,7 +534,7 @@ const commands = [
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
     // Upgrade fixtures read 1.6.1 from the last entry.
-    [define162, define163, define164, define120, previousDefine, define161],
+    [define162, define163, define164, beforeAcceptance, define120, previousDefine, define161],
   ],
   [
     'temrax-ship',
@@ -498,6 +552,7 @@ const commands = [
       previousShipOnMain,
       previousShipOnMainWithoutFlag,
       previousShip,
+      packageShip,
       ship164,
       ship163,
       // Upgrade fixtures read 1.6.1 from the last two entries.
@@ -508,6 +563,7 @@ const commands = [
 ] as const;
 
 const guard = 'disable-model-invocation: true\n';
+const shipDescription = `Package delivery, milestone acceptance. ${runs}`;
 const skill = (name: string, description: string, text: string, more = '') =>
   `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n${text}\n`;
 
@@ -524,12 +580,12 @@ export function skillFilesFor(yamlIndent = '  ') {
   return commands.flatMap(([name, description, text, earlier]) => [
     {
       name: `.claude/skills/${name}/SKILL.md`,
-      text: skill(name, description, text, guard),
+      text: skill(name, name === 'temrax-ship' ? shipDescription : description, text, guard),
       previous: earlier.map((old) => skill(name, description, old, guard)),
     },
     {
       name: `.agents/skills/${name}/SKILL.md`,
-      text: skill(name, description, text, guard),
+      text: skill(name, name === 'temrax-ship' ? shipDescription : description, text, guard),
       previous: earlier.map((old) => skill(name, description, old, guard)),
     },
     {
