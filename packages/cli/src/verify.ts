@@ -107,7 +107,7 @@ import {
   usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
-import { lockedFileCure } from './locked-file.ts';
+import { lockedFileCure, lockedFileMessage } from './locked-file.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
@@ -784,6 +784,17 @@ async function causeView(
     if (blocked?.reason === 'worktrees_unreadable')
       return { hint: cures.unknownWorktrees, ...red, ...answer };
   }
+  const untrackedOrCleanLocked = async (): Promise<string | null> => {
+    const untracked = await untrackedCure(planned.candidate, candidate);
+    if (untracked !== null) return untracked;
+    return reason === 'dirty_tree' &&
+      dirty !== null &&
+      dirty.trackedOrStaged.length === 0 &&
+      dirty.untracked.length === 0 &&
+      process.platform === 'win32'
+      ? lockedFileMessage(null)
+      : null;
+  };
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git, planned.candidate.repository)
     : lockedHint !== null
@@ -792,7 +803,7 @@ async function causeView(
         ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
         : // A command that leaves files behind makes its own plan stale.
           onlyUntrackedDirty || reason === 'stale_plan'
-          ? await untrackedCure(planned.candidate, candidate)
+          ? await untrackedOrCleanLocked()
           : runCure(
               reason,
               launchers

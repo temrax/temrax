@@ -1,5 +1,6 @@
 // Advice when another program on Windows holds a repository file open.
-// Covers deterministic unit cases (cross-platform) and live Windows FileShare.None locks.
+// Covers deterministic unit cases (cross-platform) and live Windows FileShare.None locks,
+// including a clean 205-file repository where the locked file is beyond index 200.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,17 +8,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { gitCure } from '../src/git-version.ts';
-import {
-  findLockedFile,
-  lockedFileCure,
-  lockedFileMessage,
-  sanitizeHolder,
-} from '../src/locked-file.ts';
+import { lockedFileCure, lockedFileMessage } from '../src/locked-file.ts';
 import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 import { gitPath } from './support/world.ts';
 
 const WINDOWS_ONLY = process.platform !== 'win32' && 'Windows file locks only exist on Windows';
+const RETRY =
+  'Close the editor, the virus scan or the running program, then run the same command again.';
 
 /** Holds `filePath` open with `FileShare.None` in a child Windows PowerShell process until released. */
 async function holdExclusively(filePath: string): Promise<() => Promise<void>> {
@@ -64,25 +63,15 @@ async function holdExclusively(filePath: string): Promise<() => Promise<void>> {
   };
 }
 
-test('lockedFileMessage names the file, optional holder, and never leaks host paths', () => {
+test('lockedFileMessage names the file when known and gives the generic retry advice otherwise', () => {
   assert.equal(
-    lockedFileMessage('temrax.config.json', 'Microsoft Excel'),
-    '"temrax.config.json" is held by Microsoft Excel. Close it and run the same command again.',
+    lockedFileMessage('temrax.config.json'),
+    `"temrax.config.json" is held by another program. ${RETRY}`,
   );
-  assert.equal(
-    lockedFileMessage('.git/index', null),
-    '".git/index" is held by another program. Close it and run the same command again.',
-  );
-  assert.equal(sanitizeHolder('apps\\tools\\Code.exe'), 'Code.exe');
-  assert.equal(sanitizeHolder('  /usr/bin/editor\r\n'), 'editor');
-  assert.equal(sanitizeHolder('   \r\n\t  '), null);
-  assert.equal(
-    lockedFileMessage('src/app.ts', 'apps\\tools\\editor.exe\n'),
-    '"src/app.ts" is held by editor.exe. Close it and run the same command again.',
-  );
+  assert.equal(lockedFileMessage(null), `Another program holds a file in this folder. ${RETRY}`);
 });
 
-test('findLockedFile distinguishes EBUSY locks from ACL denials and respects worktree gitdir', (t) => {
+test('lockedFileCure checks EBUSY cheaply, ignores ACL-only errors, and respects worktree gitdir', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'temrax-locked-unit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const gitDir = join(root, 'real-git-dir');
@@ -93,74 +82,54 @@ test('findLockedFile distinguishes EBUSY locks from ACL denials and respects wor
   writeFileSync(join(worktree, 'temrax.config.json'), '{}\n');
   writeFileSync(join(gitDir, 'index'), 'idx');
 
-  // EBUSY with known holder -> names file and holder.
-  const configLocked = findLockedFile(worktree, {
-    platform: 'win32',
-    probe: (path) => (path === join(worktree, 'temrax.config.json') ? 'EBUSY' : null),
-    findHolder: () => 'Code.exe',
-  });
-  assert.deepEqual(configLocked, { file: 'temrax.config.json', holder: 'Code.exe' });
-
-  // EBUSY with unknown holder -> still names the file.
-  const configUnknown = lockedFileCure(worktree, {
-    platform: 'win32',
-    probe: (path) => (path === join(worktree, 'temrax.config.json') ? 'EBUSY' : null),
-    findHolder: () => null,
-  });
   assert.equal(
-    configUnknown,
-    '"temrax.config.json" is held by another program. Close it and run the same command again.',
+    lockedFileCure(worktree, {
+      platform: 'win32',
+      probe: (path) => (path === join(worktree, 'temrax.config.json') ? 'EBUSY' : null),
+    }),
+    `"temrax.config.json" is held by another program. ${RETRY}`,
   );
 
-  // EACCES without a known holder is not misdiagnosed as a held file.
-  const aclOnly = findLockedFile(worktree, {
-    platform: 'win32',
-    probe: () => 'EACCES',
-    findHolder: () => null,
-  });
-  assert.equal(aclOnly, null);
-
-  // EACCES with a known holder IS reported.
-  const pendingDelete = findLockedFile(worktree, {
-    platform: 'win32',
-    probe: (path) => (path === join(worktree, 'temrax.config.json') ? 'EACCES' : null),
-    findHolder: () => 'Editor',
-  });
-  assert.deepEqual(pendingDelete, { file: 'temrax.config.json', holder: 'Editor' });
+  // ACL-only EACCES is not misdiagnosed as a held file.
+  assert.equal(lockedFileCure(worktree, { platform: 'win32', probe: () => 'EACCES' }), null);
 
   // Worktree gitdir index lock displays `.git/index` and never leaks `gitDir`.
-  const indexLocked = findLockedFile(worktree, {
-    platform: 'win32',
-    probe: (path) => (path === join(gitDir, 'index') ? 'EBUSY' : null),
-    findHolder: () => 'git.exe',
-  });
-  assert.deepEqual(indexLocked, { file: '.git/index', holder: 'git.exe' });
+  assert.equal(
+    lockedFileCure(worktree, {
+      platform: 'win32',
+      probe: (path) => (path === join(gitDir, 'index') ? 'EBUSY' : null),
+    }),
+    `".git/index" is held by another program. ${RETRY}`,
+  );
 
   // Escaping and absolute candidates are ignored.
-  const unsafe = findLockedFile(worktree, {
-    platform: 'win32',
-    candidates: ['../outside.txt', 'C:\\Windows\\win.ini'],
-    probe: (path) => (path.includes('outside') || path.includes('win.ini') ? 'EBUSY' : null),
-    findHolder: () => 'Other',
-  });
-  assert.equal(unsafe, null);
-
-  // Non-Windows platforms return null.
   assert.equal(
-    findLockedFile(worktree, {
-      platform: 'linux',
-      probe: () => 'EBUSY',
-      findHolder: () => 'Other',
+    lockedFileCure(worktree, {
+      platform: 'win32',
+      candidates: ['../outside.txt', 'C:\\Windows\\win.ini'],
+      probe: (path) => (path.includes('outside') || path.includes('win.ini') ? 'EBUSY' : null),
     }),
     null,
   );
+
+  // Non-Windows platforms return null.
+  assert.equal(lockedFileCure(worktree, { platform: 'linux', probe: () => 'EBUSY' }), null);
 });
 
 test(
-  'Windows FileShare.None on temrax.config.json names the file and holder in deliver and gitCure',
+  'Windows FileShare.None on temrax.config.json and on item 204.txt in a clean 205-file repo never says commit or discard or git fsck',
   { skip: WINDOWS_ONLY },
   async (t: TestContext) => {
     const { world, branch, invoke } = await gitHostSetup(t);
+    for (let index = 0; index < 205; index += 1) {
+      writeFileSync(
+        join(world.work, `item ${String(index).padStart(3, '0')}.txt`),
+        `value ${index}\n`,
+      );
+    }
+    git(world.work, ['add', '--all']);
+    git(world.work, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 205 files']);
+
     const state = {
       defaultBranch: 'main',
       targetTip: world.base,
@@ -169,73 +138,81 @@ test(
     };
     const deliver = () => invoke({ ...world.host, gitPush: () => makeFakeRemote(state).runner });
     const configPath = join(world.work, 'temrax.config.json');
-    const original = readFileSync(configPath, 'utf8');
+    const latePath = join(world.work, 'item 204.txt');
+    const originalConfig = readFileSync(configPath, 'utf8');
 
-    const release = await holdExclusively(configPath);
+    // 1. temrax.config.json held -> known cheaply, named directly in deliver and gitCure.
+    const releaseConfig = await holdExclusively(configPath);
     try {
-      // Direct gitCure advice names temrax.config.json instead of git fsck.
       const cure = gitCure(gitPath(), world.work);
-      assert.match(
-        cure,
-        /^"temrax\.config\.json" is held by .+\. Close it and run the same command again\.$/u,
-      );
-      assert.doesNotMatch(cure, /git fsck/u);
-      assert.equal(cure.includes(world.work), false);
-
-      // Real `temrax deliver` admission check names temrax.config.json instead of git status/fsck.
+      assert.equal(cure, `"temrax.config.json" is held by another program. ${RETRY}`);
       const blocked = await deliver();
       assert.equal(blocked.exit, EXIT.domainBlocked, JSON.stringify(blocked.answer));
       assert.equal(blocked.answer.reason, 'dirty_tree');
-      assert.match(
+      assert.equal(
         blocked.answer.hint,
-        /^"temrax\.config\.json" is held by .+\. Close it and run the same command again\.$/u,
+        `"temrax.config.json" is held by another program. ${RETRY}`,
       );
-      assert.doesNotMatch(blocked.answer.hint, /git fsck|git status/u);
-      assert.equal(blocked.answer.hint.includes(world.work), false);
+      assert.doesNotMatch(blocked.answer.hint, /git fsck|git status|commit or discard/u);
     } finally {
-      await release();
+      await releaseConfig();
     }
 
-    // Valid twin 1: after releasing the lock, gitCure falls back to git fsck and deliver moves past dirty_tree.
-    assert.match(gitCure(gitPath(), world.work), /^Git ended with an error\. Run "git fsck"/u);
+    // 2. Clean 205-file repo with item 204.txt held -> never says commit or discard!
+    const releaseLate = await holdExclusively(latePath);
+    try {
+      const blocked = await deliver();
+      assert.equal(blocked.exit, EXIT.domainBlocked, JSON.stringify(blocked.answer));
+      assert.equal(blocked.answer.reason, 'dirty_tree');
+      assert.equal(blocked.answer.hint, `Another program holds a file in this folder. ${RETRY}`);
+      assert.doesNotMatch(blocked.answer.hint, /git fsck|git status|commit or discard/u);
+      assert.equal(blocked.answer.hint.includes(world.work), false);
+    } finally {
+      await releaseLate();
+    }
+
+    // Valid twin after releasing the lock: deliver moves past dirty_tree to branch_unpushed.
     const clean = await deliver();
     assert.equal(clean.answer.refusal, 'branch_unpushed');
 
-    // Valid twin 2: a genuine uncommitted edit still advises git status (never locked-file advice).
-    writeFileSync(configPath, `${original}\n`);
+    // 3. Edited + locked item 204.txt -> gitCure names item 204.txt via diff-index (no 200-file cap!).
+    const originalLate = readFileSync(latePath, 'utf8');
+    writeFileSync(latePath, 'edited 204\n');
+    const releaseEditedLate = await holdExclusively(latePath);
+    try {
+      const cure = gitCure(gitPath(), world.work);
+      assert.equal(cure, `"item 204.txt" is held by another program. ${RETRY}`);
+      assert.doesNotMatch(cure, /git fsck/u);
+    } finally {
+      await releaseEditedLate();
+    }
+    writeFileSync(latePath, originalLate);
+    assert.match(gitCure(gitPath(), world.work), /^Git ended with an error\. Run "git fsck"/u);
+
+    // 4. Genuine uncommitted edit (unlocked) still advises git status, commit or discard.
+    writeFileSync(configPath, `${originalConfig}\n`);
     const edited = await deliver();
     assert.equal(edited.exit, EXIT.domainBlocked, JSON.stringify(edited.answer));
     assert.equal(edited.answer.reason, 'dirty_tree');
     assert.match(edited.answer.hint, /Run "git status"/u);
-    assert.doesNotMatch(edited.answer.hint, /is held by/u);
+    assert.doesNotMatch(edited.answer.hint, /held by|holds a file/u);
   },
 );
 
 test(
-  'Windows FileShare.None on .git/index and tracked files names the file instead of git fsck',
+  'Windows FileShare.None on .git/index names .git/index instead of git fsck',
   { skip: WINDOWS_ONLY },
   async (t: TestContext) => {
     const { world } = await gitHostSetup(t);
-
-    for (const [display, fullPath] of [
-      ['.git/index', join(world.work, '.git', 'index')],
-      ['test/a.test.mjs', join(world.work, 'test', 'a.test.mjs')],
-    ] as const) {
-      const release = await holdExclusively(fullPath);
-      try {
-        const cure = gitCure(gitPath(), world.work);
-        assert.equal(
-          cure.startsWith(`${JSON.stringify(display)} is held by `),
-          true,
-          `${display}: ${cure}`,
-        );
-        assert.match(cure, /\. Close it and run the same command again\.$/u);
-        assert.doesNotMatch(cure, /git fsck/u);
-        assert.equal(cure.includes(world.work), false);
-      } finally {
-        await release();
-      }
-      assert.match(gitCure(gitPath(), world.work), /^Git ended with an error\. Run "git fsck"/u);
+    const release = await holdExclusively(join(world.work, '.git', 'index'));
+    try {
+      const cure = gitCure(gitPath(), world.work);
+      assert.equal(cure, `".git/index" is held by another program. ${RETRY}`);
+      assert.doesNotMatch(cure, /git fsck/u);
+      assert.equal(cure.includes(world.work), false);
+    } finally {
+      await release();
     }
+    assert.match(gitCure(gitPath(), world.work), /^Git ended with an error\. Run "git fsck"/u);
   },
 );

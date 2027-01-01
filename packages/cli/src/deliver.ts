@@ -82,7 +82,7 @@ import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
-import { lockedFileCure } from './locked-file.ts';
+import { lockedFileCure, lockedFileMessage } from './locked-file.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
@@ -1062,10 +1062,18 @@ async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Pr
       candidates: dirty?.trackedOrStaged,
     });
     const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
-    hint =
-      lockedHint ??
-      (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
-      treeDifferenceHint(difference, dirty);
+    const untrackedHint =
+      lockedHint === null && onlyUntracked ? await untrackedCure(repo, head, host) : null;
+    const cleanLockedHint =
+      lockedHint === null &&
+      untrackedHint === null &&
+      dirty !== null &&
+      dirty.trackedOrStaged.length === 0 &&
+      dirty.untracked.length === 0 &&
+      host.platform === 'win32'
+        ? lockedFileMessage(null)
+        : null;
+    hint = lockedHint ?? untrackedHint ?? cleanLockedHint ?? treeDifferenceHint(difference, dirty);
   }
   host.write(
     JSON.stringify({
