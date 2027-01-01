@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitEnvironment, gitSettings, type GitRepository } from './git.ts';
 
 function below(root: string, path: string): boolean {
@@ -8,7 +8,85 @@ function below(root: string, path: string): boolean {
   return part !== '' && part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part);
 }
 
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined;
+}
+
+/**
+ * Resolves a Windows path after `resolve(cwd, source)`, walking up past absent trailing segments
+ * (for example, generated test files that have already gone). Any unresolved link, permission
+ * failure, non-directory traversal, or missing root returns `null`.
+ */
+function canonicalWindowsPath(target: string): string | null {
+  let current = target;
+  const missing: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync.native(current);
+      if (!missing.length) return real;
+      if (!statSync(real).isDirectory()) return null;
+      return join(real, ...missing.reverse());
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') return null;
+      // A broken link exists at its own entry even though its target does not.
+      // Never walk past a link or an unreadable entry.
+      try {
+        lstatSync(current);
+        return null;
+      } catch (statError) {
+        if (errorCode(statError) !== 'ENOENT') return null;
+      }
+      const parent = dirname(current);
+      if (parent === current) return null;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Resolves a POSIX source from an already-canonical `base` folder segment by segment so symlinks
+ * are followed before `..`, even when the trailing file no longer exists. Any `..` after an absent
+ * segment, broken link, non-directory traversal, or unreadable entry returns `null`.
+ */
+function canonicalPosixPath(base: string, source: string): string | null {
+  let current = isAbsolute(source) ? '/' : base;
+  const segments = source.split('/').filter((segment) => segment !== '' && segment !== '.');
+  let missing: string[] | null = null;
+  for (const segment of segments) {
+    if (missing !== null) {
+      if (segment === '..') return null;
+      missing.push(segment);
+      continue;
+    }
+    const next = current === '/' ? '/' + segment : current + '/' + segment;
+    try {
+      current = realpathSync.native(next);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') return null;
+      try {
+        lstatSync(next);
+        return null;
+      } catch (statError) {
+        if (errorCode(statError) !== 'ENOENT') return null;
+      }
+      try {
+        if (!statSync(current).isDirectory()) return null;
+      } catch {
+        return null;
+      }
+      if (segment === '..') return null;
+      missing = [segment];
+    }
+  }
+  return missing === null ? current : join(current, ...missing);
+}
+
 type CaseCheck = (cwd: string, sources: Iterable<string>) => boolean | 'unreadable';
+
+const FOLDER_ENDING = process.platform === 'win32' ? /(?:^|[\\/])\.{0,2}$/u : /(?:^|\/)\.{0,2}$/u;
 
 /**
  * Check counted sources against Git's other worktrees beneath this checkout.
@@ -38,30 +116,40 @@ export function worktreeCaseCheck({
         fields.some((field) => field === 'prunable' || field.startsWith('prunable '))
       )
         continue;
-      const folder = first.slice('worktree '.length);
+      const folder = realpathSync.native(first.slice('worktree '.length));
       if (below(root, folder)) folders.push(folder);
     }
     if (!folders.length) return null;
     const foreign = (path: string) => folders.some((folder) => below(folder, path));
     return (cwd, sources) => {
+      let posixBase: string | null | undefined;
+      let unreadable = false;
       for (const source of sources) {
-        const path = resolve(cwd, source);
-        if (foreign(path)) return true;
-        // A link in the project can give the same file a second name. Only resolve
-        // local paths. Some tools report generated files that have already gone.
-        if (!below(root, path)) continue;
-        try {
-          if (foreign(realpathSync.native(path))) return true;
-        } catch (error) {
-          if (!(
-            error instanceof Error &&
-            'code' in error &&
-            (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-          ))
-            return 'unreadable';
+        if (FOLDER_ENDING.test(source)) {
+          unreadable = true;
+          continue;
         }
+        let real: string | null;
+        if (process.platform === 'win32') {
+          real = canonicalWindowsPath(resolve(cwd, source));
+        } else {
+          if (posixBase === undefined) {
+            try {
+              const resolved = realpathSync.native(cwd);
+              posixBase = statSync(resolved).isDirectory() ? resolved : null;
+            } catch {
+              posixBase = null;
+            }
+          }
+          real = posixBase === null ? null : canonicalPosixPath(posixBase, source);
+        }
+        if (real === null) {
+          unreadable = true;
+          continue;
+        }
+        if (foreign(real)) return true;
       }
-      return false;
+      return unreadable ? 'unreadable' : false;
     };
   } catch {
     return 'unreadable';
