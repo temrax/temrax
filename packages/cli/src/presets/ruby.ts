@@ -32,7 +32,7 @@ const testUnitContent =
 const rakeTaskFile = /^(?:Rakefile|(?:rakelib|lib\/tasks)\/.*\.rake)$/u;
 const rakeTestTask = /\b(?:RSpec::Core::RakeTask|Rake::TestTask)\b/u;
 const rakeCustomPattern = /\.(?:pattern|test_files|rspec_opts)\s*(?:=|<<)/u;
-const cucumberFile = /(?:^|\/)features\/.*\.feature$/u;
+const cucumberFile = /\.feature$/u;
 
 const rspecExample =
   '--test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json"';
@@ -465,9 +465,16 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     return `Rails skips Minitest tests in ${railsLayout.outsideDefault[0]}, so name the full suite with --test-command and --test-reports.`;
   const railsRunnable = railsLayout !== null && railsLayout.defaultTests.length > 0;
   const autoRailsMinitest = railsRunnable && hasMinitestJunit;
-  const nestedSpec = ownPaths.find((path) => anySpecFile.test(path) && !rootRspecFile.test(path));
+  const declaresRspec =
+    tracked.has('.rspec') || declaresGem(ownPaths, read, 'rspec', 'rspec-core', 'rspec-rails');
+  const nestedSpec = ownPaths.find(
+    (path) =>
+      anySpecFile.test(path) &&
+      !rootRspecFile.test(path) &&
+      (declaresRspec || !minitest.includes(path)),
+  );
   if (nestedSpec !== undefined)
-    return `Found RSpec specs outside spec/ (${nestedSpec}). Name the full suite with --test-command and --test-reports.`;
+    return `Found ${declaresRspec ? 'RSpec specs' : 'specs'} outside spec/ (${nestedSpec}). Name the full suite with --test-command and --test-reports.`;
   const nestedFeature = ownPaths.find(
     (path) => cucumberFile.test(path) && !path.startsWith('features/'),
   );
@@ -508,10 +515,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     if (!tracked.has('Gemfile') && !tracked.has('gems.rb'))
       return `Found RSpec specs without a Gemfile. Name its test command directly, for example ${rspecExample}.`;
 
-    if (
-      !tracked.has('.rspec') &&
-      !declaresGem(ownPaths, read, 'rspec', 'rspec-core', 'rspec-rails')
-    ) {
+    if (!declaresRspec) {
       const manifest = tracked.has('Gemfile') ? 'Gemfile' : 'gems.rb';
       return `${manifest} does not declare RSpec, so name the spec suite with --test-command and --test-reports.`;
     }

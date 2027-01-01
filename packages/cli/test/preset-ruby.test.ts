@@ -114,6 +114,34 @@ test('Cucumber outside features/ needs the full suite even beside root features'
   );
 });
 
+test('a feature outside any features folder stops Cucumber and RSpec setup', () => {
+  const expected =
+    'Found Cucumber features outside features/ (acceptance/two.feature). Name the full suite with --test-command and --test-reports.';
+  const feature = { 'acceptance/two.feature': '' };
+  assert.equal(
+    commands(project({ Gemfile: 'gem "cucumber"\n', 'features/one.feature': '', ...feature })),
+    expected,
+  );
+  assert.equal(
+    commands(project({ Gemfile: 'gem "rspec"\n', 'spec/one_spec.rb': '', ...feature })),
+    expected,
+  );
+});
+
+test('a Minitest file ending in _spec.rb keeps its Rake task without RSpec', () => {
+  const answer = commands(
+    project({
+      Gemfile: 'gem "minitest"\n',
+      Rakefile:
+        'require "rake/testtask"\nRake::TestTask.new(:unit) { |t| t.pattern = "test/*_spec.rb" }\n',
+      'test/tax_spec.rb': 'require "minitest/autorun"\n',
+    }),
+  );
+  assert.ok(typeof answer === 'string');
+  assert.match(answer, /Minitest.*minitest-junit.*bundle exec rake unit .*minitest\.xml/u);
+  assert.doesNotMatch(answer, /RSpec/u);
+});
+
 test('a plain spec/ suite keeps the complete Bundler command and report', () => {
   assert.deepEqual(commands(project({ Gemfile: 'gem "rspec"\n', 'spec/one_spec.rb': '' })), {
     commands: [
