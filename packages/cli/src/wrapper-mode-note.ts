@@ -12,7 +12,7 @@ const WINDOWS_SCRIPT = /\.(?:cmd|bat|exe)$/iu;
 
 /** Git's executable bit and the working file's permissions can differ after update-index. */
 export function nonExecutableWrapperNotes(
-  host: Host,
+  host: Pick<Host, 'platform' | 'environment'>,
   root: string,
   commands: readonly TestCommandConfig[],
   committed: boolean,
@@ -39,7 +39,25 @@ export function nonExecutableWrapperNotes(
     ...wrapperPaths,
   ]);
   if (output === null || output === '') return [];
-  return wrapperModeNotes(host.platform, root, wrapperPaths, output);
+  // update-index --chmod also stages the working file. A clean index alone is not enough.
+  const status = runGit(host, root, [
+    '--no-optional-locks',
+    '--literal-pathspecs',
+    // chmod alone leaves the content that update-index would stage unchanged.
+    '-c',
+    'core.fileMode=false',
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--no-renames',
+    '--untracked-files=no',
+    '--',
+    ...wrapperPaths,
+  ]);
+  const changed = new Set(
+    status === null ? wrapperPaths : status.split('\0').map((entry) => entry.slice(3)),
+  );
+  return wrapperModeNotes(host.platform, root, wrapperPaths, output, changed);
 }
 
 function workingMode(file: string): number | null {
@@ -56,6 +74,7 @@ export function wrapperModeNotes(
   root: string,
   wrapperPaths: readonly string[],
   output: string,
+  changed: ReadonlySet<string> = new Set(),
 ): readonly string[] {
   const wanted = new Set(wrapperPaths);
   const modes = new Map<string, string>();
@@ -79,8 +98,9 @@ export function wrapperModeNotes(
         : `On Linux and macOS, make the working tree file executable with chmod +x ${word}`;
     if (indexed)
       return [`Tracked wrapper "${path}" lacks execute permission in this checkout. ${local}`];
-    const fix =
-      word === null
+    const fix = changed.has(path)
+      ? 'Finish and review changes to this wrapper before marking it executable in Git.'
+      : word === null
         ? 'Mark that path executable in Git with git update-index --chmod=+x and commit it on the default branch.'
         : `Run this and commit it on the default branch: git update-index --chmod=+x ${word} (index only).`;
     return [

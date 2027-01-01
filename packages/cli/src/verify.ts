@@ -88,7 +88,7 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { baseCure, cures, passedOnSecond, runCure, untrackedCure } from './cures.ts';
+import { baseCure, cures, passedOnSecond, runCure, staleBaseHint, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -781,35 +781,40 @@ async function causeView(
     if (blocked?.reason === 'worktrees_unreadable')
       return { hint: cures.unknownWorktrees, ...red, ...answer };
   }
+  const baseNotAncestor =
+    verification.admission?.outcome === 'refused' &&
+    verification.admission.reason === 'base_not_ancestor';
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
-    : staleTracked !== null
-      ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
-      : // A command that leaves files behind makes its own plan stale.
-        onlyUntrackedDirty || reason === 'stale_plan'
-        ? await untrackedCure(planned.candidate, candidate)
-        : runCure(
-            reason,
-            launchers
-              .filter(({ outcome }) => outcome !== 'bound')
-              .map((entry) => entry.package ?? entry.tool),
-            answer.commands,
-            red.failures,
-            run?.outcome === 'executed' ? run.unread : [],
-            (await timeWasUp(verification, places.evidence))
-              ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-              : null,
-            reason === 'no_results'
-              ? await unmatchedPytestCase(
-                  verification,
-                  basePlan.steps,
-                  places.evidence,
-                  planned.reportRoot,
-                )
-              : null,
-            process.platform,
-            commands.firstFailed,
-          );
+    : baseNotAncestor
+      ? staleBaseHint(undefined, 'verify run')
+      : staleTracked !== null
+        ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
+        : // A command that leaves files behind makes its own plan stale.
+          onlyUntrackedDirty || reason === 'stale_plan'
+          ? await untrackedCure(planned.candidate, candidate)
+          : runCure(
+              reason,
+              launchers
+                .filter(({ outcome }) => outcome !== 'bound')
+                .map((entry) => entry.package ?? entry.tool),
+              answer.commands,
+              red.failures,
+              run?.outcome === 'executed' ? run.unread : [],
+              (await timeWasUp(verification, places.evidence))
+                ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+                : null,
+              reason === 'no_results'
+                ? await unmatchedPytestCase(
+                    verification,
+                    basePlan.steps,
+                    places.evidence,
+                    planned.reportRoot,
+                  )
+                : null,
+              process.platform,
+              commands.firstFailed,
+            );
   return {
     ...(cure === null
       ? {}
@@ -851,7 +856,8 @@ async function defaultVerification(host: Host, operation: 'plan' | 'run'): Promi
     if (keys.length > 0) throw new CliRefusal('unsafe_git_configuration', cures.gitSettings(keys));
     target = await originDefault(repository, git);
   } catch (error) {
-    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
+    if (error instanceof VerifyRefusal)
+      throw refusedBy(error, git, 'verification refused', repository);
     throw error;
   }
   if (target === null) {
@@ -1017,7 +1023,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
           error.issue,
         );
       if (error instanceof VerifyRefusal)
-        throw refusedBy(error, request.git, 'verification refused');
+        throw refusedBy(error, request.git, 'verification refused', request.repository);
       throw error;
     }
   }
@@ -1529,6 +1535,7 @@ async function operateIn(
   } catch (error) {
     if (error instanceof PlanStopped) {
       const cure = baseCure(error.stop, error.detail);
+      if (error.stop === 'no_change') host.terminal?.()?.show(cures.noChange);
       const planHint =
         error.stop === 'unsupported_submodule' && typeof error.detail['hint'] === 'string'
           ? error.detail['hint']
@@ -1551,7 +1558,7 @@ async function operateIn(
       return EXIT.domainBlocked;
     }
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, candidate.git, 'verification refused');
+      throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
     throw error;
   }
   // Keep the report directory alive through the last adapter read.

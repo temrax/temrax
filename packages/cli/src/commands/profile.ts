@@ -22,6 +22,7 @@ import {
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
+import { nonExecutableWrapperNotes } from '../wrapper-mode-note.ts';
 import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
@@ -56,12 +57,13 @@ export function programOnPath(
 }
 
 function wrapperScript(
-  platform: NodeJS.Platform,
+  host: Pick<Host, 'platform' | 'environment'>,
   checkout: string,
   command: TestCommandConfig,
   own: readonly string[],
   skipped: CommandSelection['skipped'],
 ): string {
+  const { platform } = host;
   const prefix = command.cwd === undefined || command.cwd === '.' ? '' : `${command.cwd}/`;
   const names = toolNames(platform, command.tool.slice(2));
   const script = names.find((name) => own.includes(name));
@@ -76,7 +78,9 @@ function wrapperScript(
     throw new PlanStopped('tool_not_executable', {
       command: command.name,
       tool: command.tool,
-      hint: `git update-index --chmod=+x ${prefix}${script}`,
+      hint:
+        nonExecutableWrapperNotes(host, checkout, [command], true)[0] ??
+        'Make the wrapper executable in the working tree.',
     });
   return `./${script}`;
 }
@@ -291,8 +295,7 @@ export function resolveConfiguredCommand(input: {
         { command: name, tool, hint: cures.notOnPath(tool) },
         skipped,
       );
-    start =
-      program?.found ?? wrapperScript(host.platform, candidate.repository, command, own, skipped);
+    start = program?.found ?? wrapperScript(host, candidate.repository, command, own, skipped);
     file = program?.file ?? null;
   }
   if (host.platform === 'win32' && isWindowsScript(start)) {

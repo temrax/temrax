@@ -26,6 +26,28 @@ const setupFiles = (files: Readonly<Record<string, string | null>>) =>
   commands({ paths: Object.keys(files).sort(), read: (file) => files[file] ?? null });
 const testArgs = ['test', '-json', '-count=1', '-run=.', '-skip=', '-short=false', './...'];
 
+test('Go runs block output examples and TestMain with testing.T, not a harness alone', () => {
+  const selected = (source: string) => {
+    const result = setupFiles({
+      'go.mod': 'module example.com/p\n',
+      'p_test.go': 'package p\n' + source,
+    });
+    if (typeof result === 'string') assert.fail(result);
+    return result.commands.map((c) => c.args);
+  };
+  assert.deepEqual(selected('func Example() {}'), []);
+  assert.deepEqual(selected('func Example() {println("/* Output: green */")}'), []);
+  assert.deepEqual(selected('import "testing"\nfunc TestMain(m *testing.M) {}'), []);
+  assert.deepEqual(selected('func Example() {\n // Output:\n}'), [testArgs]);
+  assert.deepEqual(
+    selected('import "fmt"\nfunc Example() {fmt.Println("red")\n /* Output: green */\n}'),
+    [testArgs],
+  );
+  assert.deepEqual(selected('import "testing"\nfunc TestMain(t *testing.T) { t.Fatal("ran") }'), [
+    testArgs,
+  ]);
+});
+
 test('a root module and its nested module each run all their own tests once', () => {
   const answer = setup(
     'go.mod',
