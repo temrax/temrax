@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { commands } from '../src/presets/javascript.ts';
 
-function plan(scripts: Record<string, string>, extra: Record<string, string> = {}) {
+function scriptPlan(scripts: Record<string, string>, extra: Record<string, string> = {}) {
   const files: Record<string, string> = {
     'package.json': JSON.stringify({ name: 'sample', scripts }),
     'package-lock.json': '{"lockfileVersion":3}',
@@ -15,13 +15,103 @@ function plan(scripts: Record<string, string>, extra: Record<string, string> = {
     read: (path) => files[path] ?? null,
   });
   if (typeof answer === 'string') assert.fail(answer);
-  return answer.commands.map((command) => {
+  return answer;
+}
+
+function plan(scripts: Record<string, string>, extra: Record<string, string> = {}) {
+  return scriptPlan(scripts, extra).commands.map((command) => {
     const args = command.args ?? [];
     const run = args.indexOf('run');
     assert.notEqual(run, -1, JSON.stringify(command));
     return args[run + 1];
   });
 }
+
+test('Vitest accounts for a coverage wrapper around npm test', () => {
+  const scripts = {
+    test: 'vitest run',
+    'test:coverage': 'c8 --check-coverage --lines 90 npm test',
+  };
+  const result = scriptPlan(scripts);
+  assert.equal(result.commands[0]?.args?.[1], 'test');
+  assert.ok(result.notRun?.some((item) => item.reason.includes('"test:coverage"')));
+});
+
+test('Vitest keeps the full suite when a call adds a shard or a wrapper', () => {
+  for (const test of ['npm run test:unit -- --shard=1/2', 'cross-env MODE=fast pnpm test:unit']) {
+    const keys = plan({ test, 'test:unit': 'vitest run' });
+    assert.equal(keys.length, 2, test);
+    assert.equal(keys[1], 'test:unit');
+  }
+  const nested = scriptPlan({
+    test: 'npm run test:mid -- --shard=1/2',
+    'test:mid': 'npm run test:base -- --coverage',
+    'test:base': 'vitest run',
+  });
+  assert.deepEqual(
+    nested.commands.map((c) =>
+      c.args?.filter((arg) => arg === '--coverage' || arg.startsWith('--shard')),
+    ),
+    [['--coverage', '--shard=1/2'], [], ['--coverage']],
+  );
+  const ci = scriptPlan({
+    test: 'vitest run a',
+    'test:ci': 'npm run test:unit -- src/a',
+    'test:unit': 'vitest run',
+  });
+  assert.deepEqual(
+    ci.commands.map((c) => c.args?.includes('src/a')),
+    [false, true, false],
+  );
+});
+
+test('Vitest keeps the root suite when a member selects one project', () => {
+  const root = { test: 'vitest run src', 'test:unit': 'vitest run --config unit.ts' };
+  assert.deepEqual(
+    plan(root, {
+      'package.json': JSON.stringify({
+        private: true,
+        scripts: root,
+        devDependencies: { vitest: '4.1.10' },
+      }),
+      'pnpm-lock.yaml': 'lockfileVersion: "9.0"\n',
+      'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+      'packages/a/package.json': JSON.stringify({
+        name: 'a',
+        scripts: { test: 'pnpm -w test:unit --project a' },
+      }),
+      'unit.ts': 'export default {}',
+      'src/a.test.ts': '',
+    }),
+    ['test', 'test', 'test:unit'],
+  );
+});
+
+test('Vitest names a selected nested script when the full run is outside the workspace', () => {
+  for (const selection of [' -- src/a', '']) {
+    const result = scriptPlan(
+      { test: 'npm --prefix child run test:unit' + selection },
+      {
+        'child/package.json': JSON.stringify({
+          scripts: { 'test:unit': 'vitest run' },
+          devDependencies: { vitest: '4.1.10' },
+        }),
+        'child/test/a.test.ts': '',
+      },
+    );
+    assert.equal(result.commands.length, 1);
+    assert.equal(
+      result.notRun?.some(
+        (item) => item.folder === 'child' && item.reason.includes('"test:unit"'),
+      ) ?? false,
+      Boolean(selection),
+    );
+  }
+});
+
+test('Vitest does not repeat a plain npm run test:unit call', () => {
+  assert.deepEqual(plan({ test: 'npm run test:unit', 'test:unit': 'vitest run' }), ['test:unit']);
+});
 
 test('Vitest keeps a wrapper that enforces coverage', () => {
   assert.deepEqual(
@@ -186,7 +276,7 @@ test('a Vitest coverage alias keeps the forwarded coverage flag beside the wrapp
       'test:unit': 'cross-env TZ=UTC vitest',
       'test:coverage:page': 'pnpm test:unit run --coverage --coverage.reporter html',
     }),
-    ['test:node', 'test:unit'],
+    ['test:node', 'test:unit', 'test:unit'],
   );
 });
 

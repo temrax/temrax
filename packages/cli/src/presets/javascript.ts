@@ -755,6 +755,35 @@ function missingExplicitConfig(
   return resolvedPath;
 }
 
+// A Vitest script is accounted for only by a real, unmodified invocation in its own package.
+// Looking at the final scriptKey alone loses wrappers and selections from outer calls.
+function countsAsRun(
+  planned: readonly PlannedTarget[],
+  scope: string,
+  key: string,
+  otherwiseCovered: boolean,
+  wrapped = false,
+  extra: readonly string[] = [],
+): boolean {
+  if (extra.length) return false;
+  let seen = false;
+  for (const target of planned) {
+    if (target.runner !== 'vitest') continue;
+    for (const call of target.vitestCalls ?? []) {
+      if (call.scope !== scope || call.key !== key) continue;
+      seen = true;
+      if (!wrapped && !call.wrapped && !call.extra.length && !target.projects) return true;
+    }
+  }
+  return (
+    !seen &&
+    (otherwiseCovered ||
+      planned.some(
+        (entry) => entry.scope === scope && entry.scriptKey === key && entry.runner !== 'vitest',
+      ))
+  );
+}
+
 function sameTestSelection(existing: PlannedTarget, target: PlannedTarget): boolean {
   if (existing.runner !== target.runner || existing.scope !== target.scope || existing.projects)
     return false;
@@ -1020,9 +1049,15 @@ function scanExtraScripts(
         continue;
       }
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
-      if (scope === '.' && skippedRootScripts.has(key)) continue;
-      if (calledByPlanned.has(key)) continue;
-      if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
+      if (
+        countsAsRun(
+          planned,
+          scope,
+          key,
+          calledByPlanned.has(key) || (scope === '.' && skippedRootScripts.has(key)),
+        )
+      )
+        continue;
       if (
         notRun.some(
           (entry) =>
@@ -1426,9 +1461,14 @@ function scanExtraScripts(
           const hop = followScriptHop(unwrapped, key, scripts);
           if (
             hop &&
-            hop.extra.length === 0 &&
-            (planned.some((entry) => entry.scope === scope && entry.scriptKey === hop.key) ||
-              (hop.key === 'test' && (scope === '.' ? rootTestRan : memberOwnScripts.has(scope))))
+            countsAsRun(
+              planned,
+              scope,
+              hop.key,
+              hop.key === 'test' && (scope === '.' ? rootTestRan : memberOwnScripts.has(scope)),
+              true,
+              hop.extra,
+            )
           ) {
             continue;
           }
@@ -3221,7 +3261,7 @@ function planCommands(
   const totalPlaywright = planned.filter((target) => target.runner === 'playwright').length;
   const hasPnpmWorkspace = has('pnpm-workspace.yaml');
   for (const target of planned) {
-    const dedupKey = `${target.runner}\0${target.scope}\0${target.scriptKey ?? ''}\0${(target.args ?? []).join('\0')}`;
+    const dedupKey = `${target.runner}\0${target.scope}\0${target.scriptKey ?? ''}\0${target.vitestScript ?? ''}\0${(target.args ?? []).join('\0')}`;
     if (seenKeys.has(dedupKey)) continue;
     seenKeys.add(dedupKey);
     const command = emitTarget(
@@ -3727,18 +3767,18 @@ function accountForTests(
       const hookTarget = /^(?:pre|post)(.+)$/u.exec(key)?.[1];
       if (
         hookTarget &&
-        ((hookTarget === 'test' && scopeTestRan) ||
-          planned.some((entry) => entry.scope === scope && entry.scriptKey === hookTarget))
+        ((hookTarget === 'test' && scopeTestRan) || countsAsRun(planned, scope, hookTarget, false))
       ) {
         continue;
       }
       if (!isTestLikeScript(key, value, scope, paths, read)) continue;
 
-      if (key === 'test' && scopeTestRan) continue;
       if (
-        planned.some(
-          (entry) =>
-            entry.scope === scope && (entry.scriptKey === key || entry.vitestCalls?.includes(key)),
+        countsAsRun(
+          planned,
+          scope,
+          key,
+          (key === 'test' && scopeTestRan) || (scope === '.' && skippedRootScripts.has(key)),
         )
       )
         continue;
@@ -3755,7 +3795,6 @@ function accountForTests(
       ) {
         continue;
       }
-      if (scope === '.' && skippedRootScripts.has(key)) continue;
       if (
         scope !== '.' &&
         skippedMemberPlaywright.has(scope) &&
@@ -3824,9 +3863,7 @@ function accountForTests(
                 if (!isRealTestScript(scriptsOf(member.manifest)[task])) return true;
                 return (
                   excludedMembers.has(member.folder) ||
-                  planned.some(
-                    (entry) => entry.scope === member.folder && entry.scriptKey === task,
-                  ) ||
+                  countsAsRun(planned, member.folder, task, false) ||
                   notRun.some(
                     (entry) => entry.folder === member.folder && entry.reason.includes(`"${task}"`),
                   )
@@ -3844,9 +3881,14 @@ function accountForTests(
       const hop = followScriptHop(unwrapped, key, scripts);
       if (
         hop &&
-        hop.extra.length === 0 &&
-        (planned.some((entry) => entry.scope === scope && entry.scriptKey === hop.key) ||
-          (hop.key === 'test' && scopeTestRan))
+        countsAsRun(
+          planned,
+          scope,
+          hop.key,
+          hop.key === 'test' && scopeTestRan,
+          unwrapped !== value,
+          hop.extra,
+        )
       ) {
         continue;
       }
@@ -3913,6 +3955,21 @@ function accountForTests(
         folder: scope,
         file: manifestPath(scope),
         reason: `has a separate "${key}" script that Temrax does not run automatically`,
+      });
+    }
+  }
+
+  // Prefix calls can reach packages outside the workspace. Their scripts are not scanned above.
+  for (const target of planned) {
+    for (const { scope, key } of target.vitestCalls ?? []) {
+      if (scope === '.' || memberMap.has(scope) || countsAsRun(planned, scope, key, false))
+        continue;
+      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`)))
+        continue;
+      notRun.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: `does not run the full "${key}" script in this nested package`,
       });
     }
   }

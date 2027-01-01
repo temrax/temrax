@@ -279,7 +279,8 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
   });
   const muiRes = await muiHop.init();
   assert.equal(muiRes.exit, EXIT.passed, JSON.stringify(muiRes.answer));
-  assert.equal(muiHop.stack().commands!.length, 1);
+  assert.equal(muiHop.stack().commands!.length, 2);
+  assert.ok(muiHop.stack().commands![1]!.args!.includes('test:unit'));
   assert.ok(muiHop.stack().commands![0]!.args!.includes('./packages/mui-material'));
   assert.ok(muiHop.stack().commands![0]!.args!.includes('--run'));
 
@@ -3124,7 +3125,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'packages/mui-material/src/Box.test.tsx': 'export {};\n',
   });
   assert.ok(typeof mui !== 'string', String(mui));
-  assert.deepEqual(mui.commands.map(scriptKeyOfCommand), ['test:node', 'test']);
+  assert.deepEqual(mui.commands.map(scriptKeyOfCommand), ['test:node', 'test', 'test:unit']);
   assert.ok(argsOf(mui.commands[1]!).includes('./packages/mui-material'));
   assert.equal(mui.commands[0]!.tool, 'pnpm');
   assert.ok(argsOf(mui.commands[0]!).includes('test:node'), JSON.stringify(mui.commands[0]!.args));
@@ -3160,7 +3161,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'yarn.lock': YARN_CLASSIC_LOCK,
   });
   assert.ok(typeof yarnHop !== 'string', String(yarnHop));
-  assert.equal(yarnHop.commands.length, 1);
+  assert.deepEqual(yarnHop.commands.map(scriptKeyOfCommand), ['test:node', 'test:unit']);
   assert.equal(yarnHop.commands[0]!.tool, 'yarn');
   assert.ok(argsOf(yarnHop.commands[0]!).includes('test:node'));
 
@@ -3528,7 +3529,11 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'pnpm-lock.yaml': PNPM_LOCK_V9,
   });
   assert.ok(typeof jsdomShape !== 'string', String(jsdomShape));
-  assert.deepEqual(jsdomShape.commands.map(scriptKeyOfCommand), ['test', 'test:jsdom']);
+  assert.deepEqual(jsdomShape.commands.map(scriptKeyOfCommand), [
+    'test',
+    'test:jsdom',
+    'test:unit',
+  ]);
   assert.ok(
     !jsdomShape.notRun?.some((e) => e.reason.includes('"test:jsdom"')),
     JSON.stringify(jsdomShape.notRun),
@@ -3593,7 +3598,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     JSON.stringify(plannedExtraBuildPrep.notRun),
   );
 
-  // 6. READING-629 Should 2: wrapped hop handing on arguments does not start the inner script a second time.
+  // 6. A wrapper with project and coverage options leaves the unmodified suite to run.
   const wrappedHopArgs = planPure({
     'package.json': JSON.stringify({
       scripts: {
@@ -3605,7 +3610,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     'pnpm-lock.yaml': PNPM_LOCK_V9,
   });
   assert.ok(typeof wrappedHopArgs !== 'string', String(wrappedHopArgs));
-  assert.equal(wrappedHopArgs.commands.length, 1, JSON.stringify(wrappedHopArgs.commands));
+  assert.deepEqual(wrappedHopArgs.commands.map(scriptKeyOfCommand), ['test', 'test:unit']);
   assert.ok(argsOf(wrappedHopArgs.commands[0]!).includes('test'));
 
   // 7. A workspace-root hop in a member is a separate command even with the same project.
@@ -3625,7 +3630,8 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     }),
   });
   assert.ok(typeof sameProjectMember !== 'string', String(sameProjectMember));
-  assert.equal(sameProjectMember.commands.length, 2, JSON.stringify(sameProjectMember.commands));
+  assert.equal(sameProjectMember.commands.length, 3, JSON.stringify(sameProjectMember.commands));
+  assert.ok(!argsOf(sameProjectMember.commands[2]!).includes('--project'));
 
   // 8. READING-629 Should 4: hop passing `--watch` is refused as conflicting (never emitted with `--watch --run`)
   //    and named as interactive when secondary.

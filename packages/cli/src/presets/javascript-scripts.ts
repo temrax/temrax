@@ -2091,17 +2091,19 @@ export function resolveScript(
       key,
       scripts,
       targets.map((target) =>
-        target.runner === 'vitest' && target.scope === scope && targets.length === 1
+        target.runner === 'vitest'
           ? {
               ...target,
-              // A script actually invoked inside a chain is not a separate omitted check.
-              vitestCalls: [...(target.vitestCalls ?? []), key],
-              vitestScript: JSON.stringify([
-                scripts['pre' + key],
-                value,
-                scripts['post' + key],
-                passthrough,
-              ]),
+              vitestCalls: [...(target.vitestCalls ?? []), { scope, key, extra: passthrough }],
+              ...(targets.length === 1 &&
+                target.scope === scope && {
+                  vitestScript: JSON.stringify([
+                    scripts['pre' + key],
+                    value,
+                    scripts['post' + key],
+                    passthrough,
+                  ]),
+                }),
             }
           : target,
       ),
@@ -2127,7 +2129,8 @@ export function resolveScript(
       nextVisited,
     );
     if (Array.isArray(resolvedRoot) && resolvedRoot.length === 1) {
-      ctx.skippedRootScripts?.add(rootHop.key);
+      // Vitest root calls are tracked on the planned target, never as a preview side effect.
+      if (resolvedRoot[0]!.runner !== 'vitest') ctx.skippedRootScripts?.add(rootHop.key);
       return finish([{ ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true }]);
     }
     return Array.isArray(resolvedRoot) ? finish(resolvedRoot) : resolvedRoot;
@@ -2162,7 +2165,18 @@ export function resolveScript(
         if (resolvedHop.length !== 1) {
           return fail(`wraps script "${wrappedHop.key}" which expands to multiple commands.`);
         }
-        return finish([{ ...resolvedHop[0]!, scope, scriptKey: key, wrapped: true }]);
+        const inner = resolvedHop[0]!;
+        return finish([
+          {
+            ...inner,
+            scope,
+            scriptKey: key,
+            wrapped: true,
+            ...(inner.vitestCalls && {
+              vitestCalls: inner.vitestCalls.map((call) => ({ ...call, wrapped: true })),
+            }),
+          },
+        ]);
       }
       return finish(resolvedHop);
     }

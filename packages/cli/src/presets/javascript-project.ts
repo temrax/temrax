@@ -49,7 +49,12 @@ export interface PlannedTarget {
   readonly nodePositional?: boolean;
   readonly wrapped?: boolean;
   readonly vitestScript?: string;
-  readonly vitestCalls?: readonly string[];
+  readonly vitestCalls?: readonly {
+    readonly scope: string;
+    readonly key: string;
+    readonly extra: readonly string[];
+    readonly wrapped?: boolean;
+  }[];
   readonly coverage?: boolean;
   readonly config?: string;
   readonly projects?: readonly string[];

@@ -1244,7 +1244,11 @@ test('init expands turbo, lage, pnpm -r and npm-run-all into per-member PM comma
   const turboRes = await turboRepo.init();
   assert.equal(turboRes.exit, EXIT.passed, JSON.stringify(turboRes.answer));
   const turboCmds = turboRepo.stack().commands!;
-  assert.equal(turboCmds.length, 4);
+  assert.equal(turboCmds.length, 5);
+  assert.deepEqual(
+    turboCmds.filter((c) => c.args!.includes('test:root')).map((c) => c.args!.includes('--bail')),
+    [true, false],
+  );
   assert.ok(
     turboRes.answer.notRun?.some(
       (entry: { file: string; reason: string }) =>
