@@ -465,6 +465,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     return `Rails skips Minitest tests in ${railsLayout.outsideDefault[0]}, so name the full suite with --test-command and --test-reports.`;
   const railsRunnable = railsLayout !== null && railsLayout.defaultTests.length > 0;
   const autoRailsMinitest = railsRunnable && hasMinitestJunit;
+  const nestedSpec = ownPaths.find((path) => anySpecFile.test(path) && !rootRspecFile.test(path));
+  if (nestedSpec !== undefined)
+    return `Found RSpec specs outside spec/ (${nestedSpec}). Name the full suite with --test-command and --test-reports.`;
+  const nestedFeature = ownPaths.find(
+    (path) => cucumberFile.test(path) && !path.startsWith('features/'),
+  );
+  if (nestedFeature !== undefined)
+    return `Found Cucumber features outside features/ (${nestedFeature}). Name the full suite with --test-command and --test-reports.`;
   const others = otherSuites(
     ownPaths,
     read,
@@ -475,10 +483,6 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     autoRailsMinitest,
   );
   if (others !== null) return others;
-
-  const nestedSpec = ownPaths.find((path) => anySpecFile.test(path) && !rootRspecFile.test(path));
-  if (nestedSpec !== undefined)
-    return `Found RSpec specs outside spec/ (${nestedSpec}). Name its test command directly, for example ${rspecExample}.`;
 
   const notRun: NotRun[] = [
     ...(autoRailsMinitest && railsLayout !== null && railsLayout.systemTests.length > 0
