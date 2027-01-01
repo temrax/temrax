@@ -33,11 +33,13 @@ export function rememberRun(
       failures?: readonly FailedTests[];
       commands?: readonly FailedTests[];
     };
-    const names = [...failures, ...commands]
+    const names = (passed ? [] : [...failures, ...commands])
       .flatMap(({ failed = [] }) => failed)
-      .filter((name) => typeof name === 'string');
+      .filter((name) => typeof name === 'string')
+      .map(cleanName)
+      .filter(Boolean);
     const ended = (host.now?.() ?? new Date()).toISOString();
-    const first = names.slice(0, 1).map(cleanName);
+    const first = names.slice(0, 1);
     mkdirSync(folderOf(host.home), { recursive: true, mode: 0o700 });
     for (const commit of new Set(commits)) {
       const file = fileOf(host.home, commit);
@@ -50,24 +52,52 @@ export function rememberRun(
   }
 }
 
+interface StoredRun {
+  readonly commit: string;
+  readonly ended: string;
+  readonly passed: boolean;
+  /** The first test that failed, if a name is known. */
+  readonly failed: readonly string[];
+  /** How many further tests failed. */
+  readonly more: number;
+}
+
+/**
+ * Whether a stored run is used: all of it is there as this program writes it, it speaks of this
+ * commit, of a moment that has passed, and no part of it contradicts another.
+ */
+function isWhole(value: unknown, commit: string, now: Date): value is StoredRun {
+  const { ended, passed, failed, more, ...rest } = value as StoredRun;
+  const at = typeof ended === 'string' ? Date.parse(ended) : NaN;
+  return (
+    rest.commit === commit &&
+    at <= now.getTime() &&
+    new Date(at).toISOString() === ended &&
+    typeof passed === 'boolean' &&
+    Array.isArray(failed) &&
+    failed.length <= 1 &&
+    failed.every((name) => typeof name === 'string' && cleanName(name) !== '') &&
+    Number.isSafeInteger(more) &&
+    more >= 0 &&
+    (failed.length === 1 || more === 0) &&
+    !(passed && failed.length > 0)
+  );
+}
+
 function earlierRun(home: string, commit: string, now: Date): string | null {
   try {
     const file = fileOf(home, commit);
     const stats = lstatSync(file);
     if (!stats.isFile() || stats.size > LIMIT_BYTES) return null;
-    const record = JSON.parse(readFileSync(file, 'utf8'));
+    const record: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!isWhole(record, commit, now)) return null;
     const { ended, passed, failed, more } = record;
-    if (record.commit !== commit || typeof passed !== 'boolean') return null;
-    // Only a moment that exists and has passed, written as this program writes it.
-    const at = typeof ended === 'string' ? Date.parse(ended) : NaN;
-    if (!(at <= now.getTime()) || new Date(at).toISOString() !== ended) return null;
-    const name = Array.isArray(failed) && typeof failed[0] === 'string' ? failed[0] : null;
-    const others = Number.isSafeInteger(more) && more > 0 ? `, and ${more} more` : '';
+    const others = more > 0 ? `, and ${more} more` : '';
     const how = passed
       ? 'the checks passed'
-      : name === null
+      : failed.length === 0
         ? 'the checks did not pass'
-        : `a test failed (${cleanName(name)}${others})`;
+        : `a test failed (${cleanName(failed[0]!)}${others})`;
     return `An earlier run for this commit ended ${ended.slice(0, 10)} ${ended.slice(11, 16)} UTC: ${how}.`;
   } catch {
     return null;

@@ -70,6 +70,11 @@ test('after a red run that nobody heard of, the next start says it and runs as a
     JSON.stringify({ ...ended, commit: world.head, ended: '2027-99-90T55:87:00.000Z' }),
     JSON.stringify({ ...ended, commit: world.head, ended: '2027-02-30T02:24:14.000Z' }),
     JSON.stringify({ ...ended, commit: world.head, ended: '2027-01-02T02:24:15.000Z' }),
+    JSON.stringify({ ...ended, commit: world.head, ended: '2027-01-01T21:32:' }),
+    JSON.stringify({ ...ended, commit: world.head, passed: false, failed: 'adds up' }),
+    JSON.stringify({ ...ended, commit: world.head, failed: ['adds up'] }),
+    JSON.stringify({ ...ended, commit: world.head, passed: false, more: 2 }),
+    JSON.stringify({ commit: world.head, ended: ended.ended, passed: true }),
   ]) {
     writeFileSync(record(world.head), damaged);
     const result = await again();
