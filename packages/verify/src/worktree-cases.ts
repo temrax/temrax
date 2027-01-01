@@ -1,11 +1,49 @@
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gitEnvironment, gitSettings, type GitRepository } from './git.ts';
 
 function below(root: string, path: string): boolean {
   const part = relative(root, path);
   return part !== '' && part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part);
+}
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined;
+}
+
+/**
+ * Resolves `target` to its canonical path, walking up past genuinely absent trailing segments
+ * (for example, generated test files that have already gone). Any unresolved link, permission
+ * failure, non-directory traversal, or missing root returns `null`.
+ */
+function canonicalPath(target: string): string | null {
+  let current = target;
+  const missing: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync.native(current);
+      if (!missing.length) return real;
+      if (!statSync(real).isDirectory()) return null;
+      return join(real, ...missing.reverse());
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') return null;
+      // A broken link exists at its own entry even though its target does not.
+      // Never walk past a link or an unreadable entry.
+      try {
+        lstatSync(current);
+        return null;
+      } catch (statError) {
+        if (errorCode(statError) !== 'ENOENT') return null;
+      }
+      const parent = dirname(current);
+      if (parent === current) return null;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
 }
 
 type CaseCheck = (cwd: string, sources: Iterable<string>) => boolean | 'unreadable';
@@ -38,28 +76,34 @@ export function worktreeCaseCheck({
         fields.some((field) => field === 'prunable' || field.startsWith('prunable '))
       )
         continue;
-      const folder = first.slice('worktree '.length);
+      const folder = realpathSync.native(first.slice('worktree '.length));
       if (below(root, folder)) folders.push(folder);
     }
     if (!folders.length) return null;
     const foreign = (path: string) => folders.some((folder) => below(folder, path));
     return (cwd, sources) => {
+      let base: string | undefined;
       for (const source of sources) {
-        const path = resolve(cwd, source);
-        if (foreign(path)) return true;
-        // A link in the project can give the same file a second name. Only resolve
-        // local paths. Some tools report generated files that have already gone.
-        if (!below(root, path)) continue;
-        try {
-          if (foreign(realpathSync.native(path))) return true;
-        } catch (error) {
-          if (!(
-            error instanceof Error &&
-            'code' in error &&
-            (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-          ))
-            return 'unreadable';
+        if (base === undefined) {
+          const resolvedCwd = canonicalPath(resolve(cwd));
+          if (resolvedCwd === null) return 'unreadable';
+          base = resolvedCwd;
         }
+        const path = resolve(base, source);
+        if (foreign(path)) return true;
+        // On POSIX, `link/../file` follows `link` before ascending, whereas `resolve` collapses `..`
+        // lexically. Check the uncollapsed path when `source` contains `..`.
+        if (process.platform !== 'win32' && /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(source)) {
+          const raw = isAbsolute(source) ? source : base + sep + source;
+          try {
+            if (foreign(realpathSync.native(raw))) return true;
+          } catch (error) {
+            if (errorCode(error) !== 'ENOENT') return 'unreadable';
+          }
+        }
+        const real = canonicalPath(path);
+        if (real === null) return 'unreadable';
+        if (foreign(real)) return true;
       }
       return false;
     };
