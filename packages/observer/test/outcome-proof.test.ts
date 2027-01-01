@@ -161,3 +161,64 @@ test('the sentence separates the kinds of check and the open count', () => {
     /^Cost per verified outcome: unknown\. No change has landed Verified yet\. 2 changes passed their checks with the proof open\./u,
   );
 });
+
+test('a merged delivery with Criterion none is named apart and never called unverified', () => {
+  const planRecord: ProofRecord = {
+    subject: { base: 'base', head: 'head', tree: 'tree' },
+    verify: 'result',
+    review: null,
+    unreadable: 0,
+    criteria: [],
+    none: 'only the plan',
+  };
+  const planOpen: OutcomeProof = { state: 'open', reason: 'no_criteria', record: planRecord };
+  const unnamedOpen: OutcomeProof = {
+    state: 'open',
+    reason: 'no_criteria',
+    record: { ...planRecord, none: null },
+  };
+  const unreviewedPlan: OutcomeProof = {
+    state: 'open',
+    reason: 'no_criteria',
+    record: { ...planRecord, review: { request: false } },
+  };
+
+  // Verified changes alongside merged Criterion-none plan deliveries: named apart, never "did not land verified".
+  assert.equal(
+    costLine([
+      [checked, 0.5],
+      [planOpen, 0.7],
+      [planOpen, 0.5],
+    ]),
+    'Cost per verified outcome: 0.50 USD over 1 change checked by tests (estimate at API list prices). 1.20 USD more went into 2 changes without a criterion.',
+  );
+
+  // Verified, Criterion-none plan, and an unverified change together: every amount stays accounted for.
+  assert.equal(
+    costLine([
+      [checked, 0.5],
+      [planOpen, 0.7],
+      [open, 0.3],
+    ]),
+    'Cost per verified outcome: 0.50 USD over 1 change checked by tests (estimate at API list prices). 0.70 USD more went into 1 change without a criterion. 0.30 USD more went into 1 change that did not land verified.',
+  );
+
+  // Refusal twins: no_criteria without Criterion none (none: null) or with review.request=false stay unverified.
+  assert.equal(
+    costLine([
+      [checked, 0.5],
+      [unnamedOpen, 0.4],
+      [unreviewedPlan, 0.6],
+    ]),
+    'Cost per verified outcome: 0.50 USD over 1 change checked by tests (estimate at API list prices). 1.00 USD more went into 2 changes that did not land verified.',
+  );
+
+  // Only a delivered plan and an unverified change (no verified changes yet).
+  assert.equal(
+    costLine([
+      [planOpen, 0.8],
+      [open, 0.2],
+    ]),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change passed its checks with the proof open. 0.80 USD went into 1 change without a criterion. 0.20 USD more went into 1 change that did not land verified.',
+  );
+});

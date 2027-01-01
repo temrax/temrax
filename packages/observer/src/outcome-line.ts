@@ -147,10 +147,28 @@ const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
     .flatMap((gaps) => Object.keys(gaps))
     .some((gap) => !gap.startsWith('time/'));
 
+/** A merged delivery that passed all checks with an explicit `Criterion none: <reason>` (e.g. a plan). */
+function isWithoutCriterion(proof: ReturnType<typeof proofOf>): boolean {
+  return (
+    proof?.state === 'open' &&
+    proof.reason === 'no_criteria' &&
+    typeof proof.record?.none === 'string' &&
+    proof.record.none.trim().length > 0 &&
+    proof.record.review?.request !== false
+  );
+}
+
 function spentWithout(lost: readonly Entry[], more: string) {
   const amount = price(lost);
   if (!amount) return '';
   const said = `${amount}${more} went into ${lost.length} ${changes(lost.length)} that did not land verified.`;
+  return said[0]!.toUpperCase() + said.slice(1);
+}
+
+function spentWithoutCriterion(planned: readonly Entry[], more: string) {
+  const amount = price(planned);
+  if (!amount) return '';
+  const said = `${amount}${more} went into ${planned.length} ${changes(planned.length)} without a criterion.`;
   return said[0]!.toUpperCase() + said.slice(1);
 }
 
@@ -178,7 +196,12 @@ export function outcomeLine(
   const verified = groups.get('verified') ?? [];
   const earlier = groups.get('earlier') ?? [];
   const open = groups.get('open') ?? [];
-  const lost = [...open, ...(groups.get(undefined) ?? [])].filter((item) => item.cost.valued > 0);
+  const withoutCriterion = open.filter((item) => isWithoutCriterion(proofOf(item, proofs)));
+  const openUnverified = open.filter((item) => !isWithoutCriterion(proofOf(item, proofs)));
+  const planned = withoutCriterion.filter((item) => item.cost.valued > 0);
+  const lost = [...openUnverified, ...(groups.get(undefined) ?? [])].filter(
+    (item) => item.cost.valued > 0,
+  );
   const counted = verified.filter((item) => item.cost.valued > 0);
   const amount = price(counted, counted.length);
   const result =
@@ -186,13 +209,16 @@ export function outcomeLine(
       ? 'unknown. ' + unknownReason(report, verified, context)
       : costLine(verified, counted, proofs, amount);
   const pending =
-    !verified.length && open.length
-      ? `${open.length} ${changes(open.length)} passed ${open.length === 1 ? 'its' : 'their'} checks with the proof open.`
+    !verified.length && openUnverified.length
+      ? `${openUnverified.length} ${changes(openUnverified.length)} passed ${openUnverified.length === 1 ? 'its' : 'their'} checks with the proof open.`
       : '';
+  const plannedLine = spentWithoutCriterion(planned, amount === null ? '' : ' more');
+  const lostLine = spentWithout(lost, amount === null && !plannedLine ? '' : ' more');
   return [
     'Cost per verified outcome: ' + result,
     pending,
-    spentWithout(lost, amount === null ? '' : ' more'),
+    plannedLine,
+    lostLine,
     earlierLine(earlier, verified.length > 0, context?.proofsSince),
   ]
     .filter(Boolean)
