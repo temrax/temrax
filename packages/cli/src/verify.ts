@@ -88,7 +88,7 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { baseCure, cures, passedOnSecond, runCure, untrackedCure } from './cures.ts';
+import { baseCure, cures, passedOnSecond, runCure, staleBaseHint, untrackedCure } from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -781,35 +781,40 @@ async function causeView(
     if (blocked?.reason === 'worktrees_unreadable')
       return { hint: cures.unknownWorktrees, ...red, ...answer };
   }
+  const baseNotAncestor =
+    verification.admission?.outcome === 'refused' &&
+    verification.admission.reason === 'base_not_ancestor';
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
-    : staleTracked !== null
-      ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
-      : // A command that leaves files behind makes its own plan stale.
-        onlyUntrackedDirty || reason === 'stale_plan'
-        ? await untrackedCure(planned.candidate, candidate)
-        : runCure(
-            reason,
-            launchers
-              .filter(({ outcome }) => outcome !== 'bound')
-              .map((entry) => entry.package ?? entry.tool),
-            answer.commands,
-            red.failures,
-            run?.outcome === 'executed' ? run.unread : [],
-            (await timeWasUp(verification, places.evidence))
-              ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-              : null,
-            reason === 'no_results'
-              ? await unmatchedPytestCase(
-                  verification,
-                  basePlan.steps,
-                  places.evidence,
-                  planned.reportRoot,
-                )
-              : null,
-            process.platform,
-            commands.firstFailed,
-          );
+    : baseNotAncestor
+      ? staleBaseHint()
+      : staleTracked !== null
+        ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
+        : // A command that leaves files behind makes its own plan stale.
+          onlyUntrackedDirty || reason === 'stale_plan'
+          ? await untrackedCure(planned.candidate, candidate)
+          : runCure(
+              reason,
+              launchers
+                .filter(({ outcome }) => outcome !== 'bound')
+                .map((entry) => entry.package ?? entry.tool),
+              answer.commands,
+              red.failures,
+              run?.outcome === 'executed' ? run.unread : [],
+              (await timeWasUp(verification, places.evidence))
+                ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+                : null,
+              reason === 'no_results'
+                ? await unmatchedPytestCase(
+                    verification,
+                    basePlan.steps,
+                    places.evidence,
+                    planned.reportRoot,
+                  )
+                : null,
+              process.platform,
+              commands.firstFailed,
+            );
   return {
     ...(cure === null
       ? {}
