@@ -123,4 +123,41 @@ test('a required red check behaves as today and only non-required red checks are
     bothLine.message,
     'GitHub check "optional-docs" is red on this commit (not required by the default branch).',
   );
+
+  // Incomplete head check answer (defaultBranchRef null) must NOT call required or other checks optional.
+  const incomplete = await setup(t);
+  incomplete.remote.rules = rulesWithRequired;
+  incomplete.remote.checks = ok(
+    JSON.stringify({
+      data: {
+        repository: {
+          defaultBranchRef: null,
+          object: {
+            statusCheckRollup: {
+              contexts: {
+                nodes: [
+                  {
+                    __typename: 'CheckRun',
+                    name: 'build',
+                    status: 'COMPLETED',
+                    conclusion: 'FAILURE',
+                  },
+                  { __typename: 'StatusContext', context: 'docs-only', state: 'FAILURE' },
+                ],
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(
+    await deliverProject(incomplete.hostFor([incomplete.row]), incomplete.target),
+    EXIT.passed,
+  );
+  const incompleteLine = incomplete.world.last();
+  assert.equal(incompleteLine.outcome, 'verified');
+  assert.equal(incomplete.service.advances().length, 0);
+  assert.match(incompleteLine.hint, /the passed check "build"/u);
+  assert.equal(incompleteLine.message, undefined);
 });

@@ -137,7 +137,8 @@ export const HEAD_CHECKS_QUERY =
   'query($owner: String!, $name: String!, $oid: GitObjectID!) { ' +
   'repository(owner: $owner, name: $name) { ' +
   'defaultBranchRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } ' +
-  'rules(first: 100) { nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } } ' +
+  'refUpdateRule { __typename } ' +
+  'rules(first: 100) { totalCount nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } } ' +
   'object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: 100) { nodes { ' +
   '__typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } ' +
   '} } } } } } }';
@@ -654,36 +655,60 @@ const RED_STATUS_STATES: ReadonlySet<string> = new Set(['FAILURE', 'ERROR']);
 
 /**
  * Names of red status checks on a commit that are not required by the default branch.
- * Best-effort reader: any missing, partial or malformed field yields an empty list rather than
- * refusing or stopping delivery.
+ * Best-effort reader: any missing, partial, hidden or malformed branch-rule answer yields an empty
+ * list so an incomplete GitHub response never calls a required check optional.
  */
 export function readNonRequiredRedChecks(document: Json | null): readonly string[] {
-  if (document === null || !isObject(document.data) || !isObject(document.data.repository))
+  if (
+    document === null ||
+    document.errors !== undefined ||
+    !isObject(document.data) ||
+    !isObject(document.data.repository)
+  )
     return [];
   const repo = document.data.repository;
+  if (!isObject(repo.defaultBranchRef)) return [];
+  const ref = repo.defaultBranchRef;
+  if (!Object.hasOwn(ref, 'branchProtectionRule') || !Object.hasOwn(ref, 'refUpdateRule'))
+    return [];
+  const classic = ref.branchProtectionRule;
+  const visible = ref.refUpdateRule;
+  if (classic !== null && !isObject(classic)) return [];
+  if (visible !== null && !isObject(visible)) return [];
+  // Without admin rights a classic protection appears only as `refUpdateRule` and hides its checks.
+  if (classic === null && visible !== null) return [];
+
   const required = new Set<string>();
-  const ref = isObject(repo.defaultBranchRef) ? repo.defaultBranchRef : null;
-  if (ref !== null) {
-    const classic = isObject(ref.branchProtectionRule) ? ref.branchProtectionRule : null;
-    if (
-      classic !== null &&
-      classic.requiresStatusChecks === true &&
-      Array.isArray(classic.requiredStatusCheckContexts)
-    ) {
+  if (classic !== null) {
+    if (typeof classic.requiresStatusChecks !== 'boolean') return [];
+    if (classic.requiresStatusChecks) {
+      if (
+        !Array.isArray(classic.requiredStatusCheckContexts) ||
+        !classic.requiredStatusCheckContexts.every((context) => typeof context === 'string')
+      )
+        return [];
       for (const context of classic.requiredStatusCheckContexts) {
-        if (typeof context === 'string' && context.length > 0) required.add(context);
+        if (context.length > 0) required.add(context);
       }
     }
-    const rules = isObject(ref.rules) && Array.isArray(ref.rules.nodes) ? ref.rules.nodes : [];
-    for (const rule of rules) {
-      if (!isObject(rule) || rule.type !== 'REQUIRED_STATUS_CHECKS' || !isObject(rule.parameters))
-        continue;
-      const checks = rule.parameters.requiredStatusChecks;
-      if (!Array.isArray(checks)) continue;
-      for (const entry of checks) {
-        if (isObject(entry) && typeof entry.context === 'string' && entry.context.length > 0)
-          required.add(entry.context);
-      }
+  }
+  if (
+    !isObject(ref.rules) ||
+    typeof ref.rules.totalCount !== 'number' ||
+    !Number.isSafeInteger(ref.rules.totalCount) ||
+    ref.rules.totalCount < 0 ||
+    !Array.isArray(ref.rules.nodes) ||
+    ref.rules.nodes.length !== ref.rules.totalCount
+  )
+    return [];
+  for (const rule of ref.rules.nodes) {
+    if (!isObject(rule) || typeof rule.type !== 'string') return [];
+    if (rule.type !== 'REQUIRED_STATUS_CHECKS') continue;
+    if (!isObject(rule.parameters) || !Array.isArray(rule.parameters.requiredStatusChecks))
+      return [];
+    for (const entry of rule.parameters.requiredStatusChecks) {
+      if (!isObject(entry) || typeof entry.context !== 'string') return [];
+      if (entry.context.length > 0) required.add(entry.context);
     }
   }
   const commit = isObject(repo.object) ? repo.object : null;

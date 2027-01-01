@@ -213,7 +213,20 @@ export function headChecksAnswer(options: {
   readonly requiredRules?: readonly string[];
   readonly classicRequired?: readonly string[];
   readonly requiresStatusChecks?: boolean;
+  readonly refUpdateRule?: Readonly<Record<string, unknown>> | null;
+  readonly rulesTotalCount?: number;
 }) {
+  const ruleNodes =
+    options.requiredRules && options.requiredRules.length > 0
+      ? [
+          {
+            type: 'REQUIRED_STATUS_CHECKS',
+            parameters: {
+              requiredStatusChecks: options.requiredRules.map((context) => ({ context })),
+            },
+          },
+        ]
+      : [];
   return JSON.stringify({
     data: {
       repository: {
@@ -225,18 +238,10 @@ export function headChecksAnswer(options: {
                   requiredStatusCheckContexts: options.classicRequired ?? [],
                 }
               : null,
+          refUpdateRule: options.refUpdateRule ?? null,
           rules: {
-            nodes:
-              options.requiredRules && options.requiredRules.length > 0
-                ? [
-                    {
-                      type: 'REQUIRED_STATUS_CHECKS',
-                      parameters: {
-                        requiredStatusChecks: options.requiredRules.map((context) => ({ context })),
-                      },
-                    },
-                  ]
-                : [],
+            totalCount: options.rulesTotalCount ?? ruleNodes.length,
+            nodes: ruleNodes,
           },
         },
         object: {
