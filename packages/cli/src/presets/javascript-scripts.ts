@@ -667,13 +667,26 @@ export function mochaCovers(
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
 
-/** Whether "test", with its hooks, runs `node --test` and anything else, such as a build. */
+/**
+ * Whether "test", with its hooks and every script it names, runs `node --test` and anything else,
+ * such as a build. A wrong yes only gives advice. A wrong no could end a check.
+ */
 export function hasStepsBesideNodeTest(scripts: Readonly<Record<string, string>>): boolean {
-  const steps = [scripts['pretest'], scripts['test'], scripts['posttest']].filter(Boolean);
-  return (
-    /\bnode(?:\.exe)?\s(?:.*\s)?--test(?=\s|$)/u.test(scripts['test'] ?? '') &&
-    /&&|[|;#\r\n]/u.test(steps.join(' && '))
+  const names = new Set(['test']);
+  const steps: string[] = [];
+  // The set grows while it is read, so a script behind another one counts as well.
+  for (const name of names) {
+    const own = [`pre${name}`, name, `post${name}`].flatMap((key) => scripts[key] || []);
+    steps.push(...own);
+    const words = own.join(' ').split(/[\s;&|()"']+/u);
+    for (const word of words) if (Object.hasOwn(scripts, word)) names.add(word);
+  }
+  const text = steps.join(' && ');
+  // A quoted value such as a name pattern is no step, unless it holds the whole command.
+  const bare = text.replace(/"[^"]*"|'[^']*'/gu, (quoted) =>
+    /--test\b/u.test(quoted) ? quoted : '',
   );
+  return /\bnode\b[^]*--test(?![\w-])/u.test(text) && /[&|;#()\r\n]/u.test(bare);
 }
 
 /** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */
