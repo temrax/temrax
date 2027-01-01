@@ -733,14 +733,12 @@ export async function foreignChangesIn(
   const formattedOwn =
     own === null
       ? null
-      : style.jsonIndent === '  ' && style.jsonPrintWidth === null
-        ? own.settings
-        : formatProjectJson(
-            JSON.parse(own.settings),
-            style.jsonIndent,
-            style.jsonPrintWidth,
-            style.yamlIndent.length,
-          );
+      : formatProjectJson(
+          JSON.parse(own.settings),
+          style.jsonIndent,
+          style.jsonPrintWidth,
+          style.yamlIndent.length,
+        );
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
   const work = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   // The project has a folder of its own there, since a file of it can have any name.
@@ -1774,15 +1772,12 @@ export async function init(
       settings = json({ ...config, schemaVersion: Math.max(config.schemaVersion, 10), githubHost });
   }
 
-  const formattedSettings =
-    style.jsonIndent === '  ' && style.jsonPrintWidth === null
-      ? settings
-      : formatProjectJson(
-          JSON.parse(settings),
-          style.jsonIndent,
-          style.jsonPrintWidth,
-          style.yamlIndent.length,
-        );
+  const formattedSettings = formatProjectJson(
+    JSON.parse(settings),
+    style.jsonIndent,
+    style.jsonPrintWidth,
+    style.yamlIndent.length,
+  );
   const teamRepo = team
     ? await readTeamRepository(host, root, githubHost, knownRepoName, knownGh)
     : null;
