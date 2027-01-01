@@ -415,7 +415,7 @@ The default branch overrules the plan.`,
   ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), ship164);
 
-const ship = `# SHIP
+const ship = `# SHIP: delivery
 
 Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
 
@@ -563,7 +563,7 @@ const commands = [
 ] as const;
 
 const guard = 'disable-model-invocation: true\n';
-const shipDescription = `Package delivery and milestone acceptance. ${runs}`;
+const shipDescription = `Package delivery, milestone acceptance. ${runs}`;
 const skill = (name: string, description: string, text: string, more = '') =>
   `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n${text}\n`;
 
