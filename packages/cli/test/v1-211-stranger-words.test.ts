@@ -76,6 +76,7 @@ test('V1.211 (1): advice across cures, init-advice, init, and observe prints npx
     'npm-cache\\_npx\\a1b2c3d4\\node_modules\\temrax\\dist\\main.js',
   ]) {
     withNpxArgv(t, npxPath);
+    assert.ok(cures.noChange.startsWith(`Run "${expectedPrefix} verify check"`));
     const verifiedHint = cures.verified(verifiedSample);
     assert.ok(verifiedHint.includes(`${expectedPrefix} deliver`), verifiedHint);
     assert.ok(

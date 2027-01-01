@@ -1535,6 +1535,7 @@ async function operateIn(
   } catch (error) {
     if (error instanceof PlanStopped) {
       const cure = baseCure(error.stop, error.detail);
+      if (error.stop === 'no_change') host.terminal?.()?.show(cures.noChange);
       const planHint =
         error.stop === 'unsupported_submodule' && typeof error.detail['hint'] === 'string'
           ? error.detail['hint']
