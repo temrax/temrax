@@ -49,6 +49,10 @@ for (const [lock, scripts] of [
   ['package-lock.json', { ...build, posttest: 'tsc' }],
   ['package-lock.json', { ...build, 'test:temrax': 'node other.js' }],
   ['package-lock.json', { test: 'tsc && (node --test)' }],
+  [
+    'package-lock.json',
+    { test: 'run-s build test:*', build: 'tsc', 'test:unit': 'node --test a.js' },
+  ],
   ['package-lock.json', { test: 'sh -c "tsc && node --test"' }],
   ['package-lock.json', { ...build, test: build.test + ' && tsc' }],
   [
@@ -80,10 +84,9 @@ test('V1.419: the adapter says what has to stay checked, and keeps unrelated hin
   };
   assert.equal(problem({ test: 'mocha' })?.hint, cures.scriptUnread);
   assert.equal(problem({ test: 'node --test dist/*.js' })?.hint, cures.noNodeTest);
-  assert.equal(problem({ test: 'cross-env A=1 node --test' })?.hint, cures.scriptUnread);
   // A quoted pattern is no step.
   const quoted = problem({ test: 'node --test --test-name-pattern="cart|tax"' });
-  assert.doesNotMatch(quoted?.hint ?? '', /no other step beside/u);
+  assert.doesNotMatch(quoted?.hint ?? '', /without a build or another step/u);
   const pretest = problem({ pretest: 'tsc', test: 'node --test dist/*.js' });
   assert.deepEqual(pretest?.runners, []);
   const inside = problem(build);
@@ -102,8 +105,14 @@ test('V1.419: the adapter says what has to stay checked, and keeps unrelated hin
     problem({ test: 'tsc & node --test' }),
     problem({ test: 'npm run all', all: 'tsc && npm run unit', unit: 'node --test' }),
     problem({ test: 'npm run unit', preunit: 'tsc', unit: 'node --test' }),
+    problem({ test: 'run-s build test:*', build: 'tsc', 'test:unit': 'node --test a.js' }),
+    problem({ test: 'tsc\nnode --test' }),
+    problem({ test: 'cross-env A=1 node --test' }),
   ]) {
-    assert.match(answer!.hint, /^Temrax reads no build and no other step beside "node --test"\./u);
+    assert.match(
+      answer!.hint,
+      /^Temrax reads only a plain "node --test" script, without a build or another step\./u,
+    );
     isAdvice(answer!.hint);
   }
 });

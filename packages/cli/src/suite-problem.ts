@@ -19,7 +19,7 @@ export interface SuiteProblem {
 function nodeSetupHint(root: string, fallback: string): string {
   const manifest = readManifest((path) => readFileSync(join(root, path), 'utf8'), 'package.json');
   return hasStepsBesideNodeTest(scriptsOf(manifest))
-    ? `Temrax reads no build and no other step beside "node --test". ${NODE_BUILD_ADVICE}`
+    ? `Temrax reads only a plain "node --test" script, without a build or another step. ${NODE_BUILD_ADVICE}`
     : fallback;
 }
 

@@ -667,27 +667,29 @@ export function mochaCovers(
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
 
-/**
- * Whether "test", with its hooks and every script it names, runs `node --test` and anything else,
- * such as a build. A wrong yes only gives advice. A wrong no could end a check.
- */
-export function hasStepsBesideNodeTest(scripts: Readonly<Record<string, string>>): boolean {
-  const names = new Set(['test']);
-  const steps: string[] = [];
-  // The set grows while it is read, so a script behind another one counts as well.
-  for (const name of names) {
-    const own = [`pre${name}`, name, `post${name}`].flatMap((key) => scripts[key] || []);
-    steps.push(...own);
-    const words = own.join(' ').split(/[\s;&|()"']+/u);
-    for (const word of words) if (Object.hasOwn(scripts, word)) names.add(word);
-  }
-  const text = steps.join(' && ');
-  // A quoted value such as a name pattern is no step, unless it holds the whole command.
-  const bare = text.replace(/"[^"]*"|'[^']*'/gu, (quoted) =>
-    /--test\b/u.test(quoted) ? quoted : '',
+/** One `node --test` command that is read completely, with no hook around it. */
+function isPlainNodeTest({ pretest, test = '', posttest }: Readonly<Record<string, string>>) {
+  const link = splitAndChain(test);
+  if (pretest || posttest || link?.length !== 1 || !/^node\s/u.test(link[0]!)) return false;
+  const parsed = inspectScriptLink(link[0]!);
+  return (
+    parsed.kind === 'runner' &&
+    parsed.runner === 'node' &&
+    !parsed.wrapped &&
+    !parsed.conflict &&
+    !hasDanglingValueFlag(parsed.args) &&
+    commandWords(link[0]!)?.every((word) => !word.startsWith('#')) === true
   );
-  return /\bnode\b[^]*--test(?![\w-])/u.test(text) && /[&|;#()\r\n]/u.test(bare);
 }
+
+/**
+ * Whether the scripts run `node --test` in any way but the plain one. Then something else can stand
+ * beside it, such as a build or a type check, and no command may be printed for the tests alone.
+ */
+export const hasStepsBesideNodeTest = (scripts: Readonly<Record<string, string>>): boolean =>
+  Boolean(scripts['test']) &&
+  !isPlainNodeTest(scripts) &&
+  Object.values(scripts).some((text) => /--test(?![\w-])/u.test(text));
 
 /** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */
 export function isBuildOrCheckScript(

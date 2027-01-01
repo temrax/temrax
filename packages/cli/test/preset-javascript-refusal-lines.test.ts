@@ -80,7 +80,7 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   const dockApplied = await customReporterMocha.init(...extractCopyableFlags(dockMsg));
   assert.equal(dockApplied.exit, EXIT.passed, JSON.stringify(dockApplied.answer));
 
-  // 2. Conflicting `--test-reporter=./custom.mjs` with `--test-timeout=10000` stays refused and emits clean advice
+  // 2. Conflicting `--test-reporter=./custom.mjs` with a coverage threshold stays refused and gets advice, no line
   const customNode = project(t, {
     'package.json': JSON.stringify({
       name: 'custom-node-reporter-shape',
@@ -94,12 +94,9 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   assert.equal(gqlRefused.exit, EXIT.refused);
   const gqlMsg = String(gqlRefused.answer.message);
   assert.match(gqlMsg, /--test-reporter=\.\/custom\.mjs/u);
-  assert.match(
-    gqlMsg,
-    /--test-command "node --test --test-reporter=junit --test-reporter-destination=\{reports\}\/node\.xml --test-timeout=10000" --test-reports "\{reports\}\/node\.xml"/u,
-  );
-  const gqlApplied = await customNode.init(...extractCopyableFlags(gqlMsg));
-  assert.equal(gqlApplied.exit, EXIT.passed, JSON.stringify(gqlApplied.answer));
+  // A line for the tests would leave out the coverage threshold of this script.
+  assert.match(gqlMsg, /Change the setup on the default branch.*every other check, and all tests/u);
+  assert.doesNotMatch(gqlMsg, /--test-command "/u);
 });
 
 test('V1.300: refused launcher chains emit exact working lines while non-forwarding or multi-phase launchers stay without a fabricated line', async (t) => {

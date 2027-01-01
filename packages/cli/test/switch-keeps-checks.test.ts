@@ -187,16 +187,15 @@ test('V1.461: the advice is the same when only the default branch has the type c
   await advice(p);
 });
 
-test('V1.461: a build before node --test without paths gets the advice as well', async (t) => {
-  const p = shop(t, typed);
-  assert.equal((await p.init()).exit, EXIT.passed);
-  commitAll(p.folder, {});
-  p.change('build-first', {
-    ...fromBuild,
-    'package.json': manifest({ ...built, test: 'tsc && node --test' }),
+for (const script of ['tsc && node --test', 'tsc && (node --test)', 'run-s build unit:*'] as const)
+  test(`V1.461: ${script} gets the advice as well`, async (t) => {
+    const p = shop(t, typed);
+    assert.equal((await p.init()).exit, EXIT.passed);
+    commitAll(p.folder, {});
+    const scripts = { ...built, test: script, 'unit:node': 'node --test' };
+    p.change('build-first', { ...fromBuild, 'package.json': manifest(scripts) });
+    await advice(p);
   });
-  await advice(p);
-});
 
 test('V1.461: a project without a type check gets the same advice and no command', async (t) => {
   const p = shop(t);
