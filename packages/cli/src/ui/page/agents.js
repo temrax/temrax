@@ -711,14 +711,16 @@ function agChoiceProblem(data, starter, item, command = 'set') {
   const list = data.modelLists?.[source];
   if (list && !list.names.includes(item.model)) {
     const nearest = agNearestModel(item.model, list.names);
+    const refresh = starter === 'temrax' ? 'Look up again' : 'Update the client and look up again';
+    const next = list.refreshProblem ?? refresh + ' with temrax agents models --refresh.';
     return (
       (nearest ? 'Try ' + nearest + '. ' : 'The list is empty. ') +
       list.label +
       ' does not list ' +
       item.model +
       '. ' +
-      (starter === 'temrax' ? 'Look up again' : 'Update the client and look up again') +
-      ' with temrax agents models --refresh, or use temrax agents ' +
+      next +
+      ' Use temrax agents ' +
       command +
       ' with --unchecked to keep this name.'
     );
@@ -1362,7 +1364,10 @@ function agEditorPanel(agentsData, workingMatrix) {
         )
       : null,
     !available.length && !free.length
-      ? muted('The model list is empty. Look up again to refresh it.')
+      ? muted(
+          'The model list is empty. ',
+          agManualHint(agentsData.modelLists?.[ed.starter]) ?? 'Look up again to refresh it.',
+        )
       : null,
     singleKind
       ? muted(
@@ -3276,10 +3281,18 @@ function agModelLists(data) {
   );
 }
 
-function agSkippedCells(offer) {
+function agManualHint(list) {
+  if (list?.refreshProblem)
+    return (
+      list.refreshProblem + ' Use temrax agents set with --unchecked to save an unlisted name.'
+    );
+}
+
+function agSkippedCells(offer, lists) {
   const skipped = offer.skipped ?? [];
   if (!skipped.length) return [];
-  const clients = [...new Set(skipped.map(({ client }) => AG_STARTER_LABEL[client]))];
+  const clients = [...new Set(skipped.map(({ client }) => client))];
+  const refreshable = clients.filter((client) => !lists?.[client]?.refreshProblem);
   return [
     ...skipped.map(({ agent, client, unavailable }) =>
       h(
@@ -3289,8 +3302,20 @@ function agSkippedCells(offer) {
         muted('The list does not offer ', code(unavailable), '.'),
       ),
     ),
-    muted('Update ' + clients.join(', ') + ' and look up the models again.'),
-    ...agRefreshModelsControl(null),
+    ...clients.flatMap((client) => {
+      const hint = agManualHint(lists?.[client]);
+      return hint ? [muted(hint)] : [];
+    }),
+    ...(refreshable.length
+      ? [
+          muted(
+            'Update ' +
+              refreshable.map((client) => AG_STARTER_LABEL[client]).join(', ') +
+              ' and look up the models again.',
+          ),
+          ...agRefreshModelsControl(null),
+        ]
+      : []),
   ];
 }
 
@@ -3332,7 +3357,7 @@ function agStandardPanel(data) {
       'div',
       { class: 'tx-pad ui-rm-setup-cmd' },
       agStandardChoices(offer, working.fingerprint, agUpgrade(data, 10)),
-      agSkippedCells(offer),
+      agSkippedCells(offer, data.modelLists),
       agOptionalAgents(offer, working.fingerprint, data),
     ),
   );

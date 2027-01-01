@@ -611,10 +611,22 @@ function resolveCondaPython(
     'Activate a trusted Conda environment with Python in a folder you own outside this checkout.',
   );
   if (!isAbsolute(prefix)) throw refusal;
-  let checked: CheckedPythonEnvironment;
+  let owner: boolean | 'timeout';
   try {
     checkProvenance(root, [{ role: 'adapter', location: prefix }]);
-    if (!ownsCondaFolder(prefix)) throw refusal;
+    owner = ownsCondaFolder(prefix);
+  } catch {
+    throw refusal;
+  }
+  if (owner === 'timeout') {
+    throw new CliRefusal(
+      'missing_python',
+      'Temrax could not determine in time who owns the Conda folder. Run the command again.',
+    );
+  }
+  if (!owner) throw refusal;
+  let checked: CheckedPythonEnvironment;
+  try {
     const binary = condaProgram(prefix, platform, toolName);
     if (!binary) throw refusal;
     checked = binary.versionLink

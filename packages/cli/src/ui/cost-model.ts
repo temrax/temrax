@@ -13,6 +13,7 @@ import {
   withQueueDecisions,
   type CostPart,
   type OutcomeProof,
+  type PageTitles,
   type DeliveryAnalysis,
   type ProcessView,
   type SetupDay,
@@ -121,6 +122,8 @@ export interface Outcome {
   readonly pullRequest: number | null;
   /** What the commits of its last landing call it. Absent where Git does not say. */
   readonly title?: string;
+  /** The original subject remains searchable when the plan supplies the title. */
+  readonly subject?: string;
   /** `refused`: it has not landed, and the tests or the gate stopped its last delivery. */
   readonly state: 'verified' | 'earlier' | 'proof_open' | 'not_verified' | 'refused' | 'open';
   readonly proof?: ReturnType<typeof proofDisplay>;
@@ -1007,7 +1010,7 @@ export function costModel(
   view: JournalView,
   history: ConfigHistory = new Map(),
   plans: ReadonlySet<string> = new Set(),
-  titles: ReadonlyMap<string, string> = new Map(),
+  titles: PageTitles = new Map(),
 ): CostModel {
   const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
   const cutoff = view.leftOut ? view.setup : undefined;
@@ -1123,11 +1126,14 @@ export function costModel(
     const leftOut = missing.has('attribution/missing_source');
     const implementer = implementerOf(usages, plans.has(id) && !leftOut);
     const judged = decisionsOf(own, checked, decisionTimes);
-    const title = titles.get(landed.at(-1)?.commit ?? '');
+    const commit = landed.at(-1)?.commit ?? '';
+    const title = titles.get(commit);
+    const subject = titles.subjects?.get(commit);
     return {
       id,
       pullRequest,
       ...(title === undefined ? {} : { title }),
+      ...(subject === undefined || subject === title ? {} : { subject }),
       ...(proof ? { proof: proofDisplay(proof, known, usages, pullRequest) } : {}),
       ...(moved
         ? {

@@ -86,7 +86,7 @@ for (const [count, expected] of [
       const { exit, answer } = await p.init('--json');
       assert.equal(exit, 0);
       for (const name of members)
-        assert.ok(answer.notes.join('\n').includes(`--workspace=${name}`));
+        assert.ok(answer.notes.join('\n').includes(`packages/${name}/dist/index.js`));
       const programs = [
         ...children.map((child) => child.spawnfile),
         ...sync.mock.calls.map(({ arguments: [file] }) => file),

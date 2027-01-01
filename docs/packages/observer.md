@@ -108,9 +108,12 @@ all known landings were already on main at the decision base. Then none counts. 
 newer landing first.
 
 `titles()` needs the history, base and a readable subject. It uses the squash subject without
-the number or the oldest non-merge subject brought in after the base. For a leading milestone
-or package ID, a unique named heading in `docs/plan/PLAN.md` or `docs/plan/M*.md` at the observed
-tip of main replaces the subject. Titles are limited to 120 characters and never journaled.
+the number or the oldest non-merge subject brought in after the base. Only the first landing
+with a leading plan ID can take its heading from `docs/plan/PLAN.md` or `docs/plan/M*.md` at
+the observed tip of main. A package needs a unique heading and a checked `delivered` box.
+Matching milestone headings in the plan and chapter agree. In doubt the page keeps the subject.
+The text filter searches both the displayed title and the original subject. Both are limited
+to 120 characters and never journaled.
 
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
