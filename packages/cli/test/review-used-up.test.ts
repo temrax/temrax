@@ -313,6 +313,46 @@ test('a finding that quotes a diff header or a sign-in keeps its place and never
     }
 });
 
+test('a finding without field marks, and a pattern across two findings, never stop the next round', async (t) => {
+  const marked = ' | (Temrax cannot repeat the text of this finding. Read this place again.)';
+  const bare = ' | (Temrax cannot repeat the place and the text of this finding.)';
+  const cases = [
+    {
+      answer: 'major example.ts:1 a header such as @@ -1 +1 @@ is dropped',
+      sent: ['major | example.ts:1' + marked],
+      withheld: '-1 +1',
+      patterns: [],
+    },
+    {
+      answer: 'FINDING: blocker | one.ts:1 | first\nFINDING: major | two.ts:2 | second',
+      sent: ['blocker' + bare, 'major' + bare],
+      withheld: 'one.ts:1',
+      patterns: ['one\\.ts:1[\\s\\S]*two\\.ts:2'],
+    },
+  ];
+  for (const { answer, sent, withheld, patterns } of cases) {
+    const p = onPlatform(t, {
+      ...CONFIG,
+      security: { ...CONFIG.security, secretPatterns: patterns },
+      review: {
+        familyPolicy: CONFIG.review.familyPolicy,
+        required: [{ role: 'code-review', paths: ['example.ts'] }],
+      },
+    });
+    p.api.answer = answer + '\nVERDICT: REQUEST_CHANGES';
+    assert.equal(await run(p.args('run'), p.host), EXIT.domainBlocked);
+    p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+    p.api.answer = APPROVE;
+    assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+    const body = p.api.body.replaceAll('\\n', '\n');
+    assert.ok(
+      body.includes(`Findings of round 1:\n${sent.map((line) => '- ' + line).join('\n')}\n`),
+      body.slice(body.indexOf('## Review scope'), body.indexOf('## Answer format')),
+    );
+    assert.equal(body.includes(withheld), false);
+  }
+});
+
 for (const first of ['changes', 'approval'] as const) {
   test(`a follow-up gets the findings of its own last round after ${first}, never those of another pull request`, async (t) => {
     const { p, invoke, state } = setup(t, false, 4);

@@ -1206,23 +1206,36 @@ async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kin
   };
 }
 
+const PLACE = /[^\s`|()[\]]+:\d+(?:-\d+)?/u;
+
 /**
- * The findings of the last round as the next request can carry them. The router refuses a request
- * with a diff header or secret-like text, and a finding may quote one. Such a finding keeps its
- * severity and its place, so that the reviewer still looks there.
+ * The next request with the findings of the last round. The router refuses a request with a diff
+ * header or secret-like text, and a finding may quote one. Such a finding goes along without its
+ * text, and at worst without its place: the reviewer hears of it, and the round is not lost.
  */
-function repeatable(view: ReviewView, lines: readonly string[]): readonly string[] {
+function askWithFindings(
+  view: ReviewView,
+  found: ReturnType<typeof findingLines>,
+  ask: (lines: readonly string[]) => string,
+): string {
+  type Found = (typeof found)[number];
   const allowed = (text: string) => requestObjection(view, text) === null;
-  const shortened = (line: string) => {
-    const [severity, place] = line.split(/\s*\|\s*/u);
-    const named = `${severity} | ${place} | (Temrax cannot repeat the text of this finding. Read this place again.)`;
-    return allowed(named)
-      ? named
-      : `${severity} | (Temrax cannot repeat the place and the text of this finding.)`;
+  const whole = ({ line }: Found) => line.replace(/^FINDING:\s*/u, '');
+  const withoutPlace = ({ severity }: Found) =>
+    `${severity} | (Temrax cannot repeat the place and the text of this finding.)`;
+  const withoutText = (finding: Found) => {
+    const place = PLACE.exec(finding.line)?.[0];
+    const named = `${finding.severity} | ${place} | (Temrax cannot repeat the text of this finding. Read this place again.)`;
+    return place && allowed(named) ? named : withoutPlace(finding);
   };
-  const each = lines.map((line) => (allowed(line) ? line : shortened(line)));
-  // Some patterns match only across lines.
-  return allowed(each.join('\n')) ? each : lines.map(shortened);
+  const each = (finding: Found) =>
+    allowed(whole(finding)) ? whole(finding) : withoutText(finding);
+  // A pattern can match across lines, so the whole request decides.
+  for (const words of [each, withoutText]) {
+    const text = ask(found.map(words));
+    if (allowed(text)) return text;
+  }
+  return ask(found.map(withoutPlace));
 }
 
 /**
@@ -2403,14 +2416,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const last = planned.newest;
   const before: { readonly findingLines?: ReturnType<typeof findingLines> | null } =
     follows && last && asksForChanges(last.record, config) ? await findingsOf(target, last) : {};
-  const found = follows
-    ? repeatable(
-        jobRead.view,
-        (before.findingLines ?? []).map(({ line }) => line.replace(/^FINDING:\s*/u, '')),
-      )
-    : undefined;
-  const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found));
-  const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
+  const ask = (found?: readonly string[]) =>
+    scopedPrompt(
+      scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds, found)),
+      target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT,
+    );
+  const prompt = follows ? askWithFindings(jobRead.view, before.findingLines ?? [], ask) : ask();
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
