@@ -607,7 +607,7 @@ export async function withBareRoom<T>(
 }
 
 const AUTH_FAILURE =
-  /\b(?:authentication failed|permission denied|publickey|could not read username|could not read password|terminal prompts disabled|user interactivity has been disabled|unable to get password|access denied|http basic: access denied|the requested url returned error:\s*(?:401|403))\b/iu;
+  /(?:\b(?:authentication failed|permission denied|could not read username|could not read password|terminal prompts disabled|user interactivity has been disabled|unable to get password|access denied|http basic: access denied|the requested url returned error:\s*(?:401|403))\b|\((?:[^()\r\n]*,)?publickey(?:,[^()\r\n]*)?\))/iu;
 
 const STALE_BASE_FAILURE =
   /\b(?:stale info|remote ref updated since checkout|incorrect old value provided|wrong old oid|expected old oid|fetch first|non-fast-forward|cannot lock ref[^\r\n]*\bis at\b[^\r\n]*\bexpected\b)\b/iu;
@@ -621,8 +621,16 @@ const REF_UPDATE_RACE_SIGNAL =
 const WRITE_ACCESS_REFUSAL =
   /\b(?:write\s+access|not\s+granted|read[- ]only|forbidden|unauthorized|not\s+authorized|no\s+permission|insufficient\s+permissions?|access\s+to\s+(?:this\s+)?repository)\b/iu;
 
+/** Removes remote addresses and repository URLs so project or host names cannot match error phrases. */
+function withoutRemoteAddresses(output: string): string {
+  return output
+    .replace(/^(?:To|From)\s+\S+.*$/gmu, '')
+    .replace(/\b(?:https?|ssh):\/\/[^\s'"<>]+/giu, '')
+    .replace(/\b[a-z0-9._-]+@[a-z0-9._-]+:[^\s'"<>]+/giu, '');
+}
+
 export function isAuthError(output: string): boolean {
-  return AUTH_FAILURE.test(output);
+  return AUTH_FAILURE.test(withoutRemoteAddresses(output));
 }
 
 export type PushFailureKind = 'stale_base' | 'branch_protected' | 'auth_required' | 'push_failed';
@@ -637,9 +645,10 @@ const PUSH_PROTECTED_RULE =
 
 /** Classifies a failed push from Git's output without exposing raw server text or URLs. */
 export function classifyPushFailure(output: string): PushFailureKind {
-  if (STALE_BASE_FAILURE.test(output)) return 'stale_base';
-  if (PROTECTED_FAILURE.test(output)) return 'branch_protected';
-  if (AUTH_FAILURE.test(output)) return 'auth_required';
+  const sanitized = withoutRemoteAddresses(output);
+  if (STALE_BASE_FAILURE.test(sanitized)) return 'stale_base';
+  if (PROTECTED_FAILURE.test(sanitized)) return 'branch_protected';
+  if (AUTH_FAILURE.test(sanitized)) return 'auth_required';
   return 'push_failed';
 }
 
@@ -648,9 +657,10 @@ export function classifyPushFailure(output: string): PushFailureKind {
  * Git output or URLs. Never returns `moved` because a confirmed move is already `stale_base`.
  */
 export function classifyPushFailureReason(output: string): PushFailureReason {
-  if (WRITE_ACCESS_REFUSAL.test(output)) return 'not_allowed';
-  if (PUSH_HOOK_REFUSED.test(output)) return 'hook_refused';
-  if (PUSH_PROTECTED_RULE.test(output)) return 'protected';
+  const sanitized = withoutRemoteAddresses(output);
+  if (WRITE_ACCESS_REFUSAL.test(sanitized)) return 'not_allowed';
+  if (PUSH_HOOK_REFUSED.test(sanitized)) return 'hook_refused';
+  if (PUSH_PROTECTED_RULE.test(sanitized)) return 'protected';
   return 'unknown';
 }
 

@@ -277,3 +277,118 @@ test('SSH reports DNS failure only when the unresolved host matches the remote h
   );
   assert.doesNotMatch(jump.message, /bastion\.corp/u);
 });
+
+test('repository or host named publickey does not turn DNS or CA failure into auth_required', async () => {
+  const pubRepo = parsePushOrigin('https://git.example/team/publickey.git');
+  assert.equal(pubRepo.kind, 'push');
+  const dnsStderr =
+    "fatal: unable to access 'https://git.example/team/publickey.git/': Could not resolve host: git.example\n";
+  const caStderr =
+    "fatal: unable to access 'https://git.example/team/publickey.git/': server verification failed: certificate signer not trusted.\n";
+
+  const dnsRefusal = remoteFailure(pubRepo.origin, { exit: 128, stdout: '', stderr: dnsStderr });
+  assert.equal(dnsRefusal.code, 'remote_unavailable');
+  assert.equal(
+    dnsRefusal.message,
+    'Git could not resolve the host name git.example. Check the remote URL and your DNS settings.',
+  );
+
+  const caRefusal = remoteFailure(pubRepo.origin, { exit: 128, stdout: '', stderr: caStderr });
+  assert.equal(caRefusal.code, 'remote_unavailable');
+  assert.equal(
+    caRefusal.message,
+    'Git does not trust the certificate for git.example. Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with git config --global http."https://git.example/".sslCAInfo <file>.',
+  );
+
+  // Hostname itself containing "publickey" also keeps DNS advice instead of auth_required.
+  const pubHost = parsePushOrigin('https://publickey.example/team/publickey.git');
+  assert.equal(pubHost.kind, 'push');
+  const pubHostDns = remoteFailure(pubHost.origin, {
+    exit: 128,
+    stdout: '',
+    stderr:
+      "fatal: unable to access 'https://publickey.example/team/publickey.git/': Could not resolve host: publickey.example\n",
+  });
+  assert.equal(pubHostDns.code, 'remote_unavailable');
+  assert.equal(
+    pubHostDns.message,
+    'Git could not resolve the host name publickey.example. Check the remote URL and your DNS settings.',
+  );
+
+  // Real sign-in failures on publickey.git (HTTPS and SSH) still return auth_required.
+  assert.equal(
+    remoteFailure(pubRepo.origin, {
+      exit: 128,
+      stdout: '',
+      stderr: "fatal: Authentication failed for 'https://git.example/team/publickey.git/'\n",
+    }).code,
+    'auth_required',
+  );
+  const pubSsh = parsePushOrigin('git@git.example:team/publickey.git');
+  assert.equal(pubSsh.kind, 'push');
+  assert.equal(
+    remoteFailure(pubSsh.origin, {
+      exit: 128,
+      stdout: '',
+      stderr: 'git@git.example: Permission denied (publickey).\n',
+    }).code,
+    'auth_required',
+  );
+
+  // Both DNS and CA cases also stay push_failed (with advice) on pushConditionally.
+  const root = mkdtempSync(join(tmpdir(), 'temrax-git-pub-'));
+  const repoDir = join(root, 'repo');
+  const homeDir = join(root, 'home');
+  mkdirSync(homeDir, { recursive: true });
+  try {
+    const git = gitPath();
+    const env = gitEnvironment();
+    execFileSync(git, ['init', '-b', 'main', repoDir], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'config', 'user.name', 'Test'], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'config', 'user.email', 'test@example.com'], {
+      env,
+      stdio: 'ignore',
+    });
+    writeFileSync(join(repoDir, 'a.txt'), 'one\n', 'utf8');
+    execFileSync(git, ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'commit', '-m', 'base'], { env, stdio: 'ignore' });
+    const base = execFileSync(git, ['-C', repoDir, 'rev-parse', 'HEAD'], {
+      env,
+      encoding: 'utf8',
+    }).trim();
+    writeFileSync(join(repoDir, 'a.txt'), 'two\n', 'utf8');
+    execFileSync(git, ['-C', repoDir, 'add', 'a.txt'], { env, stdio: 'ignore' });
+    execFileSync(git, ['-C', repoDir, 'commit', '-m', 'head'], { env, stdio: 'ignore' });
+    const head = execFileSync(git, ['-C', repoDir, 'rev-parse', 'HEAD'], {
+      env,
+      encoding: 'utf8',
+    }).trim();
+
+    for (const [stderr, expectedMessage] of [
+      [dnsStderr, dnsRefusal.message],
+      [caStderr, caRefusal.message],
+    ] as const) {
+      const runner: GitPushRunner = {
+        async run() {
+          return { exit: 128, stdout: '', stderr };
+        },
+      };
+      await assert.rejects(
+        pushConditionally(
+          { home: homeDir, environment: {}, gitPush: () => runner },
+          { repository: repoDir, git },
+          pubRepo.origin,
+          { target: 'main', base, head },
+        ),
+        (err: unknown) => {
+          const refusal = err as { code?: string; message?: string };
+          assert.equal(refusal.code, 'push_failed');
+          assert.equal(refusal.message, expectedMessage);
+          return true;
+        },
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
