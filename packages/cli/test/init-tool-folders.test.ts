@@ -713,7 +713,7 @@ test('setup and the run after it say the same about such a parent', async (t) =>
     if (own)
       assert.deepEqual(
         [exit, reason, hint],
-        [EXIT.domainBlocked, 'dirty_tree', cures.untracked(['vendor/'])],
+        [EXIT.domainBlocked, 'dirty_tree', cures.untracked(['vendor/'], () => 'hidden')],
       );
     else assert.equal(exit, EXIT.passed, lines.at(-1));
   }

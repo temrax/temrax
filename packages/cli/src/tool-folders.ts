@@ -85,7 +85,7 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
 }
 
 /** A path as a line of the `.gitignore` in the root. */
-const lineOf = (folder: string) =>
+export const lineOf = (folder: string) =>
   folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
 
 export const GITIGNORE = '.gitignore';
@@ -97,7 +97,7 @@ const BESIDE = [...OTHERS, '--directory'];
 const HIDDEN = 'it hides itself with a .gitignore of its own';
 
 /** What Claude Code saves when somebody allows a command for good. It ignores the file for this one person only. */
-const CLAUDE_FILE = '.claude/settings.local.json';
+export const CLAUDE_FILE = '.claude/settings.local.json';
 /** Files and folders in the root that belong to one person or one computer. They get a line where they lie. */
 const OWN_FILES = ['.claude/scheduled_tasks.lock', 'CLAUDE.local.md'];
 const OWN_FOLDERS = ['.claude/agent-memory-local', '.bundle', 'vendor/bundle'];

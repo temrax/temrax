@@ -145,8 +145,12 @@ passes the same fields on, with the `stage` at which verification stopped:
   entries that are neither committed nor ignored by a `.gitignore` in the project. An ignore list of
   the user's own and `.git/info/exclude` do not count, because they are not part of the commit. When
   all entries are files that an operating system writes by itself, such as `.DS_Store`, it gives the
-  line for `.gitignore`. A folder without a file, such as one that a build tool left, is no entry
-  down to 23 levels.
+  line for `.gitignore`. It also gives the line for a folder that hides itself with a `.gitignore` of
+  its own, such as `.husky/_/`, and for `.claude/settings.local.json`, which Claude Code ignores for
+  one person only. A folder without a file, such as one that a build tool left, is no entry down to
+  23 levels; if a deeper empty folder is listed, the hint says that it can go. For a worktree of the
+  repository inside the checkout the hint names no line: with one, a test tool could count the tests
+  of that worktree as those of the commit.
   A file or folder in the checkout that cannot be read is named as well. A step beside it cannot pass,
   and a red one stays red.
   A call of Git that failed is `git_failed`, and the kept result says `interrupted`, since its format has
