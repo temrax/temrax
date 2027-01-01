@@ -8,17 +8,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { canonicalJson, environmentProfileDigest, type ToolCommand } from '@temrax/verify';
+import {
+  canonicalJson,
+  environmentProfileDigest,
+  repositoryHead,
+  type ToolCommand,
+} from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { checkedPythonEnvironment } from '../src/python-env.ts';
+import { verifyMerge } from '../src/verify.ts';
 import { stepEnvironment } from '../src/verify-plan.ts';
+import { installFixturePytest } from './support/conda.ts';
 import {
   oracleCheckPythonEnv,
   oracleToolDigest,
   type OraclePythonResult,
 } from './support/python-env-oracle.ts';
 import { verifyWorld } from './support/verify.ts';
+import { gitPath } from './support/world.ts';
 
 function makeTempDir(t: test.TestContext, prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -876,6 +884,49 @@ test('V1.115 F4a: verify sets PYTHONDONTWRITEBYTECODE=1 and -B on built-in pytho
     nodeWorld.lines.at(-1),
   );
 });
+
+test(
+  'verify run collects and runs plain pytest with the activated Conda interpreter',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const world = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      { 'pytest.ini': '[pytest]\n', 'tests/test_ok.py': 'def test_ok(): pass\n', '.gitignore': '' },
+    );
+    const prefix = join(world.root, 'trial');
+    const log = join(world.root, 'calls.log');
+    const python = join(prefix, 'bin', 'python');
+    mkdirSync(join(prefix, 'bin'), { recursive: true });
+    writePythonStandIn(join(prefix, 'bin', 'python3.13'), log);
+    symlinkSync('python3.13', python);
+    const host = {
+      ...world.host,
+      environment: { ...world.host.environment, CONDA_PREFIX: prefix, CONDA_DEFAULT_ENV: 'trial' },
+    };
+    const verify = () => run(['verify', 'run', ...world.shared()], host);
+    assert.equal(await verify(), EXIT.refused);
+    assert.match(world.line().message, /conda install pytest/u);
+    assert.throws(() => readFileSync(log), { code: 'ENOENT' });
+    installFixturePytest(prefix);
+    assert.equal(await verify(), EXIT.passed, world.lines.at(-1));
+    const calls = readFileSync(log, 'utf8').trim().split('\n');
+    assert.ok(calls.some((line) => line.includes('--collect-only')));
+    assert.ok(calls.some((line) => line.includes('--junitxml=')));
+    assert.ok(calls.every((line) => line.startsWith(python + '\t')));
+    const merged = await verifyMerge(
+      host,
+      { repository: world.repository, git: gitPath() },
+      world.base,
+      repositoryHead(),
+      python,
+    );
+    assert.equal(merged?.result.verdict, 'passed');
+  },
+);
 
 test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPython and refuses missing or untrusted Python naming --python', async (t) => {
   if (process.platform === 'win32') return;

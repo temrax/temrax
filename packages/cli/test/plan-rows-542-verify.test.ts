@@ -23,6 +23,7 @@ import { programOnPath } from '../src/commands/profile.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Preset, PresetAnswer, PresetProject } from '../src/presets/types.ts';
 import { checkedPythonEnvironment, resolvePythonEnvironment } from '../src/python-env.ts';
+import { installFixturePytest } from './support/conda.ts';
 import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
 import { command, commandWorld, configuration, runOnce } from './support/test-command.ts';
@@ -72,6 +73,7 @@ test('G34 G35 G38–G40: second worktree selects only its own environment or an 
     const windows = process.platform === 'win32';
     const activated = join(bin, windows ? tool + '.exe' : tool);
     assert.equal(await selected({ VIRTUAL_ENV: home }), activated);
+    installFixturePytest(home);
     assert.equal(await selected({ CONDA_PREFIX: home }), activated);
     if (tool === 'python3') {
       unlinkSync(join(bin, windows ? 'python.exe' : 'python'));

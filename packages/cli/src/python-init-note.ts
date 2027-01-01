@@ -6,7 +6,12 @@ import { programOnPath } from './commands/profile.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
-import { resolveOptionalPythonEnvironment, type CheckedPythonEnvironment } from './python-env.ts';
+import {
+  resolveOptionalPythonEnvironment,
+  runsPytest,
+  usesConda,
+  type CheckedPythonEnvironment,
+} from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { stepEnvironment } from './verify-plan.ts';
 
@@ -23,7 +28,7 @@ export interface InitPythonLookup {
   readonly resolve: (
     toolName: PythonToolName,
     cwd: string,
-    allowConda: boolean,
+    requiresPytest: boolean,
   ) => PythonLookupResult;
 }
 
@@ -71,19 +76,22 @@ export function createInitPythonLookup(
   const cache = new Map<string, PythonLookupResult>();
   let git: string | null = null;
   return {
-    resolve(toolName, cwd, allowConda) {
+    resolve(toolName, cwd, requiresPytest) {
       const hasOverride = Boolean(host.environment['TEMRAX_PYTHON']);
-      const key = hasOverride ? 'temrax_python' : `${toolName}\0${cwd}\0${allowConda ? '1' : '0'}`;
+      const key = hasOverride
+        ? 'temrax_python'
+        : `${toolName}\0${cwd}\0${requiresPytest ? '1' : '0'}`;
       const cached = cache.get(key);
       if (cached !== undefined) return cached;
       let result: PythonLookupResult;
       try {
-        git ??= hasOverride ? '' : gitExecutable(host, parseOptions([], {}));
+        const external = hasOverride || usesConda(host.environment);
+        git ??= external ? '' : gitExecutable(host, parseOptions([], {}));
         result = {
           outcome: 'resolved',
           environment: resolveEnv({ repository: root, git }, host.environment, host.platform, {
             allowFlagHint: false,
-            allowConda,
+            requiresPytest,
             cwd,
             toolName,
           }),
@@ -196,9 +204,9 @@ export function pythonInProjectVenvNote(
     insideCheckout(lexicalRoot, resolve(target), host.platform) ??
     insideCheckout(realRoot, realOrResolved(target), host.platform);
 
-  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
+  const { TEMRAX_PYTHON, VIRTUAL_ENV, CONDA_PREFIX } = host.environment;
   if (TEMRAX_PYTHON) {
-    const checked = pythonLookup.resolve('python', '.', false);
+    const checked = pythonLookup.resolve('python', '.', true);
     if (checked.outcome === 'resolved') return null;
     if (!(checked.error instanceof CliRefusal)) throw checked.error;
     return 'Set TEMRAX_PYTHON to the absolute path of a regular Python executable or a virtual environment interpreter outside this checkout.';
@@ -208,7 +216,7 @@ export function pythonInProjectVenvNote(
   if (VIRTUAL_ENV) {
     inProject = inside(VIRTUAL_ENV);
     if (inProject === null) return null;
-  } else {
+  } else if (!CONDA_PREFIX) {
     const folders = new Set<string>(['.']);
     for (const command of commands) {
       if (
@@ -232,16 +240,16 @@ export function pythonInProjectVenvNote(
     }
   }
 
-  if (inProject === null) return null;
+  if (inProject === null && !CONDA_PREFIX) return null;
   let refusal: unknown = null;
   if (stack === 'python') {
-    const checked = pythonLookup.resolve('python', '.', false);
+    const checked = pythonLookup.resolve('python', '.', true);
     if (checked.outcome === 'refused') refusal = checked.error;
   } else {
-    for (const { tool, cwd } of commands) {
+    for (const { tool, cwd, args } of commands) {
       const pythonTool = pythonToolKind(host.platform, tool);
       if (pythonTool === null) continue;
-      const checked = pythonLookup.resolve(pythonTool, cwd ?? '.', true);
+      const checked = pythonLookup.resolve(pythonTool, cwd ?? '.', runsPytest(args));
       if (checked.outcome === 'refused') {
         refusal = checked.error;
         break;
@@ -249,6 +257,10 @@ export function pythonInProjectVenvNote(
     }
   }
   if (refusal === null) return null;
+  if (inProject === null) {
+    if (refusal instanceof CliRefusal) return refusal.message;
+    throw refusal;
+  }
   let note: string;
   if (refusal instanceof CliRefusal && refusal.code === 'python_env_ambiguous')
     return 'More than one Python environment was found. Activate the one to use before verification.';

@@ -70,6 +70,14 @@ test('a report as Node writes it reads into leaf cases with their suites and out
   );
 });
 
+test('failure details are opt-in and keep the message separate from the body', () => {
+  const xml = bytes(nodeShape);
+  assert.equal('failure' in readJUnit(xml).cases[1]!, false);
+  const { cases } = readJUnit(xml, { includeFailureDetails: true });
+  assert.equal('failure' in cases[0]!, false);
+  assert.deepEqual(cases[1]!.failure, { message: 'toy', text: 'Error: toy <&> "q"' });
+});
+
 test('reports as Vitest and Playwright write them read too', () => {
   const vitest = readJUnit(bytes(vitestShape));
   assert.deepEqual(
