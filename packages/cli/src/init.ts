@@ -59,6 +59,7 @@ import {
   sameConfiguration,
 } from './default-settings.ts';
 import { checkProblem, suiteProblem, switchStop } from './suite-problem.ts';
+import { wholeSuiteAdvice, type Suites } from './presets/whole-suite.ts';
 import { otherSetup } from './init-origin.ts';
 import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
@@ -80,6 +81,7 @@ import {
   diagnoseCheckoutRefusal,
   dotnetMtpHint,
   generalCommandHint,
+  isPythonTest,
   hintForTechnology,
   holdsOnlyDocuments,
   ignoredDetails,
@@ -112,6 +114,7 @@ import {
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
 import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { FILTER_NOT_RUN_PREFIX } from './presets/types.ts';
 import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
@@ -1125,6 +1128,38 @@ function recognized(
       },
     }),
   );
+  /** All that runs or was found, for a text that prints a command beside it. */
+  const suites = (
+    others: readonly TestsNotRun[],
+    { isSetUp = false, keepsAdapter = false, alsoFound = 0 } = {},
+  ): Suites => {
+    const saved = readMarker(CONFIGURATION);
+    const running = observed.reduce(
+      (sum, { answer }) => sum + (typeof answer === 'string' ? 0 : answer.commands.length),
+      0,
+    );
+    const places = new Set([
+      ...observed
+        .filter(({ answer }) => typeof answer === 'string')
+        .map(({ project }) => `${project.preset.title} ${project.folder}`),
+      ...others
+        .filter((item) => !isLockNotice(item) && !item.reason.startsWith(FILTER_NOT_RUN_PREFIX))
+        .map(({ technology, folder }) => `${technology} ${folder}`),
+    ]);
+    // The Python preset can leave its tests to the adapter and name no command.
+    if (adapter === 'python' && running === 0 && alsoFound === 0 && paths.some(isPythonTest))
+      if (![...places].some((place) => place.startsWith('Python '))) places.add('Python .');
+    const settings = saved ?? (keepsAdapter && adapter === 'node' ? nodeDefaultSettings : null);
+    return {
+      count: running + places.size + alsoFound,
+      isReplaceable:
+        settings === null ||
+        (adapter === 'python'
+          ? isUntouchedDefault(settings)
+          : switchStop(root, '.', settings) === null),
+      isSetUp: isSetUp || saved !== null,
+    };
+  };
   try {
     const result = recognizedCommands(root, paths, adapter, tracked);
     const extraNotRun = result.notRun ?? [];
@@ -1136,16 +1171,21 @@ function recognized(
             item.folder === extra.folder ||
             item.folder.startsWith(`${extra.folder}/`)),
       );
+    // A refusal can explain an inferred gap, but a selected suite still needs its own filter notice.
+    const left = [
+      ...notRun.filter((item) => !inferred.has(item) || !coveredByExtra(item)),
+      ...extraNotRun,
+    ];
+    const beside = suites(left, { isSetUp: true, keepsAdapter: result.setup === null });
     return {
       setup: result.setup,
       ...(result.setup ? { observed } : {}),
       notCovered: result.notCovered,
-      notes: result.notes,
-      // A refusal can explain an inferred gap, but a selected suite still needs its own filter notice.
-      notRun: [
-        ...notRun.filter((item) => !inferred.has(item) || !coveredByExtra(item)),
-        ...extraNotRun,
-      ],
+      notes: result.notes.map((note) => wholeSuiteAdvice(note, beside)) as readonly string[],
+      notRun: left.map((item): TestsNotRun => ({
+        ...item,
+        reason: wholeSuiteAdvice(item.reason, beside),
+      })),
       ...(adapter === 'python' && result.setup
         ? { retained: retainedPython(observed, result.setup) }
         : {}),
@@ -1171,12 +1211,40 @@ function recognized(
           const primary = titles[0]!;
           const sample = covered[0]?.answer.commands[0];
           const label = titles.length === 1 ? `${primary} ` : '';
+          // "dotnet test" without a project runs the whole solution.
+          const hint = hintForTechnology(primary, sample);
           throw new CliRefusal(
             'stack_unsupported',
-            `Found ${total} ${label}test commands, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${hintForTechnology(primary, sample)}`,
+            `Found ${total} ${label}test commands, and Temrax runs at most ${MAXIMUM_COMMANDS} test commands. ${titles.length === 1 && primary === '.NET' ? hint : wholeSuiteAdvice(hint, suites(notRun))}`,
           );
         }
       }
+      // Tests without a project file have no answer of a preset. The message names each folder.
+      const alsoFound = error.message.split('matches a Python test filename').length - 1;
+      // A refused project, or such a folder, already accounts for the tests inferred there.
+      const others = notRun.filter(
+        (item) =>
+          !inferred.has(item) ||
+          !(
+            (alsoFound > 0 && item.technology === 'Python') ||
+            refused.some(
+              ({ project: { preset, folder } }) =>
+                preset.title === item.technology &&
+                (folder === '.' || `${item.folder}/`.startsWith(`${folder}/`)),
+            )
+          ),
+      );
+      const found = suites(others, { alsoFound });
+      const advice = wholeSuiteAdvice(error.message, found);
+      if (advice === error.message) throw error;
+      // The request is for all suites, so it also names those that the refusal does not.
+      const unnamed = new Set(
+        others
+          .filter((item) => !isLockNotice(item))
+          .map(({ technology, folder }) => `${technology} tests in "${folder}"`),
+      );
+      const also = unnamed.size > 0 ? ` Temrax also found ${[...unnamed].join(', ')}.` : '';
+      throw new CliRefusal(error.code, advice + also);
     }
     // Without any other test, tailor the guidance to the recognized technology rather than another language.
     if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown') throw error;
@@ -1196,11 +1264,16 @@ function recognized(
             ? (dotnetMtpHint(root, targetFolder, paths, notRun) ?? hintForTechnology('.NET'))
             : hintForTechnology(titles[0]!)
           : generalCommandHint();
-      const commandHint = inFolder(hint, targetFolder);
+      const found = suites(notRun);
+      const commandHint = wholeSuiteAdvice(inFolder(hint, targetFolder), found);
+      const left = notRun.map((item) => ({
+        ...item,
+        reason: wholeSuiteAdvice(item.reason, found),
+      }));
       // The preset found tests. Keep its setup instructions, without a second command
       // that omits the converter or suggests swift test for an Xcode target.
       if (notRun.length > 0 && withoutTests.length === 0) {
-        const steps = notRunLines(notRun, true);
+        const steps = notRunLines(left, true);
         const hasSetup = notRun.some(
           ({ technology }) => technology === 'Dart or Flutter' || technology === 'Elixir',
         );
@@ -1210,11 +1283,11 @@ function recognized(
               ? 'Give the Xcode test command with --test-command and its JUnit XML report with --test-reports. If your build writes an Xcode result bundle, convert it to JUnit XML first.'
               : commandHint,
           );
-        throw new SetupRefusal(error.code, steps.join(' '), notRun);
+        throw new SetupRefusal(error.code, steps.join(' '), left);
       }
       const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "${temraxCommand('init')}" again, or ${lowercaseFirst(commandHint)}`;
-      const parts = notRun.length > 0 ? [base, ...notRunLines(notRun, true)] : [base];
-      throw new SetupRefusal(error.code, parts.join(' '), notRun);
+      const parts = notRun.length > 0 ? [base, ...notRunLines(left, true)] : [base];
+      throw new SetupRefusal(error.code, parts.join(' '), left);
     }
     if (notRun.length === 0) throw error;
     throw new SetupRefusal(
@@ -1487,8 +1560,10 @@ async function stackSettings(
           .map(({ project }) => project.preset.title),
       ),
     ];
-    const presetHint =
-      presetTitles.length === 1 ? hintForTechnology(presetTitles[0]!) : generalCommandHint();
+    const presetHint = wholeSuiteAdvice(
+      presetTitles.length === 1 ? hintForTechnology(presetTitles[0]!) : generalCommandHint(),
+      { count: setup.commands.length + notRun.length, isReplaceable: true, isSetUp: false },
+    );
     return {
       ...withCommands(setup, presetNotes, { fromCaller: false, hint: presetHint }),
       profiles: [

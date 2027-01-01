@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -539,7 +539,10 @@ test('classic test assemblies and packages are named beside a working project', 
     assert.ok(
       typeof refusal === 'string' &&
         refusal.includes('Tests/Old.csproj') &&
-        refusal.includes('./test-framework.cmd'),
+        refusal.includes('Commit test-framework.cmd') &&
+        // App.csproj has tests too, so there is no line for this project alone.
+        /one command that runs all suites together/u.test(refusal) &&
+        !refusal.includes('--test-command "'),
     );
   }
   for (const id of ['NUnit', 'MSTest.TestFramework', 'xunit']) {
@@ -552,11 +555,23 @@ test('classic test assemblies and packages are named beside a working project', 
   }
 });
 
-test('classic refusal beside Node gives a working explicit setup line for a tracked wrapper', async (t) => {
+test('classic refusal gives a working explicit setup line for a tracked wrapper, and none beside Node tests', async (t) => {
   const { root, host, lines } = makeHost(t);
-  const folder = makeRepository(root, {
+  const mixed = makeRepository(mkdtempSync(join(root, 'mixed-')), {
     'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
     'test/sum.test.js': '',
+    'old/Legacy.csproj': '<Project><ItemGroup><Reference Include="xunit" /></ItemGroup></Project>',
+    'old/LegacyTest.cs': '',
+    'old/MoreTest.cs': '',
+    'test-framework.cmd': '@exit /b 1',
+  });
+  // The line would end the Node tests.
+  assert.equal(await run(['init', '--repository', mixed], host), EXIT.refused);
+  const beside = JSON.parse(lines.at(-1)!).message;
+  assert.match(beside, /Legacy\.csproj.*one command that runs all suites together/u);
+  assert.doesNotMatch(beside, /temrax init --test-command/u);
+
+  const folder = makeRepository(root, {
     'old/Legacy.csproj': '<Project><ItemGroup><Reference Include="xunit" /></ItemGroup></Project>',
     'old/LegacyTest.cs': '',
     'old/MoreTest.cs': '',

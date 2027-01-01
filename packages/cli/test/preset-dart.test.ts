@@ -228,5 +228,10 @@ test('mixed repository: Java Maven back end beside a Flutter app configures Mave
     answer.notRun?.map(({ technology, folder: dir, file }) => ({ technology, folder: dir, file })),
     [{ technology: 'Dart or Flutter', folder: 'mobile', file: 'mobile/pubspec.yaml' }],
   );
-  assert.match(answer.notRun![0]!.reason, /junitreport.*FLUTTER_ROOT/u);
+  // A command for Flutter alone would end the Maven tests.
+  assert.match(
+    answer.notRun![0]!.reason,
+    /junitreport.*one command that runs all suites together.*everything that Temrax runs today/u,
+  );
+  assert.doesNotMatch(answer.notRun![0]!.reason, /--test-command/u);
 });

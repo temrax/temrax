@@ -1574,7 +1574,7 @@ test('init tailors the 64-command hint to the technology', async (t) => {
   assert.equal(cli65Res.exit, EXIT.refused);
   assert.ok(cli65.untouched());
 
-  // 65 Go modules: refusal names Go and shows a go test example rather than Maven.
+  // 65 Go modules: refusal names Go and asks for one command. An example for one module is a part.
   const goFiles: Record<string, string> = {};
   for (let i = 1; i <= 65; i++) {
     const mod = `mod-${String(i).padStart(2, '0')}`;
@@ -1586,7 +1586,8 @@ test('init tailors the 64-command hint to the technology', async (t) => {
   assert.equal(tooMany.exit, EXIT.refused);
   assert.equal(tooMany.answer.refusal, 'stack_unsupported');
   assert.match(tooMany.answer.message, /Found 65 Go test commands, and Temrax runs at most 64/u);
-  assert.match(tooMany.answer.message, /go test -json/u);
+  assert.match(tooMany.answer.message, /one command that runs all suites together/u);
+  assert.doesNotMatch(tooMany.answer.message, /go test/u);
   assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
 
   // 65 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.

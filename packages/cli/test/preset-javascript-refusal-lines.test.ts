@@ -345,7 +345,7 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   assert.equal(rwApplied.exit, EXIT.passed, JSON.stringify(rwApplied.answer));
 });
 
-test('V1.300: refused monorepos emit exact workspace copyable lines (complete up to 6 members, first member with count above 6) and round-trip through init', async (t) => {
+test('V1.300: refused monorepos emit exact workspace copyable lines (complete up to 6 members, none above 6) and round-trip through init', async (t) => {
   // 1. Lerna monorepo with --since (dynamic git filter) stays refused and emits all 3 member commands
   const lerna = project(t, {
     'package.json': JSON.stringify({
@@ -471,7 +471,7 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(cherryApplied.exit, EXIT.passed, JSON.stringify(cherryApplied.answer));
   assert.equal(cherry.stack().commands?.length, 2);
 
-  // 5. Bun workspace with custom root script (>6 members) stays refused and emits first member + count
+  // 5. Bun workspace with custom root script (>6 members) stays refused and asks for one command
   const opencodeFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'opencode-shape',
@@ -492,13 +492,12 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   const ocRefused = await opencode.init();
   assert.equal(ocRefused.exit, EXIT.refused);
   const ocMsg = String(ocRefused.answer.message);
+  // A line for one package would leave out the tests of the other six.
   assert.match(
     ocMsg,
-    /--test-command "bun run test --reporter=junit --reporter-outfile=\{reports\}\/bun-packages-ai\.xml" --test-reports "\{reports\}\/bun-packages-ai\.xml" --test-folder packages\/ai\./u,
+    /Packages with a test script: packages\/ai, .* and 2 more\. Name one command that runs all suites together/u,
   );
-  assert.match(ocMsg, /6 other workspace packages/u);
-  const ocApplied = await opencode.init(...extractCopyableFlags(ocMsg));
-  assert.equal(ocApplied.exit, EXIT.passed, JSON.stringify(ocApplied.answer));
+  assert.doesNotMatch(ocMsg, /--test-command "/u);
 
   // 6. Workspace members invoking tracked shell `exec .../mocha "$@"` wrapper (open-api shape)
   const openApi = project(t, {
@@ -648,9 +647,12 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const piRefused = await piShape.init();
   assert.equal(piRefused.exit, EXIT.refused);
   const piMsg = String(piRefused.answer.message);
-  assert.match(piMsg, /--workspace=packages\/agent run test -- --reporter=junit/u);
-  const piApplied = await piShape.init(...extractCopyableFlags(piMsg));
-  assert.equal(piApplied.exit, EXIT.passed, JSON.stringify(piApplied.answer));
+  // Only one of the two packages has a line of its own, so there is none.
+  assert.match(
+    piMsg,
+    /packages\/agent, apps\/p2\. Name one command that runs all suites together/u,
+  );
+  assert.doesNotMatch(piMsg, /--test-command "/u);
 
   // 6. Workspace members with unbuilt compiled targets (`out/*.test.js`) are never emitted;
   //    live-server wrappers (`start-server-and-test`) do not emit unserved workspace tests.

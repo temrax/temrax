@@ -176,13 +176,21 @@ test('an example for a project inside another one names the whole way to it', as
       },
     ],
   ] as [string, Files][]) {
+    // Beside Go tests the line for one folder would end them, so there is none.
     const one = project(t, { ...go, ...files });
     const { answer } = await one.init();
     const { reason } =
       answer.notRun.find((left: { folder: string }) => left.folder === folder) ?? {};
-    const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(reason ?? '')?.[0];
-    assert.ok(example, `${folder}: ${JSON.stringify(answer)}`);
-    const fresh = project(t, { ...go, ...files });
+    assert.match(reason, /one command that runs all suites together/u, folder);
+    assert.doesNotMatch(reason, /--test-command/u, folder);
+    if (folder.startsWith('web/')) continue;
+    // Alone it has its line, with the whole way to it.
+    const alone = await project(t, files).init();
+    const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(
+      alone.answer.message ?? alone.answer.notRun?.[0]?.reason ?? '',
+    )?.[0];
+    assert.ok(example, `${folder}: ${JSON.stringify(alone.answer)}`);
+    const fresh = project(t, files);
     const typed = await fresh.init(...commandWords(example)!);
     assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);
     assert.deepEqual(

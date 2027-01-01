@@ -193,7 +193,8 @@ precedence) support:
 
 `temrax init` refuses unsupported setups early with a copyable `--test-command` / `--test-reports`
 example (see [Project test commands](../design/test-commands.md) for all flags, such as
-`npx temrax init --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/web.xml" --test-reports "{reports}/web.xml"`):
+`npx temrax init --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/web.xml" --test-reports "{reports}/web.xml"`).
+With other suites beside it, setup asks for one command that runs all suites together. Refused are:
 
 - **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `-b`/`--bail`,
   `--outputFile`, `--reporter`, `--test-reporter`, `--update-snapshots=all`).

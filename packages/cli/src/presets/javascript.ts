@@ -84,6 +84,7 @@ import {
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
 import { type NotRun, type PresetAnswer, type PresetCommand, type PresetProject } from './types.ts';
+import { wholeSuiteAdvice } from './whole-suite.ts';
 
 export { javascriptExternalNote } from './javascript-project.ts';
 
@@ -1752,6 +1753,10 @@ function formatOmittedSteps(items: readonly string[]): string {
   if (items.length <= 6) return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
   return `${items.slice(0, 5).join(', ')}, and ${items.length - 5} other steps`;
 }
+
+/** The refusal names the largest nested project. A line for it alone would leave out the others. */
+const nestedRefusal = (refusal: string, count: number) =>
+  wholeSuiteAdvice(refusal, { count, isReplaceable: true, isSetUp: false });
 
 function splitShellSegments(script: string): string[] {
   const segments: string[] = [];
@@ -3641,7 +3646,7 @@ function planCommands(
       const largest = [...nested].sort(
         (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
       )[0]!;
-      return largest.refusal;
+      return nestedRefusal(largest.refusal, nested.length + (effectiveMainTestFiles > 0 ? 1 : 0));
     }
     for (const entry of nested) {
       notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
@@ -4456,7 +4461,10 @@ function planNestedSubprojects(
     const largest = [...skipped].sort(
       (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
     )[0]!;
-    return largest.refusal;
+    return nestedRefusal(
+      largest.refusal,
+      skipped.length + kept.length + (mainTestFiles > 0 ? 1 : 0),
+    );
   }
   return { commands: [], environment: [] };
 }

@@ -132,7 +132,7 @@ test('repeat setup counts root pytest and flags only the uncovered frontend', as
   assert.equal(again.shown.match(/"web"/gu)?.length, 1);
 });
 
-test('nested setup warns before an example can replace the root suite', async (t) => {
+test('nested setup asks for one command instead of a line that replaces the root suite', async (t) => {
   const p = trackedProject(t, {
     'package.json': '{"scripts":{"test":"node --test test/*.test.js"}}',
     'test/add.test.js': '',
@@ -144,13 +144,16 @@ test('nested setup warns before an example can replace the root suite', async (t
   const reason: string = first.answer.notRun.find(
     (entry: { folder: string }) => entry.folder === 'web',
   ).reason;
-  assert.match(reason, /every suite.*replace.*root.*--test-command .*--test-folder web/iu);
+  assert.match(reason, /one command that runs all suites together.*everything.*runs today/u);
+  assert.doesNotMatch(reason, /--test-command/u);
   assert.ok(first.shown.includes(reason));
 
   const root = commandWords(
     '--test-command "node --test --test-reporter=junit test/*.test.js" --test-reports stdout --test-folder .',
   );
-  const nested = commandWords(reason.slice(reason.indexOf('--test-command')));
+  const nested = commandWords(
+    '--test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml" --test-folder web',
+  );
   assert.ok(root && nested);
   const both = await p.init(...root, ...nested);
   assert.equal(both.exit, EXIT.passed, JSON.stringify(both.answer));

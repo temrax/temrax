@@ -10,6 +10,7 @@ import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { TestsNotRun } from './presets/index.ts';
 import type { PresetCommand } from './presets/types.ts';
+import { wholeSuiteAdvice } from './presets/whole-suite.ts';
 import { gitExecutable } from './settings.ts';
 import { shellWord } from './shell-word.ts';
 
@@ -47,6 +48,7 @@ export const GENERAL_COMMAND_HINT =
   'Check your CI settings for the test command (--test-command) and the JUnit XML file it writes (--test-reports). If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
 
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
+export const isPythonTest = (path: string) => PYTHON_TEST.test(path);
 
 const SHELL_TEST = /(?:^|\/)(?:test(?:[-_.][^/]*)?|[^/]+[-_.]test|tests?\/run)\.sh$/u;
 
@@ -132,6 +134,24 @@ export const planningAdvice = (isNew: boolean, init: string): string =>
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
 
+const DOTNET_PROJECT = /\.(?:cs|fs|vb)proj$/iu;
+
+/** The .NET projects that hold tests, by their own name or by the name of a file that is theirs. */
+function dotnetTestProjects(paths: readonly string[]): number {
+  const projects = paths.filter((path) => DOTNET_PROJECT.test(path));
+  const owners = new Set(
+    projects.filter((path) => /(?:tests?|specs?)\.\w+$/iu.test(posix.basename(path))),
+  );
+  for (const path of paths) {
+    if (!/(?:tests?|specs?)\.(?:cs|fs|vb)$/iu.test(path)) continue;
+    const owner = projects
+      .filter((project) => path.startsWith(`${posix.dirname(project)}/`))
+      .sort((a, b) => b.length - a.length)[0];
+    if (owner !== undefined) owners.add(owner);
+  }
+  return owners.size;
+}
+
 /** Returns a Microsoft.Testing.Platform TRX hint when `global.json` selects MTP, else `null`. */
 export function dotnetMtpHint(
   root: string,
@@ -171,9 +191,7 @@ export function dotnetMtpHint(
     if (dotnetFile) {
       let dir = posix.dirname(dotnetFile);
       while (dir !== '' && dir !== '.') {
-        const hit = paths.find(
-          (path) => posix.dirname(path) === dir && /\.(?:cs|fs|vb)proj$/iu.test(path),
-        );
+        const hit = paths.find((path) => posix.dirname(path) === dir && DOTNET_PROJECT.test(path));
         if (hit) return hit;
         const parent = posix.dirname(dir);
         if (parent === dir) break;
@@ -217,7 +235,10 @@ export function dotnetMtpHint(
   const command =
     projectWords ??
     'dotnet test --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx';
-  return `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "${command}" --test-format trx --test-reports "{reports}/dotnet.trx".`;
+  return wholeSuiteAdvice(
+    `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "${command}" --test-format trx --test-reports "{reports}/dotnet.trx".`,
+    { count: dotnetTestProjects(paths), isReplaceable: true, isSetUp: false },
+  );
 }
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {

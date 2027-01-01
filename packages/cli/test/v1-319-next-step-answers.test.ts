@@ -401,7 +401,7 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
     JSON.stringify(nestedCfg.evidence.stack.commands[0].args),
   );
 
-  // Two nested .NET folders under a root global.json run from repo root and keep the folder prefix in --project.
+  // A nested .NET folder under a root global.json runs from repo root and keeps the folder prefix in --project.
   const multi = makeHost(t);
   writeFiles(multi.root, {
     'global.json': JSON.stringify({
@@ -413,11 +413,6 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
     'a/My Tests/App.Tests.csproj':
       '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
     'a/My Tests/UnitTests.cs': 'public class UnitTests { [Fact] public void Passes() {} }\n',
-    'b/Directory.Build.targets':
-      '<Project><Import Project="eng/$(ProjectType).targets" /></Project>\n',
-    'b/Other.Tests/Other.Tests.csproj':
-      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
-    'b/Other.Tests/OtherTests.cs': 'public class OtherTests { [Fact] public void Passes() {} }\n',
   });
   git(multi.root, ['init', '--quiet', '--initial-branch', 'main']);
   git(multi.root, ['add', '--all']);

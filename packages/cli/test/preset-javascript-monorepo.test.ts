@@ -68,13 +68,16 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
       (entry) =>
         entry.folder === '.github/actions/check' &&
         entry.file === '.github/actions/check/package.json' &&
-        entry.reason.includes('--test-folder .github/actions/check'),
+        /^is a \.github helper package with tests .* one command that runs all suites together/u.test(
+          entry.reason,
+        ) &&
+        !entry.reason.includes('--test-command'),
     ),
     JSON.stringify(ghRes.answer.notRun),
   );
 
   // 2. Side nested project with <= test files than main part does NOT stop init and is named in notRun
-  //    with folder, file, true reason, and fitting --test-command ... --test-folder line (not Jest).
+  //    with folder, file, true reason, and a request for one command, since a line for it alone would end the main tests.
   const sideSmaller = project(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
@@ -104,11 +107,11 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.equal(sideNotRun.length, 2, JSON.stringify(sideNotRun));
   assert.equal(sideNotRun[0]!.folder, 'scripts/bridge');
   assert.equal(sideNotRun[0]!.file, 'scripts/bridge/package.json');
-  assert.match(sideNotRun[0]!.reason, /no test script.*--test-folder scripts\/bridge/u);
+  assert.match(sideNotRun[0]!.reason, /no test script.*one command that runs all suites together/u);
   assert.doesNotMatch(sideNotRun[0]!.reason, /\bjest\b/u);
   assert.equal(sideNotRun[1]!.folder, 'sdks/vscode');
   assert.equal(sideNotRun[1]!.file, 'sdks/vscode/package.json');
-  assert.match(sideNotRun[1]!.reason, /bun test.*--test-folder sdks\/vscode/u);
+  assert.match(sideNotRun[1]!.reason, /one command that runs all suites together/u);
 
   // 3. Refusal twin (Rule 1 boundary): nested project with strictly MORE test files than main refuses,
   //    naming the nested folder and its own runner (not root's runner).
@@ -130,7 +133,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.equal(largerRes.exit, EXIT.refused, JSON.stringify(largerRes.answer));
   assert.match(
     String(largerRes.answer.message),
-    /nested JavaScript project.*subapp.*node --test.*--test-folder subapp/u,
+    /nested JavaScript project.*subapp.*one command that runs all suites together/u,
   );
 
   // 4. Rule 3 (main part first): when main test script fails, refuse speaking about main, never side folder.
@@ -212,7 +215,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.match(String(rootLargerRes.answer.message), /tests\/one\.test\.mjs/u);
 
   // 6. Nested deno.json with fewer/equal test files goes to notRun; root deno.json still refuses.
-  const nestedDeno = decideProject(t, {
+  const nestedDeno = project(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -229,7 +232,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
     (denoRes.answer.notRun as { folder: string; reason: string }[]).some(
       (entry) =>
         entry.folder === 'adapters/deno' &&
-        /deno test.*--test-folder adapters\/deno/u.test(entry.reason),
+        /one command that runs all suites together/u.test(entry.reason),
     ),
   );
 });
@@ -606,7 +609,7 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
       (entry) =>
         entry.folder === 'e2e' &&
         /not selected by the root "test" script/u.test(entry.reason) &&
-        entry.reason.includes('--test-folder e2e'),
+        /one command that runs all suites together/u.test(entry.reason),
     ),
     JSON.stringify(skRes.answer.notRun),
   );

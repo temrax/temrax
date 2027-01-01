@@ -702,6 +702,7 @@ function mostlyLeft(
   left: readonly string[],
   workspace: Workspace | null,
   read: PresetProject['read'],
+  hasOwnTests: boolean,
 ): string {
   const more = left.length - SHOWN_FOLDERS;
   const folders = left.slice(0, SHOWN_FOLDERS).join(', ') + (more > 0 ? ` and ${more} more` : '');
@@ -710,8 +711,9 @@ function mostlyLeft(
     isExcluded(folder, workspace) ||
     table(declarations(read(posix.join(folder, 'Cargo.toml')) ?? ''), '[workspace]') !== null;
   const hasOmitted = left.some((folder) => !isIndependent(folder));
-  const firstFolder = left[0];
-  const exampleLine = firstFolder !== undefined ? nextestInitLine(false, '', firstFolder) : null;
+  // A line for one folder would leave out the others and the workspace itself.
+  const exampleLine =
+    left.length === 1 && !hasOwnTests ? nextestInitLine(false, '', left[0]!) : null;
   const example = exampleLine !== null ? ` For example: \`${exampleLine}\`.` : '';
   const guidance = hasOmitted
     ? 'Otherwise check workspace membership in Cargo.toml first: either add those crates to [workspace].members and run temrax init again, ' +
@@ -914,7 +916,7 @@ export function commands(project: PresetProject): PresetAnswer {
     testedOutside.some((folder) => isWithin(folder, parent)),
   );
   if (left.length > 0 && testFiles(testedOutside) > testFiles(selected.keys()))
-    return mostlyLeft(left, workspace, project.read);
+    return mostlyLeft(left, workspace, project.read, testFiles(selected.keys()) > 0);
   if (names.size === 0)
     return `The workspace in Cargo.toml names no member with a package here. ${usage}`;
   const locked = tracked.has('Cargo.lock');

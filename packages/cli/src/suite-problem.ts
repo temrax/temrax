@@ -57,8 +57,11 @@ function fixedChecks(root: string, required: readonly CheckKind[]) {
  * hand, or `null`. The command replaces the whole saved setup, so it is safe only when the built-in
  * adapter runs nothing but the tests of `folder`, and setup accepts it only for its own defaults.
  */
-export function switchStop(root: string, folder = '.'): string | null {
-  const saved = readIn(root)('temrax.config.json');
+export function switchStop(
+  root: string,
+  folder = '.',
+  saved = readIn(root)('temrax.config.json'),
+): string | null {
   // Without a setup nothing is checked yet.
   if (saved === null) return null;
   const say = (why: string, hand: string) =>

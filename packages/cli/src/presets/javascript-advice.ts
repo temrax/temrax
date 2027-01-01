@@ -43,6 +43,7 @@ import {
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
 import type { PresetCommand, PresetProject } from './types.ts';
+import { ONE_COMMAND } from './whole-suite.ts';
 
 const MAX_COPYABLE_WORKSPACE_COMMANDS = 6;
 
@@ -801,9 +802,14 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
     });
   }
   if (emittedPairs.length === 0) return null;
+  // A line for some of the packages would leave out the tests of the others.
+  if (unexpanded.length > 0 || emittedPairs.length > MAX_COPYABLE_WORKSPACE_COMMANDS) {
+    const folders = [...emittedPairs.map(({ folder }) => folder), ...unexpanded];
+    const more = folders.length - 5;
+    return `Packages with a test script: ${folders.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${ONE_COMMAND}`;
+  }
 
-  const chosen =
-    emittedPairs.length <= MAX_COPYABLE_WORKSPACE_COMMANDS ? emittedPairs : [emittedPairs[0]!];
+  const chosen = emittedPairs;
   const formatted = formatCommandOptions(chosen.map((entry) => entry.command));
   if ('value' in formatted) return null;
 
@@ -815,35 +821,17 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
   const envPart = browserNeedsPlaywright ? ' --test-environment PLAYWRIGHT_BROWSERS_PATH' : '';
 
   const notes: string[] = [];
-  if (emittedPairs.length > MAX_COPYABLE_WORKSPACE_COMMANDS) {
-    const rest = emittedPairs.slice(1);
-    const sample = rest
-      .slice(0, 2)
-      .map((entry) => `"${entry.folder}"`)
-      .join(' and ');
-    const needsFolder = Boolean(chosen[0]!.command.cwd && chosen[0]!.command.cwd !== '.');
-    const pretestNote = isRealTestScript(rootScripts['pretest'])
-      ? ' Root "pretest" is not part of it.'
-      : '';
+  const extras: string[] = [];
+  if (isRealTestScript(rootScripts['pretest'])) extras.push('"pretest"');
+  if (/uses dynamic filter "([^"]+)"/u.test(refusal)) {
+    const filterName = /uses dynamic filter "([^"]+)"/u.exec(refusal)![1]!;
     notes.push(
-      `This runs only "${chosen[0]!.folder}"; ${rest.length} other workspace packages (such as ${sample}) also have runnable test scripts — repeat --test-command and --test-reports${needsFolder ? ' and --test-folder' : ''} for each package you want to verify.${pretestNote}`,
+      `This covers ${chosen.map((c) => `"${c.folder}"`).join(', ')}; drop any package outside filter "${filterName}".`,
     );
-  } else {
-    const extras: string[] = [];
-    if (isRealTestScript(rootScripts['pretest'])) extras.push('"pretest"');
-    if (unexpanded.length > 0) {
-      extras.push(...unexpanded.map((folder) => `"${folder}"`));
-    }
-    if (/uses dynamic filter "([^"]+)"/u.test(refusal)) {
-      const filterName = /uses dynamic filter "([^"]+)"/u.exec(refusal)![1]!;
-      notes.push(
-        `This covers ${chosen.map((c) => `"${c.folder}"`).join(', ')}; drop any package outside filter "${filterName}".`,
-      );
-    } else if (extras.length > 0) {
-      notes.push(
-        `This runs only ${formatOmittedSteps(chosen.map((c) => `"${c.folder}"`))}; ${formatOmittedSteps(extras)} ${extras.length === 1 ? 'is' : 'are'} not part of it.`,
-      );
-    }
+  } else if (extras.length > 0) {
+    notes.push(
+      `This runs only ${formatOmittedSteps(chosen.map((c) => `"${c.folder}"`))}; ${formatOmittedSteps(extras)} ${extras.length === 1 ? 'is' : 'are'} not part of it.`,
+    );
   }
   const suffix = notes.length > 0 ? ` ${notes.join(' ')}` : '';
   return `Name its test command, for example ${formatted.options}${envPart}.${suffix}`;
