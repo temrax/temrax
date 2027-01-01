@@ -23,6 +23,94 @@ function plan(scripts: Record<string, string>, extra: Record<string, string> = {
   });
 }
 
+test('identical config files in different folders can load different relative imports', () => {
+  const config = "import base from './base'; export default base;";
+  assert.deepEqual(
+    plan(
+      {
+        test: 'vitest run -c a/vitest.config.ts',
+        'test:other': 'vitest run -c b/vitest.config.ts',
+      },
+      {
+        'a/vitest.config.ts': config,
+        'b/vitest.config.ts': config,
+        'a/base.ts': "export default { test: { environment: 'node' } }",
+        'b/base.ts': "export default { test: { environment: 'jsdom' } }",
+      },
+    ),
+    ['test', 'test:other'],
+  );
+});
+
+test('a filtered Vitest run keeps coverage thresholds imported by the config', () => {
+  assert.deepEqual(
+    plan(
+      { test: 'vitest run src', 'test:coverage': 'vitest run src --coverage' },
+      {
+        'src/a.test.ts': '',
+        'vitest.config.ts': "import base from './base'; export default base;",
+        'base.ts': 'export default { test: { coverage: { thresholds: { lines: 90 } } } }',
+      },
+    ),
+    ['test', 'test:coverage'],
+  );
+});
+
+test('Vitest prefers its own config over Vite and resolves the default only once', () => {
+  assert.deepEqual(
+    plan(
+      {
+        test: 'vitest run',
+        'test:app': 'vitest run --config vite.config.ts',
+        'test:alias': 'vitest run --config ./vitest.config.ts',
+      },
+      {
+        'vite.config.ts': "export default { test: { environment: 'jsdom' } }",
+        'vitest.config.ts': 'export default {}',
+      },
+    ),
+    ['test', 'test:app'],
+  );
+});
+
+test('a Vitest root changes where the implicit configuration is found', () => {
+  assert.deepEqual(
+    plan(
+      {
+        test: 'vitest run --root app',
+        'test:other': 'vitest run --root app --config ../vitest.config.ts',
+        'test:alias': 'vitest run --config vitest.config.ts --root app',
+      },
+      {
+        'vitest.config.ts': 'export default {}',
+        'app/vitest.config.ts': 'export default {}',
+        'app/a.test.ts': '',
+      },
+    ),
+    ['test', 'test:other'],
+  );
+});
+
+test('Vitest scripts in different packages resolve the same config name locally', () => {
+  const unit = 'vitest run --config vitest.unit.config.ts';
+  const root = { test: 'vitest run', 'test:unit': unit };
+  assert.deepEqual(
+    plan(root, {
+      'package.json': JSON.stringify({
+        private: true,
+        scripts: root,
+        workspaces: ['packages/*'],
+        devDependencies: { vitest: '4.1.10' },
+      }),
+      'packages/a/package.json': JSON.stringify({ name: 'a', scripts: { 'test:unit': unit } }),
+      'vitest.unit.config.ts': 'export default {}',
+      'packages/a/vitest.unit.config.ts': "export default { test: { environment: 'jsdom' } }",
+      'packages/a/a.test.ts': '',
+    }),
+    ['test', 'test:unit', 'test:unit'],
+  );
+});
+
 test('keep both Vitest project groups, each without its visible-window repeat', () => {
   const first = 'vitest --project alpha --project beta';
   const second = 'vitest --project gamma --project delta';
@@ -45,7 +133,7 @@ test('prefer the headless command even if the visible window was planned first',
   );
 });
 
-test('a Vitest coverage alias does not repeat the wrapped unit suite', () => {
+test('a Vitest coverage alias keeps the forwarded coverage flag beside the wrapped unit suite', () => {
   assert.deepEqual(
     plan({
       test: 'pnpm test:node',
@@ -53,7 +141,7 @@ test('a Vitest coverage alias does not repeat the wrapped unit suite', () => {
       'test:unit': 'cross-env TZ=UTC vitest',
       'test:coverage:page': 'pnpm test:unit run --coverage --coverage.reporter html',
     }),
-    ['test:node'],
+    ['test:node', 'test:unit'],
   );
 });
 
@@ -67,7 +155,7 @@ test('a different worker count and repeated Jest reporters do not add a CI suite
   );
 });
 
-test('a full run covers the exclusion but keeps the other configuration', () => {
+test('a full run keeps both a different selection and another configuration', () => {
   assert.deepEqual(
     plan(
       {
@@ -77,7 +165,7 @@ test('a full run covers the exclusion but keeps the other configuration', () => 
       },
       { 'other.ts': 'export default {}' },
     ),
-    ['test', 'test:other'],
+    ['test', 'test:other', 'test:subset'],
   );
 });
 
@@ -96,7 +184,6 @@ for (const [runner, option] of [
   ['vitest', '--coverage.clean=false'],
   ['vitest', '--browser.headless=true'],
   ['vitest', '--browser.headless false'],
-  ['vitest', '--exclude slow/**'],
 ] as const) {
   test(`${runner} ${option} does not conceal a different shard`, () => {
     assert.deepEqual(plan({ test: runner, 'test:extra': runner + ' ' + option }), ['test']);
@@ -151,13 +238,15 @@ test('coverage switches, file filters and unknown coverage options stay distinct
   );
 });
 
-test('Vitest exclusions only narrow the same unrestricted configuration', () => {
+test('Vitest keeps distinct exclusion patterns and configurations', () => {
   const exclude = '--exclude=slow/**';
   const full = 'vitest --config one.ts';
   const filtered = full + ' ' + exclude;
   const files = { 'one.ts': 'export default {}', 'two.ts': 'export default {}' };
-  assert.deepEqual(plan({ test: full, 'test:part': filtered }, files), ['test']);
+  assert.deepEqual(plan({ test: filtered, 'test:part': filtered }, files), ['test']);
   for (const [first, second] of [
+    [full, filtered],
+    [full, full + ' --exclude slow/** --shard=2/3'],
     [filtered, full],
     [full + ' --shard=1/2', filtered],
     [full, 'vitest --config two.ts ' + exclude],
@@ -256,7 +345,7 @@ test('a full Jest suite keeps its script unless the project requires coverage', 
   );
   assert.deepEqual(
     plan({ test: 'vitest --silent=false', 'test:coverage': 'vitest --silent=false --coverage' }),
-    ['test'],
+    ['test', 'test:coverage'],
   );
   assert.deepEqual(
     plan({ test: 'jest --silent=false', 'test:more': 'jest --silent --shard=1/2' }),
@@ -344,6 +433,6 @@ test('a headless replacement cannot discard required coverage', () => {
     plan(scripts, {
       'vitest.config.ts': 'export default {test:{coverage:{thresholds:{lines:75}}}}',
     }),
-    ['test'],
+    ['test', 'test:ci'],
   );
 });

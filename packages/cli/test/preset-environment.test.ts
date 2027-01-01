@@ -494,7 +494,8 @@ export default defineConfig((configEnv) => ({
   });
   assert.notEqual(typeof ollamaAns, 'string', String(ollamaAns));
   const ok = ollamaAns as Exclude<typeof ollamaAns, string>;
-  assert.equal(ok.commands.length, 1);
+  assert.equal(ok.commands.length, 2);
+  assert.equal(ok.commands[1]!.args![1], 'test:coverage');
   assert.equal(ok.commands[0]!.tool, 'npm');
   assert.deepEqual(ok.commands[0]!.args, [
     'run',

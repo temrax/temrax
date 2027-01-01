@@ -110,9 +110,12 @@ test('equivalent filter spellings still run once', () => {
   }
 });
 
-test('streamdown runs one Vitest suite when coverage precedes run', () => {
+test('streamdown keeps coverage when the flag precedes run', () => {
   const test = 'vitest run';
-  assert.deepEqual(plannedScripts({ test, 'test:coverage': 'vitest --coverage run' }), ['test']);
+  assert.deepEqual(plannedScripts({ test, 'test:coverage': 'vitest --coverage run' }), [
+    'test',
+    'test:coverage',
+  ]);
   assert.deepEqual(
     plannedScripts({ test, 'test:coverage': 'vitest --coverage run --project web' }),
     ['test', 'test:coverage'],

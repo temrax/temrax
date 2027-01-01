@@ -1594,7 +1594,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   });
   const vueRes = await vue.init();
   assert.equal(vueRes.exit, EXIT.passed, JSON.stringify(vueRes.answer));
-  assert.equal(vue.stack().commands!.length, 1);
+  assert.deepEqual(vue.stack().commands!.map(scriptKeyOfCommand), ['test-unit', 'test-coverage']);
   assert.deepEqual(vue.stack().commands![0]!.args, [
     '--config.manage-package-manager-versions=false',
     '--config.verify-deps-before-run=false',
@@ -1602,7 +1602,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     'test-unit',
     '--run',
     '--reporter=junit',
-    '--outputFile={reports}/javascript-test-unit.xml',
+    '--outputFile={reports}/vitest-test-unit.xml',
   ]);
   const vueNotRun = (vueRes.answer.notRun as { reason: string }[]).map((entry) => entry.reason);
   assert.ok(
@@ -2105,7 +2105,11 @@ test('READING-613: fixed cases for M1–M4, Shoulds 1–5/7–9, and end-of-pres
     'package-lock.json': NPM_LOCK_V3,
   });
   assert.ok(typeof m2Vitest !== 'string', String(m2Vitest));
-  assert.equal(m2Vitest.commands.length, 1);
+  assert.deepEqual(m2Vitest.commands.map(scriptKeyOfCommand), [
+    null,
+    'test:integration',
+    'test:unit',
+  ]);
   assert.equal(m2Vitest.commands[0]!.tool, 'npx');
   assert.ok(argsOf(m2Vitest.commands[0]!).includes('vitest'));
 
@@ -5173,7 +5177,7 @@ test('V1.192 services: JS preset forwards DOCKER_HOST when testcontainers or @te
 });
 
 test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, and gates env-bound root test:e2e', () => {
-  // 1. quickadd shape: Vitest --passWithNoTests matches test:coverage without thresholds,
+  // 1. quickadd shape: Vitest keeps test:coverage even without visible thresholds,
   //    and root test:e2e config reading a custom process.env variable goes to notRun.
   const quickadd = planPure({
     'package.json': JSON.stringify({
@@ -5194,7 +5198,7 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
     'tests/e2e/vault.test.ts': '',
   });
   assert.ok(typeof quickadd !== 'string', String(quickadd));
-  assert.deepEqual(quickadd.commands.map(scriptKeyOfCommand), ['test']);
+  assert.deepEqual(quickadd.commands.map(scriptKeyOfCommand), ['test', 'test:coverage']);
   assert.ok(
     quickadd.notRun?.some(
       (entry) =>
@@ -5204,8 +5208,7 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
     ),
   );
 
-  // Valid twin A: when vitest.config.mts defines coverage thresholds, test:coverage upgrades test
-  // instead of running both test and test:coverage; clean root test:e2e (only process.env.CI) runs.
+  // The coverage run also stays with visible thresholds, and clean root test:e2e runs.
   const quickaddWithThresholdsAndCleanE2e = planPure({
     'package.json': JSON.stringify({
       name: 'quickadd-thresholds',
@@ -5230,6 +5233,7 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
     String(quickaddWithThresholdsAndCleanE2e),
   );
   assert.deepEqual(quickaddWithThresholdsAndCleanE2e.commands.map(scriptKeyOfCommand).sort(), [
+    'test',
     'test:coverage',
     'test:e2e',
   ]);
@@ -5310,12 +5314,12 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
 
 test('Vitest scripts with the same files need the same configuration to run once', () => {
   const base = "export default { test: { include: ['test/*.test.ts'] } };";
-  const scripts = (second: string, selection = '') => {
+  const scripts = (second: string, selection = '', file = 'vitest.extra.config.ts') => {
     const plan = planPure({
       'package.json': JSON.stringify({
         scripts: {
           test: 'vitest run' + selection,
-          'test:second': 'vitest run --config vitest.extra.config.ts' + selection,
+          'test:second': 'vitest run --config ' + file + selection,
         },
         devDependencies: { vitest: '4.1.10' },
       }),
@@ -5336,8 +5340,10 @@ test('Vitest scripts with the same files need the same configuration to run once
     'test',
     'test:second',
   ]);
-  assert.deepEqual(scripts(base), ['test']);
-  assert.deepEqual(scripts(base, ' --project unit'), ['test']);
+  assert.deepEqual(scripts(base), ['test', 'test:second']);
+  for (const selection of ['', ' --project unit']) {
+    assert.deepEqual(scripts(base, selection, 'vitest.config.ts'), ['test']);
+  }
 });
 
 test('Vitest subsets and merged configurations each keep their own script', () => {

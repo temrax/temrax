@@ -2089,17 +2089,6 @@ export function vitestNestedBrowserConfig(
   return null;
 }
 
-// Equal file selections alone say nothing about setup, plugins or other suite behavior.
-export function sameVitestConfig(
-  first: string,
-  second: string,
-  read: PresetProject['read'],
-): boolean {
-  if (first === second) return true;
-  const text = read(first);
-  return text !== null && text === read(second);
-}
-
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
   jest: '--test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json"',
   vitest:

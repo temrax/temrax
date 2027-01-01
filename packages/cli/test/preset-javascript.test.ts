@@ -1138,11 +1138,12 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
   const exRes = await excalidrawShape.init();
   assert.equal(exRes.exit, EXIT.passed, JSON.stringify(exRes.answer));
   assert.equal(exRes.answer.stack, 'command');
-  assert.deepEqual(excalidrawShape.stack().commands![0]!.args, [
+  assert.equal(excalidrawShape.stack().commands![0]!.args![1], 'test:app');
+  assert.deepEqual(excalidrawShape.stack().commands![1]!.args, [
     'run',
     'test:coverage',
     '--reporter=junit',
-    '--outputFile={reports}/javascript-test-coverage.xml',
+    '--outputFile={reports}/vitest-test-coverage.xml',
   ]);
 
   // Three-step script indirection refuses cleanly.
@@ -2055,6 +2056,13 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
     {
       technology: 'JavaScript',
       folder: '.',
+      file: 'package.json',
+      reason:
+        'runs interactive or debug mode in its separate "test:watch" script, not in automated tests',
+    },
+    {
+      technology: 'JavaScript',
+      folder: '.',
       file: 'cypress.config.ts',
       reason: 'declares cypress for separate browser tests, which Temrax does not run',
     },
@@ -2069,8 +2077,7 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
       technology: 'JavaScript',
       folder: '.',
       file: 'package.json',
-      reason:
-        'runs interactive or debug mode in its separate "test:watch" script, not in automated tests',
+      reason: 'has a separate "vitest" script that Temrax does not run automatically',
     },
   ]);
 
