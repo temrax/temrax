@@ -238,8 +238,12 @@ const reviewWithWords =
   "Put the user's words, word for word, into a file outside the project and run temrax review run --request-file <file>";
 
 export const cures = {
-  noChange:
-    'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json. To test the configured commands without a change, run "temrax verify check".',
+  get checkSetup() {
+    return `Run "${temraxCommand('verify check')}" to try the configured commands in this checkout. This checks the setup without proving a delivery.`;
+  },
+  get noChange() {
+    return `${this.checkSetup} There is no change against the base. To verify a delivery, commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.`;
+  },
   scriptUnread:
     'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, specify --test-command and --test-reports during setup.',
   testsUnread:

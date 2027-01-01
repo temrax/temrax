@@ -2025,6 +2025,8 @@ export async function init(
       ? `Git has to ignore the test reports: ${reports.join(', ')}.`
       : null,
   ].flatMap((note) => (typeof note === 'string' && note ? note.split('\n') : []));
+  const firstCheck =
+    planningNote || coverageNote || topHint || mixedChoice ? null : cures.checkSetup;
   const jsonNotes = [
     ...presetNotes.filter(
       (note) =>
@@ -2038,6 +2040,7 @@ export async function init(
     JSON.stringify({
       command: 'init',
       exit: EXIT.passed,
+      ...(firstCheck ? { next: firstCheck } : {}),
       stack,
       ...(team ? { teamCheck: team.mode } : {}),
       ...(teamWarning ? { warning: teamWarning } : {}),
@@ -2103,8 +2106,8 @@ export async function init(
     pendingChecks ??
     (changes.length
       ? changed.includes(GITIGNORE)
-        ? `Next, review the setup files and .gitignore with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
-        : `Next, review the setup files with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
+        ? 'Next, review the setup files and .gitignore with your client before committing them.'
+        : 'Next, review the setup files with your client before committing them.'
       : hint || submoduleAdviceNote
         ? 'Already set up. Open the project in your client to resolve this before verification.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');
@@ -2112,6 +2115,7 @@ export async function init(
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const terminal = host.terminal?.();
   const notes = [
+    ...(firstCheck ? [firstCheck] : []),
     ...teamNotes,
     ...(mixedChoice ? [mixedChoice] : []),
     ...(hint === null
