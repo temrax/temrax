@@ -230,6 +230,7 @@ export function executionWith(
     let launchFailure: HelperFailure | undefined;
     // Set once the job's end is confirmed: from then on nothing cancels or revises that proof.
     let endConfirmed = false;
+    const capture = new AbortController();
     try {
       if (supervisor === windows) prepareJobFolder(slot);
       else mkdirSync(slot, { recursive: true, mode: 0o700 });
@@ -256,6 +257,7 @@ export function executionWith(
               closed() {
                 closed = true;
               },
+              detach: capture.signal,
             },
           });
           if (notifiedGeneration !== null) {
@@ -411,6 +413,7 @@ export function executionWith(
         throw new UnconfirmedEnd((state && helperOfState(state)) ?? helperRecordOf(error));
       throw new Error('supervisor-execution-failed');
     } finally {
+      capture.abort();
       busy = false;
     }
   });

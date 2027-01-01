@@ -114,6 +114,7 @@ import {
   redSteps,
   retriedSteps,
   timeWasUp,
+  unconfirmedEnd,
   unmatchedPytestCase,
   type VerifiedCases,
 } from './red-steps.ts';
@@ -809,6 +810,7 @@ async function causeView(
               : null,
             process.platform,
             commands.firstFailed,
+            await unconfirmedEnd(verification, places.evidence),
           );
   return {
     ...(cure === null

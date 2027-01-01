@@ -228,6 +228,7 @@ test('a job keeps its first helper failure in one record; later ones never repla
     helper: later,
   } as State);
   assert.deepEqual(unproven.state === 'unconfirmed' && unproven.helper, first);
+  assert.equal(unproven.state === 'unconfirmed' && unproven.policyBlocked, true);
   // An ending answer stays as it is; the record never decides a release.
   assert.deepEqual(withFirstCause(folder, { state: 'launch-failed' } as State), {
     state: 'launch-failed',

@@ -837,6 +837,26 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     runCure('interrupted', [], [interruptedWithOutput], [], [], 60_000) ?? '',
     /one run may take 1 minutes\./u,
   );
+  // An unconfirmed end tells the user the command may still be running, even with command answers.
+  assert.equal(
+    runCure(
+      'interrupted',
+      [],
+      [interruptedWithOutput],
+      [],
+      [],
+      null,
+      null,
+      process.platform,
+      new Map(),
+      true,
+    ),
+    cures.unconfirmedEnd,
+  );
+  assert.equal(
+    runCure('interrupted', [], undefined, [], [], null, null, process.platform, new Map(), true),
+    cures.unconfirmedEnd,
+  );
   // Red-test cures name the failing test, reason, and file without guessing about shell variables.
   for (const [commands, failures, expected] of [
     [

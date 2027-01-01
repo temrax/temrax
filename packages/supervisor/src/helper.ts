@@ -249,7 +249,10 @@ export function withFirstCause<S extends { readonly state: string }>(folder: str
   const own = (state as { readonly helper?: HelperFailureRecord }).helper;
   if (own !== undefined) recordFirstCause(folder, own);
   const first = firstCause(folder);
-  return first === undefined ? state : { ...state, helper: first };
+  if (first === undefined) return state;
+  return own?.outcome === 'policy_blocked' && first.outcome !== 'policy_blocked'
+    ? { ...state, helper: first, policyBlocked: true }
+    : { ...state, helper: first };
 }
 
 /** The ending states: the job's tree is proven gone, or its end is confirmed. */

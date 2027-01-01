@@ -430,7 +430,21 @@ async function runOperation(
     const released = await releaseHold(hold);
     const result = released.released ? runExit(outcome) : EXIT.jobBlocked;
     const exit = cancellation && result === EXIT.passed ? EXIT.domainBlocked : result;
-    host.write(JSON.stringify({ ...head, exit, ...held, run: outcome, ...released }));
+    host.write(
+      JSON.stringify({
+        ...head,
+        exit,
+        ...held,
+        run: outcome,
+        ...released,
+        ...(outcome.outcome === 'unconfirmed'
+          ? {
+              message:
+                'Temrax could not confirm that the command ended; the command may still be running.',
+            }
+          : {}),
+      }),
+    );
     return exit;
   } finally {
     process.off('SIGINT', interrupt);

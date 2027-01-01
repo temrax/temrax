@@ -344,6 +344,8 @@ export const cures = {
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
+  unconfirmedEnd:
+    'Temrax could not confirm that the command ended; the command may still be running. Wait for it to finish or end it, then run Temrax again.',
   interruptedCommand: (firstFailed: readonly string[], hasOutput: boolean) => {
     const failedPart =
       firstFailed.length === 0 ? '' : ` after ${someOf(firstFailed)} failed on the first attempt`;
@@ -585,10 +587,13 @@ export function runCure(
   platform: NodeJS.Platform = process.platform,
   /** Failed tests from the first attempt of each command, kept before a retry overwrites reports. */
   firstFailed: ReadonlyMap<string, readonly string[]> = new Map(),
+  /** Whether the run ended without a confirmed end, so the command may still be running. */
+  unconfirmed = false,
 ): string | null {
   switch (reason) {
     case 'interrupted': {
       if (limitMs !== null) return cures.timeUp(limitMs);
+      if (unconfirmed) return cures.unconfirmedEnd;
       if (commands === undefined) return null;
       const stopped = commands.filter(({ exit }) => exit === null);
       if (stopped.length === 0) return null;

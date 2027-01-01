@@ -80,6 +80,8 @@ export interface SlotSeams {
   readonly pollMs?: number;
   /** Longest wait for the file backend's state lock; 60 seconds by default. */
   readonly lockWaitMs?: number;
+  /** Longest wait without an answering look while a job runs; 30 seconds by default. */
+  readonly missedLookMs?: number;
 }
 export type AcquireRequest =
   { readonly request: 'load'; readonly lanes?: number } | { readonly request: 'exclusive' };
@@ -246,6 +248,13 @@ const reportStateEveryMs = 1000;
 /** The pause between two looks at a job that is seen running or only owes its receipt. */
 const shortPollMs = 20;
 const outputStallMs = 5000;
+// Two time limits of the longest synchronous Windows helper check (15 s) and six of `identity`
+// (5 s): one or more brief stalls under load are asked again before giving up.
+const defaultMissedLookMs = 30_000;
+// Failed looks while a job runs that may be transient (helper timeout or transient check failure).
+// Policy refusals, changed helpers, identity mismatches, unreadable records and launch/end states
+// are never in this set and end the wait at once.
+const retryableMissedLooks = new Set(['identity-unavailable', 'helper-failed']);
 const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
 const sameIdentity = (a: ProcessIdentity, b: ProcessIdentity) =>
   a.pid === b.pid && a.created === b.created;
@@ -259,6 +268,9 @@ const sameJob = (a: LoadHold['job'], b: LoadHold['job']) =>
   a === null ? b === null : b !== null && a.generation === b.generation && a.token === b.token;
 // States the supervisor resolves by itself while its helper still works.
 const settling = new Set(['starting', 'writer-outstanding', 'cleanup-pending']);
+// Settling states whose normal progress must not be aborted by an earlier transient missed look's
+// disk-persisted first cause (`cleanup-pending` is deliberately excluded so job end stays strict).
+const recoveredSettlingReasons = new Set(['starting', 'writer-outstanding']);
 // Unconfirmed ends whose helper the supervisor proved ended: the POSIX keeper is not living, the
 // Windows keeper ended without its request record. Only these let the operator release a hold.
 const helperEnded = new Set(['keeper-lost', 'witness-lost']);
@@ -284,6 +296,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
   const identity = seams.identity ?? identityProbe();
   const supervisor = seams.supervisor ?? hostSupervisor;
   const pollMs = seams.pollMs ?? 250;
+  const missedLookMs = seams.missedLookMs ?? defaultMissedLookMs;
   const resources = options.resources ?? new Map<string, BoundResource>();
   const backend =
     options.backend ??
@@ -753,6 +766,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         throw new SlotRefusal('state_unreadable');
       }
       const extra = { ...environment, ...(command.env ?? {}) };
+      const capture = new AbortController();
       let closed = false;
       let outputAt = Date.now();
       let ticket: Ticket;
@@ -760,158 +774,217 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       // The helper failure a reserved launch failed on: decisive only once the job's state is read.
       let launchFailure: HelperFailure | undefined;
       try {
-        ticket = await supervisor.start(jobDirectory(acquisition), {
-          executable: command.executable,
-          cwd: command.cwd,
-          args: command.args,
-          ...(command.inherit === false
-            ? { env: extra }
-            : Object.keys(extra).length > 0
-              ? { env: runEnvironment(extra) }
-              : {}),
-          timeoutMs: Math.min(2147483647, launchBudget),
-          capture: {
-            output(channel, bytes) {
-              if (bytes.length > 0) outputAt = Date.now();
-              options.output?.(channel, bytes);
+        try {
+          ticket = await supervisor.start(jobDirectory(acquisition), {
+            executable: command.executable,
+            cwd: command.cwd,
+            args: command.args,
+            ...(command.inherit === false
+              ? { env: extra }
+              : Object.keys(extra).length > 0
+                ? { env: runEnvironment(extra) }
+                : {}),
+            timeoutMs: Math.min(2147483647, launchBudget),
+            capture: {
+              output(channel, bytes) {
+                if (bytes.length > 0) outputAt = Date.now();
+                options.output?.(channel, bytes);
+              },
+              closed() {
+                closed = true;
+              },
+              detach: capture.signal,
             },
-            closed() {
-              closed = true;
-            },
-          },
-        });
-      } catch (error) {
-        const reserved = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
-        if (reserved === undefined || typeof reserved.slot !== 'string') {
-          // Nothing was launched: withdraw the reservation, unless the record moved on.
-          await withdraw();
-          // A helper failure before the supervisor reserved anything: the job never started.
-          if (error instanceof HelperFailure)
-            throw new SlotRefusal(error.record.outcome, error.record);
-          const reason = error instanceof Error ? error.message : '';
-          throw new SlotRefusal(
-            reason === 'occupied'
-              ? 'run_active'
-              : reason === 'identity-unavailable'
-                ? 'identity_unavailable'
-                : 'invalid_request',
-            helperRecordOf(error),
-          );
+          });
+        } catch (error) {
+          const reserved = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
+          if (reserved === undefined || typeof reserved.slot !== 'string') {
+            // Nothing was launched: withdraw the reservation, unless the record moved on.
+            await withdraw();
+            // A helper failure before the supervisor reserved anything: the job never started.
+            if (error instanceof HelperFailure)
+              throw new SlotRefusal(error.record.outcome, error.record);
+            const reason = error instanceof Error ? error.message : '';
+            throw new SlotRefusal(
+              reason === 'occupied'
+                ? 'run_active'
+                : reason === 'identity-unavailable'
+                  ? 'identity_unavailable'
+                  : 'invalid_request',
+              helperRecordOf(error),
+            );
+          }
+          ticket = reserved;
+          startFailed = true;
+          launchFailure = helperFailureOf(error);
         }
-        ticket = reserved;
-        startFailed = true;
-        launchFailure = helperFailureOf(error);
-      }
-      const job = { generation: ticket.generation, token: ticket.token };
-      let jobRecorded = false;
-      let stop = startFailed;
-      const started = Date.now();
-      let nextReport = started + slots.reportIntervalMs;
-      // The first round records the job in place of the reservation and reads any cancellation.
-      let nextStateRead = started;
-      let stallSince: number | undefined;
-      let terminal: State;
-      for (;;) {
-        const now = Date.now();
-        // The job's end is what this loop waits for; a record that cannot be read or written this
-        // round only delays noticing a cancellation (the job's time limit still applies).
-        if (!stop && now >= deadline) {
-          stop = true;
-          await requestCancel('runtime_limit').catch(() => undefined);
-        }
-        if ((!stop || !jobRecorded) && now >= nextStateRead) {
-          nextStateRead = now + reportStateEveryMs;
-          try {
-            const cancelled = await update((state) => {
-              const current = findHold(state, acquisition);
-              if (!current) return { next: null, result: false };
-              return {
-                next: jobRecorded
-                  ? null
-                  : replaceHold(state, acquisition, (hold) => ({ ...hold, job })),
-                result: current.hold.cancel !== null,
+        const job = { generation: ticket.generation, token: ticket.token };
+        let jobRecorded = false;
+        let stop = startFailed;
+        const started = Date.now();
+        let nextReport = started + slots.reportIntervalMs;
+        // The first round records the job in place of the reservation and reads any cancellation.
+        let nextStateRead = started;
+        let stallSince: number | undefined;
+        let missedLookSince: number | undefined;
+        let missedLooks = 0;
+        let firstMissedLook:
+          { readonly reason: string; readonly helper?: HelperFailureRecord } | undefined;
+        let hadRetryableMissedLook = false;
+        let terminal: State;
+        for (;;) {
+          const now = Date.now();
+          // The job's end is what this loop waits for; a record that cannot be read or written this
+          // round only delays noticing a cancellation (the job's time limit still applies).
+          if (!stop && now >= deadline) {
+            stop = true;
+            await requestCancel('runtime_limit').catch(() => undefined);
+          }
+          if ((!stop || !jobRecorded) && now >= nextStateRead) {
+            nextStateRead = now + reportStateEveryMs;
+            try {
+              const cancelled = await update((state) => {
+                const current = findHold(state, acquisition);
+                if (!current) return { next: null, result: false };
+                return {
+                  next: jobRecorded
+                    ? null
+                    : replaceHold(state, acquisition, (hold) => ({ ...hold, job })),
+                  result: current.hold.cancel !== null,
+                };
+              });
+              jobRecorded = true;
+              stop ||= cancelled;
+            } catch (error) {
+              // A helper failure behind the refused state read is not retried away: the wait ends
+              // with its cause and the hold keeps the job (the job's own time limit still applies).
+              // A launch that failed on its helper comes first: its one cancellation settles it
+              // below, with its own cause.
+              if (
+                error instanceof SlotRefusal &&
+                error.helper !== null &&
+                launchFailure === undefined
+              )
+                return { outcome: 'unconfirmed', reason: error.code, helper: error.helper };
+              // Otherwise retried next round; the reservation keeps every other operation from
+              // seeing an end.
+            }
+          }
+          if (launchFailure !== undefined) {
+            // A launch that failed on its helper: one cancellation decides (`settleFailedLaunch`);
+            // a throw included, anything but an ending state keeps the job with the launch's cause.
+            const reserved = ticket;
+            const settled = settleFailedLaunch(() => supervisor.cancel(reserved), launchFailure);
+            if (!settled.proven)
+              return { outcome: 'unconfirmed', reason: settled.reason, helper: settled.helper };
+            terminal = settled.state;
+            break;
+          }
+          // While the supervisor sees the job plainly running, there is nothing to inspect yet.
+          const lookStarted = Date.now();
+          const running = !stop && supervisor.seenRunning?.(ticket) === true;
+          const state = running
+            ? undefined
+            : stop
+              ? supervisor.cancel(ticket)
+              : supervisor.inspect(ticket);
+          const lookEnded = Date.now();
+          if (state !== undefined && isTerminal(state)) {
+            terminal = state;
+            break;
+          }
+          if (state?.state === 'unconfirmed') {
+            const policyBlocked =
+              state.helper?.outcome === 'policy_blocked' || state.policyBlocked === true;
+            const retryable = !stop && retryableMissedLooks.has(state.reason) && !policyBlocked;
+            if (retryable) {
+              hadRetryableMissedLook = true;
+              missedLookSince ??= lookStarted;
+              missedLooks += 1;
+              firstMissedLook ??= {
+                reason: state.reason,
+                ...(state.helper === undefined ? {} : { helper: state.helper }),
               };
-            });
-            jobRecorded = true;
-            stop ||= cancelled;
-          } catch (error) {
-            // A helper failure behind the refused state read is not retried away: the wait ends
-            // with its cause and the hold keeps the job (the job's own time limit still applies).
-            // A launch that failed on its helper comes first: its one cancellation settles it
-            // below, with its own cause.
-            if (
-              error instanceof SlotRefusal &&
-              error.helper !== null &&
-              launchFailure === undefined
-            )
-              return { outcome: 'unconfirmed', reason: error.code, helper: error.helper };
-            // Otherwise retried next round; the reservation keeps every other operation from
-            // seeing an end.
+              if (missedLooks >= 2 && lookEnded - missedLookSince >= missedLookMs)
+                return {
+                  outcome: 'unconfirmed',
+                  reason: firstMissedLook.reason,
+                  ...(firstMissedLook.helper === undefined
+                    ? {}
+                    : { helper: firstMissedLook.helper }),
+                };
+            } else {
+              // A prior retryable missed look leaves its first cause recorded on disk
+              // (`withFirstCause`); do not let that record abort a healthy startup or pipe drain,
+              // while keeping `cleanup-pending` (end of a job) strictly immediate.
+              const recoveredSettling =
+                !stop &&
+                hadRetryableMissedLook &&
+                recoveredSettlingReasons.has(state.reason) &&
+                !policyBlocked;
+              // A helper failure behind an unproven state ends the wait at once, with its cause.
+              if (state.helper !== undefined && !recoveredSettling)
+                return { outcome: 'unconfirmed', reason: state.reason, helper: state.helper };
+              if (!settling.has(state.reason))
+                return { outcome: 'unconfirmed', reason: state.reason };
+              missedLookSince = undefined;
+              missedLooks = 0;
+              firstMissedLook = undefined;
+              if (state.reason === 'writer-outstanding') {
+                stallSince ??= lookEnded;
+                if (lookEnded - Math.max(stallSince, outputAt) >= outputStallMs)
+                  return {
+                    outcome: 'unconfirmed',
+                    reason: state.reason,
+                    ...(state.helper === undefined ? {} : { helper: state.helper }),
+                  };
+              }
+            }
+          } else {
+            missedLookSince = undefined;
+            missedLooks = 0;
+            firstMissedLook = undefined;
           }
-        }
-        if (launchFailure !== undefined) {
-          // A launch that failed on its helper: one cancellation decides (`settleFailedLaunch`);
-          // a throw included, anything but an ending state keeps the job with the launch's cause.
-          const reserved = ticket;
-          const settled = settleFailedLaunch(() => supervisor.cancel(reserved), launchFailure);
-          if (!settled.proven)
-            return { outcome: 'unconfirmed', reason: settled.reason, helper: settled.helper };
-          terminal = settled.state;
-          break;
-        }
-        // While the supervisor sees the job plainly running, there is nothing to inspect yet.
-        const running = !stop && supervisor.seenRunning?.(ticket) === true;
-        const state = running
-          ? undefined
-          : stop
-            ? supervisor.cancel(ticket)
-            : supervisor.inspect(ticket);
-        if (state !== undefined && isTerminal(state)) {
-          terminal = state;
-          break;
-        }
-        if (state?.state === 'unconfirmed') {
-          // A helper failure behind an unproven state ends the wait at once, with its cause.
-          if (state.helper !== undefined)
-            return { outcome: 'unconfirmed', reason: state.reason, helper: state.helper };
-          if (!settling.has(state.reason)) return { outcome: 'unconfirmed', reason: state.reason };
-          if (state.reason === 'writer-outstanding') {
-            stallSince ??= now;
-            if (now - Math.max(stallSince, outputAt) >= outputStallMs)
-              return { outcome: 'unconfirmed', reason: state.reason };
+          if (lookEnded >= nextReport) {
+            nextReport = lookEnded + slots.reportIntervalMs;
+            options.report?.(lookEnded - started);
           }
+          // An empty job owes its receipt, which its keeper publishes next.
+          const owed = state?.state === 'unconfirmed' && state.reason === 'writer-outstanding';
+          const baseWait = Math.min(pollMs, running || owed ? shortPollMs : 200);
+          const untilDeadline = stop ? baseWait : Math.max(1, deadline - lookEnded);
+          const untilMissedLimit =
+            missedLookSince === undefined
+              ? baseWait
+              : Math.max(1, missedLookMs - (lookEnded - missedLookSince));
+          await delay(Math.min(baseWait, untilDeadline, untilMissedLimit));
         }
-        if (now >= nextReport) {
-          nextReport = now + slots.reportIntervalMs;
-          options.report?.(now - started);
-        }
-        // An empty job owes its receipt, which its keeper publishes next.
-        const owed = state?.state === 'unconfirmed' && state.reason === 'writer-outstanding';
-        await delay(Math.min(pollMs, running || owed ? shortPollMs : 200));
-      }
-      saveEnd(jobDirectory(acquisition), acquisition, ticket);
-      const drainUntil = Date.now() + outputStallMs;
-      while (!closed && Date.now() < drainUntil) await delay(10);
-      // After a launch that failed on its helper, nothing read later replaces the proven outcome
-      // and its cause: a cancel reason that cannot be read is no reason.
-      const cancel =
-        launchFailure === undefined
-          ? (findHold((await load()).state, acquisition)?.hold.cancel?.reason ?? null)
-          : await load()
-              .then((loaded) => findHold(loaded.state, acquisition)?.hold.cancel?.reason ?? null)
-              .catch(() => null);
-      if (terminal.state !== 'confirmed-end')
+        saveEnd(jobDirectory(acquisition), acquisition, ticket);
+        const drainUntil = Date.now() + outputStallMs;
+        while (!closed && Date.now() < drainUntil) await delay(10);
+        // After a launch that failed on its helper, nothing read later replaces the proven outcome
+        // and its cause: a cancel reason that cannot be read is no reason.
+        const cancel =
+          launchFailure === undefined
+            ? (findHold((await load()).state, acquisition)?.hold.cancel?.reason ?? null)
+            : await load()
+                .then((loaded) => findHold(loaded.state, acquisition)?.hold.cancel?.reason ?? null)
+                .catch(() => null);
+        if (terminal.state !== 'confirmed-end')
+          return {
+            outcome: terminal.state === 'launch-failed' ? 'launch_failed' : 'crash_cleanup',
+            cancel,
+            ...(launchFailure === undefined ? {} : { helper: launchFailure.record }),
+          };
         return {
-          outcome: terminal.state === 'launch-failed' ? 'launch_failed' : 'crash_cleanup',
+          outcome: 'ended',
+          exitCode: terminal.exitCode,
+          output: closed && terminal.output === 'complete' ? 'complete' : 'incomplete',
           cancel,
-          ...(launchFailure === undefined ? {} : { helper: launchFailure.record }),
         };
-      return {
-        outcome: 'ended',
-        exitCode: terminal.exitCode,
-        output: closed && terminal.output === 'complete' ? 'complete' : 'incomplete',
-        cancel,
-      };
+      } finally {
+        capture.abort();
+      }
     }
 
     async function releaseOnce(): Promise<void> {

@@ -10,6 +10,8 @@ export interface CommandIO {
   readonly capture?: {
     output(channel: 'stdout' | 'stderr', bytes: Buffer): void;
     closed(): void;
+    /** Detaches capture streams when the caller stops waiting without a confirmed end. */
+    readonly detach?: AbortSignal;
   };
 }
 
@@ -46,9 +48,24 @@ export function commandDigest(command: CommandIO, identity: readonly unknown[]):
 
 export function connectIO(child: ChildProcess, command: CommandIO): void {
   if (!command.capture) return;
-  child.stdout!.on('data', (bytes: Buffer) => command.capture!.output('stdout', bytes));
-  child.stderr!.on('data', (bytes: Buffer) => command.capture!.output('stderr', bytes));
-  child.once('close', () => command.capture!.closed());
+  const { capture } = command;
+  child.stdout!.on('error', () => {});
+  child.stderr!.on('error', () => {});
+  child.stdout!.on('data', (bytes: Buffer) => capture.output('stdout', bytes));
+  child.stderr!.on('data', (bytes: Buffer) => capture.output('stderr', bytes));
+  const detach = () => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.stdin?.destroy();
+  };
+  child.once('close', () => {
+    capture.detach?.removeEventListener('abort', detach);
+    capture.closed();
+  });
+  if (capture.detach !== undefined) {
+    if (capture.detach.aborted) detach();
+    else capture.detach.addEventListener('abort', detach, { once: true });
+  }
   // A root may exit without reading its input. Its end still comes from the keeper.
   child.stdin!.on('error', () => {});
   child.stdin!.end(command.input ?? '', 'utf8');

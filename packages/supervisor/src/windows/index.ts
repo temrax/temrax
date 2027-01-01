@@ -63,6 +63,8 @@ export type State =
       readonly reason: string;
       /** The helper failure that left the end unproven, when one did; its cause unchanged. */
       readonly helper?: HelperFailureRecord;
+      /** Set when this look itself was refused by policy behind an earlier recorded cause. */
+      readonly policyBlocked?: true;
     }
   | {
       readonly state: 'reserved' | 'running' | 'stop-requested';

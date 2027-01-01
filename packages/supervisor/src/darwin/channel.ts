@@ -39,6 +39,7 @@ export async function openChannel(
   function done() {
     if (closed) return;
     closed = true;
+    capture?.detach?.removeEventListener('abort', abort);
     capture?.closed();
   }
   const server = createServer((socket) => {
@@ -106,6 +107,10 @@ export async function openChannel(
     server.listen(path);
     await once(server, 'listening');
     server.on('error', abort);
+    if (capture?.detach !== undefined) {
+      if (capture.detach.aborted) abort();
+      else capture.detach.addEventListener('abort', abort, { once: true });
+    }
     return { path, abort };
   } catch (error) {
     abort();

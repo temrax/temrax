@@ -360,6 +360,25 @@ export async function timeWasUp({ execution }: Verification, evidence: string): 
   return false;
 }
 
+/** Whether a step ended without a confirmed end, so its command may still be running. */
+export async function unconfirmedEnd(
+  { execution }: Verification,
+  evidence: string,
+): Promise<boolean> {
+  if (execution?.outcome !== 'executed') return false;
+  for (const entry of execution.obligations) {
+    if (entry.outcome !== 'blocked' || entry.reason !== 'interrupted') continue;
+    try {
+      const record = await localEvidenceStore(evidence).get(entry.attempts.at(-1)?.execution ?? '');
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(record!);
+      if (readExecutionRecord(text).outcome === 'end_unconfirmed') return true;
+    } catch {
+      // Without its record nobody knows whether the job ended.
+    }
+  }
+  return false;
+}
+
 export async function redSteps(
   { execution }: Verification,
   steps: readonly StepBody[],
