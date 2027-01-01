@@ -236,9 +236,10 @@ test('both DEFINE files ask for the rules of the data, and what a stand-in refus
       'May periods overlap or leave gaps?',
       'what if something is still open?',
       'ask about a past day, and which state counts then?',
-      'ask the owner.',
+      'If the source is silent, choose the simplest rule yourself and record it with the rejected one under "Decisions".',
+      'Ask the owner only if the answer drops or weakens a promise of the source or adds notable cost.',
       'proves it by a refusal and the nearest valid case.',
-      'Add no rule that neither the source nor the owner asks for.',
+      'Add no rule without a reason in the source.',
     ])
       assert.ok(step.includes(part), `${name}: ${part}`);
     assert.match(flat, /A stand-in for a server refuses in the test what the real one refuses\./u);

@@ -308,18 +308,16 @@ const define = [
 4. Ask for the rules of the data. For each thing the milestone stores: What makes one unique, and
    what happens to a second one? May periods overlap or leave gaps? When a person, a contract or a
    thing ends, what ends with it, and what if something is still open? Does somebody ask about a
-   past day, and which state counts then? If the source is silent and the answer changes what a
-   user gets, ask the owner. Write each answer as a rule into the plan file, with the package whose
-   \`Check\` proves it by a refusal and the nearest valid case. A thing without periods and without
-   an end needs one line. Add no rule that neither the source nor the owner asks for.
+   past day, and which state counts then? If the source is silent, choose the simplest rule
+   yourself and record it with the rejected one under "Decisions". Ask the owner only if the answer
+   drops or weakens a promise of the source or adds notable cost. Write each answer as a rule into
+   the plan file, with the package whose \`Check\` proves it by a refusal and the nearest valid
+   case. A thing without periods and without an end needs one line. Add no rule without a reason in
+   the source.
 5. Account for every promise`,
   ],
   ['\n5. Recommend the first', '\n6. Recommend the first'],
   ['\n6. Publish the list', '\n7. Publish the list'],
-  [
-    '   only about owner decisions. Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
-    '   only about owner decisions and open rules of the data. Choose routine details such as method\n   names yourself. Do not ask for optional preferences.',
-  ],
   [
     'nearest valid case. If the change touches a `qa.required` path, run `temrax qa`. Each time the\ndraft is open or changed, run\n',
     'nearest valid case. A stand-in for a server refuses in the test what the real one refuses. If the\nchange touches a `qa.required` path, run `temrax qa`. Each time the draft is open or changed, run\n',
