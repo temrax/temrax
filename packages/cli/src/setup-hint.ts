@@ -98,26 +98,89 @@ function hasCommandTool(
   return Boolean(programOnPath(host.platform, path, tool, root));
 }
 
-/** Whether a configured command runs Vitest (directly via npx/pnpm exec, or via a package.json script). */
-function vitestCommandFolder(
+function normalizeRelativeFolder(base: string, raw: string): string | null {
+  const joined = posix.normalize(base === '.' ? raw : posix.join(base, raw)).replace(/\/$/u, '');
+  if (!joined || joined === '..' || joined.startsWith('../') || posix.isAbsolute(joined))
+    return null;
+  return joined;
+}
+
+function resolveWorkspaceTarget(project: PresetProject, base: string, raw: string): string | null {
+  const direct = normalizeRelativeFolder(base, raw);
+  if (direct !== null) {
+    const manifest = direct === '.' ? 'package.json' : posix.join(direct, 'package.json');
+    if (project.paths.includes(manifest)) return direct;
+  }
+  for (const file of project.paths) {
+    if (file === 'package.json' || !file.endsWith('/package.json')) continue;
+    const manifest = readManifest(project.read, file);
+    if (manifest?.['name'] === raw) return posix.dirname(file);
+  }
+  return direct;
+}
+
+function parsePackageManagerInvocation(
   project: PresetProject,
   { cwd, tool, args = [] }: TestCommandConfig,
-): string | null {
-  const folder = cwd && cwd !== '.' ? cwd : '.';
+): { readonly folder: string; readonly scriptKey: string | null } {
+  const base = cwd && cwd !== '.' ? cwd : '.';
+  let folder = base;
+  let scriptKey: string | null = null;
+  let i = 0;
+  if (tool === 'yarn' && args[0] === 'workspace' && args[1]) {
+    folder = resolveWorkspaceTarget(project, base, args[1]) ?? base;
+    i = 2;
+  }
+  for (; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === '--') break;
+    if (token === 'run' && scriptKey === null) {
+      const next = args[i + 1];
+      if (next && !next.startsWith('-')) scriptKey = next;
+      break;
+    }
+    if (!token.startsWith('-')) continue;
+    const eq = token.indexOf('=');
+    const flag = eq === -1 ? token : token.slice(0, eq);
+    const inline = eq === -1 ? undefined : token.slice(eq + 1);
+    const takesFolder =
+      (tool === 'npm' && (flag === '--workspace' || flag === '-w' || flag === '--prefix')) ||
+      (tool === 'pnpm' &&
+        (flag === '--filter' || flag === '-F' || flag === '--dir' || flag === '-C')) ||
+      ((tool === 'yarn' || tool === 'bun') && flag === '--cwd');
+    if (takesFolder) {
+      const value = inline ?? args[i + 1];
+      if (value && !value.startsWith('!') && !value.includes('...')) {
+        folder = resolveWorkspaceTarget(project, base, value) ?? folder;
+      }
+      if (inline === undefined) i += 1;
+    }
+  }
+  return { folder, scriptKey };
+}
+
+/** Whether a configured command runs Vitest (directly via npx/pnpm exec, or via a package.json script). */
+function vitestCommandFolder(project: PresetProject, command: TestCommandConfig): string | null {
+  const { cwd, tool, args = [] } = command;
+  const base = cwd && cwd !== '.' ? cwd : '.';
+  const sep = args.indexOf('--');
+  const head = sep === -1 ? args : args.slice(0, sep);
   if (
-    (tool === 'npx' && args.includes('vitest')) ||
-    (tool === 'pnpm' && args.includes('exec') && args.includes('vitest'))
+    (tool === 'npx' && head.includes('vitest')) ||
+    (tool === 'pnpm' && head.includes('exec') && head.includes('vitest'))
   ) {
+    const { folder } = parsePackageManagerInvocation(project, command);
     const rootIndex = args.indexOf('--root');
-    if (rootIndex >= 0 && args[rootIndex + 1]) return args[rootIndex + 1]!;
+    if (rootIndex >= 0 && args[rootIndex + 1])
+      return normalizeRelativeFolder(base, args[rootIndex + 1]!) ?? folder;
     const dirIndex = args.indexOf('--dir');
-    if (dirIndex >= 0 && args[dirIndex + 1]) return args[dirIndex + 1]!;
+    if (dirIndex >= 0 && args[dirIndex + 1])
+      return normalizeRelativeFolder(base, args[dirIndex + 1]!) ?? folder;
     return folder;
   }
   if (/^(?:npm|pnpm|yarn|bun)$/u.test(tool)) {
-    const runIndex = args.indexOf('run');
-    const scriptKey = runIndex >= 0 ? args[runIndex + 1] : undefined;
-    if (!scriptKey || scriptKey.startsWith('-')) return null;
+    const { folder, scriptKey } = parsePackageManagerInvocation(project, command);
+    if (!scriptKey) return null;
     const manifestPath = folder === '.' ? 'package.json' : posix.join(folder, 'package.json');
     const script = scriptsOf(readManifest(project.read, manifestPath))[scriptKey];
     if (!script) return null;

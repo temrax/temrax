@@ -101,6 +101,49 @@ test('init warns when Vitest is not installed in a command-stack project and sta
   const installedRes = await locked.init();
   assert.equal(installedRes.exit, EXIT.passed);
   assert.equal(installedRes.answer.hint, undefined);
+
+  // Workspace member with Vitest and root lockfile (no root scripts, no node_modules anywhere).
+  const rootPkg = {
+    name: 'mono',
+    private: true,
+    workspaces: ['packages/*'],
+  };
+  const clientPkg = {
+    name: '@mono/client',
+    scripts: { test: 'vitest run' },
+    devDependencies: { vitest: '4.1.10' },
+  };
+  const workspaceLock = {
+    name: 'mono',
+    lockfileVersion: 3,
+    packages: {
+      '': rootPkg,
+      'packages/client': clientPkg,
+      'node_modules/vitest': { version: '4.1.10', bin: { vitest: 'vitest.mjs' } },
+    },
+  };
+  const workspaceFiles = {
+    '.gitignore': 'node_modules/\n',
+    'package.json': JSON.stringify(rootPkg, null, 2) + '\n',
+    'package-lock.json': JSON.stringify(workspaceLock, null, 2) + '\n',
+    'packages/client/package.json': JSON.stringify(clientPkg, null, 2) + '\n',
+    'packages/client/tax.test.js': 'import { test } from "vitest"; test("ok", () => {});\n',
+  };
+  const wsLocked = project(t, workspaceFiles);
+  const wsRes = await wsLocked.init();
+  assert.equal(wsRes.exit, EXIT.passed, JSON.stringify(wsRes.answer));
+  assert.equal(wsRes.answer.stack, 'command');
+  assert.equal(wsRes.answer.hint, cures.notInstalled(['vitest']));
+
+  // Valid twin: hoisted Vitest in root node_modules satisfies the workspace member command.
+  mkdirSync(join(wsLocked.folder, 'node_modules', 'vitest'), { recursive: true });
+  writeFileSync(
+    join(wsLocked.folder, 'node_modules', 'vitest', 'package.json'),
+    '{"name":"vitest"}\n',
+  );
+  const wsInstalled = await wsLocked.init();
+  assert.equal(wsInstalled.exit, EXIT.passed);
+  assert.equal(wsInstalled.answer.hint, undefined);
 });
 
 test('deliver --help states that criteria take only the short value and not a sentence', async (t) => {
