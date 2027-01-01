@@ -16,6 +16,7 @@ import { join, posix } from 'node:path';
 import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
+import type { StackConfig } from '@temrax/schema/config';
 import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
@@ -57,6 +58,8 @@ import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
 import { programOnPath } from './commands/profile.ts';
+import { createInitPythonLookup, pythonToolKind } from './python-init-note.ts';
+import { runsPytest } from './python-env.ts';
 import { commandsOf } from './commands/settings.ts';
 import { instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
@@ -701,24 +704,37 @@ function readProjectConfig(directory: string): EffectiveConfig | ConfigRefusal |
   }
 }
 
-// Informational finding for configured test commands whose program is not on PATH outside the
-// checkout. Never spawns the tool and never adds a failed check.
-function missingCommandToolsOf(
-  host: Host,
-  config: EffectiveConfig | null,
+// Informational only. Never spawns a configured tool or adds a failed check.
+export function toolFindings(
+  host: Pick<Host, 'platform' | 'environment'>,
+  stack: StackConfig | undefined,
   projectDir: string,
-): CommandToolFinding[] {
-  if (config === null) return [];
-  const commands = commandsOf(evidenceSettings(config).stack);
-  if (commands.length === 0) return [];
+): { missing: CommandToolFinding[]; hints: string[] } {
+  const commands = stack ? commandsOf(stack) : [];
+  const lookup = createInitPythonLookup(host, projectDir);
+  const hints = new Set<string>();
+  if (stack?.adapter === 'python' && host.environment['CONDA_PREFIX']) {
+    const checked = lookup.resolve('python', '.', true);
+    if (checked.outcome === 'refused' && checked.error instanceof CliRefusal)
+      hints.add(checked.error.message);
+  }
   const pathValue = stepEnvironment(host.platform, host.environment)?.['PATH'];
   const missing: CommandToolFinding[] = [];
   for (const command of commands) {
     if (command.tool.startsWith('./')) continue;
+    const python = pythonToolKind(host.platform, command.tool);
+    if (python) {
+      const checked = lookup.resolve(python, command.cwd ?? '.', runsPytest(command.args));
+      if (checked.outcome === 'resolved' && checked.environment) continue;
+      if (checked.outcome === 'refused' && checked.error instanceof CliRefusal) {
+        hints.add(checked.error.message);
+        continue;
+      }
+    }
     if (programOnPath(host.platform, pathValue, command.tool, projectDir) === null)
       missing.push({ command: command.name, tool: command.tool });
   }
-  return missing;
+  return { missing, hints: [...hints] };
 }
 
 // Project instructions are an observation. They never change the exit code.
@@ -1125,9 +1141,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       ? (base?.read?.config ?? null)
       : (installed ?? readProjectConfig(projectDir));
     const issue = projectConfig instanceof ConfigRefusal ? projectConfig.issue : undefined;
-    const missingCommandTools = missingCommandToolsOf(
+    const { missing: missingCommandTools, hints } = toolFindings(
       host,
-      projectConfig instanceof ConfigRefusal ? null : projectConfig,
+      projectConfig && !(projectConfig instanceof ConfigRefusal)
+        ? evidenceSettings(projectConfig).stack
+        : undefined,
       projectDir,
     );
     const rateLimited = checks.find(
@@ -1159,6 +1177,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       ...(issue ? [issue.message] : []),
       ...rateLimitStep,
       ...proxyAuthStep,
+      ...hints,
       ...missingCommandTools.map(
         ({ command, tool }) =>
           `Test command "${command}" in temrax.config.json needs "${tool}", which was not found on PATH outside the checkout. Install "${tool}" and make sure that PATH names its folder.`,
