@@ -411,6 +411,43 @@ for (const [what, findings, sent] of [
     assert.match(p.api.body, /- blocker \| (?:one\.ts:1|1 in all)/u);
   });
 
+test('a request with room for everything but the findings is refused before a reviewer starts', async (t) => {
+  const limit = 1_048_576;
+  // The last words of the answer format, after which the view begins.
+  const END = 'else on it. State no verdict anywhere else.';
+  const second = async (previous: 'approval' | 'changes', orderBytes: number) => {
+    const p = onPlatform(t, {
+      ...CONFIG,
+      review: {
+        familyPolicy: CONFIG.review.familyPolicy,
+        required: [{ role: 'code-review', paths: ['example.ts'] }],
+      },
+    });
+    const invoke = async (order: string) => {
+      const args = p.args('run');
+      writeFileSync(args[args.indexOf('--prompt-file') + 1]!, order);
+      await run(args, p.host);
+    };
+    p.api.answer = previous === 'changes' ? FINDING : APPROVE;
+    await invoke('Read the change.');
+    assert.equal(p.api.requests, 1);
+    p.head = p.commitOn(p.head, { 'example.ts': 'export const example = 3;\n' });
+    p.api.answer = APPROVE;
+    await invoke('x'.repeat(orderBytes));
+    return { requests: p.api.requests as number, body: p.api.body };
+  };
+  // What Temrax adds to the order without any finding, measured once.
+  const { body } = await second('approval', 1000);
+  const text = JSON.parse(body)
+    .input.map((part: unknown) => JSON.stringify(part))
+    .join('');
+  const rest = JSON.parse(`"${/x{1000}((?:[^"\\]|\\.)*)"/u.exec(text)![1]}"`) as string;
+  const asked = rest.slice(0, rest.indexOf(END) + END.length);
+  const room = limit - Buffer.byteLength(asked) - 20;
+  assert.equal((await second('approval', room)).requests, 2);
+  assert.equal((await second('changes', room)).requests, 1);
+});
+
 for (const first of ['changes', 'approval'] as const) {
   test(`a follow-up gets the findings of its own last round after ${first}, never those of another pull request`, async (t) => {
     const { p, invoke, state } = setup(t, false, 4);

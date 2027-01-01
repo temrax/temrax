@@ -1212,7 +1212,8 @@ async function findingsOf(target: PullTarget, stored: StoredGovernanceRecord<Kin
  * The next request with the findings of the last round. The router refuses a request with a diff
  * header or secret-like text, and a finding may quote one. It also refuses one that is too long.
  * Such a finding goes along without its text or its place. At worst the reviewer hears how many of
- * each severity there were, in a few words, and the round is not lost.
+ * each severity there were, in a few words. A request without room even for that stays refused:
+ * a reviewer who does not hear of an open blocker could approve it.
  */
 function askWithFindings(
   view: ReviewView,
