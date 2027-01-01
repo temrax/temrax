@@ -562,14 +562,11 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
     try {
       const o = {
         allowFlagHint: true,
-        allowConda: true,
         head: x.head,
         allowWorkingTreeIgnore: true,
       };
       const { environment: e, platform: p } = x.host;
-      const py =
-        pyEnv.resolveOptionalPythonEnvironment(x.repo, e, p, o) ??
-        pyEnv.resolvePythonEnvironment(x.repo, e, p, o);
+      const py = pyEnv.resolvePythonEnvironment(x.repo, e, p, o);
       const files = py.files.length ? { files: py.files } : {};
       tools.set('python', { executable: py.executable, args: [], ...files });
     } catch (e) {
