@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { gitEnvironment } from '@temrax/verify';
 import {
+  classifyPushFailure,
   parsePushOrigin,
   pushConditionally,
   remoteFailure,
@@ -391,4 +392,39 @@ test('repository or host named publickey does not turn DNS or CA failure into au
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Git fatal sign-in line beats stale or protection words from helper stderr on push', () => {
+  const helperStale =
+    'Traceback (most recent call last):\n' +
+    '  File "/opt/non-fast-forward/helper.py", line 12, in <module>\n' +
+    '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed\n' +
+    "fatal: could not read Username for 'https://git.example:8443': terminal prompts disabled\n";
+  assert.equal(classifyPushFailure(helperStale), 'auth_required');
+
+  const helperProtected =
+    'helper: protected branch check skipped after [SSL: CERTIFICATE_VERIFY_FAILED]\n' +
+    "fatal: Authentication failed for 'https://git.example:8443/team/app.git/'\n";
+  assert.equal(classifyPushFailure(helperProtected), 'auth_required');
+
+  // Real rejected pushes keep their stale_base and branch_protected classification.
+  assert.equal(
+    classifyPushFailure(
+      '!\tHEAD:refs/heads/main\t[rejected] (non-fast-forward)\nerror: failed to push some refs\n',
+    ),
+    'stale_base',
+  );
+  assert.equal(
+    classifyPushFailure(
+      'remote: You are not allowed to push to a protected branch.\n!\tHEAD:refs/heads/main\t[remote rejected] (pre-receive hook declined)\n',
+    ),
+    'branch_protected',
+  );
+});
+
+test('non-origin DNS failure stops before certificate matching even if host name holds a cert code', () => {
+  const refusal = remoteFailure(origin, failed('Could not resolve host: 0x80090325.example'));
+  assert.equal(refusal.code, 'remote_unavailable');
+  assert.equal(refusal.message, network);
+  assert.doesNotMatch(refusal.message, /sslCAInfo|certificate|0x80090325/iu);
 });

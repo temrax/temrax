@@ -646,6 +646,8 @@ const PUSH_PROTECTED_RULE =
 /** Classifies a failed push from Git's output without exposing raw server text or URLs. */
 export function classifyPushFailure(output: string): PushFailureKind {
   const sanitized = withoutRemoteAddresses(output);
+  const gitFatal = sanitized.match(/^fatal:.*$/gmu)?.join('\n') ?? '';
+  if (gitFatal && AUTH_FAILURE.test(gitFatal)) return 'auth_required';
   if (STALE_BASE_FAILURE.test(sanitized)) return 'stale_base';
   if (PROTECTED_FAILURE.test(sanitized)) return 'branch_protected';
   if (AUTH_FAILURE.test(sanitized)) return 'auth_required';
@@ -757,23 +759,28 @@ function httpsTransportDetail(stderr: string): string {
   return lines.join('\n');
 }
 
-function unresolvedHostMatchesOrigin(origin: PushOrigin, detail: string): boolean {
+function unresolvedHost(origin: PushOrigin, detail: string): 'origin' | 'other' | null {
   const expected = normalizeHostName(origin.host);
+  let sawOther = false;
   if (origin.protocol === 'ssh') {
     for (const rawLine of detail.split(/\r?\n/u)) {
       const match =
         /^(?:[^\s]*[/\\])?ssh(?:\.exe)?:\s+Could not resolve hostname\s+(.+?):\s+\S/iu.exec(
           rawLine.trim(),
         );
-      if (match && normalizeHostName(match[1]!) === expected) return true;
+      if (!match) continue;
+      if (normalizeHostName(match[1]!) === expected) return 'origin';
+      sawOther = true;
     }
-    return false;
+    return sawOther ? 'other' : null;
   }
   for (const rawLine of detail.split(/\r?\n/u)) {
     const match = /^Could not resolve host:\s+([^\s;]+)(?:\s*;.*)?$/iu.exec(rawLine.trim());
-    if (match && normalizeHostName(match[1]!) === expected) return true;
+    if (!match) continue;
+    if (normalizeHostName(match[1]!) === expected) return 'origin';
+    sawOther = true;
   }
-  return false;
+  return sawOther ? 'other' : null;
 }
 
 function certificateAdvice(detail: string, host: string): string | undefined {
@@ -798,14 +805,16 @@ function connectionAdvice(origin: PushOrigin, stderr: string): string | undefine
   const host = origin.displayHost;
   if (origin.protocol === 'ssh') {
     const detail = stderr.replace(/^remote:.*$/gmu, '');
-    if (unresolvedHostMatchesOrigin(origin, detail))
+    if (unresolvedHost(origin, detail) === 'origin')
       return `Git could not resolve the host name ${host}. Check the remote URL and your DNS settings.`;
     return undefined;
   }
   const detail = httpsTransportDetail(stderr);
   if (!detail) return undefined;
-  if (unresolvedHostMatchesOrigin(origin, detail))
+  const dns = unresolvedHost(origin, detail);
+  if (dns === 'origin')
     return `Git could not resolve the host name ${host}. Check the remote URL and your DNS settings.`;
+  if (dns === 'other') return undefined;
   if (PROXY_SIGN_IN.test(detail))
     return `The proxy requires sign-in to reach ${host} (HTTP 407). Check your proxy credentials in HTTPS_PROXY or ~/.gitconfig.`;
   return certificateAdvice(detail, host);
