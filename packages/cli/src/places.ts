@@ -61,10 +61,15 @@ export function realHome(home: string): string {
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** Runs a tool of the Windows system folder and gives its output. It gets no key of the shell. */
-function windowsTool(environment: Environment, name: string, ...words: readonly string[]): string {
+function windowsRoot(environment: Environment): string {
   const system = environment.SystemRoot ?? environment.SYSTEMROOT;
   if (!system) throw new Error('system-root-unknown');
+  return system;
+}
+
+/** Runs a tool of the Windows system folder and gives its output. It gets no key of the shell. */
+function windowsTool(environment: Environment, name: string, ...words: readonly string[]): string {
+  const system = windowsRoot(environment);
   return execFileSync(join(system, 'System32', name), words, {
     env: { SystemRoot: system },
     ...{ encoding: 'utf8', windowsHide: true, timeout: 15000 },
@@ -97,15 +102,18 @@ function restrictToUser(
 export function createPrivateFolder(
   path: string,
   platform: NodeJS.Platform,
-  _environment: Environment,
+  environment: Environment,
 ): void {
   if (platform !== 'win32') {
     mkdirSync(path, { recursive: true, mode: 0o700 });
     return;
   }
   // Existing settings may inherit profile permissions. The caller checks existing work folders.
-  if (!existsSync(path)) createOwnedFolder(path);
-  else if (!lstatSync(path).isDirectory()) throw new Error('redirected-slot');
+  if (!existsSync(path)) {
+    // Refuse before publishing a folder if the host cannot set permissions on files inside it.
+    windowsRoot(environment);
+    createOwnedFolder(path);
+  } else if (!lstatSync(path).isDirectory()) throw new Error('redirected-slot');
 }
 
 /** On macOS a list of further rights stands beside the mode, and new files inherit it. */
