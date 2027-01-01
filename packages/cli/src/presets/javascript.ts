@@ -83,7 +83,6 @@ import {
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
 import { type NotRun, type PresetAnswer, type PresetCommand, type PresetProject } from './types.ts';
-import { wholeSuiteAdvice } from './whole-suite.ts';
 
 export { javascriptExternalNote } from './javascript-project.ts';
 
@@ -1765,16 +1764,6 @@ function pnpmConfigArgsOf(
   ];
 }
 
-/** The advice without a line that would run only one of `count` suites or steps. */
-const withoutPart = (advice: string, count: number) =>
-  wholeSuiteAdvice(advice, { count, isReplaceable: true, isSetUp: false });
-
-/** Whether "test" does more than one thing. A line for its test runner would leave out the rest. */
-function hasSeveralSteps(manifest: Manifest | null): boolean {
-  const { pretest, test = '', posttest } = scriptsOf(manifest);
-  return Boolean(pretest || posttest) || /&&|[|;\r\n]/u.test(test);
-}
-
 function splitShellSegments(script: string): string[] {
   const segments: string[] = [];
   let current = '';
@@ -2264,8 +2253,7 @@ export function commands(project: PresetProject): PresetAnswer {
       '(or a separate unit runner if the project has one), and pass --test-command and --test-reports.'
     );
   }
-  const advice = fitRefusalAdvice(answer, runner, customAdvice);
-  return hasSeveralSteps(root) ? withoutPart(advice, 2) : advice;
+  return fitRefusalAdvice(answer, runner, customAdvice);
 }
 
 function planCommands(
@@ -3663,7 +3651,7 @@ function planCommands(
       const largest = [...nested].sort(
         (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
       )[0]!;
-      return withoutPart(largest.refusal, nested.length + (effectiveMainTestFiles > 0 ? 1 : 0));
+      return largest.refusal;
     }
     for (const entry of nested) {
       notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
@@ -4370,10 +4358,7 @@ function planNestedSubprojects(
         ...entry,
         testFiles,
         reason: `could not be set up automatically (${cause}); to include it, pass ${add}`,
-        refusal: withoutPart(
-          `Found a nested JavaScript project in "${entry.folder}" outside workspaces: ${cause}. Name its test command, for example ${add}.`,
-          hasSeveralSteps(workspace.root) ? 2 : 1,
-        ),
+        refusal: `Found a nested JavaScript project in "${entry.folder}" outside workspaces: ${cause}. Name its test command, for example ${add}.`,
       });
       continue;
     }
@@ -4481,7 +4466,7 @@ function planNestedSubprojects(
     const largest = [...skipped].sort(
       (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
     )[0]!;
-    return withoutPart(largest.refusal, skipped.length + kept.length + (mainTestFiles > 0 ? 1 : 0));
+    return largest.refusal;
   }
   return { commands: [], environment: [] };
 }

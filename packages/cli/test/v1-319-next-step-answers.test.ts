@@ -16,6 +16,7 @@ import { UNITTEST_SCRIPT } from '../src/presets/python-unittest.ts';
 import { profile as NEXTEST_PROFILE } from '../src/presets/rust.ts';
 import { VERIFY_OPERATIONS } from '../src/verify.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 import { writeFiles } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
@@ -32,7 +33,7 @@ function extractInitArgs(message: string): readonly string[] | null {
   return tokens.length > 0 ? tokens : null;
 }
 
-test('V1.319 (1): preset-generated schema refusal in init does not blame caller --test-command flags and names Go hint', async (t) => {
+test('V1.319 (1): preset-generated schema refusal in init does not blame caller --test-command flags', async (t) => {
   const { root, host } = makeHost(t);
   writeFiles(root, {
     'go.mod': 'module example.com/big\n\ngo 1.24\n',
@@ -76,8 +77,7 @@ test('V1.319 (1): preset-generated schema refusal in init does not blame caller 
       assert.equal(error.code, 'invalid_option');
       assert.match(error.message, /^Automatic setup /u);
       assert.doesNotMatch(error.message, /^--test-command takes a program/u);
-      assert.match(error.message, /go test -json/u);
-      assert.match(error.message, /--test-format go-json/u);
+      asksForOne(error.message);
       return true;
     },
   );
@@ -108,7 +108,7 @@ test('V1.319 (1): preset-generated schema refusal in init does not blame caller 
       assert.ok(error instanceof CliRefusal);
       assert.equal(error.code, 'invalid_option');
       assert.match(error.message, /^Automatic setup produced a report format/u);
-      assert.match(error.message, /--test-format go-json/u);
+      asksForOne(error.message);
       return true;
     },
   );
@@ -322,7 +322,7 @@ test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, 
   assert.equal(unknownExit, EXIT.refused);
 });
 
-test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints --report-trx instead of VSTest --logger trx and round-trips', async (t) => {
+test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo asks for one command and never prints VSTest --logger trx', async (t) => {
   const { root, host, lines } = makeHost(t);
   writeFiles(root, {
     'global.json': JSON.stringify({
@@ -352,15 +352,10 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
   const answer = JSON.parse(lines.at(-1)!);
   assert.equal(answer.refusal, 'stack_unknown');
   assert.match(answer.message, /Microsoft\.Testing\.Platform/u);
-  assert.match(answer.message, /--report-trx/u);
+  asksForOne(answer.message);
   assert.doesNotMatch(answer.message, /--logger trx/u);
 
-  const extracted = extractInitArgs(answer.message);
-  assert.ok(extracted !== null, `expected copyable line in: ${answer.message}`);
-  const rtExit = await run(['init', '--repository', root, ...extracted!], host);
-  assert.equal(rtExit, EXIT.passed, lines.at(-1));
-
-  // Nested .NET folder with spaces in .csproj path preserves --test-folder and single quoted --project arg.
+  // The same for a nested .NET folder with spaces in its path.
   const nested = makeHost(t);
   writeFiles(nested.root, {
     'backend/global.json': JSON.stringify({
@@ -388,20 +383,9 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
   assert.equal(nestedExit, EXIT.refused);
   const nestedAnswer = JSON.parse(nested.lines.at(-1)!);
   assert.equal(nestedAnswer.refusal, 'stack_unknown');
-  assert.match(nestedAnswer.message, /--project '\.\/My Tests\/App\.Tests\.csproj'/u);
-  assert.match(nestedAnswer.message, /--test-folder backend/u);
-  const nestedArgs = extractInitArgs(nestedAnswer.message);
-  assert.ok(nestedArgs !== null, nestedAnswer.message);
-  const nestedRt = await run(['init', '--repository', nested.root, ...nestedArgs!], nested.host);
-  assert.equal(nestedRt, EXIT.passed, nested.lines.at(-1));
-  const nestedCfg = JSON.parse(readFileSync(join(nested.root, 'temrax.config.json'), 'utf8'));
-  assert.equal(nestedCfg.evidence.stack.commands[0].cwd, 'backend');
-  assert.ok(
-    nestedCfg.evidence.stack.commands[0].args.includes('./My Tests/App.Tests.csproj'),
-    JSON.stringify(nestedCfg.evidence.stack.commands[0].args),
-  );
+  asksForOne(nestedAnswer.message);
 
-  // A nested .NET folder under a root global.json runs from repo root and keeps the folder prefix in --project.
+  // And for two nested .NET folders under a root global.json.
   const multi = makeHost(t);
   writeFiles(multi.root, {
     'global.json': JSON.stringify({
@@ -413,6 +397,11 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
     'a/My Tests/App.Tests.csproj':
       '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
     'a/My Tests/UnitTests.cs': 'public class UnitTests { [Fact] public void Passes() {} }\n',
+    'b/Directory.Build.targets':
+      '<Project><Import Project="eng/$(ProjectType).targets" /></Project>\n',
+    'b/Other.Tests/Other.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
+    'b/Other.Tests/OtherTests.cs': 'public class OtherTests { [Fact] public void Passes() {} }\n',
   });
   git(multi.root, ['init', '--quiet', '--initial-branch', 'main']);
   git(multi.root, ['add', '--all']);
@@ -429,18 +418,7 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
   assert.equal(multiExit, EXIT.refused);
   const multiAnswer = JSON.parse(multi.lines.at(-1)!);
   assert.equal(multiAnswer.refusal, 'stack_unknown');
-  assert.match(multiAnswer.message, /--project '\.\/a\/My Tests\/App\.Tests\.csproj'/u);
-  assert.doesNotMatch(multiAnswer.message, /--test-folder/u);
-  const multiArgs = extractInitArgs(multiAnswer.message);
-  assert.ok(multiArgs !== null, multiAnswer.message);
-  const multiRt = await run(['init', '--repository', multi.root, ...multiArgs!], multi.host);
-  assert.equal(multiRt, EXIT.passed, multi.lines.at(-1));
-  const multiCfg = JSON.parse(readFileSync(join(multi.root, 'temrax.config.json'), 'utf8'));
-  assert.equal(multiCfg.evidence.stack.commands[0].cwd, undefined);
-  assert.ok(
-    multiCfg.evidence.stack.commands[0].args.includes('./a/My Tests/App.Tests.csproj'),
-    JSON.stringify(multiCfg.evidence.stack.commands[0].args),
-  );
+  asksForOne(multiAnswer.message);
 
   // Project path containing cmd.exe `%NAME%` falls back to project-less MTP hint (no shell expansion).
   const pct = makeHost(t);
@@ -472,7 +450,7 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
   assert.equal(pctAnswer.refusal, 'stack_unknown');
   assert.doesNotMatch(pctAnswer.message, /%OS%/u);
   assert.doesNotMatch(pctAnswer.message, /--project /u);
-  assert.match(pctAnswer.message, /--report-trx/u);
+  asksForOne(pctAnswer.message);
 });
 
 test('V1.319 (6): build-stopped hint mentions updating temrax.config.json on the default branch if the command is wrong', () => {
@@ -500,7 +478,7 @@ test('V1.319 (6): build-stopped hint mentions updating temrax.config.json on the
   assert.match(hint, /default branch/u);
 });
 
-test('V1.319 (7): markerless Python tests alongside covered suites emit a combined copyable init line that round-trips without dropping covered suites', async (t) => {
+test('V1.319 (7): markerless Python tests alongside covered suites ask for one command that keeps the covered suites', async (t) => {
   const { root, host, lines } = makeHost(t);
   writeFiles(root, {
     'go.mod': 'module example.com/bench\n\ngo 1.24\n',
@@ -616,8 +594,7 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   const mochaCmd = mochaCfg.evidence.stack.commands.find((c: { tool: string }) => c.tool === 'npx');
   assert.equal(mochaCmd?.cwd, 'packages/sub');
 
-  // Full init on nested workspace under frontend/ with Mocha member packages/sub preserves
-  // normalized cwd (frontend/packages/sub, never frontend/frontend/packages/sub) and round-trips.
+  // Full init on nested workspace under frontend/ with Mocha member packages/sub prints no line.
   const nestedMocha = makeHost(t);
   writeFiles(nestedMocha.root, {
     'frontend/package.json': JSON.stringify({
@@ -649,24 +626,10 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   assert.equal(nestedExit, EXIT.refused, nestedMocha.lines.at(-1));
   const nestedAnswer = JSON.parse(nestedMocha.lines.at(-1)!);
   assert.equal(nestedAnswer.refusal, 'stack_unsupported');
-  assert.match(nestedAnswer.message, /--test-folder frontend\/packages\/sub/u);
-  assert.doesNotMatch(nestedAnswer.message, /frontend\/frontend\/packages\/sub/u);
-  assert.match(nestedAnswer.message, /--test-folder tools/u);
-  const nestedArgs = extractInitArgs(nestedAnswer.message);
-  assert.ok(nestedArgs !== null, nestedAnswer.message);
-  const nestedRt = await run(
-    ['init', '--repository', nestedMocha.root, ...nestedArgs!],
-    nestedMocha.host,
-  );
-  assert.equal(nestedRt, EXIT.passed, nestedMocha.lines.at(-1));
-  const nestedCfg = JSON.parse(readFileSync(join(nestedMocha.root, 'temrax.config.json'), 'utf8'));
-  const nestedCmd = nestedCfg.evidence.stack.commands.find(
-    (c: { tool: string }) => c.tool === 'npx',
-  );
-  assert.equal(nestedCmd?.cwd, 'frontend/packages/sub');
+  asksForOne(nestedAnswer.message);
 
   // coveredWins === true (2 covered Go test files + 1 markerless Python test): init still succeeds
-  // with the Go setup, and notRun carries the combined copyable line that round-trips cleanly.
+  // with the Go setup, and notRun asks for one command that keeps the Go tests.
   const goWins = makeHost(t);
   writeFiles(goWins.root, {
     'go.mod': 'module example.com/gowins\n\ngo 1.24\n',
@@ -691,21 +654,10 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   assert.equal(goWinsAnswer.stack, 'command');
   assert.equal(goWinsAnswer.notRun?.length, 1, JSON.stringify(goWinsAnswer.notRun));
   const notRunReason = String(goWinsAnswer.notRun[0].reason);
-  assert.match(notRunReason, /go test/u);
-  assert.match(notRunReason, /python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache/u);
-  const goWinsArgs = extractInitArgs(notRunReason);
-  assert.ok(goWinsArgs !== null, notRunReason);
-  rmSync(join(goWins.root, 'temrax.config.json'));
-  const goWinsRt = await run(['init', '--repository', goWins.root, ...goWinsArgs!], goWins.host);
-  assert.equal(goWinsRt, EXIT.passed, goWins.lines.at(-1));
-  const goWinsCfg = JSON.parse(readFileSync(join(goWins.root, 'temrax.config.json'), 'utf8'));
-  const goWinsTools = goWinsCfg.evidence.stack.commands.map((c: { tool: string }) => c.tool);
-  assert.ok(goWinsTools.includes('go'), JSON.stringify(goWinsTools));
-  assert.ok(goWinsTools.includes('python'), JSON.stringify(goWinsTools));
+  asksForOne(notRunReason);
 
   // Retained built-in Node adapter WITH an explicit representable script (`scripts.test = "node --test"`)
-  // keeps exit 0, stack "node", and exact notRun wording, while surfacing the combined line via notes
-  // (which directly replaces the untouched default temrax.config.json when run).
+  // keeps exit 0, stack "node", and exact notRun wording, and the note asks for one command.
   const keptWithScript = makeHost(t);
   writeFiles(keptWithScript.root, {
     'package.json': JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }),
@@ -737,25 +689,7 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   );
   assert.equal(keptScriptAnswer.notes?.length, 1, JSON.stringify(keptScriptAnswer.notes));
   const keptNote = String(keptScriptAnswer.notes[0]);
-  assert.match(keptNote, /npm run test/u);
-  assert.match(keptNote, /python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache/u);
-  const keptScriptArgs = extractInitArgs(keptNote);
-  assert.ok(keptScriptArgs !== null, keptNote);
-  rmSync(join(keptWithScript.root, 'temrax.config.json'));
-  const keptScriptRt = await run(
-    ['init', '--repository', keptWithScript.root, ...keptScriptArgs!],
-    keptWithScript.host,
-  );
-  assert.equal(keptScriptRt, EXIT.passed, keptWithScript.lines.at(-1));
-  const keptScriptCfg = JSON.parse(
-    readFileSync(join(keptWithScript.root, 'temrax.config.json'), 'utf8'),
-  );
-  assert.equal(keptScriptCfg.evidence.stack.adapter, 'command');
-  const keptScriptTools = keptScriptCfg.evidence.stack.commands.map(
-    (c: { tool: string }) => c.tool,
-  );
-  assert.ok(keptScriptTools.includes('npm'), JSON.stringify(keptScriptTools));
-  assert.ok(keptScriptTools.includes('python'), JSON.stringify(keptScriptTools));
+  asksForOne(keptNote);
 
   // Built-in kept adapter without explicit commands declines a combined line instead of dropping the built-in suite.
   const keptNode = makeHost(t);

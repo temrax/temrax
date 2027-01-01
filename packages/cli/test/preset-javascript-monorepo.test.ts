@@ -13,6 +13,7 @@ import {
   project,
   YARN_CLASSIC_LOCK,
 } from './support/preset-javascript.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { decideProject } from './support/setup-decision.ts';
 import { command } from './support/test-command.ts';
 
@@ -68,16 +69,14 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
       (entry) =>
         entry.folder === '.github/actions/check' &&
         entry.file === '.github/actions/check/package.json' &&
-        /^is a \.github helper package with tests .* one command that runs all suites together/u.test(
-          entry.reason,
-        ) &&
+        /one command that runs all suites and checks together/iu.test(entry.reason) &&
         !entry.reason.includes('--test-command'),
     ),
     JSON.stringify(ghRes.answer.notRun),
   );
 
   // 2. Side nested project with <= test files than main part does NOT stop init and is named in notRun
-  //    with folder, file, true reason, and a request for one command, since a line for it alone would end the main tests.
+  //    with folder, file, true reason, and fitting --test-command ... --test-folder line (not Jest).
   const sideSmaller = project(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
@@ -107,11 +106,11 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.equal(sideNotRun.length, 2, JSON.stringify(sideNotRun));
   assert.equal(sideNotRun[0]!.folder, 'scripts/bridge');
   assert.equal(sideNotRun[0]!.file, 'scripts/bridge/package.json');
-  assert.match(sideNotRun[0]!.reason, /no test script.*one command that runs all suites together/u);
+  asksForOne(sideNotRun[0]!.reason);
   assert.doesNotMatch(sideNotRun[0]!.reason, /\bjest\b/u);
   assert.equal(sideNotRun[1]!.folder, 'sdks/vscode');
   assert.equal(sideNotRun[1]!.file, 'sdks/vscode/package.json');
-  assert.match(sideNotRun[1]!.reason, /one command that runs all suites together/u);
+  asksForOne(sideNotRun[1]!.reason);
 
   // 3. Refusal twin (Rule 1 boundary): nested project with strictly MORE test files than main refuses,
   //    naming the nested folder and its own runner (not root's runner).
@@ -133,7 +132,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.equal(largerRes.exit, EXIT.refused, JSON.stringify(largerRes.answer));
   assert.match(
     String(largerRes.answer.message),
-    /nested JavaScript project.*subapp.*one command that runs all suites together/u,
+    /nested JavaScript project.*subapp.*node --test.*--test-folder subapp/u,
   );
 
   // 4. Rule 3 (main part first): when main test script fails, refuse speaking about main, never side folder.
@@ -215,7 +214,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
   assert.match(String(rootLargerRes.answer.message), /tests\/one\.test\.mjs/u);
 
   // 6. Nested deno.json with fewer/equal test files goes to notRun; root deno.json still refuses.
-  const nestedDeno = project(t, {
+  const nestedDeno = decideProject(t, {
     'package.json': JSON.stringify({
       scripts: { test: 'vitest run' },
       devDependencies: { vitest: '4.0.0' },
@@ -232,7 +231,7 @@ test('V1.114 C1: nested package.json outside workspaces follows side-part rules,
     (denoRes.answer.notRun as { folder: string; reason: string }[]).some(
       (entry) =>
         entry.folder === 'adapters/deno' &&
-        /one command that runs all suites together/u.test(entry.reason),
+        /deno test.*--test-folder adapters\/deno/u.test(entry.reason),
     ),
   );
 });
@@ -609,7 +608,8 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
       (entry) =>
         entry.folder === 'e2e' &&
         /not selected by the root "test" script/u.test(entry.reason) &&
-        /one command that runs all suites together/u.test(entry.reason),
+        /one command that runs all suites and checks together/iu.test(entry.reason) &&
+        !entry.reason.includes('--test-command'),
     ),
     JSON.stringify(skRes.answer.notRun),
   );
@@ -4032,7 +4032,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof vueShape, 'string');
   assert.match(
     String(vueShape),
-    /A command for "test:unit" alone would leave out "ts-check", "test:types", and "test:e2e"\. Name one command that runs all suites together/u,
+    /--test-command "pnpm run test:unit --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"\. This runs only "test:unit"; "ts-check", "test:types", and "test:e2e" are not part of it\./u,
   );
   assert.doesNotMatch(String(vueShape), /npx --no-install/u);
 
@@ -4056,7 +4056,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof bootstrapShape, 'string');
   assert.match(
     String(bootstrapShape),
-    /A command for "js-test-unit" alone would leave out "lint", "dist", and "js-test-integration"\. Name one command that runs all suites together/u,
+    /--test-command "npm run js-test-unit -- --reporter=junit --outputFile=\{reports\}\/vitest-js-test-unit\.xml" --test-reports "\{reports\}\/vitest-js-test-unit\.xml" --test-environment PLAYWRIGHT_BROWSERS_PATH\. This runs only "js-test-unit"; "lint", "dist", and "js-test-integration" are not part of it\./u,
   );
 
   //    immerjs/immer regression shape (leading direct vitest run before build/flow).
@@ -4075,7 +4075,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof immerShape, 'string');
   assert.match(
     String(immerShape),
-    /A command for the first step of "test" alone would leave out "test:build" and "test:flow"\. Name one command that runs all suites together/u,
+    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"\. This runs only the first step of "test"; "test:build" and "test:flow" are not part of it\./u,
   );
 
   //    Omitted build/generation links (both script hops and raw commands) are explicitly named.
@@ -4095,7 +4095,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof buildAndSuites, 'string');
   assert.match(
     String(buildAndSuites),
-    /A command for "test:unit" alone would leave out "build" and "test:e2e"\. Name one command that runs all suites together/u,
+    /This runs only "test:unit"; "build" and "test:e2e" are not part of it\./u,
   );
 
   const rawBuildBeforeUnit = planPure({
@@ -4112,7 +4112,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof rawBuildBeforeUnit, 'string');
   assert.match(
     String(rawBuildBeforeUnit),
-    /A command for "test:unit" alone would leave out "tsc -b" and "node scripts\/e2e\.js"\. Name one command that runs all suites together/u,
+    /This runs only "test:unit"; "tsc -b" and "node scripts\/e2e\.js" are not part of it\./u,
   );
 
   //    Never print a script line when env values stand in front along the path from `test`.
@@ -4176,7 +4176,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
       'export default { test: { browser: { enabled: true, provider: "webdriverio" } } };\n',
   });
   assert.equal(typeof wdioBrowser, 'string');
-  assert.match(String(wdioBrowser), /"test:unit" alone would leave out "node scripts\/e2e\.js"/u);
+  assert.match(String(wdioBrowser), /--test-command "npm run test:unit/u);
   assert.doesNotMatch(String(wdioBrowser), /PLAYWRIGHT_BROWSERS_PATH/u);
   assert.match(
     String(wdioBrowser),
@@ -4196,10 +4196,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
       'export default { test: { browser: { enabled: false, provider: "playwright" }, coverage: { enabled: true } } };\n',
   });
   assert.equal(typeof disabledBrowserWithCoverage, 'string');
-  assert.match(
-    String(disabledBrowserWithCoverage),
-    /"test:unit" alone would leave out "node scripts\/e2e\.js"/u,
-  );
+  assert.match(String(disabledBrowserWithCoverage), /--test-command "npm run test:unit/u);
   assert.doesNotMatch(
     String(disabledBrowserWithCoverage),
     /PLAYWRIGHT_BROWSERS_PATH|browser mode/u,
@@ -4452,10 +4449,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   });
   const styleDictRes = await styleDict.init();
   assert.equal(styleDictRes.exit, EXIT.refused);
-  assert.match(
-    String(styleDictRes.answer.message),
-    /A command for "test:node" alone would leave out "test"\. Name one command that runs all suites together/u,
-  );
+  asksForOne(styleDictRes.answer.message);
   assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
 
   const mochaInFilename = project(t, {
@@ -4585,7 +4579,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   const yamlExtMatch = project(t, {
     'package.json': JSON.stringify({
       name: 'yaml-ext-match',
-      scripts: { test: 'mocha --watch' },
+      scripts: { test: 'mocha | tee mocha.log' },
       devDependencies: { mocha: '11.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
@@ -4594,10 +4588,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   });
   const yamlExtRes = await yamlExtMatch.init();
   assert.equal(yamlExtRes.exit, EXIT.refused);
-  assert.match(
-    String(yamlExtRes.answer.message),
-    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
-  );
+  asksForOne(yamlExtRes.answer.message);
 
   // 3. Build-gated refusal (`tsc --build`) without a clean standalone unit script (8bitworkshop
   //    shape): must not fall back to bare Mocha or bare Vitest skipping the build.
@@ -4655,10 +4646,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   });
   const validMochaRes = await validMocha.init();
   assert.equal(validMochaRes.exit, EXIT.refused);
-  assert.match(
-    String(validMochaRes.answer.message),
-    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
-  );
+  asksForOne(validMochaRes.answer.message);
   const reentered = await validMocha.init(
     '--test-command',
     'npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml',
@@ -4670,7 +4658,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   const validMochaRc = project(t, {
     'package.json': JSON.stringify({
       name: 'valid-mocharc-spec',
-      scripts: { test: 'mocha --watch' },
+      scripts: { test: 'mocha | tee mocha.log' },
       devDependencies: { mocha: '11.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
@@ -4679,10 +4667,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   });
   const validMochaRcRes = await validMochaRc.init();
   assert.equal(validMochaRcRes.exit, EXIT.refused);
-  assert.match(
-    String(validMochaRcRes.answer.message),
-    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
-  );
+  asksForOne(validMochaRcRes.answer.message);
 
   // 5. Valid counterpart B: build-gated refusal WITH a clean standalone `test:unit` script
   //    (vscode-peacock shape) still prints the extracted `test:unit` example.
@@ -4701,10 +4686,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   });
   const peacockRes = await peacock.init();
   assert.equal(peacockRes.exit, EXIT.refused);
-  assert.match(
-    String(peacockRes.answer.message),
-    /"test:unit" alone would leave out "test-compile" and "just-test"\. Name one command that runs all suites together/u,
-  );
+  asksForOne(peacockRes.answer.message);
 });
 
 test('devEngines.packageManager classifies the package manager and disables pnpm >= 10 self-management', async (t) => {

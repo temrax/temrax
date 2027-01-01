@@ -90,9 +90,8 @@ inline POSIX prefixes in npm/pnpm/Yarn 1 scripts (without ever reading `.env*` c
   (`spec`, `dot`, `tap`, ...) are overridden cleanly by `--reporter xunit`; custom or third-party
   reporters, `extends` / dynamic `require` / `import` / object spreads in `.mocharc.*`,
   `--reporter-options` / `reporter-option`, `--watch`, `--dry-run`,
-  `--pass-on-failing-test-suite`, or a bare `--` separator refuse with a copyable Mocha example
-  (and refusals for build/check steps or workspace members no longer print a misleading bare Mocha
-  line).
+  `--pass-on-failing-test-suite`, or a bare `--` separator refuse,
+  and setup asks for one command that runs all suites and checks.
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Node needs those flags before paths, so Temrax runs unwrapped
   `node --test <paths>` directly. A wrapper can block setup or put an extra suite in `notRun`.
@@ -191,10 +190,10 @@ precedence) support:
 
 ## Excluded setups (refused at `temrax init`)
 
-`temrax init` refuses unsupported setups early with a copyable `--test-command` / `--test-reports`
-example (see [Project test commands](../design/test-commands.md) for all flags, such as
-`npx temrax init --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/web.xml" --test-reports "{reports}/web.xml"`).
-With other suites beside it, setup asks for one command that runs all suites together. Refused are:
+`temrax init` refuses unsupported setups early and asks for one command that runs all suites and checks.
+See [Project test commands](../design/test-commands.md) for all flags, such as
+`npx temrax init --test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/web.xml" --test-reports "{reports}/web.xml"`.
+Refused are:
 
 - **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `-b`/`--bail`,
   `--outputFile`, `--reporter`, `--test-reporter`, `--update-snapshots=all`).

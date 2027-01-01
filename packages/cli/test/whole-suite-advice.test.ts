@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
-import { commands as rust } from '../src/presets/rust.ts';
 import { wholeSuiteAdvice, withoutReadyLines } from '../src/presets/whole-suite.ts';
 import { suiteProblem } from '../src/suite-problem.ts';
 import { project } from './support/init-project.ts';
@@ -35,9 +34,13 @@ const dotnet = (...names: string[]): Files => ({
     ]),
   ),
 });
-const classic: Files = {
-  'old/Old.csproj': '<Project><ItemGroup><Reference Include="xunit" /></ItemGroup></Project>',
-  'old/OldTest.cs': '',
+const dart: Files = {
+  'pubspec.yaml': 'name: shop\n',
+  'test/shop_test.dart': 'void main() {}\n',
+};
+const go: Files = {
+  'go.mod': 'module example.org/x\n',
+  'x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
 };
 const poetry: Files = {
   'pyproject.toml': '[tool.poetry]\nname = "shop"\n',
@@ -46,67 +49,116 @@ const poetry: Files = {
     'import unittest\nclass Sum(unittest.TestCase):\n  def test_sum(self): pass\n',
 };
 
-// Written by hand: every suite of the project, and the line that runs all of them, if there is one.
+const scala = (build: string): Files => ({
+  'build.sbt': build,
+  'billing/src/test/scala/BillSuite.scala': 'class BillSuite\n',
+  'tax/src/test/scala/VatSuite.scala': 'class VatSuite\n',
+});
+const vstest = (...names: string[]): Files =>
+  Object.fromEntries(
+    names.flatMap((name) => [
+      [
+        `${name}/${name}.csproj`,
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><IsTestProject>true</IsTestProject><TargetFramework>$([System.String]::Copy(\'net8.0\'))</TargetFramework></PropertyGroup></Project>\n',
+      ],
+      [`${name}/CalcTests.cs`, 'public class CalcTests {}\n'],
+    ]),
+  );
+
+// Written by hand: what each project holds, and the one line that runs all of it, if it is simple.
 const places: readonly {
   readonly name: string;
   readonly files: Files;
-  readonly line: string | null;
+  readonly line?: string;
 }[] = [
+  // Exactly one suite, and a command that runs the whole project by its nature.
   {
     name: 'Bazel alone',
     files: bazel,
     line: '--test-command "./test.sh {reports}" --test-reports "{reports}/**/*.xml"',
-  },
-  { name: 'Bazel beside Node (542a)', files: { ...node, ...bazel }, line: null },
-  {
-    name: '.NET with one project',
-    files: dotnet('Core.Tests'),
-    line: '--test-command "dotnet test --project ./test/Core.Tests/Core.Tests.csproj --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx" --test-format trx --test-reports "{reports}/dotnet.trx"',
-  },
-  {
-    name: '.NET with two projects (810)',
-    files: dotnet('Core.Tests', 'Billing.Tests'),
-    line: null,
   },
   {
     name: 'Elixir alone',
     files: elixir(),
     line: '--test-command "mix test" --test-reports "_build/test/**/test-junit-report.xml" --test-environment MIX_HOME --test-environment HEX_HOME',
   },
-  { name: 'Elixir beside Node', files: { ...node, ...elixir() }, line: null },
-  { name: 'Elixir in two folders', files: { ...elixir('a/'), ...elixir('b/') }, line: null },
-  { name: 'Elixir beside Bazel', files: { ...bazel, ...elixir() }, line: null },
   {
-    name: 'Elixir beside a type check that Temrax runs',
-    files: { 'package.json': '{}', 'tsconfig.json': '{}', ...elixir() },
-    line: null,
+    name: 'Dart alone',
+    files: dart,
+    line: '--test-command "dart run tool/test_junit.dart {reports}/junit.xml" --test-reports "{reports}/junit.xml" --test-environment PUB_CACHE --test-environment DART_SDK',
   },
+  // Each of these printed a line that left something out.
+  { name: 'Bazel beside Node (542a)', files: { ...node, ...bazel } },
+  { name: '.NET with two projects (810)', files: dotnet('Core.Tests', 'Billing.Tests') },
   {
-    name: 'classic .NET alone',
-    files: classic,
-    line: '--test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"',
-  },
-  { name: 'classic .NET beside Elixir', files: { ...classic, ...elixir() }, line: null },
-  {
-    name: 'Python without pytest',
-    files: poetry,
-    line: '--test-command "poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml"',
-  },
-  {
-    name: 'Node with a custom reporter',
-    files: { ...node, 'package.json': script('node --test --test-reporter=./own.mjs') },
-    line: '--test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml"',
-  },
-  {
-    name: 'Node with a custom reporter and a coverage threshold (803b)',
+    name: 'Node with a coverage threshold (803b)',
     files: {
       ...node,
       'package.json': script(
         "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-exclude='**/*.test.*' --test-reporter=./own.mjs",
       ),
     },
-    line: null,
   },
+  {
+    name: 'sbt with its own test task over two modules (553)',
+    files: scala(
+      'lazy val root = (project in file(".")).aggregate(billing, tax)\nTest / test / aggregate := false\nTest / test := (tax / Test / test).value\n',
+    ),
+  },
+  { name: '.NET with VSTest and two projects (570a)', files: vstest('Calc.Tests', 'Web.Tests') },
+  {
+    name: 'Python with two tox environments (687d)',
+    files: {
+      'requirements.txt': 'django\npytest\npytest-django\n',
+      'demo_settings.py': '',
+      'unit/test_fast.py': 'def test_fast(): pass\n',
+      'integration/test_slow.py': 'def test_slow(): assert False\n',
+      'tox.ini':
+        '[tox]\nenvlist = unit,integration\n[testenv:unit]\ncommands = pytest --ds=demo_settings --ignore=integration\n[testenv:integration]\ncommands = pytest --ds=demo_settings --ignore=unit\n',
+    },
+  },
+  {
+    name: 'CMake with a test option and an unknown folder (639)',
+    files: {
+      'CMakeLists.txt':
+        'cmake_minimum_required(VERSION 3.21)\nproject(shop CXX)\nenable_testing()\noption(BUILD_TESTS "Run tests" OFF)\nadd_executable(shop_test shop_test.cpp)\nadd_subdirectory(${WIDGET_ROOT} widgets)\nif(BUILD_TESTS)\n  add_test(NAME shop COMMAND shop_test)\nendif()\n',
+      'shop_test.cpp': 'int main() { return 1; }\n',
+    },
+  },
+  {
+    name: 'RSpec outside spec/ (687e)',
+    files: {
+      Gemfile: "gem 'rspec'\n",
+      'Gemfile.lock': 'GEM\n  specs:\n    rspec (3.13.0)\n',
+      'spec/one_spec.rb': 'RSpec.describe("one") { it("runs") {} }\n',
+      'other/two_spec.rb': 'RSpec.describe("two") { it("runs") {} }\n',
+    },
+  },
+  {
+    name: 'Rust in two projects outside the workspace',
+    files: {
+      'Cargo.toml': '[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n',
+      'src/lib.rs': '',
+      ...Object.fromEntries(
+        ['tools', 'web'].flatMap((folder) => [
+          [`${folder}/Cargo.toml`, '[package]\nname = "y"\nversion = "0.1.0"\nedition = "2021"\n'],
+          [`${folder}/src/lib.rs`, '#[test]\nfn one() {}\n'],
+        ]),
+      ),
+    },
+  },
+  { name: 'Elixir beside Node', files: { ...node, ...elixir() } },
+  { name: 'Elixir in two folders', files: { ...elixir('a/'), ...elixir('b/') } },
+  { name: 'Elixir beside Bazel', files: { ...bazel, ...elixir() } },
+  {
+    name: 'Elixir beside a type check that Temrax runs',
+    files: { 'package.json': '{}', 'tsconfig.json': '{}', ...elixir() },
+  },
+  {
+    name: 'Dart with device tests',
+    files: { ...dart, 'integration_test/app_test.dart': 'void main() {}\n' },
+  },
+  { name: 'Python without pytest', files: poetry },
   {
     name: 'a unit script beside a type check and browser tests',
     files: {
@@ -121,33 +173,34 @@ const places: readonly {
       'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
       'cart.test.js': '',
     },
-    line: null,
   },
   {
-    name: 'a test runner with a check behind it',
-    files: { ...node, 'package.json': script('node --test --watch && tsc --noEmit') },
-    line: null,
+    name: 'Python tests without a project file beside Go',
+    files: { ...go, 'scripts/test_helper.py': 'def test_helper(): pass\n' },
   },
-  { name: 'Python without pytest beside Bazel', files: { ...poetry, ...bazel }, line: null },
+  {
+    name: 'a Python test and a test script without a project',
+    files: { 'check/test_sum.py': 'def test_sum(): pass\n', 'test.sh': '#!/bin/sh\n' },
+  },
 ];
 
-const printed = (answer: { message?: string; notRun?: { reason: string }[] }) =>
-  [answer.message ?? '', ...(answer.notRun ?? []).map(({ reason }) => reason)].join('\n');
+const ready = /--test-command \\?["']/u;
+const together = /one command that runs all suites and checks together/iu;
 
 for (const { name, files, line } of places)
-  test(`V1.466: ${name} ${line === null ? 'gets a request for one command' : 'keeps its ready line'}`, async (t) => {
+  test(`V1.466: ${name} ${line ? 'keeps its ready line' : 'gets a request for one command'}`, async (t) => {
     const p = project(t, files);
-    const text = printed((await p.init()).answer);
-    if (line === null) {
-      assert.doesNotMatch(text, /--test-command ["']/u);
-      assert.match(text, /one command that runs all suites together/u);
-      assert.doesNotMatch(text, /\.\.(?:\s|$)| \. /u);
+    const text = JSON.stringify((await p.init()).answer);
+    if (line === undefined) {
+      assert.doesNotMatch(text, ready);
+      assert.match(text, together);
+      assert.doesNotMatch(text, /delete temrax\.config\.json|[^.]\.\.\s| \. /u);
       return;
     }
-    assert.ok(text.includes(line), text);
-    assert.doesNotMatch(text, /one command that runs all suites together/u);
+    assert.ok(JSON.parse(text).message.includes(line), text);
+    assert.doesNotMatch(text, together);
     // Followed word for word, the one suite is what runs.
-    commitAll(p.folder, { 'test.sh': '#!/bin/sh\n', 'test-framework.cmd': '@exit /b 1\n' });
+    commitAll(p.folder, { 'test.sh': '#!/bin/sh\n' });
     const followed = await p.init(...commandWords(line)!);
     assert.equal(followed.exit, 0, JSON.stringify(followed.answer));
     assert.equal(p.commands().length, 1);
@@ -155,16 +208,13 @@ for (const { name, files, line } of places)
   });
 
 test('V1.466: a second run of setup prints no line that ends the saved commands', async (t) => {
-  const p = project(t, {
-    'go.mod': 'module example.org/x\n',
-    'x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
-  });
+  const p = project(t, go);
   assert.equal((await p.init()).exit, 0);
   commitAll(p.folder, elixir('shop/'));
   const text = JSON.stringify((await p.init()).answer);
   assert.match(text, /shop\/mix\.exs/u);
-  assert.doesNotMatch(text, /--test-command \\?["']/u);
-  assert.match(text, /\\"evidence\.stack\\" of temrax\.config\.json/u);
+  assert.doesNotMatch(text, ready);
+  assert.match(text, together);
 });
 
 test('V1.466: a change of a Node project to Mocha names the checks that have to stay', async (t) => {
@@ -187,25 +237,6 @@ test('V1.466: a change of a Node project to Mocha names the checks that have to 
     JSON.stringify(answer),
     /--test-command \\?["']|delete temrax\.config\.json/u,
   );
-});
-
-test('V1.466: Rust names an example only for the one project that holds all tests', () => {
-  const crate = '[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n';
-  const answer = (...folders: string[]) => {
-    const files: Record<string, string> = {
-      'Cargo.toml': crate + '[workspace]\n',
-      'src/lib.rs': '',
-    };
-    for (const folder of folders) {
-      files[`${folder}/Cargo.toml`] = crate;
-      files[`${folder}/src/lib.rs`] = '#[test]\nfn one() {}\n';
-    }
-    return String(rust({ paths: Object.keys(files).sort(), read: (path) => files[path] ?? null }));
-  };
-  assert.match(answer('tools'), /For example: `temrax init --test-command .*--test-folder tools`/u);
-  const two = answer('tools', 'web');
-  assert.match(two, /does not hold: tools, web\..*--test-folder for each project/u);
-  assert.doesNotMatch(two, /--test-command "/u);
 });
 
 test('V1.466: the text around a removed line stays whole', () => {
@@ -234,9 +265,18 @@ test('V1.466: the text around a removed line stays whole', () => {
     ],
   ] as const)
     assert.equal(withoutReadyLines(text), left);
-  // One line that names every suite stays.
-  const all = `Run ${line} ${line}.`;
-  const suites = { isReplaceable: true, isSetUp: false };
-  assert.equal(wholeSuiteAdvice(all, { ...suites, count: 2 }), all);
-  assert.doesNotMatch(wholeSuiteAdvice(all, { ...suites, count: 3 }), /mix test/u);
+});
+
+test('V1.466: only a known command of the one suite stays', () => {
+  const simple = { isSetUp: false, suites: 1, projects: 1 };
+  const text = (command: string) => `Run --test-command "${command}" --test-reports "a.xml".`;
+  const stays = (command: string, found = simple) =>
+    wholeSuiteAdvice(text(command), found) === text(command);
+  assert.ok(stays('mix test'));
+  for (const other of ['mix test --only fast', 'sbt test', 'npx jest', './test.sh {reports} unit'])
+    assert.ok(!stays(other), other);
+  for (const found of [{ isSetUp: true }, { suites: 2 }, { projects: 2 }])
+    assert.ok(!stays('mix test', { ...simple, ...found }), JSON.stringify(found));
+  // Nothing was found, so nothing can be lost by an example.
+  assert.ok(stays('npx jest', { ...simple, suites: 0 }));
 });

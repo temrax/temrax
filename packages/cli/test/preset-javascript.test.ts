@@ -18,6 +18,7 @@ import {
   YARN_BERRY_LOCK,
   YARN_CLASSIC_LOCK,
 } from './support/preset-javascript.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { decideProject } from './support/setup-decision.ts';
 import { command, runOnce, type Files, type ToolPlan } from './support/test-command.ts';
 
@@ -646,7 +647,7 @@ test('init handles mixed repositories without confusing helper package.json file
         'frontend/e2e/one.spec.ts': '',
         'frontend/e2e/two.spec.ts': '',
       },
-      /nested JavaScript project.*e2e.*one command that runs all suites together/u,
+      /nested JavaScript project.*e2e/u,
     ],
     [
       'shell-chained root test script with || operator',
@@ -1744,7 +1745,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
   });
   const vitestRes = await vitestNx.init();
   assert.equal(vitestRes.exit, EXIT.refused);
-  assert.match(String(vitestRes.answer.message), /vitest run --reporter=junit/u);
+  asksForOne(vitestRes.answer.message);
   assert.doesNotMatch(String(vitestRes.answer.message), /jest\.json/u);
 
   const bunRefusal = project(t, {
@@ -1755,7 +1756,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
   });
   const bunRes = await bunRefusal.init();
   assert.equal(bunRes.exit, EXIT.refused);
-  assert.match(String(bunRes.answer.message), /bun test --reporter=junit/u);
+  asksForOne(bunRes.answer.message);
   assert.doesNotMatch(String(bunRes.answer.message), /jest\.json/u);
 });
 

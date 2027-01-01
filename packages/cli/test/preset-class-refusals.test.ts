@@ -6,6 +6,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands as javascriptCommands } from '../src/presets/javascript.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { commitAll, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -220,7 +221,7 @@ test('V1.175: dynamic workspace filters, pure Cypress, and indirect unrecognized
   });
   const mixedCyRes = await mixedCypress.init();
   assert.equal(mixedCyRes.exit, EXIT.refused);
-  assert.match(String(mixedCyRes.answer.message), /npx --no-install vitest run/u);
+  asksForOne(mixedCyRes.answer.message);
 
   // 3. Indirect unrecognized script link (mercurius shape): names the target script's command.
   const mercurius = project(t, {

@@ -10,6 +10,7 @@ import { run } from '../src/cli.ts';
 import { commandWords } from '../src/commands/command-line.ts';
 import { processHost } from '../src/host.ts';
 import { localInitRead } from './support/init-origin.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { EXIT } from '../src/outcome.ts';
 
 const config = 'temrax.config.json';
@@ -117,7 +118,7 @@ test('setup asks for the complete Node command when a preload cannot be replayed
     answer.hint,
     /Node.*evidence\.stack on the default branch, with every check that runs today/u,
   );
-  assert.doesNotMatch(answer.hint, /remove|drop/iu);
+  assert.doesNotMatch(answer.hint, /remove|drop|--test-command/iu);
 });
 
 test('repeat setup counts root pytest and flags only the uncovered frontend', async (t) => {
@@ -147,17 +148,17 @@ test('nested setup asks for one command instead of a line that replaces the root
   const reason: string = first.answer.notRun.find(
     (entry: { folder: string }) => entry.folder === 'web',
   ).reason;
-  assert.match(reason, /one command that runs all suites together.*everything.*runs today/u);
-  assert.doesNotMatch(reason, /--test-command/u);
+  asksForOne(reason);
   assert.ok(first.shown.includes(reason));
 
   const root = commandWords(
     '--test-command "node --test --test-reporter=junit test/*.test.js" --test-reports stdout --test-folder .',
   );
   const nested = commandWords(
-    '--test-command "npx --no-install vitest run --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml" --test-folder web',
+    '--test-command "node --test --test-reporter=junit" --test-reports stdout --test-folder web',
   );
   assert.ok(root && nested);
+  // Commands of the user for both suites work together.
   const both = await p.init(...root, ...nested);
   assert.equal(both.exit, EXIT.passed, JSON.stringify(both.answer));
   assert.deepEqual(

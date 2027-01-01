@@ -73,11 +73,11 @@ matching local run when files, inputs, tools, and policy are unchanged.
 Pair each `--test-command` with its own `--test-reports`, and add `--test-folder` for a command
 below the repository root ([Project test commands](../design/test-commands.md#setup)).
 
-A setup command replaces the whole setup. Setup prints a ready one only when it runs every suite
-that Temrax runs or has found. Otherwise the message names what does not run and asks for one
-command that runs all suites together.
+A setup command replaces the whole setup. Setup therefore prints a ready one only for a project with
+exactly one suite and a command that runs all of it. Otherwise the message names what it found and
+asks for one command that runs all suites and checks together.
 
-If a build or `pretest` precedes `node --test <files>`, change the setup on the default branch,
+If a build or any other step stands beside `node --test`, change the setup on the default branch,
 because it decides how a change is tested. Name one script of your own in `evidence.stack` of
 `temrax.config.json`, with the [`command` adapter](../design/test-commands.md#configuration) and
 `schemaVersion` 10 or later. Join with `&&` in this script all that has to stay checked: the build,

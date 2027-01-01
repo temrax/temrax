@@ -8,6 +8,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { inFolder } from '../src/presets/index.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { project } from './support/init-project.ts';
 import type { Files } from './support/test-command.ts';
 
@@ -23,8 +24,6 @@ const node = (scripts: object, runner: string): Files => ({
 
 test('an example for a project in a folder works as it is printed, typed in the root', async (t) => {
   for (const [folder, tool, files] of [
-    ['web', 'npx', node({ test: 'jest --watch' }, 'jest')],
-    ['web', 'npx', node({ test: 'mocha --watch' }, 'mocha')],
     ['svc', 'go', { 'svc/go.mod': 'module example.org/x\n', 'svc/x.go': 'package x\n' }],
     [
       'my app',
@@ -46,16 +45,19 @@ test('an example for a project in a folder works as it is printed, typed in the 
     // A build server that outlives the command keeps the run from ending.
     assert.equal(command!.args!.includes('--disable-build-servers'), tool === 'dotnet');
   }
+  // A script with another step gets no example, since that would leave the step out.
+  for (const files of [
+    node({ test: 'jest && echo done' }, 'jest'),
+    node({ test: 'node build.js | mocha' }, 'mocha'),
+  ])
+    asksForOne((await project(t, files).init()).answer.message);
   // Rust prints its example in double quotes (V1.189).
   const apart = '[workspace]\nmembers = ["../elsewhere"]\n';
   const rust = await project(t, {
     'lib/Cargo.toml': apart,
     'lib/src/lib.rs': '#[test]\nfn x() {}\n',
   });
-  assert.match(
-    (await rust.init()).answer.message,
-    /--test-reports "target\/nextest\/ci\/junit\.xml" --test-folder lib`/u,
-  );
+  asksForOne((await rust.init()).answer.message);
   // The same project in the root needs none.
   const root = Object.fromEntries(
     Object.entries(node({ test: 'jest && echo done' }, 'jest')).map(([name, text]) => [
@@ -73,27 +75,9 @@ test('an example for a project in a folder works as it is printed, typed in the 
     'svc/test/e2e/y_test.go': 'package e2e\n\nimport "testing"\n\nfunc TestY(t *testing.T) {}\n',
   };
   const left = await project(t, goFiles).init();
-  assert.match(JSON.stringify(left.answer.notRun), /--test-reports stdout --test-folder svc/u);
-  const printed = left.answer.notRun[0].reason.split('`')[1];
-  const fresh = project(t, goFiles);
-  const configured = await fresh.init(...commandWords(printed)!);
-  assert.equal(configured.exit, EXIT.passed, JSON.stringify(configured.answer));
-  assert.deepEqual(
-    fresh.commands().map(({ cwd, args }) => [cwd, args?.at(-1)]),
-    [
-      ['svc', './test/e2e/...'],
-      ['svc', '.'],
-    ],
-  );
-  const saved = JSON.parse(readFileSync(join(fresh.folder, 'temrax.config.json'), 'utf8'));
-  assert.deepEqual(saved.evidence.stack.environment, [
-    'GOPATH',
-    'GOMODCACHE',
-    'GOCACHE',
-    'GOPRIVATE',
-    'XDG_CACHE_HOME',
-    'APPDATA',
-  ]);
+  const [suite] = left.answer.notRun;
+  assert.equal(suite.folder, 'svc/test/e2e');
+  asksForOne(suite.reason);
 });
 
 test('a folder that an example names already counts from the project, whatever its place', () => {
@@ -176,20 +160,17 @@ test('an example for a project inside another one names the whole way to it', as
       },
     ],
   ] as [string, Files][]) {
-    // Beside Go tests the line for one folder would end them, so there is none.
     const one = project(t, { ...go, ...files });
     const { answer } = await one.init();
     const { reason } =
       answer.notRun.find((left: { folder: string }) => left.folder === folder) ?? {};
-    assert.match(reason, /one command that runs all suites together/u, folder);
-    assert.doesNotMatch(reason, /--test-command/u, folder);
+    // Beside Go tests the line for one folder would end them.
+    asksForOne(reason, folder);
     if (folder.startsWith('web/')) continue;
     // Alone it has its line, with the whole way to it.
-    const alone = await project(t, files).init();
-    const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(
-      alone.answer.message ?? alone.answer.notRun?.[0]?.reason ?? '',
-    )?.[0];
-    assert.ok(example, `${folder}: ${JSON.stringify(alone.answer)}`);
+    const alone = (await project(t, files).init()).answer;
+    const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(alone.message)?.[0];
+    assert.ok(example, `${folder}: ${JSON.stringify(alone)}`);
     const fresh = project(t, files);
     const typed = await fresh.init(...commandWords(example)!);
     assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);

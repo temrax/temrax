@@ -296,16 +296,7 @@ test('competing lockfiles share one line and leave room for excluded suites', as
   assert.doesNotMatch(shown, /do not run.*package-lock/u);
   const full = await p.setup('--json');
   assert.equal(full.shown, '');
-  // The first run prints one line for every suite. Later the saved setup can hold more than that.
-  const isPython = ({ technology }: { technology: string }) => technology === 'Python';
-  assert.match(answer.notRun.find(isPython).reason, /run: temrax init --test-command "/u);
-  const later = full.answer.notRun.find(isPython);
-  assert.match(later.reason, /one command that runs all suites together/u);
-  assert.doesNotMatch(later.reason, /--test-command/u);
-  assert.deepEqual(
-    full.answer.notRun,
-    answer.notRun.map((item: { technology: string }) => (isPython(item) ? later : item)),
-  );
+  assert.deepEqual(full.answer.notRun, answer.notRun);
   assert.deepEqual(
     full.answer.notRun.map(({ file }: { file: string }) => file).sort(),
     [...locks, 'tools/tests/test_export.py'].sort(),

@@ -48,6 +48,18 @@ for (const [lock, scripts] of [
   ],
   ['package-lock.json', { ...build, posttest: 'tsc' }],
   ['package-lock.json', { ...build, 'test:temrax': 'node other.js' }],
+  ['package-lock.json', { ...build, test: build.test + ' && tsc' }],
+  [
+    'package-lock.json',
+    { ...build, test: 'npm run build && node --test --test-reporter=spec dist/*.js' },
+  ],
+  [
+    'package-lock.json',
+    { ...build, test: 'npm run build && node --test a.js && node --test b.js' },
+  ],
+  ['package-lock.json', { ...build, test: 'npm run build && unknown && node --test dist/*.js' }],
+  ['package-lock.json', { ...build, test: 'tsc # compile && node --test dist/*.js' }],
+  ['package-lock.json', { ...build, test: 'tsc && unknown | other && node --test dist/*.js' }],
 ] as const) {
   test(`V1.461: no ready command for ${lock} and ${Object.values(scripts).join(', ')}`, () => {
     const answer = preset(scripts, lock);
@@ -66,29 +78,22 @@ test('V1.419: the adapter says what has to stay checked, and keeps unrelated hin
   };
   assert.equal(problem({ test: 'mocha' })?.hint, cures.scriptUnread);
   assert.equal(problem({ test: 'node --test dist/*.js' })?.hint, cures.noNodeTest);
-  assert.equal(problem({ test: 'tsc && node --test a.js && echo done' })?.hint, cures.scriptUnread);
+  assert.equal(problem({ test: 'cross-env A=1 node --test' })?.hint, cures.scriptUnread);
   const pretest = problem({ pretest: 'tsc', test: 'node --test dist/*.js' });
   assert.deepEqual(pretest?.runners, []);
   const inside = problem(build);
   assert.deepEqual(inside?.runners, [{ runner: 'node', reason: 'script_unread' }]);
-  for (const answer of [pretest, inside]) {
-    assert.match(answer!.hint, /^Temrax reads no build step before "node --test"\./u);
-    isAdvice(answer!.hint);
-  }
-});
-
-test('V1.419: keep the usual answer for a script that is no build before node --test', () => {
-  for (const scripts of [
-    { ...build, test: build.test + ' && tsc' },
-    { ...build, test: 'npm run build && node --test --test-reporter=spec dist/*.js' },
-    { ...build, test: 'npm run build && node --test a.js && node --test b.js' },
-    { ...build, test: 'npm run build && unknown && node --test dist/*.js' },
-    { ...build, test: 'tsc # compile && node --test dist/*.js' },
-    { ...build, test: 'tsc && unknown | other && node --test dist/*.js' },
+  for (const answer of [
+    pretest,
+    inside,
+    // Without paths, with a runner option, with a check behind it or a wrapper in front.
+    problem({ test: 'tsc && node --test' }),
+    problem({ test: 'tsc && node --test --test-reporter=spec' }),
+    problem({ test: 'tsc && node --test a.js && echo done' }),
+    problem({ test: 'tsc && c8 node --test', posttest: 'eslint .' }),
   ]) {
-    const answer = preset(scripts);
-    assert.ok(typeof answer === 'string');
-    assert.doesNotMatch(answer, /Change the setup on the default branch/u);
+    assert.match(answer!.hint, /^Temrax reads no build and no other step beside "node --test"\./u);
+    isAdvice(answer!.hint);
   }
 });
 

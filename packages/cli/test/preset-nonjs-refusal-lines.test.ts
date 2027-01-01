@@ -8,10 +8,9 @@ import { run } from '../src/cli.ts';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { commitAll, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
-
-const CONCRETE_LINE = /--test-command\s+"[^"<]/u;
 
 function project(t: TestContext, files: Files) {
   const { root, host, lines } = makeHost(t);
@@ -21,9 +20,6 @@ function project(t: TestContext, files: Files) {
   commitAll(folder, files);
   return {
     folder,
-    commit(more: Files) {
-      commitAll(folder, more);
-    },
     async init(...options: string[]) {
       const exit = await run(['init', '--repository', folder, ...options], host);
       return { exit, answer: JSON.parse(lines.at(-1)!) };
@@ -35,34 +31,7 @@ function project(t: TestContext, files: Files) {
   };
 }
 
-function printedInitArgs(message: string): readonly string[] {
-  const backticked = /`(temrax init --test-command [^`]+)`/u.exec(message);
-  const bare = /temrax init --test-command "[^"]+"(?: --test-[a-z]+ (?:"[^"]+"|[^\s.,;)]+))+/u.exec(
-    message,
-  );
-  const raw = backticked?.[1] ?? bare?.[0];
-  assert.ok(raw, `expected copyable temrax init line in:\n${message}`);
-  const words = commandWords(raw);
-  assert.ok(words && words[0] === 'temrax' && words[1] === 'init', `bad words: ${raw}`);
-  return words.slice(2);
-}
-
-async function assertPrintedLineInitializes(
-  p: ReturnType<typeof project>,
-  message: string,
-  extraCommit?: Files,
-) {
-  if (extraCommit) p.commit(extraCommit);
-  const args = printedInitArgs(message);
-  const applied = await p.init(...args);
-  assert.equal(
-    applied.exit,
-    EXIT.passed,
-    `copied line failed (${JSON.stringify(args)}): ${JSON.stringify(applied.answer)}`,
-  );
-}
-
-test('V1.301 .NET refusals stay refused and name a copyable temrax init line for THIS project', async (t) => {
+test('V1.301 .NET refusals stay refused and name the project and ask for one command', async (t) => {
   // 1. MTP missing Microsoft.Testing.Extensions.TrxReport (naps2 / acmebot shape)
   const missingTrx = project(t, {
     'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
@@ -77,12 +46,7 @@ test('V1.301 .NET refusals stay refused and name a copyable temrax init line for
   const missingTrxRes = await missingTrx.init();
   assert.equal(missingTrxRes.exit, EXIT.refused);
   assert.equal(missingTrxRes.answer.refusal, 'stack_unsupported');
-  assert.match(missingTrxRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    missingTrxRes.answer.message,
-    /--test-command "dotnet test --project \.\/tests\/App\.Tests\/App\.Tests\.csproj .*--report-trx --report-trx-filename dotnet\.trx" --test-format trx --test-reports "\{reports\}\/dotnet\.trx"/u,
-  );
-  await assertPrintedLineInitializes(missingTrx, missingTrxRes.answer.message);
+  asksForOne(missingTrxRes.answer.message);
 
   // 2. MTP runner property without global.json test.runner (aspnetcore / Maui.Markup shape)
   const noGlobalRunner = project(t, {
@@ -98,12 +62,7 @@ test('V1.301 .NET refusals stay refused and name a copyable temrax init line for
   const noGlobalRes = await noGlobalRunner.init();
   assert.equal(noGlobalRes.exit, EXIT.refused);
   assert.equal(noGlobalRes.answer.refusal, 'stack_unsupported');
-  assert.match(noGlobalRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    noGlobalRes.answer.message,
-    /--test-command "dotnet test --project \.\/tests\/E2E\.Tests\/E2E\.Tests\.csproj .*--report-trx --report-trx-filename dotnet\.trx" --test-format trx --test-reports "\{reports\}\/dotnet\.trx"/u,
-  );
-  await assertPrintedLineInitializes(noGlobalRunner, noGlobalRes.answer.message);
+  asksForOne(noGlobalRes.answer.message);
 
   // 3. Conditional PackageReference (graphql-dotnet/server shape) & conditional IsTestProject (protobuf-net shape)
   const condPkg = project(t, {
@@ -119,12 +78,7 @@ test('V1.301 .NET refusals stay refused and name a copyable temrax init line for
   const condPkgRes = await condPkg.init();
   assert.equal(condPkgRes.exit, EXIT.refused);
   assert.equal(condPkgRes.answer.refusal, 'stack_unsupported');
-  assert.match(condPkgRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    condPkgRes.answer.message,
-    /--test-command "dotnet test \.\/tests\/Api\.Tests\/Api\.Tests\.csproj --no-restore --disable-build-servers --results-directory \{reports\} --logger trx" --test-format trx --test-reports "\{reports\}\/\*\*\/\*\.trx"/u,
-  );
-  await assertPrintedLineInitializes(condPkg, condPkgRes.answer.message);
+  asksForOne(condPkgRes.answer.message);
 
   const condIsTest = project(t, {
     'Protobuf.sln': '',
@@ -140,15 +94,10 @@ test('V1.301 .NET refusals stay refused and name a copyable temrax init line for
   const condIsTestRes = await condIsTest.init();
   assert.equal(condIsTestRes.exit, EXIT.refused);
   assert.equal(condIsTestRes.answer.refusal, 'stack_unsupported');
-  assert.match(condIsTestRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    condIsTestRes.answer.message,
-    /--test-command "dotnet test \.\/src\/BuildToolsUnitTests\/BuildToolsUnitTests\.csproj --no-restore --disable-build-servers --results-directory \{reports\} --logger trx" --test-format trx --test-reports "\{reports\}\/\*\*\/\*\.trx"/u,
-  );
-  await assertPrintedLineInitializes(condIsTest, condIsTestRes.answer.message);
+  asksForOne(condIsTestRes.answer.message);
 });
 
-test('V1.301 Rust refusals stay refused and name a copyable temrax init line with real workspace folder', async (t) => {
+test('V1.301 Rust refusals stay refused and ask for one command', async (t) => {
   // 1. Tracked .config/nextest.toml without [profile.ci.junit] in nested src-tauri (cc-switch shape)
   const noJunitNested = project(t, {
     'src-tauri/Cargo.toml': '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n',
@@ -159,12 +108,7 @@ test('V1.301 Rust refusals stay refused and name a copyable temrax init line wit
   const noJunitRes = await noJunitNested.init();
   assert.equal(noJunitRes.exit, EXIT.refused);
   assert.equal(noJunitRes.answer.refusal, 'stack_unsupported');
-  assert.match(noJunitRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    noJunitRes.answer.message,
-    /--test-command "cargo nextest run --frozen --profile ci --workspace" --test-reports "target\/nextest\/ci\/junit\.xml" --test-folder src-tauri/u,
-  );
-  await assertPrintedLineInitializes(noJunitNested, noJunitRes.answer.message);
+  asksForOne(noJunitRes.answer.message);
 
   // 2. cargo-features without rust-toolchain.toml in native/src (Magisk shape)
   const nightly = project(t, {
@@ -176,12 +120,7 @@ test('V1.301 Rust refusals stay refused and name a copyable temrax init line wit
   const nightlyRes = await nightly.init();
   assert.equal(nightlyRes.exit, EXIT.refused);
   assert.equal(nightlyRes.answer.refusal, 'stack_unsupported');
-  assert.match(nightlyRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    nightlyRes.answer.message,
-    /--test-command "cargo \+nightly nextest run --frozen --profile ci --workspace" --test-reports "target\/nextest\/ci\/junit\.xml" --test-folder native\/src/u,
-  );
-  await assertPrintedLineInitializes(nightly, nightlyRes.answer.message);
+  asksForOne(nightlyRes.answer.message);
 
   // 3. Most tests in independent crates outside workspace in src-tauri (ns-emu-tools shape)
   const outside = project(t, {
@@ -195,15 +134,10 @@ test('V1.301 Rust refusals stay refused and name a copyable temrax init line wit
   const outsideRes = await outside.init();
   assert.equal(outsideRes.exit, EXIT.refused);
   assert.equal(outsideRes.answer.refusal, 'stack_unsupported');
-  assert.match(outsideRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    outsideRes.answer.message,
-    /--test-command "cargo nextest run --profile ci --workspace" --test-reports "target\/nextest\/ci\/junit\.xml" --test-folder src-tauri\/crates\/streamline-fg/u,
-  );
-  await assertPrintedLineInitializes(outside, outsideRes.answer.message);
+  asksForOne(outsideRes.answer.message);
 });
 
-test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused and name a copyable line', async (t) => {
+test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused and name a line only for a script of the user', async (t) => {
   // 1. Ruby Minitest with nested Rakefile (rails/rails shape) and RSpec + nested Rails Minitest (database_consistency shape)
   const rubyMinitest = project(t, {
     Gemfile: 'source "https://rubygems.org"\ngem "minitest"\n',
@@ -214,12 +148,7 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const rubyRes = await rubyMinitest.init();
   assert.equal(rubyRes.exit, EXIT.refused);
   assert.equal(rubyRes.answer.refusal, 'stack_unsupported');
-  assert.match(rubyRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    rubyRes.answer.message,
-    /--test-command "bundle exec rake test 'TESTOPTS=--junit --junit-filename=\{reports\}\/minitest\.xml'" --test-reports "\{reports\}\/minitest\.xml" --test-folder actioncable/u,
-  );
-  await assertPrintedLineInitializes(rubyMinitest, rubyRes.answer.message);
+  asksForOne(rubyRes.answer.message);
 
   const rubyMixed = project(t, {
     Gemfile: 'source "https://rubygems.org"\ngem "rspec"\ngem "minitest"\n',
@@ -231,16 +160,7 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const rubyMixedRes = await rubyMixed.init();
   assert.equal(rubyMixedRes.exit, EXIT.refused);
   assert.equal(rubyMixedRes.answer.refusal, 'stack_unsupported');
-  assert.match(rubyMixedRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    rubyMixedRes.answer.message,
-    /--test-command "bundle exec rspec --format json --out \{reports\}\/rspec\.json" --test-reports "\{reports\}\/rspec\.json"/u,
-  );
-  assert.match(
-    rubyMixedRes.answer.message,
-    /--test-format rspec-json --test-format junit-xml --test-folder \. --test-folder rails6-example/u,
-  );
-  await assertPrintedLineInitializes(rubyMixed, rubyMixedRes.answer.message);
+  asksForOne(rubyMixedRes.answer.message);
 
   // 2. Python Django manage.py without pytest (dbdb.io shape using uv), Poetry without pytest (synapse shape), and __main__ CLI unittest (node shape)
   const djangoUv = project(t, {
@@ -253,12 +173,7 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const djangoRes = await djangoUv.init();
   assert.equal(djangoRes.exit, EXIT.refused);
   assert.equal(djangoRes.answer.refusal, 'stack_unsupported');
-  assert.match(djangoRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    djangoRes.answer.message,
-    /--test-command "uv run --offline --no-sync python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache --junitxml=\{reports\}\/pytest\.xml" --test-reports "\{reports\}\/pytest\.xml"/u,
-  );
-  await assertPrintedLineInitializes(djangoUv, djangoRes.answer.message);
+  asksForOne(djangoRes.answer.message);
 
   const poetryNoPytest = project(t, {
     'pyproject.toml':
@@ -270,12 +185,7 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const poetryRes = await poetryNoPytest.init();
   assert.equal(poetryRes.exit, EXIT.refused);
   assert.equal(poetryRes.answer.refusal, 'stack_unsupported');
-  assert.match(poetryRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    poetryRes.answer.message,
-    /--test-command "poetry run python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache --junitxml=\{reports\}\/pytest\.xml" --test-reports "\{reports\}\/pytest\.xml"/u,
-  );
-  await assertPrintedLineInitializes(poetryNoPytest, poetryRes.answer.message);
+  asksForOne(poetryRes.answer.message);
 
   const cliMainUnittest = project(t, {
     'setup.py': 'from setuptools import setup\nsetup(name="tool")\n',
@@ -285,14 +195,15 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const cliMainRes = await cliMainUnittest.init();
   assert.equal(cliMainRes.exit, EXIT.refused);
   assert.equal(cliMainRes.answer.refusal, 'stack_unsupported');
-  assert.match(cliMainRes.answer.message, CONCRETE_LINE);
+  // A script of the user runs the whole project, so the line stays.
+  assert.match(
+    cliMainRes.answer.message,
+    /`temrax init --test-command "\.\/test\.sh \{reports\}" --test-reports "\{reports\}\/junit\.xml"`/u,
+  );
   assert.match(
     cliMainRes.answer.message,
     /--test-command "\.\/test\.sh \{reports\}" --test-reports "\{reports\}\/junit\.xml"/u,
   );
-  await assertPrintedLineInitializes(cliMainUnittest, cliMainRes.answer.message, {
-    'test.sh': '#!/bin/sh\nexit 0\n',
-  });
 
   // 3. C/C++ CMake without CTest in nested app (FairEmail shape) & gyp with tools/test.py (nodejs/node shape)
   const cmakeNoCtest = project(t, {
@@ -303,13 +214,9 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const cmakeRes = await cmakeNoCtest.init();
   assert.equal(cmakeRes.exit, EXIT.refused);
   assert.equal(cmakeRes.answer.refusal, 'stack_unsupported');
-  assert.match(cmakeRes.answer.message, CONCRETE_LINE);
+  asksForOne(cmakeRes.answer.message);
   assert.match(cmakeRes.answer.message, /cld3_tests/u);
-  assert.match(
-    cmakeRes.answer.message,
-    /--test-command "ctest --output-junit \{reports\}\/ctest\.xml" --test-reports "\{reports\}\/ctest\.xml" --test-folder app/u,
-  );
-  await assertPrintedLineInitializes(cmakeNoCtest, cmakeRes.answer.message);
+  asksForOne(cmakeRes.answer.message);
 
   const gypProject = project(t, {
     'node.gyp': "{'targets': []}\n",
@@ -319,15 +226,13 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const gypRes = await gypProject.init();
   assert.equal(gypRes.exit, EXIT.refused);
   assert.equal(gypRes.answer.refusal, 'stack_unsupported');
-  assert.match(gypRes.answer.message, CONCRETE_LINE);
+  // A script of the user runs the whole project, so the line stays.
+  assert.match(gypRes.answer.message, /`temrax init --test-command "\.\/test\.sh \{reports\}"/u);
   assert.match(gypRes.answer.message, /tools\/test\.py/u);
   assert.match(
     gypRes.answer.message,
     /--test-command "\.\/test\.sh \{reports\}" --test-reports "\{reports\}\/junit\.xml"/u,
   );
-  await assertPrintedLineInitializes(gypProject, gypRes.answer.message, {
-    'test.sh': '#!/bin/sh\nexit 0\n',
-  });
 
   // 4. Lua standalone suite with specl specs (luaposix shape)
   const luaSpecl = project(t, {
@@ -338,12 +243,13 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const luaRes = await luaSpecl.init();
   assert.equal(luaRes.exit, EXIT.refused);
   assert.equal(luaRes.answer.refusal, 'stack_unsupported');
-  assert.match(luaRes.answer.message, CONCRETE_LINE);
+  // A script of the user runs the whole project, so the line stays.
+  assert.match(
+    luaRes.answer.message,
+    /`temrax init --test-command "\.\/test\.sh \{reports\}" --test-reports "\{reports\}\/junit\.xml"`/u,
+  );
   assert.match(luaRes.answer.message, /specl/iu);
   assert.match(luaRes.answer.message, /spec\/posix_spec\.yaml/u);
-  await assertPrintedLineInitializes(luaSpecl, luaRes.answer.message, {
-    'test.sh': '#!/bin/sh\nexit 0\n',
-  });
 
   // 5. Maven project with <skipTests>true</skipTests> (macrozheng/mall shape)
   const skippedMaven = project(t, {
@@ -359,12 +265,7 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   const mavenRes = await skippedMaven.init();
   assert.equal(mavenRes.exit, EXIT.refused);
   assert.equal(mavenRes.answer.refusal, 'stack_unknown');
-  assert.match(mavenRes.answer.message, CONCRETE_LINE);
-  assert.match(
-    mavenRes.answer.message,
-    /--test-command "mvn --batch-mode --no-transfer-progress -DskipTests=false test" --test-reports "\*\*\/target\/surefire-reports\/TEST-\*\.xml"/u,
-  );
-  await assertPrintedLineInitializes(skippedMaven, mavenRes.answer.message);
+  asksForOne(mavenRes.answer.message);
 });
 
 test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and nested Python folders', async (t) => {
@@ -381,9 +282,7 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   });
   const mtpSpaceRes = await mtpSpace.init();
   assert.equal(mtpSpaceRes.exit, EXIT.refused);
-  assert.match(mtpSpaceRes.answer.message, /--project '\.\/tests\/My Unit\/Unit\.Tests\.csproj'/u);
-  await assertPrintedLineInitializes(mtpSpace, mtpSpaceRes.answer.message);
-  assert.equal(mtpSpace.commands()[0]?.args?.[2], './tests/My Unit/Unit.Tests.csproj');
+  asksForOne(mtpSpaceRes.answer.message);
 
   const vstestSpace = project(t, {
     'Unit.sln': '',
@@ -397,9 +296,7 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   });
   const vstestSpaceRes = await vstestSpace.init();
   assert.equal(vstestSpaceRes.exit, EXIT.refused);
-  assert.match(vstestSpaceRes.answer.message, /dotnet test '\.\/test\/A B\/Unit\.Tests\.csproj'/u);
-  await assertPrintedLineInitializes(vstestSpace, vstestSpaceRes.answer.message);
-  assert.equal(vstestSpace.commands()[0]?.args?.[1], './test/A B/Unit.Tests.csproj');
+  asksForOne(vstestSpaceRes.answer.message);
 
   // Path containing a single quote cannot safely nest inside single-quoted inner arg: suppress line
   const singleQuotePath = project(t, {
@@ -414,7 +311,7 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   });
   const sqRes = await singleQuotePath.init();
   assert.equal(sqRes.exit, EXIT.refused);
-  assert.doesNotMatch(sqRes.answer.message, CONCRETE_LINE);
+  assert.doesNotMatch(sqRes.answer.message, /--test-command "/u);
 
   // 2. Ruby nested Rakefile without Rake::TestTask (or with commented Rake::TestTask) never guesses rake test
   const rubyNoTestTask = project(t, {
@@ -445,7 +342,7 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   const cmakeAppRes = await cmakeAppOnly.init();
   assert.equal(cmakeAppRes.exit, EXIT.refused);
   assert.doesNotMatch(cmakeAppRes.answer.message, /such as app/u);
-  await assertPrintedLineInitializes(cmakeAppOnly, cmakeAppRes.answer.message);
+  asksForOne(cmakeAppRes.answer.message);
 
   const cmakeCommented = project(t, {
     'CMakeLists.txt':
@@ -456,7 +353,7 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   const cmakeCommentRes = await cmakeCommented.init();
   assert.equal(cmakeCommentRes.exit, EXIT.refused);
   assert.doesNotMatch(cmakeCommentRes.answer.message, /such as removed/u);
-  await assertPrintedLineInitializes(cmakeCommented, cmakeCommentRes.answer.message);
+  asksForOne(cmakeCommentRes.answer.message);
 
   // 4. Nested Python locks (root pyproject.toml + api/uv.lock Django or api/poetry.lock) include --test-folder api
   const nestedDjango = project(t, {
@@ -470,9 +367,7 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   });
   const nestedDjangoRes = await nestedDjango.init();
   assert.equal(nestedDjangoRes.exit, EXIT.refused);
-  assert.match(nestedDjangoRes.answer.message, /--test-folder api/u);
-  await assertPrintedLineInitializes(nestedDjango, nestedDjangoRes.answer.message);
-  assert.equal(nestedDjango.commands()[0]?.cwd, 'api');
+  asksForOne(nestedDjangoRes.answer.message);
 
   const nestedPoetry = project(t, {
     'pyproject.toml': '[project]\nname = "root"\n',
@@ -482,7 +377,5 @@ test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and n
   });
   const nestedPoetryRes = await nestedPoetry.init();
   assert.equal(nestedPoetryRes.exit, EXIT.refused);
-  assert.match(nestedPoetryRes.answer.message, /--test-folder api/u);
-  await assertPrintedLineInitializes(nestedPoetry, nestedPoetryRes.answer.message);
-  assert.equal(nestedPoetry.commands()[0]?.cwd, 'api');
+  asksForOne(nestedPoetryRes.answer.message);
 });

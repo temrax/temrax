@@ -10,7 +10,7 @@ import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { TestsNotRun } from './presets/index.ts';
 import type { PresetCommand } from './presets/types.ts';
-import { wholeSuiteAdvice } from './presets/whole-suite.ts';
+import { ONE_COMMAND } from './presets/whole-suite.ts';
 import { gitExecutable } from './settings.ts';
 import { shellWord } from './shell-word.ts';
 
@@ -67,7 +67,9 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
   const python = paths.find((path) => PYTHON_TEST.test(path));
   const shell = paths.find((path) => SHELL_TEST.test(path));
   let hint = generalCommandHint();
-  if (python !== undefined) {
+  if (python !== undefined && shell !== undefined) {
+    hint = `Found ${JSON.stringify(python)} and ${JSON.stringify(shell)}, which can both hold tests. ${ONE_COMMAND}`;
+  } else if (python !== undefined) {
     hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(withCli(TECHNOLOGY_HINTS['Python']!))}`;
   } else if (shell !== undefined) {
     hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${generalCommandHint()}`;
@@ -134,24 +136,6 @@ export const planningAdvice = (isNew: boolean, init: string): string =>
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
 
-const DOTNET_PROJECT = /\.(?:cs|fs|vb)proj$/iu;
-
-/** The .NET projects that hold tests, by their own name or by the name of a file that is theirs. */
-function dotnetTestProjects(paths: readonly string[]): number {
-  const projects = paths.filter((path) => DOTNET_PROJECT.test(path));
-  const owners = new Set(
-    projects.filter((path) => /(?:tests?|specs?)\.\w+$/iu.test(posix.basename(path))),
-  );
-  for (const path of paths) {
-    if (!/(?:tests?|specs?)\.(?:cs|fs|vb)$/iu.test(path)) continue;
-    const owner = projects
-      .filter((project) => path.startsWith(`${posix.dirname(project)}/`))
-      .sort((a, b) => b.length - a.length)[0];
-    if (owner !== undefined) owners.add(owner);
-  }
-  return owners.size;
-}
-
 /** Returns a Microsoft.Testing.Platform TRX hint when `global.json` selects MTP, else `null`. */
 export function dotnetMtpHint(
   root: string,
@@ -191,7 +175,9 @@ export function dotnetMtpHint(
     if (dotnetFile) {
       let dir = posix.dirname(dotnetFile);
       while (dir !== '' && dir !== '.') {
-        const hit = paths.find((path) => posix.dirname(path) === dir && DOTNET_PROJECT.test(path));
+        const hit = paths.find(
+          (path) => posix.dirname(path) === dir && /\.(?:cs|fs|vb)proj$/iu.test(path),
+        );
         if (hit) return hit;
         const parent = posix.dirname(dir);
         if (parent === dir) break;
@@ -235,10 +221,7 @@ export function dotnetMtpHint(
   const command =
     projectWords ??
     'dotnet test --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx';
-  return wholeSuiteAdvice(
-    `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "${command}" --test-format trx --test-reports "{reports}/dotnet.trx".`,
-    { count: dotnetTestProjects(paths), isReplaceable: true, isSetUp: false },
-  );
+  return `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "${command}" --test-format trx --test-reports "{reports}/dotnet.trx".`;
 }
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {

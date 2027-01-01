@@ -8,6 +8,7 @@ import { requiredModules } from '../src/commands/patterns.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands, javaSetupNotes } from '../src/presets/java.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { commitAll } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -433,7 +434,7 @@ test('mixed repository: green Node root plus flavored Android subfolder with var
   const answer = JSON.parse(lines.at(-1)!);
   assert.equal(answer.refusal, 'stack_unsupported');
   assert.match(answer.message, /product flavors \(free\).*testFreeDebugUnitTest/u);
-  assert.match(answer.message, /--test-folder/u);
+  asksForOne(answer.message);
 });
 
 test('React Native layout: green Node root plus android/ without unit tests configures Node and names androidTest', async (t) => {

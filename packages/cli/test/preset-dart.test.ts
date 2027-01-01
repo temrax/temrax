@@ -7,6 +7,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands } from '../src/presets/dart.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { commitAll } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -190,7 +191,7 @@ test('a Flutter plugin needs its host app, while a self-contained Android build 
   assert.equal(await setup(), EXIT.refused, lines.at(-1));
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(answer.refusal, 'stack_unsupported');
-  assert.match(answer.message, /example\/android.*Flutter tests only.*junitreport.*FLUTTER_ROOT/u);
+  asksForOne(answer.message);
   assert.equal(existsSync(join(folder, 'temrax.config.json')), false);
 
   commitAll(folder, {
@@ -228,10 +229,5 @@ test('mixed repository: Java Maven back end beside a Flutter app configures Mave
     answer.notRun?.map(({ technology, folder: dir, file }) => ({ technology, folder: dir, file })),
     [{ technology: 'Dart or Flutter', folder: 'mobile', file: 'mobile/pubspec.yaml' }],
   );
-  // A command for Flutter alone would end the Maven tests.
-  assert.match(
-    answer.notRun![0]!.reason,
-    /junitreport.*one command that runs all suites together.*everything that Temrax runs today/u,
-  );
-  assert.doesNotMatch(answer.notRun![0]!.reason, /--test-command/u);
+  asksForOne(answer.notRun![0]!.reason);
 });

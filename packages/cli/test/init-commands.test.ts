@@ -27,6 +27,7 @@ import { noPreset, type Preset, type PresetAnswer } from '../src/presets/types.t
 import { git } from './support/gate-world.ts';
 import { decideProject } from './support/setup-decision.ts';
 import { commandWorld, commitAll, writeFiles, type Files } from './support/test-command.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { gitPath, makeHost } from './support/world.ts';
 import { usePlainSupervisor } from './support/plain-supervisor.ts';
 
@@ -1586,8 +1587,7 @@ test('init tailors the 64-command hint to the technology', async (t) => {
   assert.equal(tooMany.exit, EXIT.refused);
   assert.equal(tooMany.answer.refusal, 'stack_unsupported');
   assert.match(tooMany.answer.message, /Found 65 Go test commands, and Temrax runs at most 64/u);
-  assert.match(tooMany.answer.message, /one command that runs all suites together/u);
-  assert.doesNotMatch(tooMany.answer.message, /go test/u);
+  asksForOne(tooMany.answer.message);
   assert.doesNotMatch(tooMany.answer.message, /\bmvn\b/u);
 
   // 65 .NET test projects: refusal uses default TRX filenames so multi-project solutions do not overwrite one file.
@@ -1603,8 +1603,7 @@ test('init tailors the 64-command hint to the technology', async (t) => {
   const tooManyDotnet = await dotnetWorld.init();
   assert.equal(tooManyDotnet.exit, EXIT.refused);
   assert.equal(tooManyDotnet.answer.refusal, 'stack_unsupported');
-  assert.match(tooManyDotnet.answer.message, /--logger trx"/u);
-  assert.match(tooManyDotnet.answer.message, /\{reports\}\/\*\*\/\*\.trx/u);
+  asksForOne(tooManyDotnet.answer.message);
   assert.doesNotMatch(tooManyDotnet.answer.message, /LogFileName=tests\.trx/u);
 });
 

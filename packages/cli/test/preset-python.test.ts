@@ -13,6 +13,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { decideProject } from './support/setup-decision.ts';
 import {
   command,
@@ -865,7 +866,7 @@ test('V1.114 N5 and _vendored/: refuses Django manage.py without pytest, reads t
   assert.match(String(invRes.answer.message), /--ds=test_settings/u);
   assert.match(String(invRes.answer.message), /--ds=test_allauth_settings/u);
   assert.match(String(invRes.answer.message), /--ignore=tests\/allauth/u);
-  assert.match(String(invRes.answer.message), /--test-command "poetry run python -B -m pytest/u);
+  asksForOne(invRes.answer.message);
 
   // Single unambiguous tox.ini --ds and --ignore -> passes them to pytest and names ignored folder.
   const singleTox = project(t, {
@@ -2087,7 +2088,7 @@ test('V1.148: a runner script counts for the folder it runs in, and tox argument
     assert.equal(await planned(call), wanted, call);
 });
 
-test('V1.148: the example in a refusal works as it is printed', async (t) => {
+test('V1.148: a refusal names the project command and prints no example for a part', async (t) => {
   const files = {
     'svc/pyproject.toml': '[project]\nname = "svc"\n[dependency-groups]\ndev = ["pytest==9.0.0"]\n',
     'svc/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
@@ -2102,13 +2103,9 @@ test('V1.148: the example in a refusal works as it is printed', async (t) => {
   const made = project(t, files);
   const { exit, answer } = await made.init();
   assert.equal(exit, EXIT.refused);
-  const example = /--test-command .* --test-folder [\w/-]+/u.exec(answer.message)?.[0];
-  assert.ok(example, answer.message);
-  const typed = await made.init(...commandWords(example)!);
-  assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);
-  const [planned] = made.stack().commands!;
-  assert.equal(planned!.cwd, 'svc');
-  assert.equal(planned!.args![planned!.args!.indexOf('-m', 7) + 1], 'not live');
+  // Two calls select different tests, so a line for the first would leave out the second.
+  assert.match(answer.message, /uv run --project svc pytest svc\/tests -m "not live"/u);
+  asksForOne(answer.message);
 });
 
 test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI unittest suites, and isolates compatibility suites', async (t) => {

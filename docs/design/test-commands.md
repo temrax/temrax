@@ -6,7 +6,7 @@ Built-in presets configure [JavaScript and TypeScript](../technologies/javascrip
 [C and C++](../technologies/cpp.md), [PHP](../technologies/php.md), [Ruby](../technologies/ruby.md),
 [Scala](../technologies/scala.md) (sbt) and [Swift](../technologies/swift.md) (Swift Package Manager)
 automatically with plain `temrax init`. [Dart and Flutter](../technologies/dart.md) and
-[Elixir](../technologies/elixir.md) are recognized and named under `notRun` with their setup flags.
+[Elixir](../technologies/elixir.md) are recognized, and a project with nothing else gets its setup command printed.
 Any other project names its own test commands with `--test-command` and `--test-reports`.
 Temrax runs each command, reads the test reports it writes and decides from both. This is
 [support tier](../requirements/stack.md) one. Each selected command runs its whole suite.

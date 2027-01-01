@@ -4,7 +4,6 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { shellWord } from '../shell-word.ts';
-import { wholeSuiteAdvice } from './whole-suite.ts';
 import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
 import {
   isWithin,
@@ -770,10 +769,7 @@ function rootWithoutCMake(project: PresetProject, paths: readonly string[]): Pre
   }
   const refused = below.filter(({ answer }) => typeof answer === 'string');
   if (refused.length > 0)
-    return wholeSuiteAdvice(
-      refused.map(({ folder, answer }) => `In "${folder}": ${String(answer)}`).join(' '),
-      { count: refused.length + ready.length, isReplaceable: true, isSetUp: false },
-    );
+    return refused.map(({ folder, answer }) => `In "${folder}": ${String(answer)}`).join(' ');
   if (ready.length === 0) return nothingToTest;
   const notRun = ready.flatMap(({ folder, answer }) =>
     (answer.notRun ?? []).map((part) => ({

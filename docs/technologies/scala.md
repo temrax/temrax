@@ -54,7 +54,7 @@ Why sbt 2.x uses `--server` and `testFull`:
 
 - **Cross-platform builds** (`crossProject`, `ScalaJSPlugin`, `ScalaNativePlugin`): module report
   folders and required runtimes (Node.js, LLVM/Clang) depend on the target platform. `temrax init`
-  refuses and prints a command line to adapt.
+  refuses and asks for one command that runs all suites and checks.
 - **Integration tests (`src/it/`)** appear under `notRun` because the preset runs the unit suite.
   After setup, keep the generated unit command in `temrax.config.json`. Append your project's
   integration command with its own name and report paths to
@@ -62,11 +62,11 @@ Why sbt 2.x uses `--server` and `testFull`:
   Rerunning `temrax init` with a different command list causes `init_conflict`. On first setup,
   explicit commands replace automatic selection, so pass a `--test-command` and `--test-reports`
   pair for each suite, including unit tests. Use `--test-environment` for each variable you need.
-- **Mill (`build.mill`, `build.sc`):** not configured automatically; `temrax init` refuses with a
-  ready `--test-command` / `--test-reports` example.
+- **Mill (`build.mill`, `build.sc`):** not configured automatically; `temrax init` refuses and
+  asks for one command that runs all suites and checks.
 - **Scala inside Maven or Gradle:** When `build.sbt` stands alongside Maven (`pom.xml`) or Gradle
   (`build.gradle(.kts)`, `settings.gradle(.kts)`) in the same folder, `temrax init` refuses and
-  prints a command line to choose between them. Standalone Maven and Gradle builds are handled
+  asks for one command that runs all suites and checks. Standalone Maven and Gradle builds are handled
   by the [Java and Kotlin preset](java.md) as it works today, which matches `src/test/java`,
   `src/test/kotlin` and `src/test/groovy`. For pure Scala tests in Maven (`scalatest-maven-plugin`)
   or Gradle (`scala` plugin with `src/test/scala`), pass `--test-command` and `--test-reports`

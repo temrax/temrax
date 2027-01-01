@@ -56,7 +56,7 @@ The uv, Poetry, Hatch and Conda presets and other command-mode Python projects r
   tests lie under `examples/` — are reported under `notRun` while the rest is configured. For
   example, `temrax init` can stop when nothing at all would run, or when duplicate collected test
   module names without `__init__.py` would fail collection under default prepend import mode
-  (printing a copyable `--import-mode=importlib` setup line). Helper modules that only import
+  (pytest then needs `--import-mode=importlib`). Helper modules that only import
   `pytest` or `unittest` without defining tests do not count as uncollected test files.
 - `uv` workspaces (`[tool.uv.workspace]`) are recognized once at the workspace root and run all
   member test suites in one root `pytest` invocation.

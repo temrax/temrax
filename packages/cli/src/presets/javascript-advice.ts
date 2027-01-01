@@ -30,7 +30,7 @@ import {
 } from './javascript-project.ts';
 import {
   DEV_FLAG,
-  buildsBeforeNodeTest,
+  hasStepsBesideNodeTest,
   expandRunAll,
   followScriptHop,
   followWrappedScriptHop,
@@ -43,7 +43,6 @@ import {
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
 import type { PresetCommand, PresetProject } from './types.ts';
-import { ONE_COMMAND } from './whole-suite.ts';
 
 const MAX_COPYABLE_WORKSPACE_COMMANDS = 6;
 
@@ -260,6 +259,7 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
       (arg) => /^--test-coverage-/u.test(arg) && /[*?[\]]/u.test(arg),
     );
     const cleaned: string[] = [];
+    let droppedCoverage = false;
     for (let i = 0; i < rawArgs.length; i += 1) {
       const arg = rawArgs[i]!;
       const [flag, inline] = splitFlag(arg);
@@ -271,8 +271,9 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
         hasGlobCoverage &&
         (flag === '--experimental-test-coverage' || flag.startsWith('--test-coverage-'))
       ) {
-        // A quoted pattern does not fit into the line, and without it the coverage check would end.
-        return `Keep the coverage flags with the JUnit reporter of Node. ${ONE_COMMAND}`;
+        if (inline === undefined && flag !== '--experimental-test-coverage') i += 1;
+        droppedCoverage = true;
+        continue;
       }
       cleaned.push(arg);
     }
@@ -292,7 +293,10 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
     };
     const formatted = formatCommandOptions([reordered]);
     if ('value' in formatted) return null;
-    return `Name its test command, for example ${formatted.options}.`;
+    const note = droppedCoverage
+      ? ' Coverage flags with glob patterns are omitted so the line stays shell-safe.'
+      : '';
+    return `Name its test command, for example ${formatted.options}.${note}`;
   }
 
   return null;
@@ -796,14 +800,9 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
     });
   }
   if (emittedPairs.length === 0) return null;
-  // A line for some of the packages would leave out the tests of the others.
-  if (unexpanded.length > 0 || emittedPairs.length > MAX_COPYABLE_WORKSPACE_COMMANDS) {
-    const folders = [...emittedPairs.map(({ folder }) => folder), ...unexpanded];
-    const more = folders.length - 5;
-    return `Packages with a test script: ${folders.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${ONE_COMMAND}`;
-  }
 
-  const chosen = emittedPairs;
+  const chosen =
+    emittedPairs.length <= MAX_COPYABLE_WORKSPACE_COMMANDS ? emittedPairs : [emittedPairs[0]!];
   const formatted = formatCommandOptions(chosen.map((entry) => entry.command));
   if ('value' in formatted) return null;
 
@@ -815,17 +814,35 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
   const envPart = browserNeedsPlaywright ? ' --test-environment PLAYWRIGHT_BROWSERS_PATH' : '';
 
   const notes: string[] = [];
-  const extras: string[] = [];
-  if (isRealTestScript(rootScripts['pretest'])) extras.push('"pretest"');
-  if (/uses dynamic filter "([^"]+)"/u.test(refusal)) {
-    const filterName = /uses dynamic filter "([^"]+)"/u.exec(refusal)![1]!;
+  if (emittedPairs.length > MAX_COPYABLE_WORKSPACE_COMMANDS) {
+    const rest = emittedPairs.slice(1);
+    const sample = rest
+      .slice(0, 2)
+      .map((entry) => `"${entry.folder}"`)
+      .join(' and ');
+    const needsFolder = Boolean(chosen[0]!.command.cwd && chosen[0]!.command.cwd !== '.');
+    const pretestNote = isRealTestScript(rootScripts['pretest'])
+      ? ' Root "pretest" is not part of it.'
+      : '';
     notes.push(
-      `This covers ${chosen.map((c) => `"${c.folder}"`).join(', ')}; drop any package outside filter "${filterName}".`,
+      `This runs only "${chosen[0]!.folder}"; ${rest.length} other workspace packages (such as ${sample}) also have runnable test scripts — repeat --test-command and --test-reports${needsFolder ? ' and --test-folder' : ''} for each package you want to verify.${pretestNote}`,
     );
-  } else if (extras.length > 0) {
-    notes.push(
-      `This runs only ${formatOmittedSteps(chosen.map((c) => `"${c.folder}"`))}; ${formatOmittedSteps(extras)} ${extras.length === 1 ? 'is' : 'are'} not part of it.`,
-    );
+  } else {
+    const extras: string[] = [];
+    if (isRealTestScript(rootScripts['pretest'])) extras.push('"pretest"');
+    if (unexpanded.length > 0) {
+      extras.push(...unexpanded.map((folder) => `"${folder}"`));
+    }
+    if (/uses dynamic filter "([^"]+)"/u.test(refusal)) {
+      const filterName = /uses dynamic filter "([^"]+)"/u.exec(refusal)![1]!;
+      notes.push(
+        `This covers ${chosen.map((c) => `"${c.folder}"`).join(', ')}; drop any package outside filter "${filterName}".`,
+      );
+    } else if (extras.length > 0) {
+      notes.push(
+        `This runs only ${formatOmittedSteps(chosen.map((c) => `"${c.folder}"`))}; ${formatOmittedSteps(extras)} ${extras.length === 1 ? 'is' : 'are'} not part of it.`,
+      );
+    }
   }
   const suffix = notes.length > 0 ? ` ${notes.join(' ')}` : '';
   return `Name its test command, for example ${formatted.options}${envPart}.${suffix}`;
@@ -968,34 +985,21 @@ function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
 }
 
 /**
- * For a build before `node --test`. It holds no ready command: a new test command ends the checks
+ * For a build or another step beside `node --test`. It holds no ready command: a new test command ends the checks
  * that the Node adapter runs, and only the default branch shows which they are.
  */
 export const NODE_BUILD_ADVICE =
   'Change the setup on the default branch, because it decides how a change is tested: name one script of your own in "evidence.stack" of temrax.config.json, with the "command" adapter and schemaVersion 10 or later. ' +
   'Join with && in this script all that has to stay checked: the build, the type check (tsc --noEmit -p) for every tsconfig.json of this branch and of the default branch, every other check, and all tests with a JUnit XML report.';
 
-const PART =
-  /^Name its test command, for example .*? This runs only (.*?); (.*) (?:is|are) not part of it\./su;
-
 export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
-  const advice = refusalAdvice(input);
-  if (advice === null) return null;
-  const part = PART.exec(advice);
-  // What a line leaves out can be a check or a suite. So there is no line for a part.
-  return part === null
-    ? advice
-    : `A command for ${part[1]} alone would leave out ${part[2]}.${advice.slice(part[0].length)} ${ONE_COMMAND}`;
-}
-
-function refusalAdvice(input: RefusalAdviceInput): string | null {
   if (/Plug'n'Play/u.test(input.refusal)) return null;
 
   if (
     input.pm &&
     input.pm !== 'bun' &&
     input.refusal.startsWith('Script "test" in package.json ') &&
-    buildsBeforeNodeTest(scriptsOf(input.root))
+    hasStepsBesideNodeTest(scriptsOf(input.root))
   )
     return NODE_BUILD_ADVICE;
 

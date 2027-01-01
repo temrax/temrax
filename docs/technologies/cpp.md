@@ -70,7 +70,7 @@ the parallel build command.
   under `notRun` in `temrax init`'s JSON output (the list of tests setup left out). Options for
   GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
   never as the main test switch. With several main switches, or when no test runs without an unclear
-  off option, `temrax init` stops, names them and prints the lines to choose from.
+  off option, `temrax init` stops, names them and asks for one command that runs all suites and checks.
 - **vcpkg on Windows (`vcpkg.json`):** `temrax init` prints a note for Windows: if vcpkg cannot
   find Visual Studio during verification, open a Developer Command Prompt beside `vcpkg.json`, run
   `vcpkg install` there in each worktree and after changing dependencies, and set

@@ -5,7 +5,6 @@ import { decodeJsonText } from '@temrax/schema/json-text';
 import { UnreadableReport } from '../commands/formats/types.ts';
 import { readXml, type XmlElement } from '../commands/formats/xml.ts';
 import { shellWord } from '../shell-word.ts';
-import { wholeSuiteAdvice } from './whole-suite.ts';
 import {
   filteredTestsNotRun,
   type NotRun,
@@ -1697,13 +1696,6 @@ export function commands(
       for (const entry of unclear) {
         if (entry.testFiles > main.testFiles) main = entry;
       }
-      // The advice speaks about one project. The line in it would leave out the others.
-      const projects = new Set([...unclear, ...runnable, ...notRun].map((entry) => entry.file));
-      const message = wholeSuiteAdvice(main.message, {
-        count: projects.size,
-        isReplaceable: true,
-        isSetUp: false,
-      });
       if (main.errorReason === 'Microsoft.Testing.Extensions.TrxReport') {
         const others = unclear.filter(
           (entry) =>
@@ -1716,10 +1708,10 @@ export function commands(
             .map((entry) => entry.file)
             .join(', ');
           const more = others.length > 5 ? ` and ${others.length - 5} more` : '';
-          return `${message} Also missing Microsoft.Testing.Extensions.TrxReport: ${shown}${more}.`;
+          return `${main.message} Also missing Microsoft.Testing.Extensions.TrxReport: ${shown}${more}.`;
         }
       }
-      return message;
+      return main.message;
     }
   }
 

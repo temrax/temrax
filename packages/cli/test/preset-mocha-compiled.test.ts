@@ -9,6 +9,7 @@ import { EXIT } from '../src/outcome.ts';
 import { mochaCovers } from '../src/presets/javascript-scripts.ts';
 import { commands as jsCommands } from '../src/presets/javascript.ts';
 import { git } from './support/gate-world.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { commitAll, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -93,8 +94,7 @@ test('fast-glob shape: unbuilt compiled out/ refuses printing compile and test c
   const msg = refused.answer.message ?? '';
   assert.match(msg, /run compiled files in "out"/u);
   assert.match(msg, /"npm run compile"/u);
-  assert.match(msg, /--test-command "/u);
-  assert.match(msg, /--test-reports "/u);
+  asksForOne(msg);
 
   // 2. Twin with `pretest: "npm run compile"`: sets up cleanly, deduplicates `--grep` scripts,
   //    and accounts for compiled `src/**/*.spec.ts` without false `notRun`.
@@ -408,7 +408,7 @@ test('chevrotain shape: workspace members running compiled lib/ via .mocharc.cjs
   const msg = refused.answer.message ?? '';
   assert.match(msg, /packages\/utils\/lib/u);
   assert.match(msg, /"pnpm run compile"/u);
-  assert.match(msg, /--test-command "/u);
+  asksForOne(msg);
 
   // Twin with precoverage passes and accounts for compiled packages/utils/test/utils_spec.ts.
   const built = tempRepo(t, makeChevrotain(true));

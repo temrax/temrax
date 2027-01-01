@@ -27,7 +27,6 @@ import {
 import * as swift from './swift.ts';
 import { shellWord } from '../shell-word.ts';
 import type { NotRun, Preset, PresetCommand } from './types.ts';
-import { isReady, printedOptions } from './whole-suite.ts';
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
@@ -107,6 +106,31 @@ function standaloneSuitePreset(title: string): Preset {
   };
 }
 
+interface PrintedOption {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** The options of `temrax init` that follow each other in a sentence from `start` on, and their end. */
+export function printedOptions(text: string, start: number) {
+  // The value is one word. A full stop behind a bare one belongs to the sentence.
+  const option = /(--test-[a-z]+) ("(?:[^"\\]|\\.)*"|'[^']*'|\.(?= --)|[^\s"'`]*[^\s"'`.,;:)])/uy;
+  const options: PrintedOption[] = [];
+  let end = start;
+  for (let at = start; ; at = end + 1) {
+    option.lastIndex = at;
+    const found = option.exec(text);
+    if (!found) return { options, end };
+    options.push({ name: found[1]!, value: found[2]! });
+    end = option.lastIndex;
+    if (text[end] !== ' ') return { options, end };
+  }
+}
+
+/** Without a command in quotes the sentence speaks about the options. */
+export const isReady = (options: readonly PrintedOption[]) =>
+  options.some(({ name, value }) => name === '--test-command' && /^["']/u.test(value));
+
 /**
  * Somebody types a printed example in the root, and the project is in `folder` below it. A preset
  * knows its project only, so a folder that its example names already counts from there.
@@ -129,7 +153,7 @@ export function inFolder(text: string, folder: string): string {
         report?.name === '--test-reports' && report.value === 'stdout' ? last + 1 : options.length;
       options.splice(atFolder, 0, { name: '--test-folder', value: '.' });
     }
-    const typed: (typeof options)[number][] = [];
+    const typed: PrintedOption[] = [];
     for (const option of options) {
       if (option.name !== '--test-folder') {
         typed.push(option);

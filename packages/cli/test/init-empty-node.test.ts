@@ -5,6 +5,7 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { makeRepository } from './support/test-command.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { makeHost } from './support/world.ts';
 
 test('only a real Node test command can cover an uncounted suite beside Python', async (t) => {
@@ -30,7 +31,8 @@ test('only a real Node test command can cover an uncounted suite beside Python',
       assert.equal(answer.notRun[0].file, 'ci/test_plan.py');
     } else {
       assert.equal(answer.refusal, 'stack_unsupported');
-      assert.match(answer.message, /ci\/test_plan\.py.*If pytest collects/u);
+      assert.match(answer.message, /ci\/test_plan\.py/u);
+      asksForOne(answer.message);
       assert.deepEqual(answer.changed ?? [], []);
     }
   }

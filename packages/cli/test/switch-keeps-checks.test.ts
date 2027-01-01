@@ -115,8 +115,9 @@ const own = {
 /** The advice of setup and of verification: nothing to copy, and every check that has to stay. */
 async function advice(p: ReturnType<typeof shop>) {
   const { hint } = (await p.verify()).line.detail;
-  const { message } = (await p.init()).line;
-  for (const text of [hint, message]) {
+  // Setup refuses with a message, or keeps the Node setup and says the same as a hint.
+  const { message, hint: setupHint = message } = (await p.init()).line;
+  for (const text of [hint, setupHint]) {
     assert.doesNotMatch(text, /--test-command|temrax init|delete/u);
     assert.match(text, /on the default branch/u);
     assert.match(
@@ -183,6 +184,17 @@ test('V1.461: the advice is the same when only the default branch has the type c
     }),
   });
   p.change('default-settings', { ...change, 'temrax.config.json': saved });
+  await advice(p);
+});
+
+test('V1.461: a build before node --test without paths gets the advice as well', async (t) => {
+  const p = shop(t, typed);
+  assert.equal((await p.init()).exit, EXIT.passed);
+  commitAll(p.folder, {});
+  p.change('build-first', {
+    ...fromBuild,
+    'package.json': manifest({ ...built, test: 'tsc && node --test' }),
+  });
   await advice(p);
 });
 

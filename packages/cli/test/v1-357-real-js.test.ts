@@ -1099,11 +1099,9 @@ test('V1.357 T8: AVA, tap, and node --test fallback refusals mention test paths 
   if (typeof nodePlan !== 'string')
     assert.fail(`expected refusal, got: ${JSON.stringify(nodePlan)}`);
   assert.match(nodePlan, /posttest/u);
-  // A line for the tests alone would leave out "npm run lint".
-  assert.match(nodePlan, /one command that runs all suites together/u);
-  assert.doesNotMatch(nodePlan, /--test-command "/u);
-  assert.match(nodePlan, /test paths/u);
-  assert.match(nodePlan, /usual tests/u);
+  // A command for the tests alone would end the lint of "posttest".
+  assert.match(nodePlan, /every other check, and all tests with a JUnit XML report/u);
+  assert.doesNotMatch(nodePlan, /--test-command/u);
 
   // Valid twin: plain node --test without build/posttest hook plans cleanly without refusal.
   const plainNodeFiles: Record<string, string> = {

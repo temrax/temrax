@@ -10,7 +10,6 @@ import { javaSetupNotes } from './java-gradle-settings.ts';
 import { secondLanguageJsNotes } from './second-language-js.ts';
 import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetProject } from './types.ts';
-import { EVERY_SUITE } from './whole-suite.ts';
 
 export type PackageManager = 'npm' | 'pnpm' | 'yarn1' | 'yarn4' | 'bun';
 export type TestRunner = 'jest' | 'vitest' | 'playwright' | 'bun' | 'node' | 'mocha';
@@ -2391,13 +2390,15 @@ const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
 };
 
 export function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
+  const together =
+    'a command, report, format and folder for every suite in one setup ("." for the root). Naming only this folder can replace the root tests.';
   const word = shellWord(dir);
-  if (word === null) return `${EVERY_SUITE} Give the path to ${dir} with --test-folder`;
+  if (word === null) return `${together} Give the path to ${dir} with --test-folder`;
   const options =
     runner === 'generic'
       ? '--test-command "<command>" --test-reports "<path>"'
       : RUNNER_FLAG_EXAMPLES[runner];
-  return `${EVERY_SUITE} An example for this folder is ${options} --test-folder ${word}`;
+  return `${together} An example for this folder is ${options} --test-folder ${word}`;
 }
 
 function hasNonEmptyRecord(value: unknown): boolean {

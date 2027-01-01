@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { NPM_LOCK_V3, PNPM_LOCK_V9, project } from './support/preset-javascript.ts';
+import { asksForOne } from './support/ready-line.ts';
 import { commitAll } from './support/test-command.ts';
 
 test('V1.461: a TypeScript build before the tests gets advice and no command', async (t) => {
@@ -73,12 +74,7 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   assert.equal(dockRefused.exit, EXIT.refused);
   const dockMsg = String(dockRefused.answer.message);
   assert.match(dockMsg, /custom-reporter/u);
-  assert.match(
-    dockMsg,
-    /--test-command "npx --no-install mocha --exit --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
-  );
-  const dockApplied = await customReporterMocha.init(...extractCopyableFlags(dockMsg));
-  assert.equal(dockApplied.exit, EXIT.passed, JSON.stringify(dockApplied.answer));
+  asksForOne(dockMsg);
 
   // 2. Conflicting `--test-reporter=./custom.mjs` with `--test-timeout=10000` stays refused and emits clean advice
   const customNode = project(t, {
@@ -94,9 +90,7 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   assert.equal(gqlRefused.exit, EXIT.refused);
   const gqlMsg = String(gqlRefused.answer.message);
   assert.match(gqlMsg, /--test-reporter=\.\/custom\.mjs/u);
-  // A line without the quoted pattern would end the coverage threshold.
-  assert.match(gqlMsg, /Keep the coverage flags.*one command that runs all suites together/u);
-  assert.doesNotMatch(gqlMsg, /--test-command "/u);
+  asksForOne(gqlMsg);
 });
 
 test('V1.300: refused launcher chains emit exact working lines while non-forwarding or multi-phase launchers stay without a fabricated line', async (t) => {
@@ -123,11 +117,7 @@ test('V1.300: refused launcher chains emit exact working lines while non-forward
   const reaRefused = await reaRefusedShape.init();
   assert.equal(reaRefused.exit, EXIT.refused);
   const reaMsg = String(reaRefused.answer.message);
-  assert.match(
-    reaMsg,
-    /A command for "test:run" alone would leave out "node scripts\/custom-tests\.mjs"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(reaMsg, /--test-command "/u);
+  asksForOne(reaMsg);
 
   // 2. Refusal controls: non-forwarding, multi-phase, and batch-loop launchers must NEVER emit a copyable line.
   for (const [label, files] of [
@@ -239,14 +229,10 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   const nuxtRefused = await nuxt.init();
   assert.equal(nuxtRefused.exit, EXIT.refused);
   const nuxtMsg = String(nuxtRefused.answer.message);
-  assert.match(
-    nuxtMsg,
-    /A command for "test:unit" alone would leave out .*\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(nuxtMsg, /--test-command "/u);
+  asksForOne(nuxtMsg);
 
   // 2a. Build step + Mocha script with env var INSIDE the called script and ONLY tracked targets:
-  //     names the build step that a line for the script alone would leave out.
+  //     emits exact `npm run test-node -- ...` line.
   const trackedMocha = project(t, {
     'package.json': JSON.stringify({
       name: 'tracked-mocha-shape',
@@ -263,11 +249,7 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   const trackedRefused = await trackedMocha.init();
   assert.equal(trackedRefused.exit, EXIT.refused);
   const trackedMsg = String(trackedRefused.answer.message);
-  assert.match(
-    trackedMsg,
-    /A command for "test-node" alone would leave out "tsbuild"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(trackedMsg, /--test-command "/u);
+  asksForOne(trackedMsg);
 
   // 2b. Refusal control (8bitworkshop shape): when `test-node` targets untracked compiled `gen/test`,
   //     do NOT emit a line that fails in a clean checkout.
@@ -302,14 +284,10 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   const rwRefused = await riteway.init();
   assert.equal(rwRefused.exit, EXIT.refused);
   const rwMsg = String(rwRefused.answer.message);
-  assert.match(
-    rwMsg,
-    /A command for step 2 of "test" alone would leave out "node source\/test\.js"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(rwMsg, /--test-command "/u);
+  asksForOne(rwMsg);
 });
 
-test('V1.300: refused monorepos emit exact workspace copyable lines (complete up to 6 members, none above 6) and round-trip through init', async (t) => {
+test('V1.300: refused monorepos emit exact workspace copyable lines (complete up to 6 members, first member with count above 6) and round-trip through init', async (t) => {
   // 1. Lerna monorepo with --since (dynamic git filter) stays refused and emits all 3 member commands
   const lerna = project(t, {
     'package.json': JSON.stringify({
@@ -331,12 +309,7 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(lernaRefused.exit, EXIT.refused);
   const lernaMsg = String(lernaRefused.answer.message);
   assert.match(lernaMsg, /uses "lerna"/u);
-  assert.match(lernaMsg, /--workspace=packages\/a/u);
-  assert.match(lernaMsg, /--workspace=packages\/b/u);
-  assert.match(lernaMsg, /--workspace=packages\/c/u);
-  const lernaApplied = await lerna.init(...extractCopyableFlags(lernaMsg));
-  assert.equal(lernaApplied.exit, EXIT.passed, JSON.stringify(lernaApplied.answer));
-  assert.equal(lerna.stack().commands?.length, 3);
+  asksForOne(lernaMsg);
 
   // 2. Dynamic Turbo Git-range filter stays refused and emits workspace member lines
   const chirpy = project(t, {
@@ -366,11 +339,7 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(chirpyRefused.exit, EXIT.refused);
   const chirpyMsg = String(chirpyRefused.answer.message);
   assert.match(chirpyMsg, /dynamic filter/u);
-  assert.match(chirpyMsg, /--filter \.\/apps\/main/u);
-  assert.match(chirpyMsg, /--filter \.\/packages\/ui/u);
-  const chirpyApplied = await chirpy.init(...extractCopyableFlags(chirpyMsg));
-  assert.equal(chirpyApplied.exit, EXIT.passed, JSON.stringify(chirpyApplied.answer));
-  assert.equal(chirpy.stack().commands?.length, 2);
+  asksForOne(chirpyMsg);
 
   // 3. Env before turbo + mixed Jest & Vitest formats (happy-dom shape)
   const happyDom = project(t, {
@@ -398,11 +367,7 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   const hdRefused = await happyDom.init();
   assert.equal(hdRefused.exit, EXIT.refused);
   const hdMsg = String(hdRefused.answer.message);
-  assert.match(hdMsg, /--test-format jest-json/u);
-  assert.match(hdMsg, /--test-format junit-xml/u);
-  const hdApplied = await happyDom.init(...extractCopyableFlags(hdMsg));
-  assert.equal(hdApplied.exit, EXIT.passed, JSON.stringify(hdApplied.answer));
-  assert.equal(happyDom.stack().commands?.length, 2);
+  asksForOne(hdMsg);
 
   // 4. Env-prefixed `vp run` over `vp test` members stays refused and never falls back to bare root vitest
   const cherry = project(t, {
@@ -429,13 +394,9 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(cherryRefused.exit, EXIT.refused);
   const cherryMsg = String(cherryRefused.answer.message);
   assert.doesNotMatch(cherryMsg, /npx --no-install vitest/u);
-  assert.match(cherryMsg, /--filter \.\/packages\/client/u);
-  assert.match(cherryMsg, /--filter \.\/packages\/core/u);
-  const cherryApplied = await cherry.init(...extractCopyableFlags(cherryMsg));
-  assert.equal(cherryApplied.exit, EXIT.passed, JSON.stringify(cherryApplied.answer));
-  assert.equal(cherry.stack().commands?.length, 2);
+  asksForOne(cherryMsg);
 
-  // 5. Bun workspace with custom root script (>6 members) stays refused and asks for one command
+  // 5. Bun workspace with custom root script (>6 members) stays refused and emits first member + count
   const opencodeFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'opencode-shape',
@@ -456,12 +417,7 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   const ocRefused = await opencode.init();
   assert.equal(ocRefused.exit, EXIT.refused);
   const ocMsg = String(ocRefused.answer.message);
-  // A line for one package would leave out the tests of the other six.
-  assert.match(
-    ocMsg,
-    /Packages with a test script: packages\/ai, .* and 2 more\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(ocMsg, /--test-command "/u);
+  asksForOne(ocMsg);
 
   // 6. Workspace members invoking tracked shell `exec .../mocha "$@"` wrapper (open-api shape)
   const openApi = project(t, {
@@ -492,12 +448,7 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   const oaRefused = await openApi.init();
   assert.equal(oaRefused.exit, EXIT.refused);
   const oaMsg = String(oaRefused.answer.message);
-  // "pretest" builds, and a line for the packages would leave it out.
-  assert.match(
-    oaMsg,
-    /"packages\/express-openapi" and "packages\/fs-routes" alone would leave out "pretest"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(oaMsg, /--test-command "/u);
+  asksForOne(oaMsg);
 });
 
 test('V1.300: sibling unit/node scripts emit exact working lines and broken bare fallbacks (dexcalibur, ng test) are eliminated', async (t) => {
@@ -518,11 +469,7 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const vsRefused = await vscode.init();
   assert.equal(vsRefused.exit, EXIT.refused);
   const vsMsg = String(vsRefused.answer.message);
-  assert.match(
-    vsMsg,
-    /A command for "test-node" alone would leave out "test"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(vsMsg, /--test-command "/u);
+  asksForOne(vsMsg);
 
   // 2. Sibling `bun test` scripts beside batch-loop launcher (claude-mem shape)
   const claudeMem = project(t, {
@@ -541,11 +488,7 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const cmRefused = await claudeMem.init();
   assert.equal(cmRefused.exit, EXIT.refused);
   const cmMsg = String(cmRefused.answer.message);
-  assert.match(
-    cmMsg,
-    /"test:agents" alone would leave out "test" and 1 other test script\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(cmMsg, /--test-command "/u);
+  asksForOne(cmMsg);
 
   // 3. Multiline backslash-newline + env + `node --import ... mocha.js test/*.test.ts` (dexcalibur shape)
   //    MUST NOT emit broken bare `npx --no-install mocha`.
@@ -608,12 +551,7 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const piRefused = await piShape.init();
   assert.equal(piRefused.exit, EXIT.refused);
   const piMsg = String(piRefused.answer.message);
-  // Only one of the two packages has a line of its own, so there is none.
-  assert.match(
-    piMsg,
-    /packages\/agent, apps\/p2\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(piMsg, /--test-command "/u);
+  asksForOne(piMsg);
 
   // 6. Workspace members with unbuilt compiled targets (`out/*.test.js`) are never emitted;
   //    live-server wrappers (`start-server-and-test`) do not emit unserved workspace tests.

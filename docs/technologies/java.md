@@ -52,10 +52,10 @@ Projects that need a choice:
   `gradle ... test`. That runs every variant, so each test class is reported once per variant; name
   one variant task with `--test-command` to run it once. Flavors on modules without unit tests are
   ignored. When custom `buildTypes` or variant-specific test folders exist, `temrax init` lists the
-  variant choices (including `testReleaseUnitTest`) and prints a command line to copy.
+  variant choices (including `testReleaseUnitTest`) and asks for one command that runs all suites and checks.
 - Kotlin Multiplatform projects whose targets are hidden behind a convention plugin or have no JVM
   or Android host target cannot be picked automatically. `temrax init` lists the choices (`jvmTest`,
-  `allTests`, `testDebugUnitTest`, `testAndroidHostTest`) and prints a command line to copy.
+  `allTests`, `testDebugUnitTest`, `testAndroidHostTest`) and asks for one command that runs all suites and checks.
 
 ## What counts
 

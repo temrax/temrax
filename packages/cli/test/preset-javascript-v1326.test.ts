@@ -11,6 +11,7 @@ import {
   project,
   YARN_CLASSIC_LOCK,
 } from './support/preset-javascript.ts';
+import { asksForOne } from './support/ready-line.ts';
 
 function extractCopyableFlags(message: string): string[] {
   const start = message.indexOf('--test-command "');
@@ -903,11 +904,7 @@ test('V1.326: V1.307 refusal-line improvements cover c8-wrapped script hops (pa1
   const pa11yRes = await pa11y.init();
   assert.equal(pa11yRes.exit, EXIT.refused);
   const pa11yMsg = String(pa11yRes.answer.message);
-  assert.match(
-    pa11yMsg,
-    /"test-unit" alone would leave out "lint"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(pa11yMsg, /--test-command "/u);
+  asksForOne(pa11yMsg);
 
   // 2. openteams nested subproject chain shape: root wrapper + `frontend/package.json` with `vitest run && tsx ...`
   const openteamsChain = project(t, {
@@ -924,11 +921,7 @@ test('V1.326: V1.307 refusal-line improvements cover c8-wrapped script hops (pa1
   const otRes = await openteamsChain.init();
   assert.equal(otRes.exit, EXIT.refused);
   const otMsg = String(otRes.answer.message);
-  assert.match(
-    otMsg,
-    /"frontend".*followed by "tsx src\/components\/check\.test\.tsx"\. Name one command that runs all suites together/u,
-  );
-  assert.doesNotMatch(otMsg, /--test-command "/u);
+  asksForOne(otMsg);
 
   // Refusal control: nested subproject running ONLY tsx (no recognized runner) stays without a fabricated line
   const openteamsOnlyTsx = project(t, {
