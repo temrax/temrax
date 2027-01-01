@@ -100,6 +100,19 @@ const places: readonly {
     },
   },
   {
+    name: 'Node with its own reporter beside a second test script',
+    files: {
+      ...node,
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'node --test --test-reporter=./own.mjs cart.test.js',
+          'test:integration': 'node --test integration/session.test.js',
+        },
+      }),
+      'integration/session.test.js': 'require("node:test")("session", () => {});\n',
+    },
+  },
+  {
     name: 'sbt with its own test task over two modules (553)',
     files: scala(
       'lazy val root = (project in file(".")).aggregate(billing, tax)\nTest / test / aggregate := false\nTest / test := (tax / Test / test).value\n',
