@@ -149,6 +149,30 @@ test('SPEC counts the numbered points of a source, and renews its 1.6.3 file', a
     assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
 });
 
+test('SPEC asks what tells two of the same name apart, and renews its 1.6.4 file', async (t) => {
+  const texts = skillFiles.filter(({ name }) => name.endsWith('/temrax-spec/SKILL.md'));
+  // SHA-256 of the complete SPEC file on tag v1.6.4, with LF endings.
+  const digest = 'f4ca3aa307e454bffd2db7ab3ac54d2d075ed719dbf57f7a706f4f63b2285354';
+  const old = texts[0]!.previous.find(
+    (text) => createHash('sha256').update(text).digest('hex') === digest,
+  );
+  assert.ok(old);
+  const asked =
+    /What tells two people, orders or things with the same name apart is one, if the source does not say it\./u;
+  assert.doesNotMatch(old.replace(/\s+/gu, ' '), asked);
+  for (const { text } of texts) assert.match(text.replace(/\s+/gu, ' '), asked);
+  const p = project(t, { ...files, ...Object.fromEntries(texts.map(({ name }) => [name, old])) });
+  const own = join(p.folder, texts[1]!.name);
+  writeFileSync(own, old + 'Our own rule.\n');
+  commitAll(p.folder, {});
+  assert.equal((await p.init()).answer.refusal, 'init_conflict');
+  writeFileSync(own, old);
+  commitAll(p.folder, {});
+  assert.equal((await p.init()).exit, EXIT.passed);
+  for (const { name, text } of texts)
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), text);
+});
+
 test('SHIP proves every statement of a check in the running program, and renews its 1.6.3 file', async (t) => {
   const texts = skillFiles.filter(({ name }) => name.endsWith('/temrax-ship/SKILL.md'));
   const old = texts[0]!.previous.find(
