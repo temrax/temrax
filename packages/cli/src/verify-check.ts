@@ -162,7 +162,11 @@ function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
     });
   } catch (e) {
     if (e instanceof ConfigRefusal || e instanceof TypeError)
-      refuse('configuration_refused', 'Invalid temrax.config.json.');
+      throw new CliRefusal(
+        'configuration_refused',
+        'Invalid temrax.config.json.',
+        e instanceof ConfigRefusal ? e.issue : undefined,
+      );
     throw e;
   }
   const settings = evidenceSettings(config);

@@ -28,6 +28,7 @@ export interface PageData {
     readonly code: string | null;
     readonly message: string | null;
     readonly lastCollection: string | null;
+    readonly place?: string;
   };
   readonly overview?: OverviewSummary | null;
   readonly cost: CostModel | null;

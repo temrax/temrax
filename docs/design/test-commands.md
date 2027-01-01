@@ -148,6 +148,31 @@ Only the protected base supplies these rules. The plan stores the required steps
 base and the Git diff again, checks the exact steps before accepting receipts and includes
 the omissions in its gate report (kept in local refs).
 
+### Changes to documents only
+
+By default, changing a document runs every command. Give the tests their own `paths`
+and add a small check that each plan has a title. With this setup, editing only
+`docs/plan.md` runs just the title check. If any changed file matches no list, every
+command runs. If a test reads a document, include it in that test's `paths` too.
+
+<!-- prettier-ignore -->
+```json
+{
+  "schemaVersion": 11,
+  "evidence": {
+    "stack": {
+      "adapter": "command",
+      "commands": [
+        { "name": "tests", "tool": "node", "args": ["--test"],
+          "paths": ["package.json", "src/", "test/"], "format": "exit-code", "reports": "stdout" },
+        { "name": "titles", "tool": "node", "args": ["check-titles.mjs"],
+          "paths": ["check-titles.mjs", "docs/"], "format": "exit-code", "reports": "stdout" }
+      ]
+    }
+  }
+}
+```
+
 ## Green, red and blocked
 
 Each command is one test step. Its result follows from the exit code and the reports, in this order:

@@ -1013,6 +1013,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         throw new CliRefusal(
           error.stop,
           baseCure(error.stop, error.detail) ?? 'the verification base was refused',
+          error.issue,
         );
       if (error instanceof VerifyRefusal)
         throw refusedBy(error, request.git, 'verification refused');
@@ -1524,6 +1525,7 @@ async function operateIn(
     }
   } catch (error) {
     if (error instanceof PlanStopped) {
+      const cure = baseCure(error.stop, error.detail);
       const planHint =
         error.stop === 'unsupported_submodule' && typeof error.detail['hint'] === 'string'
           ? error.detail['hint']
@@ -1537,7 +1539,10 @@ async function operateIn(
           reason: error.stop,
           ...(error.skippedCommands.length ? { skippedCommands: error.skippedCommands } : {}),
           ...(planHint === undefined ? {} : { hint: planHint }),
-          detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
+          detail: {
+            hint: [cure, error.issue?.message].filter(Boolean).join(' ') || undefined,
+            ...error.detail,
+          },
         }),
       );
       return EXIT.domainBlocked;

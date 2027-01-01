@@ -1088,7 +1088,11 @@ function accepted(text: string, otherwise: string): EffectiveConfig {
     return resolveConfig({ project: text });
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
-    throw new CliRefusal('config_refused', `${otherwise} (${error.code}) Nothing was written.`);
+    throw new CliRefusal(
+      'config_refused',
+      `${otherwise} (${error.code}) Nothing was written.`,
+      error.issue,
+    );
   }
 }
 

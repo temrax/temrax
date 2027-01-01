@@ -96,7 +96,16 @@ async function readJournalOf(
   } catch (error) {
     const state = error instanceof NotSetUp ? 'not_set_up' : 'unreadable';
     const { code, message } = failureOf(error);
-    return { view: null, journal: { ...none, state, code, message } };
+    return {
+      view: null,
+      journal: {
+        ...none,
+        state,
+        code,
+        message,
+        ...(error instanceof CliRefusal && error.place ? { place: error.place } : {}),
+      },
+    };
   }
   if (opened.account !== null) await beforeCollection(opened.account, first);
   let code = 'failed';
@@ -300,7 +309,15 @@ export async function ui(
       else say(view.deliveryHint);
     }
     host.write(
-      JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),
+      JSON.stringify({
+        command: 'ui',
+        exit: EXIT.passed,
+        page,
+        opened,
+        journal: state,
+        code,
+        ...(journal.place ? { place: journal.place, message: journal.message } : {}),
+      }),
     );
     if (snapshot.newer) {
       say('Another call has written newer figures. The page has been kept.');

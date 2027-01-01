@@ -270,7 +270,13 @@ function progress(host: Host, name: string, rest: readonly string[]): (() => voi
 
 function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {
   host.write(
-    JSON.stringify({ command, exit: EXIT.refused, refusal: error.code, message: error.message }),
+    JSON.stringify({
+      command,
+      exit: EXIT.refused,
+      refusal: error.code,
+      message: error.message,
+      place: error.place,
+    }),
   );
   return EXIT.refused;
 }

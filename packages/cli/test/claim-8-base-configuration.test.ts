@@ -44,6 +44,16 @@ const UNKNOWN: [string, unknown, string][] = [
   ['a null version', null, 'invalid_document'],
 ];
 
+function versionIssue(version: unknown, code: string) {
+  if (code !== 'invalid_document') return;
+  const type =
+    version === null ? 'null' : typeof version === 'string' ? 'string of length 1' : 'number';
+  return {
+    place: 'schemaVersion',
+    message: `schemaVersion must be a positive integer (got ${type}).`,
+  };
+}
+
 const doctor = (repository: string, ...extra: string[]) => [
   'doctor',
   '--git',
@@ -76,11 +86,18 @@ test('claim 8 at `temrax verify`: a base configuration of an unknown version sto
     const world = makeWorld(t, { config: { schemaVersion: version }, candidateFiles: PROJECT });
     assert.equal(await plan(world), EXIT.domainBlocked, name);
     const stopped = line(world);
+    const issue = versionIssue(version, code);
     assert.deepEqual(
       [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
       [
         ...['blocked', 'plan', 'configuration_refused'],
-        { hint: baseCure('configuration_refused', { code }), code },
+        {
+          hint: issue
+            ? `Temrax cannot use the temrax.config.json of the base commit (invalid_document). Correct it on the default branch first. ${issue.message}`
+            : baseCure('configuration_refused', { code }),
+          code,
+          ...issue,
+        },
       ],
       name,
     );
@@ -119,7 +136,12 @@ test('claim 8 at `temrax doctor`: a base configuration of an unknown version blo
     const [configuration, ...rest] = checks(world);
     assert.deepEqual(
       [configuration!.id, configuration!.status, configuration!.reason, configuration!.detail],
-      ['verify.configuration', 'blocked', 'configuration_refused', { code }],
+      [
+        'verify.configuration',
+        'blocked',
+        'configuration_refused',
+        { code, ...versionIssue(version, code) },
+      ],
       name,
     );
     // The adapter and the runners were not started, and say why.

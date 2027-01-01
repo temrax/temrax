@@ -194,17 +194,20 @@ export type PlanStop =
 
 export class PlanStopped extends Error {
   readonly stop: PlanStop;
+  readonly issue?: ConfigRefusal['issue'];
   readonly detail: Readonly<Record<string, unknown>>;
   readonly skippedCommands: CommandSelection['skipped'];
   constructor(
     stop: PlanStop,
     detail: Readonly<Record<string, unknown>> = {},
     skippedCommands: CommandSelection['skipped'] = [],
+    issue?: ConfigRefusal['issue'],
   ) {
     super(stop);
     this.name = 'PlanStopped';
     this.stop = stop;
-    this.detail = detail;
+    this.issue = issue;
+    this.detail = issue ? { ...detail, ...issue } : detail;
     this.skippedCommands = skippedCommands;
   }
 }
@@ -363,9 +366,12 @@ export async function readBase(candidate: GitRepository, base: string): Promise<
       throw new PlanStopped('base_unresolved');
     // A failed call of Git says nothing about the configuration.
     if (!isRefusal(error) || isGitFailure(error)) throw error;
-    throw new PlanStopped('configuration_refused', {
-      code: (error as ConfigRefusal | VerifyRefusal).code,
-    });
+    throw new PlanStopped(
+      'configuration_refused',
+      { code: (error as ConfigRefusal | VerifyRefusal).code },
+      [],
+      error instanceof ConfigRefusal ? error.issue : undefined,
+    );
   }
 }
 
