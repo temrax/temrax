@@ -113,15 +113,20 @@ set(_gen_args "")
 if(NOT _generator STREQUAL "")
   set(_gen_args -G "\${_generator}")
 endif()
+# Keep MSBuild workers local to this build. Reusable workers outlive the command and keep the job open.
+set(_build_env "")
+if(CMAKE_HOST_WIN32)
+  set(_build_env "\${CMAKE_COMMAND}" -E env MSBUILDDISABLENODEREUSE=1)
+endif()
 execute_process(
-  COMMAND "\${CMAKE_COMMAND}" -S . \${_configure_args} -B "\${_build}" \${_gen_args}
+  COMMAND \${_build_env} "\${CMAKE_COMMAND}" -S . \${_configure_args} -B "\${_build}" \${_gen_args}
   RESULT_VARIABLE _rc
 )
 if(NOT _rc EQUAL 0)
   message(FATAL_ERROR "CMake configure failed (\${_rc})")
 endif()
 
-set(_build_cmd "\${CMAKE_COMMAND}" --build "\${_build}")
+set(_build_cmd \${_build_env} "\${CMAKE_COMMAND}" --build "\${_build}")
 if(NOT _config STREQUAL "")
   list(APPEND _build_cmd --config "\${_config}")
 endif()

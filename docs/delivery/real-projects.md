@@ -91,4 +91,4 @@ exact broken test.
 - **Scala ZIO Test** (no project tried).
 - **Swift on macOS** (the Swift trials ran on Linux).
 - **C++ on Windows with Visual Studio 2022 or 2026** (see [C and C++](../technologies/cpp.md)
-  for the manual step to prevent `vctip.exe` from keeping the build open).
+  for current build settings).
