@@ -1121,6 +1121,16 @@ test('init writes the CMake helper script once, keeps existing commands untouche
     /cmake_host_system_information\(RESULT _jobs QUERY NUMBER_OF_LOGICAL_CORES\)/u,
   );
   assert.match(script, /list\(APPEND _build_cmd --parallel "\$\{_jobs\}"\)/u);
+  assert.ok(
+    script.includes(
+      'if(CMAKE_HOST_WIN32)\n  set(_build_env "${CMAKE_COMMAND}" -E env MSBUILDDISABLENODEREUSE=1)\nendif()',
+    ),
+  );
+  assert.ok(script.includes('COMMAND ${_build_env} "${CMAKE_COMMAND}" -S .'));
+  assert.ok(script.includes('set(_build_cmd ${_build_env} "${CMAKE_COMMAND}" --build'));
+  assert.ok(
+    script.includes('execute_process(COMMAND ${_test_prefix} ${_test_args} RESULT_VARIABLE _rc)'),
+  );
   assert.doesNotMatch(script, /--parallel\)/u);
   assert.match(script, /string\(REPLACE ";" "\\\\;" _escaped/u);
 

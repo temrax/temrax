@@ -21,7 +21,7 @@ import {
   ownFolder,
   systemRoot,
 } from './folders.ts';
-import { KEEPER_RUNTIME, KEEPER_SCRIPT } from './runtime-pin.ts';
+import { EARLIER_KEEPERS, KEEPER_RUNTIME, KEEPER_SCRIPT } from './runtime-pin.ts';
 import { awaitsStorageReader, startStorageReader } from './storage-reader.ts';
 
 const PLATFORM_PACKAGE = '@temrax/keeper-win32-x64';
@@ -107,19 +107,15 @@ export const windowsBuilder: HelperBuilder = {
   },
 };
 
-// Existing jobs must keep using exactly the helper they recorded. Only the former complete
-// manifest is allowed in that version folder. Provisioning always uses the current pins.
-// A matching job record and on-disk digest alone do not authorise a third manifest.
-const previousVersionFolder = '1fe429b93c7444f828b0cd72e01c9a54c46845b767c001aa27c96f091c8fe4c7';
-const previousDigest = '1e4c3f2761c302b56b910b4bcd0cfe3c66b922638cac7e983744ed9003dbfad2';
-
+// A recorded job keeps its exact helper. Check its complete file set before every use.
 export function checkedWindowsHelper(record: ArtifactRecord): string {
-  if (basename(dirname(record.path)) !== previousVersionFolder)
-    return recordedHelper(record, windowsBuilder);
+  const folder = basename(dirname(record.path));
+  const earlier = EARLIER_KEEPERS.find((release) => release.folder === folder);
+  if (!earlier) return recordedHelper(record, windowsBuilder);
   return recordedHelper(record, {
     ...windowsBuilder,
-    files: [...pinned.map((file) => file.name), ...(KEEPER_RUNTIME.omitted ?? [])],
-    authorised: [previousDigest],
+    files: [...pinned.map((file) => file.name), ...earlier.extra],
+    authorised: [earlier.digest],
   });
 }
 
