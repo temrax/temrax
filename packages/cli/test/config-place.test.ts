@@ -167,10 +167,13 @@ for (const [name, project, corrected, place, rule] of cases) {
       assert.ok(answer.message.includes(code));
       assert.ok(answer.message.includes(place));
       assert.match(answer.message, rule);
-      assert.doesNotMatch(
-        line,
-        /private-text|package\.json|src\/|test\/|Check for duplicate JSON keys/u,
-      );
+      if (command === 'init' && code === 'invalid_document')
+        assert.match(
+          answer.message,
+          /Correct the configuration \(invalid_document\) and retry\. Check for duplicate JSON keys\. .+/u,
+        );
+      else assert.doesNotMatch(line, /Check for duplicate JSON keys/u);
+      assert.doesNotMatch(line, /private-text|package\.json|src\/|test\//u);
       assert.equal(readFileSync(file, 'utf8'), project);
     }
   });

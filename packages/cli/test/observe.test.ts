@@ -456,13 +456,21 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
     }
     assert.ok(!existsSync(join(project.repository, '.temrax')), argv.join(' '));
   }
-  const configs: [unknown, string][] = [
-    [{ schemaVersion: 2, observation: { freeText: 'yes' } }, 'config_refused'],
-    [{ schemaVersion: 2, observation: { tracking: true } }, 'config_refused'],
+  const configs: [unknown, string, string?][] = [
+    [
+      { schemaVersion: 2, observation: { freeText: 'yes' } },
+      'config_refused',
+      'observation.freeText must have type boolean (got string of length 3).',
+    ],
+    [
+      { schemaVersion: 2, observation: { tracking: true } },
+      'config_refused',
+      'observation.tracking is an unknown key.',
+    ],
     [{ schemaVersion: 12 }, 'config_refused'],
     [{ schemaVersion: 2, observation: { predicate: 'invented-predicate' } }, 'predicate_unknown'],
   ];
-  for (const [index, [config, code]] of configs.entries()) {
+  for (const [index, [config, code, explanation]] of configs.entries()) {
     const directory = join(world.root, `config-${index}`);
     mkdirSync(directory);
     writeFileSync(join(directory, 'temrax.config.json'), JSON.stringify(config));
@@ -471,17 +479,16 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
       EXIT.refused,
     );
     assert.equal(last(world).refusal, code, JSON.stringify(config));
-    if (code === 'config_refused') {
-      const isUnsupportedVersion =
-        typeof config === 'object' &&
-        config !== null &&
-        'schemaVersion' in config &&
-        config.schemaVersion === 12;
+    if (explanation) {
+      assert.equal(
+        last(world).message,
+        'Could not read temrax.config.json from --config-dir (invalid_document, project). Check the file syntax and settings, or omit --config-dir to use the default branch. ' +
+          explanation,
+      );
+    } else if (code === 'config_refused') {
       assert.match(
         String(last(world).message),
-        isUnsupportedVersion
-          ? /^Could not read temrax\.config\.json from --config-dir: unsupported_version(?: \([^)]+\))?\. Upgrade Temrax to the version this configuration uses, or check the configuration in --config-dir\.$/u
-          : /^Could not read temrax\.config\.json from --config-dir \([^)]+\)\. Check the file syntax and settings, or omit --config-dir to use the default branch\.$/u,
+        /^Could not read temrax\.config\.json from --config-dir: unsupported_version(?: \([^)]+\))?\. Upgrade Temrax to the version this configuration uses, or check the configuration in --config-dir\.$/u,
       );
     }
     assert.ok(!existsSync(join(project.repository, '.temrax')));
@@ -516,9 +523,9 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
     EXIT.refused,
   );
   assert.equal(last(world).refusal, 'config_refused');
-  assert.match(
-    String(last(world).message),
-    /^Could not read temrax\.config\.json on the default branch \([^)]+\)\. Check the file syntax and settings, or pass --config-dir with a valid configuration folder\.$/u,
+  assert.equal(
+    last(world).message,
+    'Could not read temrax.config.json on the default branch (invalid_json, project). Check the file syntax and settings, or pass --config-dir with a valid configuration folder. Invalid JSON at line 1, column 2.',
   );
   // `temrax ui --config-dir <missing>` gives a next step on source_missing.
   assert.equal(

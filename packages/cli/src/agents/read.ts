@@ -83,14 +83,14 @@ export async function readFile(
     };
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
-    const { code } = error;
+    const { code, issue } = error;
     return code === 'source_unavailable'
       ? { state: 'missing', code, cause: 'There is no temrax.config.json.', next: missing }
       : {
           state: 'refused',
           code,
-          cause: error.issue?.message ?? 'Temrax does not accept temrax.config.json.',
-          ...(error.issue ? { place: error.issue.place } : {}),
+          cause: 'Temrax does not accept temrax.config.json.' + (issue ? ' ' + issue.message : ''),
+          ...(issue ? { place: issue.place } : {}),
           next:
             code === 'agent_routed'
               ? 'Temrax starts an agent of the section agents itself. Set its models in router.assignments only.'

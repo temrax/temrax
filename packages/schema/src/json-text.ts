@@ -165,6 +165,42 @@ export function readVersionToken<V extends number>(
   return known;
 }
 
+export function describeJsonValue(value: unknown): string {
+  if (typeof value === 'string') return 'string of length ' + value.length;
+  if (Array.isArray(value)) return 'array of length ' + value.length;
+  if (value === null) return 'null';
+  if (value instanceof JsonDecimal) return 'number';
+  return typeof value;
+}
+
+// V8 gives an offset for most syntax errors, but sometimes only quotes the unexpected token.
+// Skip complete tokens to locate that token without copying the parser's excerpt into a refusal.
+export function syntaxOffset(text: string, error: SyntaxError): number | undefined {
+  const offset = / at position (\d+)(?: \(line \d+ column \d+\))?$/u.exec(error.message);
+  if (offset) return Number(offset[1]);
+  if (error.message === 'Unexpected end of JSON input') return text.length;
+  let previous = '';
+  for (const { 0: token, index } of text.matchAll(
+    /"(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[^ \t\r\n]/gu,
+  )) {
+    if (/^[^\d{}\[\],:]$/u.test(token)) {
+      for (const literal of ['true', 'false', 'null']) {
+        if (!literal.startsWith(token)) continue;
+        let n = 1;
+        while (n < literal.length && text[index + n] === literal[n]) n++;
+        return index + n;
+      }
+      return index;
+    }
+    if ((previous === ':' || previous === ',') && [':', ',', ']', '}'].includes(token))
+      return index;
+    if (previous === '[' && [':', ',', '}'].includes(token)) return index;
+    if (!previous && [',', ':', ']', '}'].includes(token)) return index;
+    previous = token;
+  }
+  return;
+}
+
 const timestampPattern = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/u;
 
 /** A UTC timestamp whose date and time of day exist in the calendar (no leap second). */

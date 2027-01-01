@@ -612,7 +612,10 @@ test('a file Temrax does not accept stops, and a main branch Git has no record o
   project.write({ ...verifyOnly, reviews: true });
   const refused = await project.show();
   assert.equal(refused.exit, EXIT.domainBlocked);
-  assert.match(refused.text, /does not accept temrax\.config\.json\. \(invalid_document\)/u);
+  assert.match(
+    refused.text,
+    /Temrax does not accept temrax\.config\.json\. reviews is an unknown key \(try review\)\. \(invalid_document\)/u,
+  );
 });
 
 test('no value of a key and nothing from the key file is shown, and nothing is written', async (t) => {

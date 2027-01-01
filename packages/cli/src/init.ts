@@ -1260,8 +1260,7 @@ function checkExistingConfiguration(root: string): void {
         'this version of Temrax does not support its schemaVersion; upgrade Temrax to the version this repository uses instead of editing or deleting the file',
       );
     }
-    const advice =
-      !error.issue && error.code === 'invalid_document' ? ' Check for duplicate JSON keys.' : '';
+    const advice = error.code === 'invalid_document' ? ' Check for duplicate JSON keys.' : '';
     conflict(
       CONFIGURATION,
       `Correct the configuration (${error.code}) and retry.${advice}`,

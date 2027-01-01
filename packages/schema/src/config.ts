@@ -9,8 +9,7 @@ import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
 import schemaV9 from '../config-v9.schema.json' with { type: 'json' };
 import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import schemaV11 from '../config-v11.schema.json' with { type: 'json' };
-import { allowedIssue, jsonIssue, listIssue, schemaIssue } from './config-issue.ts';
-import { compileResultSchema, type SchemaTrace } from './schema.ts';
+import { compileResultSchema, isRecord, type SchemaTrace } from './schema.ts';
 import {
   ConfigRefusal,
   type ClientAgent,
@@ -30,7 +29,16 @@ import {
   type WrittenBy,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
-import { type Refuse, decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
+import {
+  type JsonProblem,
+  type Refuse,
+  decodeJsonText,
+  describeJsonValue,
+  hasFixedSecret,
+  isCalendarDate,
+  readSchemaVersion,
+  syntaxOffset,
+} from './json-text.ts';
 
 export * from './config-types.ts';
 export {
@@ -528,4 +536,180 @@ export function parseConfig(text: string): ConfigLayer {
   const layer: ConfigLayer = JSON.parse(text);
   checkSectionSemantics(layer);
   return layer;
+}
+
+// Keep explanations in the files the scope guard can load without installed packages.
+function issue(place: string, rule: string): ConfigIssue {
+  return { place, message: place + ' ' + rule + '.' };
+}
+
+function location(path: readonly (string | number)[]): string {
+  let place = '';
+  for (const part of path) {
+    if (typeof part === 'number') place += '[' + part + ']';
+    else if (/^[a-zA-Z_][a-zA-Z_0-9-]{0,63}$/u.test(part) && !hasFixedSecret([part]))
+      place += (place ? '.' : '') + part;
+    else place += '[key of length ' + part.length + ']';
+  }
+  return place || 'temrax.config.json';
+}
+
+function oneEdit(a: string, b: string): boolean {
+  if (a.length > b.length) return oneEdit(b, a);
+  if (b.length - a.length > 1 || a === b) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length < b.length) return a.slice(i) === b.slice(i + 1);
+  return (
+    a.slice(i + 1) === b.slice(i + 1) ||
+    (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2))
+  );
+}
+
+function unknownKey(path: readonly (string | number)[], key: string, known: readonly string[]) {
+  const suggestion = known.find((name) => oneEdit(key, name));
+  return issue(
+    location([...path, key]),
+    'is an unknown key' + (suggestion ? ' (try ' + suggestion + ')' : ''),
+  );
+}
+
+function missing(
+  path: readonly (string | number)[],
+  key: string,
+  value: Record<string, unknown>,
+  known: readonly string[],
+) {
+  const typo = Object.keys(value).find((name) => !known.includes(name) && oneEdit(name, key));
+  return typo ? unknownKey(path, typo, [key]) : issue(location([...path, key]), 'is required');
+}
+
+function allowedIssue(place: string, allowed: readonly string[], value: unknown): ConfigIssue {
+  return issue(
+    place,
+    'must be one of ' + allowed.join(', ') + ' (got ' + describeJsonValue(value) + ')',
+  );
+}
+
+/** Describe only the failed assertion of the selected schema. Never quote an input value. */
+function schemaIssue({ failure }: SchemaTrace): ConfigIssue | undefined {
+  if (!failure) return;
+  const { schema, keyword, value, path } = failure;
+  const place = location(path);
+  const actual = ' (got ' + describeJsonValue(value) + ')';
+  switch (keyword) {
+    case 'type':
+      return issue(place, 'must have type ' + schema.type + actual);
+    case 'const':
+      return issue(place, 'must be ' + String(schema.const) + actual);
+    case 'enum':
+      return allowedIssue(place, schema.enum!, value);
+    case 'required':
+    case 'additionalProperties': {
+      if (failure.key === undefined || !isRecord(value)) return;
+      const known = Object.keys(schema.properties ?? {});
+      return keyword === 'required'
+        ? missing(path, failure.key, value, known)
+        : unknownKey(path, failure.key, known);
+    }
+    case 'oneOf':
+    case 'anyOf':
+      return choiceIssue(failure);
+    case 'minimum':
+      return issue(place, 'must be at least ' + schema.minimum);
+    case 'maximum':
+      return issue(place, 'must be at most ' + schema.maximum);
+    case 'minItems':
+      return issue(
+        place,
+        schema.minItems === 1
+          ? 'must not be empty'
+          : 'must contain at least ' + schema.minItems + ' items',
+      );
+    case 'maxItems':
+      return issue(place, 'must contain at most ' + schema.maxItems + ' items');
+    default:
+      return;
+  }
+}
+
+// Paths and reports allow a fixed string or an array. Resource variants use a fixed provider.
+// Only describe a branch when the others failed on their fixed values.
+function choiceIssue({
+  alternatives = [],
+  path,
+  value,
+}: NonNullable<SchemaTrace['failure']>): ConfigIssue | undefined {
+  const failures = alternatives.flatMap((branch) => branch.failure ?? []);
+  if (!failures.length || failures.length !== alternatives.length) return;
+  const others = failures.filter((child) => child.keyword !== 'const');
+  const first = failures[0]!;
+  if (!others.length && failures.every((child) => location(child.path) === location(first.path)))
+    return allowedIssue(
+      location([...path, ...first.path]),
+      failures.map((child) => String(child.schema.const)),
+      first.value,
+    );
+  if (others.length === 1) {
+    const child = others[0]!;
+    if (
+      child.path.length === 0 &&
+      child.keyword === 'type' &&
+      child.schema.type === 'array' &&
+      first.keyword === 'const'
+    )
+      return issue(
+        location(path),
+        'must be ' + first.schema.const + ' or an array (got ' + describeJsonValue(value) + ')',
+      );
+    return schemaIssue({ failure: { ...child, path: [...path, ...child.path] } });
+  }
+  if (
+    failures.every(
+      (child) =>
+        child.keyword === first.keyword &&
+        child.key === first.key &&
+        location(child.path) === location(first.path),
+    )
+  )
+    return schemaIssue({ failure: { ...first, path: [...path, ...first.path] } });
+  return;
+}
+
+function jsonIssue(text: string, problem: JsonProblem): ConfigIssue | undefined {
+  if ('duplicate' in problem) return issue(location(problem.duplicate), 'is a duplicate key');
+  if ('syntax' in problem) {
+    const offset = syntaxOffset(text, problem.syntax);
+    if (offset === undefined) return;
+    const lines = text.slice(0, offset).split(/\r\n?|\n/u);
+    const place = 'line ' + lines.length + ', column ' + (lines.at(-1)!.length + 1);
+    return { place, message: 'Invalid JSON at ' + place + '.' };
+  }
+  const { field, expected, value } = problem;
+  if (expected === 'required' && isRecord(value)) return missing([], field, value, [field]);
+  return issue(
+    expected === 'object' ? 'temrax.config.json' : field,
+    'must be ' +
+      (expected === 'object' ? 'an object' : 'a positive integer') +
+      ' (got ' +
+      describeJsonValue(value) +
+      ')',
+  );
+}
+
+function listIssue(place: string, values?: readonly string[]): ConfigIssue {
+  if (!values) return issue(place, 'must have no repeats');
+  // Positions (one based) are safe even when path names contain private text.
+  const first = new Map<string, number>();
+  for (const [i, value] of values.entries()) if (!first.has(value)) first.set(value, i + 1);
+  const order =
+    values.length <= 12
+      ? ' (put the items in the order ' +
+        [...first.keys()]
+          .sort()
+          .map((value) => first.get(value))
+          .join(', ') +
+        ')'
+      : '';
+  return issue(place, 'must be sorted and without repeats' + order);
 }
