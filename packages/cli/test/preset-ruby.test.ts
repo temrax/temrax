@@ -89,6 +89,47 @@ test('Bundler + RSpec project writes rspec-json command and pins tracked .rspec'
   ]);
 });
 
+test('RSpec outside spec/ needs the full suite even beside another runner', () => {
+  const files = {
+    Gemfile: 'gem "rspec"\n',
+    'spec/one_spec.rb': '',
+    'other/two_spec.rb': '',
+  };
+  const expected =
+    'Found RSpec specs outside spec/ (other/two_spec.rb). Name the full suite with --test-command and --test-reports.';
+  assert.equal(commands(project(files)), expected);
+  assert.equal(commands(project({ ...files, 'features/order.feature': '' })), expected);
+});
+
+test('Cucumber outside features/ needs the full suite even beside root features', () => {
+  assert.equal(
+    commands(
+      project({
+        Gemfile: 'gem "cucumber"\n',
+        'features/one.feature': '',
+        'other/features/two.feature': '',
+      }),
+    ),
+    'Found Cucumber features outside features/ (other/features/two.feature). Name the full suite with --test-command and --test-reports.',
+  );
+});
+
+test('a plain spec/ suite keeps the complete Bundler command and report', () => {
+  assert.deepEqual(commands(project({ Gemfile: 'gem "rspec"\n', 'spec/one_spec.rb': '' })), {
+    commands: [
+      {
+        name: 'rspec',
+        tool: 'bundle',
+        args: ['exec', 'rspec', '--format', 'json', '--out', '{reports}/rspec.json'],
+        format: 'rspec-json',
+        reports: [{ files: '{reports}/rspec.json' }],
+      },
+    ],
+    environment: ['BUNDLE_PATH', 'BUNDLE_USER_CONFIG', 'GEM_HOME', 'GEM_PATH'],
+    testFiles: 1,
+  });
+});
+
 test('minitest in Gemfile or Gemfile.lock never stops an RSpec project (Rails/ActiveSupport)', () => {
   const railsRspec = commandOf({
     Gemfile: 'gem "rails"\ngem "minitest"\ngem "rspec-rails"\n',
