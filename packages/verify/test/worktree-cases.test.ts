@@ -61,6 +61,7 @@ test('the worktree check respects the command folder, siblings, boundaries and t
   toy.run('worktree', 'add', '--quiet', '--detach', 'peer tree', 'HEAD');
   const check = worktreeCaseCheck(toy);
   assert.ok(typeof check === 'function');
+  mkdirSync(join(root, 'sub'));
   assert.equal(check(join(root, 'sub'), ['../peer tree/one.test.ts']), true);
   assert.equal(check(root, [join(root, 'peer tree', 'one.test.ts')]), true);
   symlinkSync(join(root, 'peer tree'), join(root, 'alias'), dirLinkType);
@@ -119,17 +120,21 @@ test('a nested worktree reached through a link is refused, while unresolvable pa
     assert.equal(checkDirect(root, ['one.test.ts\\.']), 'unreadable');
   }
 
-  // A linked command folder inside a nested worktree pointing back to an ordinary folder
-  // still refuses `../one.test.ts` (Windows collapses `..` before following junctions).
+  // A linked command folder inside a nested worktree pointing back to an ordinary folder:
+  // Windows collapses `..` before following junctions (reaching the nested worktree), while POSIX
+  // follows the directory symlink first (reaching the project's own root).
   const ownSub = join(root, 'own-sub');
   mkdirSync(ownSub);
   writeFileSync(join(ownSub, 'sub.test.ts'), '// sub\n');
   const linkedCwd = join(root, 'peer tree', 'cwd');
   symlinkSync(ownSub, linkedCwd, dirLinkType);
-  assert.equal(checkDirect(linkedCwd, ['../one.test.ts']), true);
-  assert.equal(checkDirect(join(linkRepo, 'peer tree', 'cwd'), ['../one.test.ts']), true);
   if (process.platform === 'win32') {
+    assert.equal(checkDirect(linkedCwd, ['../one.test.ts']), true);
+    assert.equal(checkDirect(join(linkRepo, 'peer tree', 'cwd'), ['../one.test.ts']), true);
     assert.equal(checkDirect(linkedCwd, ['..\\one.test.ts']), true);
+  } else {
+    assert.equal(checkDirect(linkedCwd, ['../one.test.ts']), false);
+    assert.equal(checkDirect(join(linkRepo, 'peer tree', 'cwd'), ['../one.test.ts']), false);
   }
 
   // Valid counterpart: the project's own test passes directly, from a command folder, and via a link.
@@ -158,9 +163,26 @@ test('a nested worktree reached through a link is refused, while unresolvable pa
       assert.equal(check(root, [`${linkRepo}/subdir/../generated.js`]), true);
     }
     assert.equal(checkDirect(root, ['gone-dir/../own.js']), 'unreadable');
+    assert.equal(
+      checkDirect(join(root, 'missing-cwd'), ['../peer tree/one.test.ts']),
+      'unreadable',
+    );
     const appDir = join(root, 'app');
     mkdirSync(appDir);
     assert.equal(checkDirect(appDir, ['../own-missing.js']), false);
     assert.equal(checkDirect(root, ['own-missing.js']), false);
+
+    // POSIX repository and cwd given as `link/..` where `link` points into a subfolder of the repo.
+    const projectLink = join(parent, 'project-link');
+    symlinkSync(ownSub, projectLink, 'dir');
+    const linkedParent = `${projectLink}/..`;
+    const checkViaLinkParent = worktreeCaseCheck({ git: toy.git, repository: linkedParent });
+    assert.ok(typeof checkViaLinkParent === 'function');
+    for (const check of [checkDirect, checkViaLinkParent]) {
+      assert.equal(check(linkedParent, ['peer tree/one.test.ts']), true);
+      assert.equal(check(linkedParent, ['peer tree/gone.test.ts']), true);
+      assert.equal(check(root, [`${linkedParent}/peer tree/one.test.ts`]), true);
+      assert.equal(check(linkedParent, ['one.test.ts']), false);
+    }
   }
 });

@@ -15,11 +15,11 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
- * Resolves `target` to its canonical path, walking up past genuinely absent trailing segments
+ * Resolves a Windows path after `resolve(cwd, source)`, walking up past absent trailing segments
  * (for example, generated test files that have already gone). Any unresolved link, permission
  * failure, non-directory traversal, or missing root returns `null`.
  */
-function canonicalPath(target: string): string | null {
+function canonicalWindowsPath(target: string): string | null {
   let current = target;
   const missing: string[] = [];
   while (true) {
@@ -47,11 +47,11 @@ function canonicalPath(target: string): string | null {
 }
 
 /**
- * Resolves a POSIX path containing `..` segment by segment so symlinks before `..` are followed
- * before ascending, even when the trailing file no longer exists. Any `..` after an absent segment,
- * broken link, non-directory traversal, or unreadable entry returns `null`.
+ * Resolves a POSIX source from an already-canonical `base` folder segment by segment so symlinks
+ * are followed before `..`, even when the trailing file no longer exists. Any `..` after an absent
+ * segment, broken link, non-directory traversal, or unreadable entry returns `null`.
  */
-function canonicalPosixRaw(base: string, source: string): string | null {
+function canonicalPosixPath(base: string, source: string): string | null {
   let current = isAbsolute(source) ? '/' : base;
   const segments = source.split('/').filter((segment) => segment !== '' && segment !== '.');
   let missing: string[] | null = null;
@@ -121,38 +121,35 @@ export function worktreeCaseCheck({
     }
     if (!folders.length) return null;
     const foreign = (path: string) => folders.some((folder) => below(folder, path));
-    const checkCandidate = (candidate: string): boolean | 'unreadable' => {
-      if (foreign(candidate)) return true;
-      const real = canonicalPath(candidate);
-      if (real === null) return 'unreadable';
-      return foreign(real);
-    };
     return (cwd, sources) => {
-      let base: string | null | undefined;
+      let posixBase: string | null | undefined;
+      let unreadable = false;
       for (const source of sources) {
-        if (FOLDER_ENDING.test(source)) return 'unreadable';
-        // Check from the reported cwd before canonicalizing it (Windows collapses `..` before
-        // following junctions) as well as from the canonical cwd; if either is foreign, it is foreign.
-        const logical = resolve(cwd, source);
-        const fromReported = checkCandidate(logical);
-        if (fromReported === true) return true;
-        if (base === undefined) base = canonicalPath(resolve(cwd));
-        if (base === null) return 'unreadable';
-        const path = resolve(base, source);
-        const fromBase =
-          process.platform !== 'win32' && /(?:^|\/)\.\.(?:\/|$)/u.test(source)
-            ? (() => {
-                if (foreign(path)) return true;
-                const real = canonicalPosixRaw(base, source);
-                return real === null ? 'unreadable' : foreign(real);
-              })()
-            : path === logical
-              ? fromReported
-              : checkCandidate(path);
-        if (fromBase === true) return true;
-        if (fromReported === 'unreadable' || fromBase === 'unreadable') return 'unreadable';
+        if (FOLDER_ENDING.test(source)) {
+          unreadable = true;
+          continue;
+        }
+        let real: string | null;
+        if (process.platform === 'win32') {
+          real = canonicalWindowsPath(resolve(cwd, source));
+        } else {
+          if (posixBase === undefined) {
+            try {
+              const resolved = realpathSync.native(cwd);
+              posixBase = statSync(resolved).isDirectory() ? resolved : null;
+            } catch {
+              posixBase = null;
+            }
+          }
+          real = posixBase === null ? null : canonicalPosixPath(posixBase, source);
+        }
+        if (real === null) {
+          unreadable = true;
+          continue;
+        }
+        if (foreign(real)) return true;
       }
-      return false;
+      return unreadable ? 'unreadable' : false;
     };
   } catch {
     return 'unreadable';
