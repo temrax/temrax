@@ -25,7 +25,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.match(skill, /SOURCE\*\.md[\s\S]+Now open the plan/u);
   assert.match(skill, /M2-ACCEPTANCE\.md/u);
   assert.match(skill, /Criterion none: only the plan/u);
-  assert.match(skill, /only recorded failures/u);
+  assert.match(skill, /only recorded failures for newly delivered packages/u);
   assert.match(skill, /- \[x\] accepted: <provider>, <commit>, <n> of <m> played/u);
   assert.match(skill, /last package report M2 unfinished/u);
   assert.ok(skill.includes('lowercase name, e.g. `Criterion empty-order:'));

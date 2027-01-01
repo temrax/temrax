@@ -413,10 +413,10 @@ On the updated default branch inspect only \`docs/plan/M2.md\` package IDs, deli
 Ship the first open package. Otherwise accept M2.
 
 Unknown builders? Ask once. If your provider built any package,
-stop. Request the handoff below.
+stop. Request handoff below.
 Single-provider exception: fresh session, record "same provider".
 
-After fixes, fresh reviewers replay only recorded failures. Initially:
+Fresh reviewers replay only recorded failures for newly delivered packages. Initially:
 This cannot prove there are no faults. Read only \`docs/plan/SOURCE*.md\` and startup instructions.
 List every requirement and condition before opening plan, code, tests or reports.
 Predict results. Vary inputs. Use the user's interface, including refusals.

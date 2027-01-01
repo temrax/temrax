@@ -184,8 +184,10 @@ Each failed case becomes a new package in `docs/plan/M1.md` with that case as it
 The agent records deliberate exclusions. Dropping a requirement needs your approval. An unplayed
 requirement stays open. Land the plan changes with `Criterion none: only the plan`.
 
-After the fixes land, have a fresh independent session run `/temrax-ship M1` again. It replays
-only the failed cases and adds the new observations to the record. When every required case holds, replace the milestone's open box with
+After a fix lands, ask a fresh independent session to run `/temrax-ship M1` for a replay of
+the newly delivered package. It replays only that package's failed cases and adds the new
+observations to the record. Other open packages wait for their own fixes. When every required
+case holds, replace the milestone's open box with
 `- [x] accepted: <provider>, <commit>, <n> of <m> played`.
 
 ### Without the installed commands
