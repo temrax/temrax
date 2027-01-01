@@ -69,6 +69,53 @@ const workspace = {
   'vendor/copied/Cargo.toml': pkg('copy'),
 };
 
+test('a named Rust workspace member can be called vendor', () => {
+  for (const service of ['seller', 'vendor']) {
+    const folder = 'services/' + service;
+    const members = JSON.stringify(['core', folder]);
+    const result = setup({
+      'Cargo.toml': '[workspace]\nmembers = ' + members + '\ndefault-members = ' + members,
+      'core/Cargo.toml': pkg('core'),
+      'core/src/lib.rs': '#[test] fn ok() {}',
+      [folder + '/Cargo.toml']: pkg('service'),
+      [folder + '/src/lib.rs']: '#[test] fn price() { assert!(false); }',
+      'vendor/copied/Cargo.toml': pkg('copy'),
+      'vendor/copied/src/lib.rs': '#[test] fn unrelated() {}',
+    });
+    if (typeof result === 'string') assert.fail(result);
+    assert.deepEqual(
+      result.commands.map((c) => c.args?.slice(-2)),
+      [
+        ['--manifest-path', 'core/Cargo.toml'],
+        ['--manifest-path', folder + '/Cargo.toml'],
+      ],
+    );
+    assert.equal(result.notRun, undefined);
+  }
+});
+
+test('indented Rust doc tests get the same notice as fenced examples', () => {
+  const library = (doc: string) => {
+    const result = setup({ ...files, 'src/lib.rs': doc + '\npub fn run() {}\n#[test] fn ok() {}' });
+    if (typeof result === 'string') assert.fail(result);
+    return result.notRun;
+  };
+  assert.equal(library('/// Example\n///\n/// Plain description.'), undefined);
+  assert.equal(library('/// Example\n///\n/// ~~~text\n///     prose\n/// ~~~'), undefined);
+  const expected = [
+    {
+      folder: '.',
+      file: 'Cargo.toml',
+      reason: 'has doc tests, which cargo nextest does not run because they write no report',
+    },
+  ];
+  assert.deepEqual(
+    library('/// Example\n///\n/// ~~~rust\n/// assert_eq!(1, 2);\n/// ~~~'),
+    expected,
+  );
+  assert.deepEqual(library('/// Example\n///\n///     assert_eq!(1, 2);'), expected);
+});
+
 test('multiline strings can neither invent tables nor hide the next declaration', () => {
   for (const quote of ['"""', "'''"]) {
     const description =
