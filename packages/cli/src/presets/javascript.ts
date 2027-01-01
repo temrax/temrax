@@ -11,6 +11,10 @@ import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
 import { workspaceBuildNotes } from './javascript-build.ts';
 import { isWorkspaceRootEchoPlaceholder } from './javascript-dispatch.ts';
 import {
+  aboutScript,
+  NO_COMMAND_OF_ITS_OWN,
+  keysOfNote,
+  onlyNames,
   GENERIC_EXAMPLE,
   IGNORED_DIR,
   JEST_CONFIG,
@@ -1161,11 +1165,12 @@ function scanExtraScripts(
         valueLinks.every((part) => isPureCheckLink(part, key, scripts, 0))
       ) {
         if (planned.length > 0) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs check tools in its separate "${key}" script, not in unit tests`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `runs check tools in its separate "${key}" script, not in unit tests`,
+          );
         }
         continue;
       }
@@ -1179,11 +1184,12 @@ function scanExtraScripts(
               (baseKey === 'test:e2e' && entry.runner === 'playwright')),
         )
       ) {
-        notRun.push({
-          folder: scope,
-          file: manifestPath(scope),
-          reason: `has a separate local "${key}" script that Temrax does not run automatically`,
-        });
+        noteScript(
+          notRun,
+          scope,
+          key,
+          `has a separate local "${key}" script ${NO_COMMAND_OF_ITS_OWN}`,
+        );
         continue;
       }
       const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
@@ -1209,11 +1215,12 @@ function scanExtraScripts(
             })
         : undefined;
       if (parentBuildScript) {
-        notRun.push({
-          folder: scope,
-          file: manifestPath(scope),
-          reason: `has a separate "${key}" script that requires build steps in "${parentBuildScript}"`,
-        });
+        noteScript(
+          notRun,
+          scope,
+          key,
+          `has a separate "${key}" script that requires build steps in "${parentBuildScript}"`,
+        );
         continue;
       }
       const extraNotRun: NotRun[] = [];
@@ -1293,11 +1300,12 @@ function scanExtraScripts(
               })
             : [];
         if (missingConfigs.length > 0 && missingConfigs.every((entry) => entry !== null)) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `references missing config "${missingConfigs[0]!}" in its separate "${key}" script`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `references missing config "${missingConfigs[0]!}" in its separate "${key}" script`,
+          );
           continue;
         }
         const selectsEnvGatedE2e =
@@ -1312,11 +1320,12 @@ function scanExtraScripts(
             return cfgPath !== null && configReadsCustomEnv(read(cfgPath));
           });
         if (selectsEnvGatedE2e) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
+          );
           continue;
         }
         const isSeparateVitestTypecheck =
@@ -1328,11 +1337,12 @@ function scanExtraScripts(
               (target.args ?? []).some((arg) => /^--typecheck(?:\.only)?(?:=true)?$/u.test(arg)),
           );
         if (isSeparateVitestTypecheck) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs type tests in its separate "${key}" script, not in unit tests`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `runs type tests in its separate "${key}" script, not in unit tests`,
+          );
           continue;
         }
         const isSeparateVitestBrowserOrE2e =
@@ -1348,11 +1358,12 @@ function scanExtraScripts(
                 (scope !== '.' && /^test[:_-]e2e(?:[:_-]|$)/iu.test(key)))) ||
             (/^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) && hasBuildLink));
         if (isSeparateVitestBrowserOrE2e) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
+          );
           continue;
         }
         if (
@@ -1383,11 +1394,12 @@ function scanExtraScripts(
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'bun')
         ) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs Bun in its separate "${key}" script, not in unit tests`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `runs Bun in its separate "${key}" script, not in unit tests`,
+          );
           continue;
         }
         if (
@@ -1408,11 +1420,12 @@ function scanExtraScripts(
           resolved.every((target) => target.scope !== '.' && !memberMap.has(target.scope))
         ) {
           const folders = [...new Set(resolved.map((target) => target.scope))].join(', ');
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs a separate nested package (${folders}) in its "${key}" script, not in unit tests`,
-          });
+          noteScript(
+            notRun,
+            scope,
+            key,
+            `runs a separate nested package (${folders}) in its "${key}" script, not in unit tests`,
+          );
           continue;
         }
         let keptAny = false;
@@ -1442,11 +1455,12 @@ function scanExtraScripts(
               0,
             );
             if (typeof preview === 'string') {
-              notRun.push({
-                folder: scope,
-                file: manifestPath(scope),
-                reason: `does not run the separate "${key}" script. ${preview.split(' Name its test command')[0]}`,
-              });
+              noteScript(
+                notRun,
+                scope,
+                key,
+                `does not run the separate "${key}" script. ${preview.split(' Name its test command')[0]}`,
+              );
               continue;
             }
           }
@@ -1503,21 +1517,23 @@ function scanExtraScripts(
               !isInteractiveScript(value, key, scripts) &&
               (target.wrapped || (target.passthrough && target.passthrough.length > 0))
             ) {
-              notRun.push({
-                folder: scope,
-                file: manifestPath(scope),
-                reason: `runs the same tests with other settings in its separate "${key}" script`,
-              });
+              noteScript(
+                notRun,
+                scope,
+                key,
+                `runs the same tests with other settings in its separate "${key}" script`,
+              );
             }
             continue;
           }
           if (isInteractiveScript(value, key, scripts)) {
             if (planned.length > 0) {
-              notRun.push({
-                folder: scope,
-                file: manifestPath(scope),
-                reason: `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
-              });
+              noteScript(
+                notRun,
+                scope,
+                key,
+                `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
+              );
             }
             break;
           }
@@ -1590,11 +1606,12 @@ function scanExtraScripts(
         continue;
       }
       if (hasUnitTests && isBuildOrCheckScript(value, key, scripts, 0)) {
-        notRun.push({
-          folder: scope,
-          file: manifestPath(scope),
-          reason: `runs type or build checks in its separate "${key}" script, not in unit tests`,
-        });
+        noteScript(
+          notRun,
+          scope,
+          key,
+          `runs type or build checks in its separate "${key}" script, not in unit tests`,
+        );
         continue;
       }
       if (hasUnitTests && /^test[:_-](?:cov(?:erage)?|ci)$/u.test(key)) {
@@ -1621,9 +1638,7 @@ function scanExtraScripts(
       }
       const links = splitAndChain(value);
       const hasMain = planned.length > 0;
-      const noteExtra = (reason: string) => {
-        notRun.push({ folder: scope, file: manifestPath(scope), reason });
-      };
+      const noteExtra = (reason: string) => noteScript(notRun, scope, key, reason);
       if (!links) {
         if (RUNNER_MENTION.test(value)) {
           if (hasMain) {
@@ -1631,9 +1646,6 @@ function scanExtraScripts(
             continue;
           }
           return refuse(`Found test script "${key}" in ${manifestPath(scope)} using shell syntax.`);
-        }
-        if (hasMain) {
-          noteExtra(`has a separate "${key}" script that Temrax does not run automatically`);
         }
         continue;
       }
@@ -1701,10 +1713,7 @@ function scanExtraScripts(
         if (Array.isArray(subset) && subset.every(isCovered)) {
           continue;
         }
-        if (hasMain) {
-          noteExtra(`has a separate "${key}" script that Temrax does not run automatically`);
-          break;
-        }
+        if (hasMain) break;
         return typeof resolved === 'string'
           ? resolved
           : refuse(
@@ -2927,11 +2936,13 @@ function planCommands(
             wrapped: sepParsed.wrapped,
           });
         } else {
-          notRun.push({
-            folder: member.folder,
-            file: separate.file,
-            reason: `runs Playwright in its separate "${separate.key}" script, not in "test"`,
-          });
+          notRun.push(
+            aboutScript([separate.key], {
+              folder: member.folder,
+              file: separate.file,
+              reason: `runs Playwright in its separate "${separate.key}" script, not in "test"`,
+            }),
+          );
         }
         skippedMemberPlaywright.add(member.folder);
         if (separate.file === 'package.json') skippedRootScripts.add(separate.key);
@@ -2940,11 +2951,8 @@ function planCommands(
           detectNestedRunner(paths, member.folder, member.manifest),
           member.folder,
         );
-        notRun.push({
-          folder: member.folder,
-          file: manifestPath(member.folder),
-          reason: `is a workspace member not selected by the root "test" script; to include it, pass ${add}`,
-        });
+        const reason = `is a workspace member not selected by the root "test" script; to include it, pass ${add}`;
+        noteScript(notRun, member.folder, 'test', reason);
         skippedMemberPlaywright.add(member.folder);
       } else if (member.playwrightConfig) {
         if (hasOtherUnitTestsForMembers) {
@@ -3039,11 +3047,8 @@ function planCommands(
       Boolean(member.jestConfig || member.vitestConfig || member.playwrightConfig);
     if (hasTests) {
       const add = folderExample(detectNestedRunner(paths, folder, member.manifest), folder);
-      notRun.push({
-        folder,
-        file: manifestPath(folder),
-        reason: `is a workspace member not selected by the root "test" script; to include it, pass ${add}`,
-      });
+      const reason = `is a workspace member not selected by the root "test" script; to include it, pass ${add}`;
+      noteScript(notRun, folder, 'test', reason);
     }
     coveredMembers.add(folder);
   }
@@ -3097,11 +3102,8 @@ function planCommands(
     }
     for (const entry of skippedMembers) {
       coveredMembers.add(entry.member.folder);
-      notRun.push({
-        folder: entry.member.folder,
-        file: manifestPath(entry.member.folder),
-        reason: `has a test script that Temrax does not run automatically; to include it, pass ${folderExample('generic', entry.member.folder)}`,
-      });
+      const reason = `has a test script that Temrax does not run automatically; to include it, pass ${folderExample('generic', entry.member.folder)}`;
+      noteScript(notRun, entry.member.folder, 'test', reason);
     }
   }
   const skippedPlaywrightFiles = [...skippedMemberPlaywright].reduce(
@@ -3505,7 +3507,8 @@ function planCommands(
       const pwConfigFile = playwrightConfigFileOf(pw, rootPlaywrightConfig, memberMap);
       const file = pw.scriptKey ? manifestPath(pw.scope) : (pwConfigFile ?? manifestPath(pw.scope));
       const reason = browserSuiteNotRunReason(pw, pwCmd, cwdPrefix, pwUsedNames);
-      notRun.push({ folder: pw.scope, file, reason });
+      const note = { folder: pw.scope, file, reason };
+      notRun.push(pw.scriptKey ? aboutScript([pw.scriptKey], note) : note);
     }
   }
 
@@ -3521,9 +3524,6 @@ function planCommands(
       memberMap,
       excludedMembers,
       skippedMemberPlaywright,
-      skippedRootScripts,
-      rootTargets.length > 0,
-      memberOwnScripts,
       jestProjects.length > 0,
       rootVitestConfig,
       rootVitestInfo,
@@ -3877,6 +3877,29 @@ function isInteractiveScript(
   });
 }
 
+function noteScript(notRun: NotRun[], scope: string, key: string, reason: string): void {
+  notRun.push(aboutScript([key], { folder: scope, file: manifestPath(scope), reason }));
+}
+
+/** Scripts of one package with the same sentence share it. Watch scripts keep their own. */
+function shareSentences(notRun: NotRun[]): void {
+  const places = new Map<string, number>();
+  for (const entry of notRun.splice(0)) {
+    const keys = keysOfNote(entry);
+    const [before = '', after] = entry.reason.split(`"${keys[0]}" script`);
+    const sentence = JSON.stringify([entry.folder, entry.file, before, after]);
+    const place = places.get(sentence);
+    if (after === undefined || before.startsWith('runs interactive')) notRun.push(entry);
+    else if (place === undefined) places.set(sentence, notRun.push(entry) - 1);
+    else {
+      const all = [...keysOfNote(notRun[place]!), ...keys];
+      const names = all.map((key) => `"${key}"`).join(', ');
+      const reason = `${before.replace(/^has a /u, 'has ')}${names} scripts${after}`;
+      notRun[place] = aboutScript(all, { ...entry, reason });
+    }
+  }
+}
+
 /**
  * End-of-preset audit: lists every test-like script, every project of a parsed Vitest config,
  * and every declared test runner in active manifests. Every test-like entry has only two answers:
@@ -3893,9 +3916,6 @@ function accountForTests(
   memberMap: ReadonlyMap<string, WorkspaceMember>,
   excludedMembers: ReadonlySet<string>,
   skippedMemberPlaywright: ReadonlySet<string>,
-  skippedRootScripts: ReadonlySet<string>,
-  rootTestRan: boolean,
-  memberOwnScripts: ReadonlyMap<string, PlannedTarget[]>,
   jestUsesProjects: boolean,
   rootVitestConfig: string | undefined,
   rootVitestInfo: ReturnType<typeof vitestProjectInfo>,
@@ -3913,136 +3933,32 @@ function accountForTests(
       .map((member) => [member.folder, member.manifest] as [string, Manifest]),
   ];
 
-  // 1. Account for every test-like script (by name or by runner/test command anywhere in body).
-  for (const [scope, manifest] of scopes) {
+  // 1. Every script that runs a test tool runs word for word, or it has its name here. No other
+  // reason counts: not that another script calls it, and not that a note mentions it.
+  const wordsOf = ({ scope, scriptKey, runner, args = [], passthrough = [] }: PlannedTarget) => {
+    const manifest = scope === '.' ? root : memberMap.get(scope)?.manifest;
+    const own = scriptKey && manifest && scriptsOf(manifest);
+    const call = own ? own[scriptKey] : [runner, ...args];
+    // Temrax itself adds --run for Vitest, so a call that adds it runs the same.
+    const added = passthrough.filter((arg) => runner !== 'vitest' || arg !== '--run');
+    return JSON.stringify([scope, call, added]);
+  };
+  const run = new Set(planned.map(wordsOf));
+  for (const { folder: scope, manifest } of [{ folder: '.', manifest: root }, ...members]) {
     const scripts = scriptsOf(manifest);
-    const scopeTestRan = scope === '.' ? rootTestRan : memberOwnScripts.has(scope);
     for (const key of Object.keys(scripts).sort()) {
       const value = scripts[key];
-      if (!isRealTestScript(value)) continue;
-      // npm/pnpm/yarn/bun lifecycle hooks run automatically with their target script.
-      const hookTarget = /^(?:pre|post)(.+)$/u.exec(key)?.[1];
-      if (
-        hookTarget &&
-        ((hookTarget === 'test' && scopeTestRan) ||
-          planned.some((entry) => entry.scope === scope && entry.scriptKey === hookTarget))
-      ) {
-        continue;
-      }
-      if (!isTestLikeScript(key, value, scope, paths, read)) continue;
-
-      if (key === 'test' && scopeTestRan) continue;
-      if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
+      if (!isRealTestScript(value) || !isTestLikeScript(key, value, scope, paths, read)) continue;
       if (
         notRun.some(
-          (entry) =>
-            entry.folder === scope &&
-            ((entry.reason.includes(`"${key}"`) &&
-              !entry.reason.endsWith(`requires build steps in "${key}"`)) ||
-              (key === 'test' &&
-                entry.file === manifestPath(scope) &&
-                entry.reason.includes('has a test script'))),
+          (entry) => entry.file === manifestPath(scope) && keysOfNote(entry).includes(key),
         )
-      ) {
+      )
         continue;
-      }
-      if (scope === '.' && skippedRootScripts.has(key)) continue;
-      if (
-        scope !== '.' &&
-        skippedMemberPlaywright.has(scope) &&
-        SEPARATE_PLAYWRIGHT_KEYS.includes(key as (typeof SEPARATE_PLAYWRIGHT_KEYS)[number])
-      ) {
+      // The package manager runs a hook with its script.
+      const hooked = /^(?:pre|post)(.+)$/u.exec(key)?.[1];
+      if (planned.some((entry) => entry.scope === scope && entry.scriptKey === hooked && hooked))
         continue;
-      }
-      if (isInteractiveScript(value, key, scripts)) {
-        notRun.push({
-          folder: scope,
-          file: manifestPath(scope),
-          reason: `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
-        });
-        continue;
-      }
-
-      const links = splitAndChain(value);
-      if (
-        links &&
-        !scriptMentionsTestCommand(value) &&
-        links.every((part) => isPureCheckLink(part, key, scripts, 0))
-      ) {
-        notRun.push({
-          folder: scope,
-          file: manifestPath(scope),
-          reason: `runs check tools in its separate "${key}" script, not in unit tests`,
-        });
-        continue;
-      }
-
-      const baseKey = /^(.+)[:_-]local$/u.exec(key)?.[1];
-      if (
-        baseKey &&
-        planned.some(
-          (entry) =>
-            entry.scope === scope &&
-            (entry.scriptKey === baseKey ||
-              (baseKey === 'test:e2e' && entry.runner === 'playwright')),
-        )
-      ) {
-        notRun.push({
-          folder: scope,
-          file: manifestPath(scope),
-          reason: `has a separate local "${key}" script that Temrax does not run automatically`,
-        });
-        continue;
-      }
-
-      // Root task-runner script delegating solely to member scripts that are all already accounted for.
-      if (scope === '.' && links && links.length === 1) {
-        const parsed = inspectScriptLink(links[0]!);
-        if (
-          parsed.kind === 'task' &&
-          !parsed.taskRunner.unsupportedFlag &&
-          parsed.taskRunner.tasks.length > 0
-        ) {
-          const matchedMembers = members.filter((member) =>
-            parsed.taskRunner.tasks.some((task) =>
-              isRealTestScript(scriptsOf(member.manifest)[task]),
-            ),
-          );
-          if (
-            matchedMembers.length > 0 &&
-            matchedMembers.every((member) =>
-              parsed.taskRunner.tasks.every((task) => {
-                if (!isRealTestScript(scriptsOf(member.manifest)[task])) return true;
-                return (
-                  excludedMembers.has(member.folder) ||
-                  planned.some(
-                    (entry) => entry.scope === member.folder && entry.scriptKey === task,
-                  ) ||
-                  notRun.some(
-                    (entry) => entry.folder === member.folder && entry.reason.includes(`"${task}"`),
-                  )
-                );
-              }),
-            )
-          ) {
-            continue;
-          }
-        }
-      }
-
-      // Direct or coverage-wrapped hop to a planned script (with no extra scope arguments).
-      const unwrapped = stripCoverageWrapper(value) ?? value;
-      const hop = followScriptHop(unwrapped, key, scripts);
-      if (
-        hop &&
-        hop.extra.length === 0 &&
-        (planned.some((entry) => entry.scope === scope && entry.scriptKey === hop.key) ||
-          (hop.key === 'test' && scopeTestRan))
-      ) {
-        continue;
-      }
-
-      // Check strict coverage when the script resolves to known runner target(s).
       const resolved = resolveScript(
         { ...ctx, notRun: [] },
         scope,
@@ -4054,59 +3970,32 @@ function accountForTests(
         true,
       );
       if (
-        Array.isArray(resolved) &&
-        resolved.length > 0 &&
-        resolved.every((target) =>
-          isTargetCovered(planned, allCoveredBy, paths, read, root, memberMap, target),
-        )
-      ) {
+        run.has(JSON.stringify([scope, value, []])) ||
+        (Array.isArray(resolved) &&
+          resolved.length > 0 &&
+          resolved.every((target) => run.has(wordsOf(target))))
+      )
         continue;
-      }
-
-      // Multi-link chain where every link is either a pure check, already named in notRun, or covered.
-      if (
+      const links = splitAndChain(value);
+      const note = (reason: string) => noteScript(notRun, scope, key, reason);
+      if (isInteractiveScript(value, key, scripts))
+        note(
+          `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
+        );
+      else if (
         links &&
-        links.length > 1 &&
-        links.every((part) => {
-          if (isPureCheckLink(part, key, scripts, 0)) return true;
-          const partHop = followScriptHop(part, key, scripts);
-          if (
-            partHop &&
-            notRun.some(
-              (entry) => entry.folder === scope && entry.reason.includes(`"${partHop.key}"`),
-            )
-          ) {
-            return true;
-          }
-          const partResolved = resolveScript(
-            { ...ctx, notRun: [] },
-            scope,
-            partHop?.key ?? key,
-            part,
-            scripts,
-            1,
-            [],
-            true,
-          );
-          return (
-            Array.isArray(partResolved) &&
-            partResolved.length > 0 &&
-            partResolved.every((target) =>
-              isTargetCovered(planned, allCoveredBy, paths, read, root, memberMap, target),
-            )
-          );
-        })
-      ) {
-        continue;
-      }
-
-      notRun.push({
-        folder: scope,
-        file: manifestPath(scope),
-        reason: `has a separate "${key}" script that Temrax does not run automatically`,
-      });
+        !scriptMentionsTestCommand(value) &&
+        links.every((part) => isPureCheckLink(part, key, scripts, 0))
+      )
+        note(`runs check tools in its separate "${key}" script, not in unit tests`);
+      else note(`has a separate "${key}" script ${NO_COMMAND_OF_ITS_OWN}`);
     }
   }
+  shareSentences(notRun);
+  // Beside a command in the same folder, a name is no gap that keeps the first check waiting.
+  for (const entry of notRun)
+    if (keysOfNote(entry).length > 0 && planned.some(({ scope }) => scope === entry.folder))
+      onlyNames.add(entry);
 
   // 2. Account for every project of a completely parsed Vitest configuration.
   if (rootVitestConfig && rootVitestInfo.complete) {
