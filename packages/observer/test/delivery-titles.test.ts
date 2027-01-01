@@ -54,7 +54,7 @@ test('a merge takes the package name at the observed tip, even after main moves'
   repo.write(
     at(5),
     'docs/plan/M1.md',
-    '### M1.2 A member can enrol in a class\n',
+    '### M1.2 A member can enrol in a class\n- [x] delivered\n',
     'Name the package',
   );
   const line = await read();
@@ -123,10 +123,53 @@ const landing = { commit: 'head', base: 'base', pullRequest: null };
 
 test('a plan name is cleaned and shortened like a subject and a second heading cancels it', () => {
   const subjects = deliveryTitles([landing], graph);
-  const chapter = '### M2.1 Browse\u202e the\u0007 ' + '📚'.repeat(120);
+  const chapter = '### M2.1 Browse\u202e the\u0007 ' + '📚'.repeat(120) + '\n- [x] delivered';
   assert.equal(planTitles(subjects, [chapter]).get('head'), `M2.1 Browse the ${'📚'.repeat(103)}…`);
   for (const other of ['## M2.1 Other', '### M2.1', chapter])
     assert.equal(planTitles(subjects, [chapter, other]).get('head'), 'M2.1 Search the shop');
+});
+
+test('only the first landing of a delivered package takes its heading', () => {
+  const subjects = new Map([
+    ['first', 'M2.1 Enable enrolment'],
+    ['fix', 'M2.1 Fix crash on empty class'],
+  ]);
+  const chapter = '### M2.1 A member can enrol\n- [x] delivered';
+  const titles = planTitles(subjects, [chapter]);
+  assert.equal(titles.subjects?.get('first'), 'M2.1 Enable enrolment');
+  assert.deepEqual(
+    [...titles.values()],
+    ['M2.1 A member can enrol', 'M2.1 Fix crash on empty class'],
+  );
+});
+
+test('an open, dropped, ambiguous or missing delivery tick leaves the subject alone', () => {
+  const subjects = new Map([['one', 'M2.1 Own words']]);
+  for (const status of [
+    '- [ ] delivered',
+    '- [x] dropped: replaced',
+    '- [ ] delivered\n- [x] delivered',
+    '### M2.2 Another package\n- [x] delivered',
+    '~~~\n- [x] delivered\n~~~',
+    '',
+  ]) {
+    const file = '### M2.1 A member can enrol\n' + status;
+    assert.equal(planTitles(subjects, [file]).get('one'), 'M2.1 Own words', status);
+  }
+});
+
+test('matching milestone names in the plan and its chapter agree, conflicting ones do not', () => {
+  const subjects = new Map([
+    ['one', 'M2 packages'],
+    ['two', 'M2 Revise scope'],
+  ]);
+  const plan = '### M2 Manage classes';
+  const chapter = '# M2 Manage classes\n### M2.1 A member can enrol\n- [x] delivered';
+  assert.deepEqual(
+    [...planTitles(subjects, [plan, chapter]).values()],
+    ['M2 Manage classes', 'M2 Revise scope'],
+  );
+  assert.equal(planTitles(subjects, [plan, '# M2 Other']).get('one'), 'M2 packages');
 });
 
 test('a heading needs an exact ID and a name outside examples', () => {
@@ -144,6 +187,7 @@ test('a heading needs an exact ID and a name outside examples', () => {
     '### M1.2a Example',
     '~~~',
     '### M1.2a First\u2028 step ###',
+    '- [X] delivered',
     '    ### M1.2a Indented code',
     'M2 Plain text',
   ].join('\r\n');
@@ -165,7 +209,7 @@ test('the page reads eligible files once and keeps the subjects if it cannot che
     .map((fields) => fields.join('\0'))
     .join('\n');
   const plan = '## M1 Buy books\n';
-  const chapter = '### M1.2 Pay for books\n';
+  const chapter = '### M1.2 Pay for books\n- [x] delivered\n';
   const files =
     `100644 blob ${base}   ${plan.length}\tdocs/plan/PLAN.md\0` +
     `100644 blob ${tip}   ${chapter.length}\tdocs/plan/M1.md\0` +

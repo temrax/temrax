@@ -1,19 +1,18 @@
 import { posix } from 'node:path';
 import {
+  configArgFrom,
   IGNORED_DIR,
   isRecord,
+  JEST_CONFIG,
   JS_TEST_FILE,
-  manifestPath,
-  readTsConfigInfo,
   scriptsOf,
   stripJsComments,
   type Manifest,
-  type PackageManager,
   type PlannedTarget,
   type WorkspaceMember,
 } from './javascript-project.ts';
 import { isNodeTestFile } from './account-coverage.ts';
-import type { PresetCommand, PresetProject } from './types.ts';
+import type { PresetProject } from './types.ts';
 
 export const WORKSPACE_BUILD_NOTE = 'Workspace package ';
 
@@ -22,10 +21,24 @@ interface Suite {
   readonly root: Manifest | null;
   readonly memberMap: ReadonlyMap<string, WorkspaceMember>;
   readonly selected: ReadonlySet<string>;
-  readonly pm: PackageManager;
   readonly target: PlannedTarget;
-  readonly command: PresetCommand;
   readonly cwdPrefix: string;
+}
+
+function withoutTypeImports(text: string) {
+  return stripJsComments(text).replace(
+    /\b(?:import|export)\s*(type\b[^;'"]*?|\{[^{}]*\}\s*)(?:\bfrom|=\s*require\s*\()\s*['"][^'"\r\n]+['"]/gu,
+    (statement, clause: string) => {
+      if (clause.startsWith('type')) return '';
+      const names = clause
+        .trimEnd()
+        .slice(1, -1)
+        .split(',')
+        .map((name) => name.trim())
+        .filter(Boolean);
+      return names.length && names.every((name) => /^type\s+/u.test(name)) ? '' : statement;
+    },
+  );
 }
 
 // Follow only literal imports reachable from tests in the selected packages. A declaration
@@ -42,7 +55,7 @@ function testImports({ project, selected, memberMap, target }: Suite) {
   }
   for (const path of pending) {
     if (IGNORED_DIR.test(path) || /(?:^|\/)\.local\//u.test(path)) continue;
-    const text = stripJsComments(project.read(path) ?? '');
+    const text = withoutTypeImports(project.read(path) ?? '');
     for (const match of text.matchAll(
       /\b(?:from|import|require)\s*(?:\(\s*)?['"]([^'"\r\n]+)['"]/gu,
     )) {
@@ -94,7 +107,25 @@ function entryFiles({ paths }: PresetProject, member: WorkspaceMember) {
   return targets.map((path) => posix.join(folder, path));
 }
 
-function sourceMapping(project: PresetProject, scope: string, name: string) {
+// Compare literal package names and scope prefixes without running project regexes.
+// A dynamic mapper or an unfamiliar pattern could redirect the import too.
+function jestMayMap(text: string, name: string) {
+  if (!/\bmoduleNameMapper\b/u.test(text)) return false;
+  const body = /moduleNameMapper['"]?\s*:\s*\{([^{}]*)\}/u.exec(text)?.[1];
+  if (body === undefined || /\.\.\.|\[|`/u.test(body)) return true;
+  for (const [, pattern] of body.matchAll(/['"]([^'"]*)['"]\s*:/gu)) {
+    const exact = /^\^([@\w/-]+)\$$/u.exec(pattern!)?.[1];
+    if (exact) {
+      if (name === exact) return true;
+      continue;
+    }
+    const scope = /^\^(@[\w-]+\/)\(\.\*\)\$$/u.exec(pattern!)?.[1];
+    if (!scope || name.startsWith(scope)) return true;
+  }
+  return false;
+}
+
+function sourceMapping({ project, target }: Suite, scope: string, name: string) {
   return project.paths.some((path) => {
     if (posix.dirname(path) !== scope) return false;
     const file = posix.basename(path);
@@ -106,84 +137,55 @@ function sourceMapping(project: PresetProject, scope: string, name: string) {
         return end === undefined ? name === start : name.startsWith(start!) && name.endsWith(end);
       });
     }
+    if (target.runner === 'jest' && (JEST_CONFIG.test(file) || file === 'package.json')) {
+      return jestMayMap(stripJsComments(project.read(path) ?? ''), name);
+    }
     if (!/^(?:vite|vitest)\.config\.[mc]?[jt]s$/u.test(file)) return false;
     const text = stripJsComments(project.read(path) ?? '');
     return /\balias\b/u.test(text) && text.includes(name);
   });
 }
 
-function buildCommand({ pm, root, target, project }: Suite, member: WorkspaceMember) {
-  const own = scriptsOf(member.manifest)['build'];
-  const build = own || scriptsOf(root)['build'];
-  if (!build || /--noEmit\b|\b(?:test|jest|vitest)\b|^echo\b/u.test(build) || pm === 'bun')
-    return null;
-  if (own === 'tsc' && readTsConfigInfo(project.paths, project.read, member.folder)?.noEmit)
-    return null;
-  if (own) {
-    if (pm === 'npm') return 'npm run build --workspace=' + member.name;
-    if (pm === 'pnpm') return 'pnpm --filter ' + member.name + ' run build';
-    return 'yarn workspace ' + member.name + ' run build';
-  }
-  const manager = pm.startsWith('yarn') ? 'yarn' : pm;
-  if (target.scope === '.') return manager + ' run build';
-  const rootDir = posix.relative(target.scope, '.');
-  if (pm === 'pnpm') return 'pnpm -w run build';
-  return manager + (pm === 'npm' ? ' --prefix ' : ' --cwd ') + rootDir + ' run build';
+function mayBuild(manifest: Manifest | null, key = 'test') {
+  const scripts = scriptsOf(manifest);
+  return Boolean(
+    scripts['pre' + key] || /&&|\b(?:tsc|turbo|nx|lerna|build)\b/u.test(scripts[key] ?? ''),
+  );
 }
 
-// Separate verification steps have no dependency order. Keep the reporter arguments on the
-// original runner and propose the prerequisite inside the script that receives those arguments.
 export function workspaceBuildNotes(suite: Suite): string[] {
-  const { project, root, memberMap, selected, target, command, cwdPrefix } = suite;
+  const { project, root, memberMap, selected, target, cwdPrefix } = suite;
   const { scope, scriptKey } = target;
   const consumer = scope === '.' ? root : (memberMap.get(scope)?.manifest ?? null);
-  const scripts = scriptsOf(consumer);
-  const script =
-    scriptKey && command.args?.some((arg, i, args) => arg === 'run' && args[i + 1] === scriptKey)
-      ? scripts[scriptKey]
-      : undefined;
-  const manifest = posix.join(cwdPrefix, manifestPath(scope));
+  // Preparation can live in a wrapper or in the root task that expanded to this member.
+  if (target.wrapped || mayBuild(root) || mayBuild(consumer, scriptKey)) return [];
+  if (
+    target.runner === 'jest' &&
+    (configArgFrom(target.args ?? []) ||
+      target.args?.some((arg) => arg.startsWith('--moduleNameMapper')))
+  )
+    return [];
+  const folder = posix.join(cwdPrefix, scope);
   const configFolders = [...new Set(['.', ...selected])];
   const needs = testImports(suite);
-  const builds = new Set<string>();
   const notes: string[] = [];
-  const missing: string[] = [];
-  const packages: { member: WorkspaceMember; name: string; files: string[] }[] = [];
+  const packages: { name: string; files: string[] }[] = [];
   for (const member of memberMap.values()) {
     const { name } = member;
     if (!name || !needs.has(name) || !/^(?:@[\w.-]+\/)?[\w][\w.-]*$/u.test(name)) continue;
     const files = entryFiles(project, member);
-    if (files) packages.push({ member, name, files });
+    if (files) packages.push({ name, files });
   }
   const candidates = () => packages.flatMap(({ files }) => files);
-  for (const { member, name, files } of packages) {
+  for (const { name, files } of packages) {
     if (!files.every((path) => project.ignored?.(path, candidates))) continue;
-    if (configFolders.some((folder) => sourceMapping(project, folder, name))) continue;
-    const file = files[0]!;
-    const build = buildCommand(suite, member);
-    const cause = `"${name}" points to "${posix.join(cwdPrefix, file)}"`;
-    if (!build || !script) {
-      const action = script
-        ? `add the package build before the tests in "${scriptKey}" in "${manifest}"`
-        : `run ${build ? `"${build}"` : 'the package build'} before the tests in one script and use it for "${command.name}" in temrax.config.json`;
-      notes.push(`${WORKSPACE_BUILD_NOTE}${cause}, which Git ignores, so ${action}.`);
-      continue;
-    }
-    if (
-      scripts['pre' + scriptKey]?.includes(build) ||
-      script
-        .split(/\s*&&\s*/u)
-        .slice(0, -1)
-        .includes(build)
-    )
-      continue;
-    builds.add(build);
-    missing.push(cause);
-  }
-  if (builds.size) {
-    const proposal = JSON.stringify([...builds, script].join(' && '));
+    if (configFolders.some((scope) => sourceMapping(suite, scope, name))) continue;
     notes.push(
-      `${WORKSPACE_BUILD_NOTE}${missing.join(' and ')} (ignored by Git). To build before testing, set "${manifest}" script "${scriptKey}" to ${proposal}.`,
+      `${WORKSPACE_BUILD_NOTE}"${name}" is imported by the tests in "${folder}". ` +
+        `Its entry point is "${posix.join(cwdPrefix, files[0]!)}", which Git ignores. ` +
+        'No build step found. ' +
+        'Build dependencies, then this package, before testing. Keep a plain node --test script intact. ' +
+        'For evidence.stack.commands see https://github.com/temrax/temrax/blob/main/docs/technologies/javascript.md#building-workspace-packages',
     );
   }
   return notes;

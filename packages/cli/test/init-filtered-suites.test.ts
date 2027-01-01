@@ -5,7 +5,7 @@ import test from 'node:test';
 import { project } from './support/init-project.ts';
 import { commitAll } from './support/test-command.ts';
 
-test('init reports a build proposal only for output ignored by Git and keeps the project scripts', async (t) => {
+test('init reports the ignored entry and keeps the project scripts', async (t) => {
   const tax = JSON.stringify({
     name: 'tax',
     main: 'dist/index.js',
@@ -26,10 +26,56 @@ test('init reports a build proposal only for output ignored by Git and keeps the
   });
   const { exit, answer } = await p.init('--json');
   assert.equal(exit, 0, JSON.stringify(answer));
-  assert.match((answer.notes ?? []).join('\n'), /npm run build --workspace=tax && vitest run/u);
+  const notes = (answer.notes ?? []).join('\n');
+  assert.match(
+    notes,
+    /"tax".*packages\/tax\/dist\/index\.js.*Git ignores.*evidence\.stack\.commands/u,
+  );
+  assert.doesNotMatch(notes, /npm run build/u);
   assert.equal(existsSync(join(p.folder, 'packages/tax/dist')), false);
   assert.equal(readFileSync(join(p.folder, 'packages/tax/package.json'), 'utf8'), tax);
   assert.equal(p.commands().length, 1);
+});
+
+test('a workspace build note preserves fresh Node defaults and saved review rules', async (t) => {
+  const files = {
+    'package.json': JSON.stringify({
+      private: true,
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
+    'packages/tax/package.json': JSON.stringify({
+      name: '@shop/tax',
+      main: 'dist/index.js',
+      scripts: { build: 'tsc' },
+    }),
+    'cart.test.js': "require('@shop/tax');",
+  };
+  const plain = project(t, files);
+  const p = project(t, { ...files, '.gitignore': 'dist/\n' });
+  const config = 'temrax.config.json';
+  const read = () => readFileSync(join(p.folder, config), 'utf8');
+  assert.equal((await plain.init('--json')).exit, 0);
+  const fresh = await p.init('--json');
+  assert.equal(fresh.exit, 0, JSON.stringify(fresh.answer));
+  assert.equal(read(), readFileSync(join(plain.folder, config), 'utf8'));
+  assert.equal(p.commands().length, 0);
+  const settings = JSON.parse(read());
+  settings.schemaVersion = 9;
+  settings.evidence.stack = { adapter: 'node' };
+  settings.review = { required: [{ role: 'code-review', paths: 'repository' }] };
+  const saved = JSON.stringify(settings, null, 2) + '\n';
+  commitAll(p.folder, { [config]: saved });
+  const again = await p.init('--json');
+  assert.equal(again.exit, 0, JSON.stringify(again.answer));
+  assert.equal(read(), saved);
+  for (const { answer } of [fresh, again]) {
+    const notes = (answer.notes ?? []).join('\n');
+    assert.match(notes, /"@shop\/tax".*Git ignores.*evidence\.stack\.commands/u);
+    assert.match(notes, /Keep a plain node --test script intact/u);
+    assert.doesNotMatch(notes, /npm run build|&& node --test/u);
+  }
 });
 
 for (const filtered of [true, false]) {

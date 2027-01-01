@@ -22,7 +22,7 @@ import { IMAGE_ROLE, QA_PROVIDER } from '../agents/hints.ts';
 import { REVIEW_ROUNDS } from '../agents/template.ts';
 import { agentsState } from '../agents.ts';
 import { optionalRouterAgents, standardClientEdits, standardPlan } from '../agents/standard.ts';
-import { localLists, sourceLabel } from '../agents/selection.ts';
+import { localLists, sourceLabel, withRefreshHints } from '../agents/selection.ts';
 import type { Lists } from '../agents/selection.ts';
 import { MODEL_SOURCES } from '../agents/model-store.ts';
 import { PROVIDERS, providerOf } from '../agents/computer.ts';
@@ -234,9 +234,12 @@ function pageLists(lists: Lists) {
     MODEL_SOURCES.flatMap((source) => {
       const list = lists[source];
       if (!list) return [];
-      const { names, efforts, fetchedAt } = list;
+      const { names, efforts, fetchedAt, refreshProblem } = list;
       return [
-        [source, { names, efforts, fetchedAt, label: sourceLabel(source, list, false) }] as const,
+        [
+          source,
+          { names, efforts, fetchedAt, refreshProblem, label: sourceLabel(source, list, false) },
+        ] as const,
       ];
     }),
   );
@@ -282,7 +285,7 @@ export async function agentsModel(
     host,
     Object.values(DEFAULT_CREDENTIAL_NAMES),
   );
-  const lists = localLists(host);
+  const lists = withRefreshHints(localLists(host), host, repository.repository);
   const summary = await keySummary(folder.state === 'read' ? folder.config : null, host);
   const credentialNames =
     folder.state === 'read' ? credentialNamesOf(folder.config) : DEFAULT_CREDENTIAL_NAMES;
