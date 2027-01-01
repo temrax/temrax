@@ -1019,10 +1019,22 @@ test('G39 + Windows python3.exe: local venv and Conda honor toolName python3 on 
   writeFileSync(condaPy3, 'conda-py3');
   writeFileSync(condaPy, 'conda-py');
   installFixturePytest(conda, 'win32');
-  const picked = resolveOptionalPythonEnvironment(candidate, { CONDA_PREFIX: conda }, 'win32', {
-    head,
-    toolName: 'python3',
-  });
+  const environment = { CONDA_PREFIX: conda };
+  const options = { head, toolName: 'python3' } as const;
+  const local = resolveOptionalPythonEnvironment(candidate, environment, 'win32', options);
+  assert.equal(local?.executable, py3);
+
+  const repository = join(root, 'without-venv');
+  const otherHead = initGitRepo(repository, { 'tests/test_ok.py': 'def test_ok(): pass\n' });
+  const picked = resolveOptionalPythonEnvironment(
+    { repository, git: gitPath() },
+    environment,
+    'win32',
+    {
+      head: otherHead,
+      toolName: 'python3',
+    },
+  );
   assert.equal(picked?.executable, condaPy3);
 });
 
