@@ -122,7 +122,7 @@ function inLayer<T>(name: ConfigLayerName, read: () => T): T {
   try {
     return read();
   } catch (error) {
-    if (error instanceof ConfigRefusal) throw new ConfigRefusal(error.code, name);
+    if (error instanceof ConfigRefusal) throw new ConfigRefusal(error.code, name, error.issue);
     throw error;
   }
 }

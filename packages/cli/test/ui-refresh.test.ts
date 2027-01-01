@@ -560,6 +560,28 @@ test('the page keeps an unknown collection time open and ages a known observatio
   assert.match(known.status.textContent, /60 minutes ago/);
 });
 
+test('a bad configuration reaches the UI report, page and console without its values', async (t) => {
+  const { world, project, args, last, html } = projectPage(t);
+  writeFileSync(
+    join(project.repository, 'temrax.config.json'),
+    '{"schemaVersion":11,"operation":{"mode":"private-text"}}',
+  );
+  git(project.repository, null, 'add', '--', 'temrax.config.json');
+  git(project.repository, '2030-02-03T00:00:00Z', 'commit', '-m', 'Invalid mode');
+  assert.equal(await run([...args, '--no-open'], world.host), EXIT.passed);
+  const answer = last();
+  assert.deepEqual(
+    [answer.journal, answer.code, answer.place],
+    ['unreadable', 'config_refused', 'operation.mode'],
+  );
+  const { journal } = dataOf(html());
+  assert.equal(journal.place, answer.place);
+  for (const message of [answer.message, journal.message!, world.output.stderr]) {
+    assert.match(message, /operation\.mode must be one of single-user, team/u);
+    assert.doesNotMatch(message, /private-text/u);
+  }
+});
+
 test('an unreadable project cannot erase the complete file on a file-only call', async (t) => {
   const { world, project, args, last, html } = projectPage(t);
   const files = [...args, '--no-open'];

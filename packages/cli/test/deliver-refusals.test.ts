@@ -42,13 +42,15 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   await stop(base, await told(base, missingSetup));
   // One that cannot be used is corrected there. One that is not here yet is fetched.
   git(world.work, ['switch', '--quiet', 'bare']);
-  writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
+  writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"ruter":{}}');
   git(world.work, ['add', 'temrax.config.json']);
   git(world.work, ['commit', '--quiet', '--message', 'Not a setup']);
   const unusable = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
   const cannot = /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u;
   await stop(unusable, await told(unusable, cannot));
+  assert.equal(world.last().place, 'ruter');
+  assert.match(world.last().message, /ruter is an unknown key .*router/u);
   await stop(
     'a'.repeat(40),
     'The branch is behind main on changes that affect verification. Run "git fetch origin", then "git merge origin/main", push the branch, and run "temrax deliver" again.',

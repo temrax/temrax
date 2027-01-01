@@ -2,6 +2,7 @@
 // command that it does not have, so a version alone refuses nothing here. `temrax doctor` says the
 // same sentence before that.
 import { execFileSync } from 'node:child_process';
+import type { ConfigIssue } from '@temrax/schema/config';
 import { gitEnvironment, VerifyRefusal } from '@temrax/verify';
 import { clientAdvice, type ClientHost } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
@@ -80,10 +81,14 @@ export const mergeRefused = (
 };
 
 /** The refusal of the command line for one of verification; `what` stands before its code. */
-export const refusedBy = ({ code }: { readonly code: string }, git: string, what: string) =>
+export const refusedBy = (
+  { code, issue }: { readonly code: string; readonly issue?: ConfigIssue },
+  git: string,
+  what: string,
+) =>
   code === 'git_failed'
     ? new CliRefusal(code, gitCure(git))
-    : new CliRefusal('verify_refused', `${what}: ${code}`);
+    : new CliRefusal('verify_refused', `${what}: ${code}`, issue);
 
 export const isGitFailure = (error: unknown) =>
   error instanceof VerifyRefusal && error.code === 'git_failed';

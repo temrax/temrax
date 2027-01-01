@@ -89,7 +89,8 @@ export async function readFile(
       : {
           state: 'refused',
           code,
-          cause: 'Temrax does not accept temrax.config.json.',
+          cause: error.issue?.message ?? 'Temrax does not accept temrax.config.json.',
+          ...(error.issue ? { place: error.issue.place } : {}),
           next:
             code === 'agent_routed'
               ? 'Temrax starts an agent of the section agents itself. Set its models in router.assignments only.'

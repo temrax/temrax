@@ -446,6 +446,7 @@ async function baseConfig(
       throw new CliRefusal(
         'config_refused',
         baseCure('configuration_refused', { code: error.code }) ?? error.code,
+        error.issue,
       );
     throw error;
   }

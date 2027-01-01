@@ -42,6 +42,8 @@ export type TeamStep = Pick<
   'name' | 'rules' | 'outcome' | 'passed' | 'skipped' | 'failed'
 >;
 export interface TeamResult {
+  place?: string;
+  message?: string;
   outcome: 'blocked' | 'passed' | 'admitted' | 'not_set_up' | 'checked_out';
   reason?: string;
   detail?: unknown;
@@ -148,7 +150,7 @@ export function summary(
     const reason = result.reason;
     // Planning refusals carry the verifier's hint inside the detail.
     let detail = result.detail;
-    let hint = result.hint;
+    let hint = result.hint ?? result.message;
     if (
       detail &&
       typeof detail === 'object' &&

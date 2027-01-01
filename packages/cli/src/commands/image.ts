@@ -105,6 +105,7 @@ async function project(host: Host, options: ParsedOptions) {
     throw new CliRefusal(
       error.code === 'source_unavailable' ? 'provider_data_missing' : 'config_refused',
       `Cannot load the trusted base configuration.${optional}`,
+      error.issue,
     );
   });
   requireReadRole(config, role);

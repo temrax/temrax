@@ -9,7 +9,8 @@ import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
 import schemaV9 from '../config-v9.schema.json' with { type: 'json' };
 import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import schemaV11 from '../config-v11.schema.json' with { type: 'json' };
-import { compileResultSchema } from './schema.ts';
+import { allowedIssue, jsonIssue, listIssue, schemaIssue } from './config-issue.ts';
+import { compileResultSchema, type SchemaTrace } from './schema.ts';
 import {
   ConfigRefusal,
   type ClientAgent,
@@ -28,7 +29,7 @@ import {
   type WrittenBy,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
-import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
+import { type Refuse, decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
 
 export * from './config-types.ts';
 export {
@@ -38,7 +39,7 @@ export {
 } from './config-secrets.ts';
 
 // Only the exact integer version selects a schema. Older schemas stay frozen.
-const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
+const schemas = new Map<ConfigVersion, ReturnType<typeof compileResultSchema>>([
   [1, compileResultSchema(schemaV1)],
   [2, compileResultSchema(schemaV2)],
   [3, compileResultSchema(schemaV3)],
@@ -179,16 +180,15 @@ export const mergeGovernanceDefaults: MergeGovernanceSettings = Object.freeze({
   verdict: Object.freeze({ effectLevel: 'observing' }),
 });
 
-const refuse = (code: ConfigRefusal['code']) => new ConfigRefusal(code);
-
-function checkUnique(values: readonly string[]): void {
-  if (new Set(values).size !== values.length) throw new ConfigRefusal('invalid_document');
+function checkUnique(values: readonly string[], place: string): void {
+  if (new Set(values).size !== values.length)
+    throw new ConfigRefusal('invalid_document', undefined, listIssue(place));
 }
 
 /** Sorted by JavaScript string order (UTF-16 code units) and free of duplicates. */
-function checkSortedUnique(values: readonly string[]): void {
+function checkSortedUnique(values: readonly string[], place: string): void {
   if (!values.every((value, index) => index === 0 || values[index - 1]! < value))
-    throw new ConfigRefusal('invalid_document');
+    throw new ConfigRefusal('invalid_document', undefined, listIssue(place, values));
 }
 
 /** Two refs collide when they are equal or one lies inside the other (Git cannot hold both). */
@@ -214,18 +214,28 @@ function checkEvidenceRefs(layer: ConfigLayer): void {
 }
 
 function checkSectionSemantics(layer: ConfigLayer): void {
-  checkUnique((layer.models ?? []).map((model) => model.id));
-  checkUnique((layer.credentials?.names ?? []).map((credential) => credential.provider));
-  checkUnique((layer.credentials?.names ?? []).map((credential) => credential.name));
+  checkUnique(
+    (layer.models ?? []).map((model) => model.id),
+    'models',
+  );
+  checkUnique(
+    (layer.credentials?.names ?? []).map((credential) => credential.provider),
+    'credentials.names',
+  );
+  checkUnique(
+    (layer.credentials?.names ?? []).map((credential) => credential.name),
+    'credentials.names',
+  );
   const assigned = (layer.router?.assignments ?? []).map((assignment) => assignment.role);
-  checkUnique(assigned);
+  checkUnique(assigned, 'router.assignments');
   if (fromVersion7(layer)) {
     const roles = layer.work?.roles ?? [];
-    checkUnique(roles);
+    checkUnique(roles, 'work.roles');
     if (roles.some((role) => !assigned.includes(role)))
       throw new ConfigRefusal('invalid_reference');
   }
-  for (const assignment of layer.router?.assignments ?? []) checkUnique(assignment.profiles);
+  for (const [i, assignment] of (layer.router?.assignments ?? []).entries())
+    checkUnique(assignment.profiles, `router.assignments[${i}].profiles`);
   for (const model of layer.models ?? []) {
     if (model.endpoint === undefined) continue;
     let endpoint: URL;
@@ -250,7 +260,10 @@ function checkSectionSemantics(layer: ConfigLayer): void {
       throw new ConfigRefusal('invalid_document');
   }
   if (fromVersion3(layer)) {
-    checkUnique((layer.execution?.resources ?? []).map((resource) => resource.name));
+    checkUnique(
+      (layer.execution?.resources ?? []).map((resource) => resource.name),
+      'execution.resources',
+    );
     const slots = layer.execution?.slots;
     // Checked where a layer states both; the effective result always states both.
     if (slots?.lanes !== undefined && slots.load !== undefined && slots.lanes > slots.load)
@@ -258,7 +271,8 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   }
   checkEvidenceRefs(layer);
   // A required check kind is named once.
-  if (fromVersion4(layer)) checkUnique(layer.evidence?.stack?.checks ?? []);
+  if (fromVersion4(layer))
+    checkUnique(layer.evidence?.stack?.checks ?? [], 'evidence.stack.checks');
   if (fromVersion5(layer)) checkGovernance(layer);
   if (fromVersion6(layer)) checkProviderData(layer.security?.providerData ?? []);
   if (fromVersion10(layer)) {
@@ -275,10 +289,13 @@ function checkSectionSemantics(layer: ConfigLayer): void {
  * an operation and a side named once.
  */
 function checkProviderData(releases: readonly ProviderRelease[]): void {
-  checkUnique(releases.map((release) => release.provider));
-  for (const release of releases) {
-    checkUnique(release.operations);
-    checkUnique(release.sides);
+  checkUnique(
+    releases.map((release) => release.provider),
+    'security.providerData',
+  );
+  for (const [i, release] of releases.entries()) {
+    checkUnique(release.operations, `security.providerData[${i}].operations`);
+    checkUnique(release.sides, `security.providerData[${i}].sides`);
   }
 }
 
@@ -287,11 +304,14 @@ function checkProviderData(releases: readonly ProviderRelease[]): void {
  * `router.assignments`: two places could contradict each other.
  */
 function checkClientAgents(agents: readonly ClientAgent[], routed: readonly string[]): void {
-  checkUnique(agents.map(({ agent, client }) => client + ' ' + agent));
-  for (const { agent, callerModel, profiles } of agents) {
+  checkUnique(
+    agents.map(({ agent, client }) => client + ' ' + agent),
+    'agents',
+  );
+  for (const [i, { agent, callerModel, profiles }] of agents.entries()) {
     if (routed.includes(agent)) throw new ConfigRefusal('agent_routed');
     if (!callerModel && !profiles) throw new ConfigRefusal('invalid_document');
-    checkUnique(profiles ?? []);
+    checkUnique(profiles ?? [], `agents[${i}].profiles`);
   }
 }
 
@@ -300,12 +320,15 @@ function checkClientAgents(agents: readonly ClientAgent[], routed: readonly stri
  * role needs its general list in the same layer: an override must not be what completes a project.
  */
 function checkWrittenBy(entries: readonly WrittenBy[], assigned: readonly string[]): void {
-  checkUnique(entries.map(({ role, family, model }) => JSON.stringify([role, family, model])));
-  for (const { role, family, model, profiles } of entries) {
+  checkUnique(
+    entries.map(({ role, family, model }) => JSON.stringify([role, family, model])),
+    'review.writtenBy',
+  );
+  for (const [i, { role, family, model, profiles }] of entries.entries()) {
     if (!assigned.includes(role)) throw new ConfigRefusal('invalid_reference');
     if ((family === undefined) === (model === undefined))
       throw new ConfigRefusal('invalid_document');
-    checkUnique(profiles);
+    checkUnique(profiles, `review.writtenBy[${i}].profiles`);
   }
 }
 
@@ -327,7 +350,10 @@ function isWithheldName(name: string): boolean {
 }
 
 function checkEnvironmentNames(names: readonly string[]): void {
-  checkUnique(names.map((name) => name.toUpperCase()));
+  checkUnique(
+    names.map((name) => name.toUpperCase()),
+    'evidence.stack.environment',
+  );
   if (names.some(isWithheldName)) throw new ConfigRefusal('environment_name');
 }
 
@@ -350,14 +376,19 @@ function checkReportPattern(pattern: string, inCheckout: boolean): void {
 }
 
 function checkTestCommands(commands: readonly TestCommandConfig[]): void {
-  checkUnique(commands.map((command) => command.name));
-  for (const { cwd = '.', tool, wrapper, args = [], reports, paths } of commands) {
-    if (paths !== undefined && paths !== 'repository') checkSortedUnique(paths);
+  checkUnique(
+    commands.map((command) => command.name),
+    'evidence.stack.commands',
+  );
+  for (const [index, command] of commands.entries()) {
+    const { cwd = '.', tool, wrapper, args = [], reports, paths } = command;
+    const place = `evidence.stack.commands[${index}]`;
+    if (paths !== undefined && paths !== 'repository') checkSortedUnique(paths, place + '.paths');
     // A wrapper script names its files, and is itself one of them.
     if (tool.startsWith('./') !== (wrapper !== undefined))
       throw new ConfigRefusal('invalid_document');
     if (wrapper) {
-      checkUnique(wrapper);
+      checkUnique(wrapper, place + '.wrapper');
       const script = (cwd === '.' ? '' : cwd + '/') + tool.slice(2);
       if (
         !wrapper.some((path) => path === script || (path.endsWith('/') && script.startsWith(path)))
@@ -365,12 +396,15 @@ function checkTestCommands(commands: readonly TestCommandConfig[]): void {
         throw new ConfigRefusal('invalid_document');
     }
     if (reports === 'stdout') continue;
-    checkUnique(reports.map((place) => place.files));
+    checkUnique(
+      reports.map((report) => report.files),
+      place + '.reports',
+    );
     if (reports.every((place) => place.optional)) throw new ConfigRefusal('invalid_document');
-    for (const { files, modules, optional } of reports) {
+    for (const [i, { files, modules, optional }] of reports.entries()) {
       checkReportPattern(files, !files.startsWith('{reports}/'));
       if (modules === undefined) continue;
-      checkUnique(modules);
+      checkUnique(modules, `${place}.reports[${i}].modules`);
       // Modules belong to reports that name them. An optional place cannot demand one.
       if (
         optional ||
@@ -393,16 +427,29 @@ function checkTestCommands(commands: readonly TestCommandConfig[]): void {
 /** The rules of the review and merge governance sections from version 5 beyond the schema. */
 function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 | 4 }>): void {
   const review = layer.review;
-  checkUnique((review?.familyPolicy ?? []).map((entry) => entry.role));
-  for (const group of [review?.required, fromVersion8(layer) ? layer.qa?.required : undefined]) {
+  checkUnique(
+    (review?.familyPolicy ?? []).map((entry) => entry.role),
+    'review.familyPolicy',
+  );
+  for (const [place, group] of [
+    ['review.required', review?.required],
+    ['qa.required', fromVersion8(layer) ? layer.qa?.required : undefined],
+  ] as const) {
     if (!group) continue;
-    checkUnique(group.map((entry) => entry.role));
-    for (const entry of group) if (entry.paths !== 'repository') checkSortedUnique(entry.paths);
+    checkUnique(
+      group.map((entry) => entry.role),
+      place,
+    );
+    for (const [i, entry] of group.entries())
+      if (entry.paths !== 'repository') checkSortedUnique(entry.paths, `${place}[${i}].paths`);
   }
-  checkUnique(review?.fixLevels ?? []);
-  checkUnique(review?.second?.tags ?? []);
+  checkUnique(review?.fixLevels ?? [], 'review.fixLevels');
+  checkUnique(review?.second?.tags ?? [], 'review.second.tags');
   // Accounts of the usual platforms compare without case; one account is named once.
-  checkUnique((layer.mergeGovernance?.approvers ?? []).map((account) => account.toLowerCase()));
+  checkUnique(
+    (layer.mergeGovernance?.approvers ?? []).map((account) => account.toLowerCase()),
+    'mergeGovernance.approvers',
+  );
   // Check stated values on each layer. The effective team configuration supplies all three
   // levels and both lists, including empty lists for missing project decisions.
   if (fromVersion10(layer) && layer.teamCheck !== undefined && layer.githubHost !== undefined)
@@ -430,6 +477,8 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
 }
 
 export function parseConfig(text: string): ConfigLayer {
+  const refuse: Refuse = (code, problem) =>
+    new ConfigRefusal(code, undefined, problem && jsonIssue(text, problem));
   const document = decodeJsonText(text, maximumConfigLength, refuse);
   const version = readSchemaVersion(document, supportedVersions, refuse);
   if (
@@ -440,8 +489,18 @@ export function parseConfig(text: string): ConfigLayer {
     document.teamCheck !== 'workflow-pr' &&
     document.teamCheck !== 'workflow-queue'
   )
-    throw new ConfigRefusal('team_check_unknown');
-  if (!schemas.get(version)!(document)) throw new ConfigRefusal('invalid_document');
+    throw new ConfigRefusal(
+      'team_check_unknown',
+      undefined,
+      allowedIssue(
+        'teamCheck',
+        (version === 10 ? schemaV10 : schemaV11).properties.teamCheck.enum,
+        document.teamCheck,
+      ),
+    );
+  const trace: SchemaTrace = {};
+  if (!schemas.get(version)!(document, trace))
+    throw new ConfigRefusal('invalid_document', undefined, schemaIssue(trace));
   const layer: ConfigLayer = JSON.parse(text);
   checkSectionSemantics(layer);
   return layer;

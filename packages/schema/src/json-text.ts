@@ -3,7 +3,11 @@ import { isRecord } from './schema.ts';
 
 export type JsonTextRefusalCode =
   'invalid_json' | 'invalid_document' | 'unsupported_version' | 'secret_value';
-export type Refuse = (code: JsonTextRefusalCode) => Error;
+export type JsonProblem =
+  | { syntax: SyntaxError }
+  | { duplicate: (string | number)[] }
+  | { field: string; expected: 'object' | 'required' | 'positive integer'; value: unknown };
+export type Refuse = (code: JsonTextRefusalCode, problem?: JsonProblem) => Error;
 
 // Fixed recognizers cannot be removed by a layer, an effect level or a caller; the router applies
 // them to every released blob and request too.
@@ -63,17 +67,21 @@ function bindingFields(payload: unknown, event: EventName, refuse: Refuse) {
 /** Check every original key, including escaped duplicates, before trusting decoded members. */
 function checkKeys(text: string, refuse: Refuse): void {
   const tokens = text.match(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:,]/gu) ?? [];
-  const scopes: (Set<string> | null)[] = [];
+  const scopes: { keys: Set<string> | null; member: string | number }[] = [];
   for (const [index, token] of tokens.entries()) {
-    if (token === '{') scopes.push(new Set());
-    else if (token === '[') scopes.push(null);
+    const scope = scopes.at(-1);
+    if (token === '{') scopes.push({ keys: new Set(), member: '' });
+    else if (token === '[') scopes.push({ keys: null, member: 0 });
     else if (token === '}' || token === ']') scopes.pop();
+    else if (token === ',' && scope && typeof scope.member === 'number') scope.member++;
     else if (token.startsWith('"') && tokens[index + 1] === ':') {
       const decoded: string = JSON.parse(token);
-      const keys = scopes.at(-1);
-      if (!keys || keys.has(decoded) || ['__proto__', 'constructor', 'prototype'].includes(decoded))
+      if (!scope?.keys || ['__proto__', 'constructor', 'prototype'].includes(decoded))
         throw refuse('invalid_document');
-      keys.add(decoded);
+      scope.member = decoded;
+      if (scope.keys.has(decoded))
+        throw refuse('invalid_document', { duplicate: scopes.map((item) => item.member) });
+      scope.keys.add(decoded);
     }
   }
 }
@@ -116,7 +124,7 @@ function decode(text: string, maximumLength: number, refuse: Refuse, event?: Eve
   try {
     document = JSON.parse(text, preserveDecimal);
   } catch (error) {
-    if (error instanceof SyntaxError) throw refuse('invalid_json');
+    if (error instanceof SyntaxError) throw refuse('invalid_json', { syntax: error });
     if (error instanceof RangeError) throw refuse('invalid_document');
     throw error;
   }
@@ -145,10 +153,13 @@ export function readVersionToken<V extends number>(
   supported: readonly V[],
   refuse: Refuse,
 ): V {
-  if (!isRecord(document) || !Object.hasOwn(document, field)) throw refuse('invalid_document');
+  if (!isRecord(document))
+    throw refuse('invalid_document', { field, expected: 'object', value: document });
+  if (!Object.hasOwn(document, field))
+    throw refuse('invalid_document', { field, expected: 'required', value: document });
   const version = document[field];
   if (!(version instanceof JsonDecimal) || !version.isInteger() || version.compareTo(1) < 0)
-    throw refuse('invalid_document');
+    throw refuse('invalid_document', { field, expected: 'positive integer', value: version });
   const known = supported.find((candidate) => version.compareTo(candidate) === 0);
   if (known === undefined) throw refuse('unsupported_version');
   return known;
