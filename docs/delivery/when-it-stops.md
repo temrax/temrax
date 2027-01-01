@@ -73,17 +73,13 @@ matching local run when files, inputs, tools, and policy are unchanged.
 Pair each `--test-command` with its own `--test-reports`, and add `--test-folder` for a command
 below the repository root ([Project test commands](../design/test-commands.md#setup)).
 
-If a build or `pretest` precedes `node --test <files>`, look for a suggested `test:temrax` script
-and setup command. On the default branch, add the script to `package.json` for its existing tests
-and `temrax-report.xml` to `.gitignore`. Run the setup command and land those changes first.
-Then use the script with the build on your branch.
-
-Temrax prints no setup command when the switch would end a check that runs today, such as the type
-check of a `tsconfig.json`, or when `temrax.config.json` has settings of its own. The message names
-the reason. Then switch by hand on the default branch: add a script that runs the named checks, any
-build and then the tests with a JUnit XML report, and replace `evidence.stack` with the
-[`command` adapter](../design/test-commands.md#configuration) that starts this script. Use
-`schemaVersion` 10 or later and keep all other settings.
+If a build or `pretest` precedes `node --test <files>`, change the setup on the default branch,
+because it decides how a change is tested. Name one script of your own in `evidence.stack` of
+`temrax.config.json`, with the [`command` adapter](../design/test-commands.md#configuration) and
+`schemaVersion` 10 or later. Join with `&&` in this script all that has to stay checked: the build,
+the type check (`tsc --noEmit -p`) for every `tsconfig.json` of your branch and of the default
+branch, every other check, and all tests with a JUnit XML report. Temrax no longer runs its own type
+check beside this script.
 
 | Words in the message                                                                  | Next step                                                                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

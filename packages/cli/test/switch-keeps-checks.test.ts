@@ -1,14 +1,11 @@
-// V1.461: what somebody gets who follows the printed switch to a test command word for word. The
+// V1.461: what somebody gets who puts a build before `node --test` and follows the advice. The
 // project, the compiler, the build and every run are real. Only the supervisor is the plain one.
 import assert from 'node:assert/strict';
 import { chmodSync, cpSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
-import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
-import { commands } from '../src/presets/javascript.ts';
-import { suiteProblem, switchStop } from '../src/suite-problem.ts';
 import { git } from './support/gate-world.ts';
 import { usePlainSupervisor } from './support/plain-supervisor.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
@@ -105,11 +102,31 @@ function shop(t: TestContext, extra: Files = {}) {
   };
 }
 
-const COMMAND = /temrax init|--test-command/u;
 const reported =
   'node --test --test-reporter=junit --test-reporter-destination=temrax-report.xml test/*.test.js';
+const own = {
+  name: 'tests',
+  tool: 'npm',
+  args: ['run', 'test:own'],
+  format: 'junit-xml',
+  reports: [{ files: 'temrax-report.xml' }],
+};
 
-test('V1.461: no printed switch ends the type check, and the way by hand keeps a type error red', async (t) => {
+/** The advice of setup and of verification: nothing to copy, and every check that has to stay. */
+async function advice(p: ReturnType<typeof shop>) {
+  const { hint } = (await p.verify()).line.detail;
+  const { message } = (await p.init()).line;
+  for (const text of [hint, message]) {
+    assert.doesNotMatch(text, /--test-command|temrax init|delete/u);
+    assert.match(text, /on the default branch/u);
+    assert.match(
+      text,
+      /the build, the type check \(tsc --noEmit -p\) for every tsconfig\.json of this branch and of the default branch, every other check, and all tests/u,
+    );
+  }
+}
+
+test('V1.461: the advice prints no command, and whoever follows it keeps a type error red', async (t) => {
   const p = shop(t, typed);
   assert.equal((await p.init()).exit, EXIT.passed);
   commitAll(p.folder, {});
@@ -119,32 +136,16 @@ test('V1.461: no printed switch ends the type check, and the way by hand keeps a
   assert.deepEqual(before.line.failures, [{ step: 'typecheck', failed: [] }]);
 
   p.change('build-first', { ...fromBuild, 'package.json': manifest(built) });
-  const { hint } = (await p.verify()).line.detail;
-  const again = (await p.init()).line.message;
-  for (const text of [hint, again]) {
-    assert.doesNotMatch(text, COMMAND);
-    assert.match(
-      text,
-      /would end what Temrax checks today: the type check \(tsc --noEmit -p tsconfig\.json\)/u,
-    );
-    assert.match(text, /By hand on the default branch, add a script that runs tsc --noEmit/u);
-  }
+  await advice(p);
 
-  // By hand, as the sentence says: the type check, the build, the tests, and the saved settings.
+  // As the advice says: one script with the build, the type check and the tests.
   p.main();
   const settings = JSON.parse(readFileSync(join(p.folder, 'temrax.config.json'), 'utf8'));
-  const own = {
-    name: 'tests',
-    tool: 'npm',
-    args: ['run', 'test:own'],
-    format: 'junit-xml',
-    reports: [{ files: 'temrax-report.xml' }],
-  };
   commitAll(p.folder, {
     ...fromBuild,
     'package.json': manifest({
       ...built,
-      'test:own': `tsc --noEmit -p tsconfig.json && npm run build && ${reported}`,
+      'test:own': `npm run build && tsc --noEmit -p tsconfig.json && ${reported}`,
     }),
     '.gitignore': files['.gitignore'] + 'temrax-report.xml\n',
     'temrax.config.json': JSON.stringify({
@@ -153,132 +154,42 @@ test('V1.461: no printed switch ends the type check, and the way by hand keeps a
       evidence: { ...settings.evidence, stack: { adapter: 'command', commands: [own] } },
     }),
   });
-  p.change('wrong-type-by-hand', typeError);
+  p.change('wrong-type-after', typeError);
   const wrong = await p.verify();
   assert.equal(wrong.exit, EXIT.domainBlocked);
   assert.match(JSON.stringify(wrong.line.commands), /src\/price\.ts.*TS2322/u);
-  p.change('right-type-by-hand', { 'src/price.ts': 'export const price: number = 20;\n' });
+  p.change('right-type-after', { 'src/price.ts': 'export const price: number = 20;\n' });
   const right = await p.verify();
   assert.equal(right.exit, EXIT.passed, JSON.stringify(right.line));
 });
 
-test('V1.461: a project without a type check gets the command, and following it word for word ends green', async (t) => {
-  const p = shop(t);
+test('V1.461: the advice is the same when only the default branch has the type check or its own settings', async (t) => {
+  const p = shop(t, typed);
   assert.equal((await p.init()).exit, EXIT.passed);
   commitAll(p.folder, {});
   const change = { ...fromBuild, 'package.json': manifest(built) };
-  p.change('build-first', change);
-  const lines = String((await p.verify()).line.detail.hint).split('\n');
-  assert.ok(lines.includes(`"test:temrax": "npm run build && ${reported}"`), lines.join('\n'));
-  const command =
-    'temrax init --test-command "npm run test:temrax" --test-reports "temrax-report.xml"';
-  assert.ok(lines.includes(command), lines.join('\n'));
+  p.change('without-tsconfig', change);
+  git(p.folder, ['rm', '--quiet', 'tsconfig.json']);
+  commitAll(p.folder, {});
+  await advice(p);
 
   p.main();
+  const saved = readFileSync(join(p.folder, 'temrax.config.json'), 'utf8');
+  const settings = JSON.parse(saved);
   commitAll(p.folder, {
-    'package.json': manifest({ ...today, 'test:temrax': reported }),
-    '.gitignore': files['.gitignore'] + 'temrax-report.xml\n',
+    'temrax.config.json': JSON.stringify({
+      ...settings,
+      evidence: { ...settings.evidence, stack: { adapter: 'node' } },
+    }),
   });
-  const applied = await p.init(...commandWords(command)!.slice(2));
-  assert.equal(applied.exit, EXIT.passed, JSON.stringify(applied.line));
-  commitAll(p.folder, {});
-  p.change('build-first-again', {
-    ...fromBuild,
-    'package.json': manifest({ ...built, 'test:temrax': `npm run build && ${reported}` }),
-  });
-  const after = await p.verify();
-  assert.equal(after.exit, EXIT.passed, JSON.stringify(after.line));
-  assert.equal(after.line.counts.cases, 1);
+  p.change('default-settings', { ...change, 'temrax.config.json': saved });
+  await advice(p);
 });
 
-test('V1.461: saved settings of its own never meet a command that setup refuses, nor the advice to delete them', async (t) => {
+test('V1.461: a project without a type check gets the same advice and no command', async (t) => {
   const p = shop(t);
   assert.equal((await p.init()).exit, EXIT.passed);
-  const saved = JSON.parse(readFileSync(join(p.folder, 'temrax.config.json'), 'utf8'));
-  const withStack = (stack: object) => ({ ...saved, evidence: { ...saved.evidence, stack } });
-  const command = {
-    name: 'other',
-    tool: 'npm',
-    args: ['run', 'other'],
-    format: 'junit-xml',
-    reports: [{ files: 'other.xml' }],
-  };
-  for (const [settings, why] of [
-    [{ ...saved, schemaVersion: 10, githubHost: 'git.example.test' }, /settings of its own/u],
-    [withStack({ adapter: 'node' }), /settings of its own/u],
-    [
-      { ...withStack({ adapter: 'command', commands: [command] }), schemaVersion: 10 },
-      /already names your test commands/u,
-    ],
-  ] as const) {
-    commitAll(p.folder, {
-      'package.json': manifest(built),
-      'temrax.config.json': JSON.stringify(settings),
-    });
-    const { line } = await p.init();
-    for (const text of [JSON.stringify(line), suiteProblem('node', p.folder)!.hint]) {
-      assert.match(text, why);
-      assert.doesNotMatch(text, COMMAND);
-      assert.doesNotMatch(text, /delete/iu);
-    }
-  }
-});
-
-test('V1.461: a check or a suite that the command would not run stops it as well', (t) => {
-  const p = shop(t);
-  const config = (checks: string[]) => ({
-    'package.json': manifest(built),
-    'temrax.config.json': JSON.stringify({
-      schemaVersion: 7,
-      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node', checks } },
-    }),
-  });
-  writeFiles(p.folder, config(['lint']));
-  const unread = suiteProblem('node', p.folder)!.hint;
-  assert.match(unread, /cannot tell which checks the command would end \(lint_tool_unavailable\)/u);
-  assert.match(unread, /correct what is named there first/u);
-  assert.doesNotMatch(unread, COMMAND);
-  // The Node adapter runs Playwright beside "node --test", and one command would run only Node's.
-  writeFiles(p.folder, {
-    ...config([]),
-    'package.json': JSON.stringify({
-      scripts: built,
-      devDependencies: { '@playwright/test': '1.61.1' },
-    }),
-    'playwright.config.ts': "export default { testDir: './e2e' };\n",
-    'e2e/cart.spec.ts': "import { test } from '@playwright/test'; test('cart', async () => {});\n",
-  });
-  const browser = suiteProblem('node', p.folder)!.hint;
-  assert.match(browser, /end what Temrax checks today: the playwright tests/u);
-  assert.match(browser, /starts this script and the commands of all other tests/u);
-  assert.doesNotMatch(browser, COMMAND);
-  // A command for a folder below the root would replace the tests of the root.
-  writeFiles(p.folder, config([]));
-  assert.match(switchStop(p.folder, 'web')!, /end what Temrax checks today: the other tests/u);
-});
-
-test('V1.461: a pinned pnpm keeps its protection in the printed command', (t) => {
-  const p = shop(t);
-  const pinned = (version: string) => {
-    writeFiles(p.folder, {
-      'package.json': JSON.stringify({ packageManager: `pnpm@${version}`, scripts: built }),
-      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
-    });
-    const paths = ['package.json', 'pnpm-lock.yaml', 'test/price.test.js'];
-    const answer = commands({
-      paths,
-      read: (path) => (paths.includes(path) ? readFileSync(join(p.folder, path), 'utf8') : null),
-    });
-    return [suiteProblem('node', p.folder)!.hint, String(answer)];
-  };
-  for (const [version, flags] of [
-    ['9.15.0', ''],
-    ['10.12.0', '--config.manage-package-manager-versions=false '],
-    [
-      '11.9.0',
-      '--config.manage-package-manager-versions=false --config.verify-deps-before-run=false ',
-    ],
-  ] as const)
-    for (const text of pinned(version))
-      assert.ok(text.includes(`temrax init --test-command "pnpm ${flags}run test:temrax"`), text);
+  commitAll(p.folder, {});
+  p.change('build-first', { ...fromBuild, 'package.json': manifest(built) });
+  await advice(p);
 });

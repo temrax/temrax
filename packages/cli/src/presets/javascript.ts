@@ -19,7 +19,6 @@ import {
   MOCHA_CONFIG,
   OWN_LAUNCHER_REFUSAL,
   PLAYWRIGHT_CONFIG,
-  pnpmConfigArgsOf,
   RUNNER_MENTION,
   UNSUPPORTED_RUNNERS,
   VITEST_CONFIG,
@@ -1753,6 +1752,18 @@ function formatOmittedSteps(items: readonly string[]): string {
   return `${items.slice(0, 5).join(', ')}, and ${items.length - 5} other steps`;
 }
 
+function pnpmConfigArgsOf(
+  pm: PackageManager | null,
+  disablePnpmVersionManage: boolean,
+  disablePnpmDepsVerify: boolean,
+): readonly string[] {
+  if (pm !== 'pnpm') return [];
+  return [
+    ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
+    ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
+  ];
+}
+
 function splitShellSegments(script: string): string[] {
   const segments: string[] = [];
   let current = '';
@@ -2214,7 +2225,6 @@ export function commands(project: PresetProject): PresetAnswer {
           rootDeps,
           pm,
           pnpmConfigArgs,
-          switchStop: project.switchStop ?? (() => null),
           emitTarget: (target, member, used) =>
             emitTarget(
               target,

@@ -21,25 +21,23 @@ function preset(scripts: Record<string, string>, lock = 'package-lock.json') {
 
 const build = { build: 'tsc', test: 'npm run build && node --test dist/test/*.test.js' };
 
-for (const [lock, scripts, line, command] of [
-  [
-    'package-lock.json',
-    build,
-    '"test:temrax": "npm run build && node --test --test-reporter=junit --test-reporter-destination=temrax-report.xml dist/test/*.test.js"',
-    'temrax init --test-command "npm run test:temrax" --test-reports "temrax-report.xml"',
-  ],
+/** What the advice has to say, and that it prints nothing to copy. */
+function isAdvice(text: string) {
+  assert.match(text, /on the default branch/u);
+  assert.match(
+    text,
+    /the build, the type check .*tsconfig\.json.*every other check, and all tests/u,
+  );
+  assert.doesNotMatch(text, /--test-command|temrax init|test:temrax/u);
+}
+
+for (const [lock, scripts] of [
+  ['package-lock.json', build],
   [
     'pnpm-lock.yaml',
     { test: 'tsc && node --import ./setup.mjs --test --test-timeout=5000 dist/a.js dist/b.js' },
-    '"test:temrax": "tsc && node --import ./setup.mjs --test --test-reporter=junit --test-reporter-destination=temrax-report.xml --test-timeout=5000 dist/a.js dist/b.js"',
-    'temrax init --test-command "pnpm run test:temrax" --test-reports "temrax-report.xml"',
   ],
-  [
-    'yarn.lock',
-    { build: 'tsc', pretest: 'yarn run build', test: 'node --test "dist/*.test.js"' },
-    '"test:temrax": "yarn run build && node --test --test-reporter=junit --test-reporter-destination=temrax-report.xml \\"dist/*.test.js\\""',
-    'temrax init --test-command "yarn run test:temrax" --test-reports "temrax-report.xml"',
-  ],
+  ['yarn.lock', { build: 'tsc', pretest: 'yarn run build', test: 'node --test "dist/*.test.js"' }],
   [
     'package-lock.json',
     {
@@ -47,22 +45,19 @@ for (const [lock, scripts, line, command] of [
       pretest: 'tsc -p prepare.json',
       test: 'npm run build && tsc -p test.json && node --test dist/*.js',
     },
-    '"test:temrax": "tsc -p prepare.json && npm run build && tsc -p test.json && node --test --test-reporter=junit --test-reporter-destination=temrax-report.xml dist/*.js"',
-    'temrax init --test-command "npm run test:temrax" --test-reports "temrax-report.xml"',
   ],
+  ['package-lock.json', { ...build, posttest: 'tsc' }],
+  ['package-lock.json', { ...build, 'test:temrax': 'node other.js' }],
 ] as const) {
-  test(`V1.419: keep the build and test paths for ${lock} and ${scripts.test}`, () => {
+  test(`V1.461: no ready command for ${lock} and ${Object.values(scripts).join(', ')}`, () => {
     const answer = preset(scripts, lock);
     assert.ok(typeof answer === 'string');
-    assert.ok(answer.split('\n').includes(line), answer);
-    assert.match(answer, /Add temrax-report\.xml to \.gitignore/u);
-    assert.ok(answer.split('\n').includes(command));
-    assert.match(answer, /default branch first/u);
+    isAdvice(answer);
     assert.doesNotMatch(answer, /runs only|not part of it/u);
   });
 }
 
-test('V1.419: the adapter names the script, the report and the order, and keeps unrelated hints', (t) => {
+test('V1.419: the adapter says what has to stay checked, and keeps unrelated hints', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'temrax-node-build-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const problem = (scripts: Record<string, string>) => {
@@ -72,32 +67,18 @@ test('V1.419: the adapter names the script, the report and the order, and keeps 
   assert.equal(problem({ test: 'mocha' })?.hint, cures.scriptUnread);
   assert.equal(problem({ test: 'node --test dist/*.js' })?.hint, cures.noNodeTest);
   assert.equal(problem({ test: 'tsc && node --test a.js && echo done' })?.hint, cures.scriptUnread);
-  const hint = (script: string) =>
-    [
-      'Temrax reads no build step before "node --test". Add this entry to "scripts" in package.json.',
-      `"test:temrax": "${script}"`,
-      'Add temrax-report.xml to .gitignore and run',
-      'temrax init --test-command "npm run test:temrax" --test-reports "temrax-report.xml"',
-      'The default branch decides how a change is tested, so land this setup there first, with "test:temrax" running the tests it has today. Then use the entry above in this branch.',
-    ].join('\n');
-  const reported =
-    'node --test --test-reporter=junit --test-reporter-destination=temrax-report.xml';
-  assert.deepEqual(problem({ pretest: 'tsc', test: 'node --test dist/*.js' }), {
-    runners: [],
-    hint: hint(`tsc && ${reported} dist/*.js`),
-  });
-  assert.deepEqual(problem(build), {
-    runners: [{ runner: 'node', reason: 'script_unread' }],
-    hint: hint(`npm run build && ${reported} dist/test/*.test.js`),
-  });
-  writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-  assert.match(problem(build)!.hint, /--test-command "pnpm run test:temrax"/u);
+  const pretest = problem({ pretest: 'tsc', test: 'node --test dist/*.js' });
+  assert.deepEqual(pretest?.runners, []);
+  const inside = problem(build);
+  assert.deepEqual(inside?.runners, [{ runner: 'node', reason: 'script_unread' }]);
+  for (const answer of [pretest, inside]) {
+    assert.match(answer!.hint, /^Temrax reads no build step before "node --test"\./u);
+    isAdvice(answer!.hint);
+  }
 });
 
-test('V1.419: never offer an incomplete or conflicting script', () => {
+test('V1.419: keep the usual answer for a script that is no build before node --test', () => {
   for (const scripts of [
-    { ...build, posttest: 'tsc' },
-    { ...build, 'test:temrax': 'node other.js' },
     { ...build, test: build.test + ' && tsc' },
     { ...build, test: 'npm run build && node --test --test-reporter=spec dist/*.js' },
     { ...build, test: 'npm run build && node --test a.js && node --test b.js' },
@@ -107,7 +88,7 @@ test('V1.419: never offer an incomplete or conflicting script', () => {
   ]) {
     const answer = preset(scripts);
     assert.ok(typeof answer === 'string');
-    assert.doesNotMatch(answer, /test:temrax|temrax-report\.xml/u);
+    assert.doesNotMatch(answer, /Change the setup on the default branch/u);
   }
 });
 

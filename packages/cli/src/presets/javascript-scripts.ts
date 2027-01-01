@@ -667,42 +667,26 @@ export function mochaCovers(
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
 
-/** A separate script can keep the build and insert Node's reporters before the file arguments. */
-export function nodeBuildScript(scripts: Readonly<Record<string, string>>): string | null {
+/** Whether "test", with its "pretest", builds first and then runs files with `node --test`. */
+export function buildsBeforeNodeTest(scripts: Readonly<Record<string, string>>): boolean {
   const test = scripts['test'];
-  if (
-    !test ||
-    scripts['posttest'] ||
-    ['test:temrax', 'pretest:temrax', 'posttest:temrax'].some((key) => Object.hasOwn(scripts, key))
-  )
-    return null;
+  if (!test) return false;
   const pretest = scripts['pretest'];
   const steps = splitAndChain(pretest ? `${pretest} && ${test}` : test);
-  if (!steps || steps.length < 2) return null;
+  if (!steps || steps.length < 2) return false;
   const last = steps.pop()!;
   const parsed = inspectScriptLink(last);
-  if (
-    parsed.kind !== 'runner' ||
-    parsed.runner !== 'node' ||
-    parsed.wrapped ||
-    parsed.conflict ||
-    !parsed.nodePositional ||
-    hasDanglingValueFlag(parsed.args) ||
-    !/^node\s/u.test(last) ||
-    !steps.every((step) => !step.includes('#') && isBuildOrCheckScript(step, 'test', scripts)) ||
-    steps.every((step) => isPureCheckLink(step, 'test', scripts))
-  )
-    return null;
-
-  // Keep the original quoting, including quoted globs. Never insert inside an option value.
-  const flag = /\s--test(?=\s|$)/u;
-  const index = last.search(flag);
-  if (index < 0 || !commandWords(last.slice(0, index))) return null;
-  const reported = last.replace(
-    flag,
-    '$& --test-reporter=junit --test-reporter-destination=temrax-report.xml',
+  return (
+    parsed.kind === 'runner' &&
+    parsed.runner === 'node' &&
+    !parsed.wrapped &&
+    !parsed.conflict &&
+    Boolean(parsed.nodePositional) &&
+    !hasDanglingValueFlag(parsed.args) &&
+    /^node\s/u.test(last) &&
+    steps.every((step) => !step.includes('#') && isBuildOrCheckScript(step, 'test', scripts)) &&
+    !steps.every((step) => isPureCheckLink(step, 'test', scripts))
   );
-  return [...steps, reported].join(' && ');
 }
 
 /** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */

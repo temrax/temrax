@@ -51,14 +51,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { isEarlierSkill, skillFilesFor } from './skills.ts';
 import { isInstalledStack, languageRunners } from './stacks.ts';
-import {
-  configuration,
-  isUntouchedDefault,
-  json,
-  nodeDefaultSettings,
-  sameConfiguration,
-} from './default-settings.ts';
-import { checkProblem, suiteProblem, switchStop } from './suite-problem.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { otherSetup } from './init-origin.ts';
 import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
@@ -135,6 +128,13 @@ import {
 import type { TeamCheckMode } from './init-team-rulesets.ts';
 import { TEAM_WORKFLOW_PATH } from './init-team-template.ts';
 
+const configuration = {
+  schemaVersion: 7,
+  operation: { mode: 'single-user' },
+  evidence: { verify: { effectLevel: 'required' } },
+  mergeGovernance: { gate: { effectLevel: 'required' } },
+};
+
 const deny = [
   'Read(./.env*)',
   'Read(**/.env*)',
@@ -179,6 +179,22 @@ const previousShip = new Map([
     '8fb2b7e13c82619874a7833d2b5c637dacfaf45cea48fbb5983202b6e12a0c56',
   ],
 ]);
+const json = (value: unknown, indent = '  ') => JSON.stringify(value, null, indent) + '\n';
+const nodeDefaultSettings = json(configuration);
+const pythonDefaultSettings = json({
+  ...configuration,
+  evidence: { ...configuration.evidence, stack: { adapter: 'python' } },
+});
+
+function sameConfiguration(left: string, right: string): boolean {
+  try {
+    return isDeepStrictEqual(parseConfig(left), parseConfig(right));
+  } catch (error) {
+    if (error instanceof ConfigRefusal) return false;
+    throw error;
+  }
+}
+
 function normalizeYamlText(text: string): string {
   return lines(text)
     .split('\n')
@@ -402,7 +418,10 @@ function prepareConfiguration(
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
   if (previous !== undefined && !sameConfiguration(previous, settings)) {
-    if (stack === COMMAND_STACK && isUntouchedDefault(previous)) {
+    const untouchedDefault =
+      sameConfiguration(previous, nodeDefaultSettings) ||
+      sameConfiguration(previous, pythonDefaultSettings);
+    if (stack === COMMAND_STACK && untouchedDefault) {
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
     }
@@ -1109,16 +1128,14 @@ function recognized(
       preset: {
         ...entry.preset,
         commands: (project) => {
-          const answer = entry.preset.commands({
-            ...project,
-            switchStop: () => switchStop(root, entry.folder),
-            ...(rules.size
+          const answer = entry.preset.commands(
+            rules.size
               ? {
-                  ignored: (path: string, candidates: () => readonly string[]) =>
-                    isIgnored(entry.folder, path, candidates),
+                  ...project,
+                  ignored: (path, candidates) => isIgnored(entry.folder, path, candidates),
                 }
-              : {}),
-          });
+              : project,
+          );
           observed.push({ project: entry, answer });
           return answer;
         },
@@ -2111,7 +2128,7 @@ export async function init(
         )
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${isUntouchedDefault(settings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
     ...notRunLines(notRun),

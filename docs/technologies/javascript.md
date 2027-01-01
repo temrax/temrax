@@ -96,8 +96,8 @@ inline POSIX prefixes in npm/pnpm/Yarn 1 scripts (without ever reading `.env*` c
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Node needs those flags before paths, so Temrax runs unwrapped
   `node --test <paths>` directly. A wrapper can block setup or put an extra suite in `notRun`.
-  If a build comes first, follow the [`test:temrax` instructions](../delivery/when-it-stops.md#find-the-words-in-the-setup-message)
-  when offered. Land that setup on the default branch first.
+  If a build comes first, name [one script of your own](../delivery/when-it-stops.md#find-the-words-in-the-setup-message)
+  that keeps every check. Land that setup on the default branch first.
 
 ## Config-only setups, workspaces, chains and task runners
 

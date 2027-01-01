@@ -570,19 +570,6 @@ export function classifyPackageManager(
   };
 }
 
-/** What keeps a pinned pnpm from fetching another version or checking its store during a run. */
-export function pnpmConfigArgsOf(
-  pm: PackageManager | null,
-  disablePnpmVersionManage: boolean,
-  disablePnpmDepsVerify: boolean,
-): readonly string[] {
-  if (pm !== 'pnpm') return [];
-  return [
-    ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
-    ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
-  ];
-}
-
 function stripJsonComments(text: string): string {
   let out = '';
   let inString = false;
