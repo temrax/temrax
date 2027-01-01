@@ -1413,14 +1413,28 @@ function replacedSetup(
       ...left.map(({ technology, folder }) => place(technology, folder)),
     ];
   }
+  // A launcher of the project can check more than the tests behind it, so the note names the script.
+  const scripts = seen.flatMap(({ project: { preset, folder }, answer }) =>
+    typeof answer === 'string' &&
+    preset.title === 'JavaScript' &&
+    scriptsOf(readManifest(textIn(root), posix.join(folder, 'package.json')))['test']
+      ? [folder]
+      : [],
+  );
+  found = found.filter((item) => !scripts.some((folder) => item === place('JavaScript', folder)));
   const listed = (items: readonly string[]) => [...new Set(items)].join(', ');
   return {
     replacedNote:
-      replaced.length + found.length === 0
+      replaced.length + found.length + scripts.length === 0
         ? null
         : [
             'Your command replaces the automatic setup.',
             ...(replaced.length > 0 ? [`That would have run ${listed(replaced)}.`] : []),
+            ...(scripts.length > 0
+              ? [
+                  `It takes the place of ${listed(scripts.map((folder) => place('the script "test"', folder)))}, which Temrax cannot read.`,
+                ]
+              : []),
             ...(found.length > 0 ? [`Temrax also found tests of ${listed(found)}.`] : []),
             'Check that it also runs these tests.',
           ].join(' '),
