@@ -9,9 +9,12 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { commandTool } from '../src/commands/adapter.ts';
 import { commandProfile } from '../src/commands/profile.ts';
+import { toolFindings } from '../src/doctor.ts';
+import { createInitPythonLookup } from '../src/python-init-note.ts';
 import type { Host } from '../src/host.ts';
 import { resolveOptionalPythonEnvironment, resolvePythonEnvironment } from '../src/python-env.ts';
 import { checkedBase } from '../src/verify-plan.ts';
+import { installFixturePytest } from './support/conda.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
@@ -107,6 +110,30 @@ const hostFor = (
   platform: process.platform,
   environment,
   node: process.execPath,
+});
+
+test('an automatically activated Conda base never displaces the sole project environment', (t) => {
+  const root = tempRoot(t);
+  const base = makeBasePython(root);
+  const repo = makeRepo(root, 'app', { '.gitignore': '.venv/\n' });
+  const venv = makeVenv(join(repo.repository, '.venv'), base);
+  const prefix = join(root, 'conda');
+  const python = join(prefix, process.platform === 'win32' ? 'python.exe' : 'bin/python');
+  mkdirSync(dirname(python), { recursive: true });
+  writeFileSync(python, '#!/bin/sh\necho conda\n', { mode: 0o755 });
+  const host = hostFor({ CONDA_PREFIX: prefix, CONDA_DEFAULT_ENV: 'base' });
+
+  const checked = resolvePythonEnvironment(repo, host.environment, process.platform);
+  assert.equal(checked.executable, venv.exe);
+  assert.deepEqual(checked.files, [venv.cfg]);
+  assert.deepEqual(createInitPythonLookup(host, repo.repository).resolve('python', '.', true), {
+    outcome: 'resolved',
+    environment: checked,
+  });
+  assert.deepEqual(toolFindings(host, { adapter: 'python' }, repo.repository), {
+    missing: [],
+    hints: [],
+  });
 });
 
 test('V1.192 Step B: accepts untracked committed-gitignored in-project venv (active or sole) for both adapter and command stacks', async (t) => {
@@ -441,6 +468,7 @@ test('V1.192 Step B: second worktree without an environment gets missing_python 
 
   // External CONDA_PREFIX still works for commandProfile `tool: "python"`
   const condaDir = join(root, 'miniconda-env');
+  installFixturePytest(condaDir);
   const condaBin = process.platform === 'win32' ? condaDir : join(condaDir, 'bin');
   mkdirSync(condaBin, { recursive: true });
   const condaPy = join(condaBin, process.platform === 'win32' ? 'python.exe' : 'python');

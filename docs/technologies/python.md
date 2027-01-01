@@ -28,7 +28,7 @@ On repeat setup, an existing Python adapter keeps running pytest at the reposito
 Check the setup notes for commands left out of that configuration, including other languages
 such as Ruby. The `notCovered` list identifies their project folders.
 
-`uv`, Poetry, Hatch, Conda, and command-mode Python projects run through the
+The uv, Poetry, Hatch and Conda presets and other command-mode Python projects run through the
 [project test command adapter](../design/test-commands.md) with pytest's native JUnit XML output
 (`--junitxml={reports}/pytest.xml`). No extra reporter package is required.
 
@@ -139,9 +139,18 @@ features, or in default scripts). In each new checkout run
 `XDG_CACHE_HOME`, and `APPDATA`. A build backend of `hatchling` or non-default Hatch environments
 without `pytest` in `default` leave the plain Python setup in place.
 
-For Conda, activate the environment outside the checkout before starting Temrax. The environment
-file must declare Python directly under `dependencies`. Entries nested under an installer such as
-`pip` do not select Conda. Conda and command-mode `pip` setups forward `VIRTUAL_ENV`,
+For Conda, activate an environment you own outside the checkout before starting Temrax.
+For example, run `conda create -y -n trial python=3.13 pytest` and `conda activate trial`.
+Plain pytest projects can use the built-in Python adapter without an `environment.yml`.
+Without a project virtual environment, both adapters look for Python under `CONDA_PREFIX`
+(in `bin/` on macOS and Linux, directly in the environment on Windows).
+Install pytest in that environment with `conda install pytest`,
+including when you use `base`. Temrax checks for pytest in the environment's own
+`site-packages` without starting Python during setup or diagnosis.
+
+To select the Conda command preset, declare Python directly under `dependencies` in
+`environment.yml` or `environment.yaml`. Entries nested under an installer such as
+`pip` do not select the preset. Conda and command-mode `pip` setups forward `VIRTUAL_ENV`,
 `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, and `APPDATA`.
 
 ### Plain pip / venv and in-project virtual environments
@@ -152,16 +161,15 @@ Plain projects that need no extra arguments or custom file patterns keep the `py
 so `.pytest_cache/` does not dirty the working tree.
 
 Verification (`verify run` and `deliver`) resolves Python in order — `--python` / `TEMRAX_PYTHON`,
-then `VIRTUAL_ENV` (external or validated in-project), then `CONDA_PREFIX` (for command-mode
-`python` setups only), then a sole validated in-project virtual environment (`.venv/` or `venv/`),
+then `VIRTUAL_ENV` (external or validated in-project), then a sole validated in-project virtual
+environment (such as `.venv/` or `venv/`), then external `CONDA_PREFIX` for both adapters,
 and for command-mode `python` in a main checkout (never a linked worktree) `python` on `PATH`
 outside the checkout:
 
 - **External virtual environment:** create a regular PEP 405 environment outside the checkout
-  (`python3 -m venv`, on Windows `py -3 -m venv` or `python -m venv`, `uv`, Poetry, or Conda — no `--copies` needed) and activate it
-  (`VIRTUAL_ENV`, or `CONDA_PREFIX` for command-mode setups such as Conda projects), or point
-  `--python` / `TEMRAX_PYTHON` to its interpreter (use `--python` or `TEMRAX_PYTHON` to run a Conda
-  environment with the built-in `adapter: "python"`).
+  (`python3 -m venv`, on Windows `py -3 -m venv` or `python -m venv`, `uv`, or Poetry — no `--copies` needed)
+  and activate it (`VIRTUAL_ENV`), or point `--python` / `TEMRAX_PYTHON` to its interpreter.
+  `VIRTUAL_ENV` and a project environment both take precedence over an activated Conda `base`.
 - **In-project virtual environment (`.venv/`, `venv/`):** accepted under six terms (for both
   `adapter: "python"` and `adapter: "command"` plain `python`/`python3` commands):
   1. Regular non-symlink directories with nothing tracked in Git HEAD or the index

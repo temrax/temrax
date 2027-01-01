@@ -44,6 +44,7 @@ import {
 } from '../src/python-env.ts';
 import { verify } from '../src/verify.ts';
 import { checkedBase } from '../src/verify-plan.ts';
+import { installFixturePytest } from './support/conda.ts';
 import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
 import { command, configuration, makeRepository } from './support/test-command.ts';
@@ -1017,11 +1018,23 @@ test('G39 + Windows python3.exe: local venv and Conda honor toolName python3 on 
   const condaPy = join(conda, 'python.exe');
   writeFileSync(condaPy3, 'conda-py3');
   writeFileSync(condaPy, 'conda-py');
-  const picked = resolveOptionalPythonEnvironment(candidate, { CONDA_PREFIX: conda }, 'win32', {
-    allowConda: true,
-    head,
-    toolName: 'python3',
-  });
+  installFixturePytest(conda, 'win32');
+  const environment = { CONDA_PREFIX: conda };
+  const options = { head, toolName: 'python3' } as const;
+  const local = resolveOptionalPythonEnvironment(candidate, environment, 'win32', options);
+  assert.equal(local?.executable, py3);
+
+  const repository = join(root, 'without-venv');
+  const otherHead = initGitRepo(repository, { 'tests/test_ok.py': 'def test_ok(): pass\n' });
+  const picked = resolveOptionalPythonEnvironment(
+    { repository, git: gitPath() },
+    environment,
+    'win32',
+    {
+      head: otherHead,
+      toolName: 'python3',
+    },
+  );
   assert.equal(picked?.executable, condaPy3);
 });
 

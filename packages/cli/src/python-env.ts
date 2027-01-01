@@ -1,5 +1,5 @@
 // Trust checks for Python interpreters and virtual environments:
-// 1. External interpreters (`--python`, `TEMRAX_PYTHON`, external `VIRTUAL_ENV`): regular files
+// 1. External interpreters (`--python`, `TEMRAX_PYTHON`, external `VIRTUAL_ENV` or `CONDA_PREFIX`): regular files
 //    and PEP 405 linked virtual environments whose executable, symlink chain, `pyvenv.cfg`, and
 //    base `home` all resolve strictly outside the candidate checkout.
 // 2. In-project virtual environments (`.venv/`, `venv/`, or active `VIRTUAL_ENV` inside the
@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path';
 import { checkProvenance, type GitRepository } from '@temrax/verify';
+import { condaProgram, ownsCondaFolder, requireCondaPytest } from './conda.ts';
 import { CliRefusal } from './outcome.ts';
 
 const MAXIMUM_PYVENV_BYTES = 64 * 1024;
@@ -40,7 +41,8 @@ export interface CheckedPythonEnvironment {
 
 export interface ResolvePythonOptions {
   readonly allowFlagHint?: boolean;
-  readonly allowConda?: boolean;
+  /** Built-in Python runs pytest. A custom Python command may run a different module. */
+  readonly requiresPytest?: boolean;
   readonly cwd?: string;
   readonly head?: string;
   readonly toolName?: 'python' | 'python3';
@@ -578,38 +580,57 @@ function activeInterpreter(
   return program(toolName === 'python3' ? 'python' : 'python3');
 }
 
+export function runsPytest(args: readonly string[] = []): boolean {
+  // Only interpreter options select a module. A script can take its own -m argument.
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '-m') return args[i + 1] === 'pytest';
+    if (arg.startsWith('-m')) return arg === '-mpytest';
+    if (!arg.startsWith('-') || arg === '-' || arg === '--' || arg.startsWith('-c')) return false;
+    if (arg === '-X' || arg === '-W' || arg === '--check-hash-based-pycs') i++;
+  }
+  return false;
+}
+
+export function usesConda({
+  TEMRAX_PYTHON,
+  VIRTUAL_ENV,
+  CONDA_PREFIX,
+}: Readonly<Record<string, string | undefined>>): boolean {
+  return Boolean(CONDA_PREFIX && !VIRTUAL_ENV && !TEMRAX_PYTHON);
+}
+
 function resolveCondaPython(
   root: string,
-  condaPrefix: string,
-  platform: NodeJS.Platform,
-  toolName: 'python' | 'python3',
-): CheckedPythonEnvironment | null {
-  const realRoot = realpathSync.native(root);
-  const normRoot = normalizePath(realRoot, platform);
-  if (
-    !isAbsolute(condaPrefix) ||
-    isWithinOrEqual(normRoot, normalizePath(resolve(condaPrefix), platform))
-  )
-    return null;
-  const winNames = [...new Set([`${toolName}.exe`, 'python.exe', 'python3.exe'])];
-  const candidates =
-    platform === 'win32'
-      ? winNames.flatMap((name) => [join(condaPrefix, name), join(condaPrefix, 'Scripts', name)])
-      : [...new Set([toolName, 'python', 'python3'])].map((name) => join(condaPrefix, 'bin', name));
-  for (const candidate of candidates) {
-    try {
-      return checkedPythonEnvironment(root, candidate, platform, false);
-    } catch {
-      // Try next Conda interpreter candidate.
-    }
+  prefix: string,
+  platform: string,
+  { toolName = 'python', requiresPytest = true }: ResolvePythonOptions,
+): CheckedPythonEnvironment {
+  const refusal = new CliRefusal(
+    'missing_python',
+    'Activate a trusted Conda environment with Python in a folder you own outside this checkout.',
+  );
+  if (!isAbsolute(prefix)) throw refusal;
+  let checked: CheckedPythonEnvironment;
+  try {
+    checkProvenance(root, [{ role: 'adapter', location: prefix }]);
+    if (!ownsCondaFolder(prefix)) throw refusal;
+    const binary = condaProgram(prefix, platform, toolName);
+    if (!binary) throw refusal;
+    checked = binary.versionLink
+      ? checkedPathPython(root, binary.program, platform)
+      : checkedPythonEnvironment(root, binary.program, platform, false);
+  } catch {
+    // A refused activation must not fall through to another interpreter or disclose host paths.
+    throw refusal;
   }
-  return null;
+  if (requiresPytest) requireCondaPytest(prefix, checked.executable, platform);
+  return checked;
 }
 
 /**
  * Resolves the Python environment for `candidate`: external `TEMRAX_PYTHON`, external `VIRTUAL_ENV`,
- * external `CONDA_PREFIX` (when allowed), or a validated untracked gitignored in-project virtual
- * environment (active via `VIRTUAL_ENV` or sole `pyvenv.cfg` folder in the checkout).
+ * a validated in-project environment (active or sole), then an external `CONDA_PREFIX`.
  */
 export function resolveOptionalPythonEnvironment(
   candidate: GitRepository,
@@ -619,7 +640,6 @@ export function resolveOptionalPythonEnvironment(
 ): CheckedPythonEnvironment | null {
   const {
     allowFlagHint = true,
-    allowConda = false,
     cwd = '.',
     head,
     toolName = 'python',
@@ -645,11 +665,6 @@ export function resolveOptionalPythonEnvironment(
     }
     const program = activeInterpreter(VIRTUAL_ENV, platform, allowFlagHint, toolName);
     return checkedPythonEnvironment(root, program, platform, allowFlagHint);
-  }
-
-  if (allowConda && CONDA_PREFIX) {
-    const conda = resolveCondaPython(root, CONDA_PREFIX, platform, toolName);
-    if (conda !== null) return conda;
   }
 
   const searchDirs = [root];
@@ -681,6 +696,13 @@ export function resolveOptionalPythonEnvironment(
       `More than one Python virtual environment exists in this checkout (${labels}). Activate the one to use with VIRTUAL_ENV, then run Temrax again.`,
     );
   }
+
+  if (CONDA_PREFIX)
+    return resolveCondaPython(root, CONDA_PREFIX, platform, {
+      toolName,
+      requiresPytest:
+        environment['CONDA_DEFAULT_ENV'] === 'base' || (options.requiresPytest ?? true),
+    });
 
   return null;
 }
@@ -714,8 +736,7 @@ export function isLinkedWorktree(
 
 /**
  * Resolves the Python environment for `candidate`: external `TEMRAX_PYTHON`, external `VIRTUAL_ENV`,
- * external `CONDA_PREFIX` (when allowed), or a validated untracked gitignored in-project virtual
- * environment (active via `VIRTUAL_ENV` or sole `pyvenv.cfg` folder in the checkout).
+ * a validated in-project environment (active or sole), then an external `CONDA_PREFIX`.
  */
 export function resolvePythonEnvironment(
   candidate: GitRepository,
@@ -729,7 +750,7 @@ export function resolvePythonEnvironment(
 }
 
 /**
- * Resolves `TEMRAX_PYTHON` or an external `VIRTUAL_ENV` without a Git repository handle.
+ * Resolves an external interpreter without a Git repository handle.
  * Prefer `resolvePythonEnvironment` wherever a `GitRepository` is available so validated
  * in-project virtual environments work too.
  */
@@ -739,9 +760,11 @@ export function environmentPython(
   platform: string,
   allowFlagHint = true,
 ): CheckedPythonEnvironment {
-  const { TEMRAX_PYTHON, VIRTUAL_ENV } = environment;
+  const { TEMRAX_PYTHON, VIRTUAL_ENV, CONDA_PREFIX } = environment;
+  if (!TEMRAX_PYTHON && !VIRTUAL_ENV && CONDA_PREFIX)
+    return resolveCondaPython(root, CONDA_PREFIX, platform, {});
   const program =
-    TEMRAX_PYTHON ?? (VIRTUAL_ENV && activeInterpreter(VIRTUAL_ENV, platform, allowFlagHint));
+    TEMRAX_PYTHON || (VIRTUAL_ENV && activeInterpreter(VIRTUAL_ENV, platform, allowFlagHint));
   return checkedPythonEnvironment(root, program, platform, allowFlagHint);
 }
 
