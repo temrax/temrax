@@ -905,10 +905,9 @@ test('V1.326: V1.307 refusal-line improvements cover c8-wrapped script hops (pa1
   const pa11yMsg = String(pa11yRes.answer.message);
   assert.match(
     pa11yMsg,
-    /--test-command "npm run test-unit -- --reporter xunit --reporter-options output=\{reports\}\/mocha-test-unit\.xml" --test-reports "\{reports\}\/mocha-test-unit\.xml"/u,
+    /"test-unit" alone would leave out "lint"\. Name one command that runs all suites together/u,
   );
-  const pa11yApplied = await pa11y.init(...extractCopyableFlags(pa11yMsg));
-  assert.equal(pa11yApplied.exit, EXIT.passed, JSON.stringify(pa11yApplied.answer));
+  assert.doesNotMatch(pa11yMsg, /--test-command "/u);
 
   // 2. openteams nested subproject chain shape: root wrapper + `frontend/package.json` with `vitest run && tsx ...`
   const openteamsChain = project(t, {
@@ -927,10 +926,9 @@ test('V1.326: V1.307 refusal-line improvements cover c8-wrapped script hops (pa1
   const otMsg = String(otRes.answer.message);
   assert.match(
     otMsg,
-    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml" --test-folder frontend/u,
+    /"frontend".*followed by "tsx src\/components\/check\.test\.tsx"\. Name one command that runs all suites together/u,
   );
-  const otApplied = await openteamsChain.init(...extractCopyableFlags(otMsg));
-  assert.equal(otApplied.exit, EXIT.passed, JSON.stringify(otApplied.answer));
+  assert.doesNotMatch(otMsg, /--test-command "/u);
 
   // Refusal control: nested subproject running ONLY tsx (no recognized runner) stays without a fabricated line
   const openteamsOnlyTsx = project(t, {

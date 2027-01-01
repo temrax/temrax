@@ -24,8 +24,8 @@ const command = (
   ...extra,
 });
 
-const environmentAdvice =
-  'Tests inherit only a fixed list of shell variables (including PATH), so for project commands add non-secret names to evidence.stack.environment or name the program in evidence.stack.commands[].tool in temrax.config.json on the default branch.';
+const programAdvice =
+  ' The test says the program "initdb" was not found. Check its installation and PATH.';
 
 test('only a missing literal gets the spelling advice, before tests run', () => {
   const gaps = {
@@ -55,23 +55,20 @@ test('a single reported difference keeps the original answer', () => {
   );
 });
 
-test('a missing program points to the failed command test without quoting its message', () => {
+test('a shell error adds the program to the original project command advice', () => {
   for (const reason of [
-    'initdb: command not found',
     '/bin/sh: 1: initdb: not found',
+    'bash: line 2: initdb: command not found',
+    'zsh:1: command not found: initdb',
     'Error: spawn initdb ENOENT',
-    'spawnSync C:\\Program Files\\PostgreSQL\\initdb.exe ENOENT',
-    "docker: 'compose' is not a docker command.",
-    "'initdb' is not recognized as an internal or external command",
-    "The term 'initdb' is not recognized as the name of a cmdlet",
-    'exec: "initdb": executable file not found in $PATH',
+    "'initdb' is not recognized as an internal or external command,\r\noperable program or batch file.",
   ]) {
-    const failed = { ...command(['starts']), reasons: [{ name: 'starts', reason }] };
-    assert.equal(
-      runCure('red_evidence', [], [failed]),
-      'A test failed. Read "commands[].reasons". ' + environmentAdvice + ' Nothing was merged.',
-      reason,
-    );
+    const reasons = [{ name: 'starts', reason }];
+    for (const output of ['log', undefined]) {
+      const failed = { ...command(['starts'], output), reasons };
+      const original = output ? cures.redTestOfCommand : cures.redTestOfSilentCommand;
+      assert.equal(runCure('red_evidence', [], [failed]), original + programAdvice, reason);
+    }
   }
 });
 
@@ -81,6 +78,15 @@ test('ordinary failures keep their answer even when a test name mentions a missi
     'Expected 3, got 2',
     "ENOENT: no such file or directory, open 'cart.json'",
     'The date is not recognized as valid',
+    'initdb: command not found',
+    "assert 'command not found' in ''",
+    'Expected: spawn initdb ENOENT',
+    'AssertionError: mismatch\nActual:\n/bin/sh: 1: initdb: not found',
+    'Expected:\nspawn initdb ENOENT\nReceived: something else',
+    'spawn initdb ENOENT: expected this message',
+    'spawn initdb ENOENT\nExpected: 1\nReceived: 2',
+    'spawn /private/bin/initdb ENOENT',
+    "FileNotFoundError: [Errno 2] No such file or directory: 'initdb'",
     // A test can demand a variable on purpose.
     'PG_BIN is not set',
     'Missing environment variable: PG_BIN',
@@ -93,7 +99,29 @@ test('ordinary failures keep their answer even when a test name mentions a missi
   }
 });
 
-test('only failure text in the built-in report triggers the environment advice', () => {
+test('a quoted shell error in output without a report is not a missing tool', () => {
+  const hint = (problem: string) =>
+    runCure('red_evidence', [], [command([], 'log', { problems: [problem] })]);
+  assert.equal(hint("AssertionError: assert 'command not found' in ''"), cures.redCommand);
+  assert.equal(hint('Expected:\n/bin/sh: 1: initdb: not found'), cures.redCommand);
+  assert.match(hint('/bin/sh: 1: initdb: not found') ?? '', /could not find its tool/u);
+});
+
+test('a project command ignores reasons outside its failed cases', () => {
+  const reasons = [
+    { name: 'skipped', reason: 'spawn initdb ENOENT' },
+    { index: 2, name: 'starts', reason: 'spawn initdb ENOENT' },
+  ];
+  const failed = { ...command(['starts']), reasons };
+  assert.equal(runCure('red_evidence', [], [failed]), cures.redTestOfSilentCommand);
+  const indexed = { index: 0, name: 'starts', reason: 'spawnSync pg_ctl ENOENT' };
+  assert.equal(
+    runCure('red_evidence', [], [{ ...failed, reasons: [indexed] }]),
+    cures.redTestOfSilentCommand + programAdvice.replace('initdb', 'pg_ctl'),
+  );
+});
+
+test('Node keeps the original failure and adds only the missing program', () => {
   const hint = (message: string) => {
     const report = Buffer.from(
       `<testsuites><testsuite name="db"><testcase name="command not found"><failure message="${message}"/></testcase></testsuite></testsuites>`,
@@ -110,12 +138,69 @@ test('only failure text in the built-in report triggers the environment advice',
     hint('Expected 3, got 2'),
     'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
   );
-  assert.equal(
-    hint('spawn initdb ENOENT'),
-    'A test failed. Read the report in "failures[].details". ' +
-      environmentAdvice +
-      ' Nothing was merged.',
+  assert.equal(hint('spawn initdb ENOENT'), cures.redTest + programAdvice);
+});
+
+function junitHint(runner: string, cases: string) {
+  const report = Buffer.from(
+    '<testsuites><testsuite name="db">' + cases + '</testsuite></testsuites>',
   );
+  const step = { step: runner, ...reportedFailures(runner, report), details: 'report.xml' };
+  return runCure('red_evidence', [], undefined, [step]);
+}
+
+test('a Node todo cannot explain a blocking failure with the same name', () => {
+  assert.equal(
+    junitHint(
+      'node',
+      '<testcase name="start"><skipped type="todo"/><failure message="spawn initdb ENOENT"/></testcase>' +
+        '<testcase name="start"><failure message="Expected 3, got 2"/></testcase>',
+    ),
+    cures.redTest,
+  );
+});
+
+test('Node assertion messages and excerpts are not start errors', () => {
+  for (const failure of [
+    '<failure message="spawn initdb ENOENT">\n  cause: AssertionError [ERR_ASSERTION]: spawn initdb ENOENT</failure>',
+    '<failure message="Expected 3, got 2">spawn initdb ENOENT\nExpected 3, got 2</failure>',
+    '<failure message="spawn initdb ENOENT">AssertionError: spawn initdb ENOENT</failure>',
+  ]) {
+    assert.equal(
+      junitHint('node', '<testcase name="start">' + failure + '</testcase>'),
+      cures.redTest,
+    );
+  }
+});
+
+test('pytest assertions quoting a shell error keep the ordinary failure', () => {
+  assert.equal(
+    junitHint(
+      'pytest',
+      '<testcase name="unknown"><failure message="AssertionError">' +
+        'def test_unknown():\n&gt;   assert "command not found" in out\n' +
+        "E   assert 'command not found' in ''\n</failure></testcase>",
+    ),
+    cures.redTest,
+  );
+});
+
+test('pytest distinguishes a process start from opening a missing file', () => {
+  const error = "FileNotFoundError: [Errno 2] No such file or directory: 'initdb'";
+  const hint = (file: string) =>
+    junitHint(
+      'pytest',
+      '<testcase name="start"><failure message="' +
+        error +
+        '">' +
+        'def test_start():\nE   ' +
+        error +
+        '\n\nlib/' +
+        file +
+        ':1953: FileNotFoundError</failure></testcase>',
+    );
+  assert.equal(hint('pathlib.py'), cures.redTest);
+  assert.equal(hint('subprocess.py'), cures.redTest + programAdvice);
 });
 
 test('Playwright uses only the last attempt of an unexpected test for the hint', () => {
@@ -135,10 +220,10 @@ test('Playwright uses only the last attempt of an unexpected test for the hint',
     return runCure('red_evidence', [], undefined, [step]);
   };
   assert.equal(hint([missing, ordinary]), cures.redTest);
-  assert.ok(hint([ordinary, missing])?.includes(environmentAdvice));
+  assert.equal(hint([ordinary, missing]), cures.redTest + programAdvice);
 });
 
-test('a build that stops before reporting tests gets the shell variable hint', () => {
+test('a build reporting an unset variable cannot tell whether Temrax withheld it', () => {
   const problems = [
     'The command ended with exit code 1 before writing any test report.',
     'CALCULATOR environment variable not set!',
@@ -146,10 +231,7 @@ test('a build that stops before reporting tests gets the shell variable hint', (
   const stopped = command([], '/state/output', { problems });
   const hint = runCure('red_evidence', [], [stopped], [], [], null);
   assert.match(hint ?? '', /CALCULATOR environment variable not set!/u);
-  assert.match(
-    hint ?? '',
-    /non-secret variable.*evidence\.stack\.environment in temrax\.config\.json on the default branch/u,
-  );
+  assert.doesNotMatch(hint ?? '', /evidence\.stack\.environment/u);
   assert.doesNotMatch(hint ?? '', /--test-environment/u);
   const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
   assert.equal(failed, cures.redTestOfCommand);
@@ -808,7 +890,7 @@ test('a project that cannot be planned hears what to add or to change', () => {
   assert.equal(new Set([...before, ...after]).size, 11);
   assert.match(
     cures.scriptUnread,
-    /"test" script in package\.json: use "node --test" .* --test-command/u,
+    /"test" script in package\.json: use "node --test" .* evidence\.stack .*every check that runs today, such as the type check/u,
   );
   assert.match(
     cures.noNodeTest,

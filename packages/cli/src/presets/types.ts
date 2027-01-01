@@ -10,11 +10,6 @@ export interface PresetProject {
   readonly read: (path: string) => string | null;
   /** Whether a project .gitignore excludes this path. Ask about the other candidates on a cache miss. */
   readonly ignored?: (path: string, candidates: () => readonly string[]) => boolean;
-  /**
-   * Why this repository gets no printed command that switches its saved setup, with what to do by
-   * hand. `null` or absent when the command loses no check and setup accepts it.
-   */
-  readonly switchStop?: () => string | null;
   /** For a project in a folder of its own: where it stands, and the tracked files around it. */
   readonly repository?: {
     readonly folder: string;

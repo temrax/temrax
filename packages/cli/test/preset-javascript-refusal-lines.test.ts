@@ -2,65 +2,37 @@
 // `--test-command` / `--test-reports` line grounded in the project's tracked files (and refuse
 // without a fabricated line when no JUnit/Jest-JSON runner can be proven).
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { NPM_LOCK_V3, PNPM_LOCK_V9, project } from './support/preset-javascript.ts';
 import { commitAll } from './support/test-command.ts';
 
-test('V1.419: the suggested npm command builds TypeScript and reports the compiled test', async (t) => {
+test('V1.461: a TypeScript build before the tests gets advice and no command', async (t) => {
   const manifest = (scripts: Record<string, string>) => JSON.stringify({ name: 'sample', scripts });
   const p = project(t, {
     'package.json': manifest({ test: 'node --test test/*.test.ts' }),
     'package-lock.json': NPM_LOCK_V3,
     'test/a.test.ts':
-      'export {}; declare const require: any; const { test } = require("node:test"); const name: string = "compiled suite"; test(name, () => {});',
+      'import { test } from "node:test"; const name: string = "compiled suite"; test(name, () => {});',
     '.gitignore': 'dist/\n',
   });
   assert.equal((await p.init()).exit, EXIT.passed);
   assert.equal(p.stack().adapter, 'node');
-  // Without a tsconfig.json the Node adapter runs no type check that the command could end.
-  const scripts = {
-    build: 'tsc --rootDir . --outDir dist --module commonjs test/a.test.ts',
-    test: 'npm run build && node --test dist/test/*.test.js',
-  };
-  commitAll(p.folder, { 'package.json': manifest(scripts) });
+  const scripts = { build: 'tsc', test: 'npm run build && node --test dist/test/*.test.js' };
+  commitAll(p.folder, {
+    'package.json': manifest(scripts),
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: { rootDir: '.', outDir: 'dist', module: 'commonjs' },
+    }),
+  });
   const refused = await p.init();
   assert.equal(refused.exit, EXIT.refused);
   const message = String(refused.answer.message);
-  const lines = message.split('\n');
-  const entry = lines.find((line) => line.startsWith('"test:temrax"'));
-  const command = lines.find((line) => line.startsWith('temrax init '));
-  assert.ok(entry && command, message);
-  commitAll(p.folder, {
-    'package.json': manifest({ ...scripts, ...JSON.parse(`{${entry}}`) }),
-    '.gitignore': readFileSync(join(p.folder, '.gitignore'), 'utf8') + '\ntemrax-report.xml\n',
-  });
-  const applied = await p.init(...extractCopyableFlags(command));
-  assert.equal(applied.exit, EXIT.passed, JSON.stringify(applied.answer));
-  const stack = p.stack();
-  assert.equal(stack.adapter, 'command');
-  assert.deepEqual(stack.commands?.[0]?.args, ['run', 'test:temrax']);
-  assert.deepEqual(stack.commands?.[0]?.reports, [{ files: 'temrax-report.xml' }]);
-  execSync('npm run test:temrax', {
-    cwd: p.folder,
-    env: {
-      SystemRoot: process.env.SystemRoot,
-      HOME: p.folder,
-      USERPROFILE: p.folder,
-      PATH:
-        resolve(import.meta.dirname, '../../../node_modules/.bin') + delimiter + process.env.PATH,
-      npm_config_offline: 'true',
-      npm_config_cache: join(p.folder, 'cache'),
-    },
-  });
-  assert.match(
-    readFileSync(join(p.folder, 'temrax-report.xml'), 'utf8'),
-    /<testcase [^>]*name="compiled suite"/u,
-  );
+  assert.match(message, /type check .*tsconfig\.json/u);
+  assert.doesNotMatch(message, /--test-command|temrax init/u);
+  // The saved setup stays as it is.
+  assert.equal(p.stack().adapter, 'node');
 });
 
 function extractCopyableFlags(message: string): string[] {
@@ -122,12 +94,9 @@ test('V1.300: refused direct node_modules and conflicting node --test reporter v
   assert.equal(gqlRefused.exit, EXIT.refused);
   const gqlMsg = String(gqlRefused.answer.message);
   assert.match(gqlMsg, /--test-reporter=\.\/custom\.mjs/u);
-  assert.match(
-    gqlMsg,
-    /--test-command "node --test --test-reporter=junit --test-reporter-destination=\{reports\}\/node\.xml --test-timeout=10000" --test-reports "\{reports\}\/node\.xml"/u,
-  );
-  const gqlApplied = await customNode.init(...extractCopyableFlags(gqlMsg));
-  assert.equal(gqlApplied.exit, EXIT.passed, JSON.stringify(gqlApplied.answer));
+  // A line without the quoted pattern would end the coverage threshold.
+  assert.match(gqlMsg, /Keep the coverage flags.*one command that runs all suites together/u);
+  assert.doesNotMatch(gqlMsg, /--test-command "/u);
 });
 
 test('V1.300: refused launcher chains emit exact working lines while non-forwarding or multi-phase launchers stay without a fabricated line', async (t) => {
@@ -156,10 +125,9 @@ test('V1.300: refused launcher chains emit exact working lines while non-forward
   const reaMsg = String(reaRefused.answer.message);
   assert.match(
     reaMsg,
-    /--test-command "npm run test:run -- --reporter=junit --outputFile=\{reports\}\/vitest-test-run\.xml" --test-reports "\{reports\}\/vitest-test-run\.xml"\. This runs only "test:run"; "node scripts\/custom-tests\.mjs" is not part of it\./u,
+    /A command for "test:run" alone would leave out "node scripts\/custom-tests\.mjs"\. Name one command that runs all suites together/u,
   );
-  const reaApplied = await reaRefusedShape.init(...extractCopyableFlags(reaMsg));
-  assert.equal(reaApplied.exit, EXIT.passed, JSON.stringify(reaApplied.answer));
+  assert.doesNotMatch(reaMsg, /--test-command "/u);
 
   // 2. Refusal controls: non-forwarding, multi-phase, and batch-loop launchers must NEVER emit a copyable line.
   for (const [label, files] of [
@@ -273,14 +241,12 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   const nuxtMsg = String(nuxtRefused.answer.message);
   assert.match(
     nuxtMsg,
-    /--test-command "pnpm[^\n"]*run test:unit --run --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml"/u,
+    /A command for "test:unit" alone would leave out .*\. Name one command that runs all suites together/u,
   );
-  assert.match(nuxtMsg, /not part of it/u);
-  const nuxtApplied = await nuxt.init(...extractCopyableFlags(nuxtMsg));
-  assert.equal(nuxtApplied.exit, EXIT.passed, JSON.stringify(nuxtApplied.answer));
+  assert.doesNotMatch(nuxtMsg, /--test-command "/u);
 
   // 2a. Build step + Mocha script with env var INSIDE the called script and ONLY tracked targets:
-  //     emits exact `npm run test-node -- ...` line.
+  //     names the build step that a line for the script alone would leave out.
   const trackedMocha = project(t, {
     'package.json': JSON.stringify({
       name: 'tracked-mocha-shape',
@@ -299,10 +265,9 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   const trackedMsg = String(trackedRefused.answer.message);
   assert.match(
     trackedMsg,
-    /--test-command "npm run test-node -- --reporter xunit --reporter-options output=\{reports\}\/mocha-test-node\.xml" --test-reports "\{reports\}\/mocha-test-node\.xml"\. This runs only "test-node"; "tsbuild" is not part of it\./u,
+    /A command for "test-node" alone would leave out "tsbuild"\. Name one command that runs all suites together/u,
   );
-  const trackedApplied = await trackedMocha.init(...extractCopyableFlags(trackedMsg));
-  assert.equal(trackedApplied.exit, EXIT.passed, JSON.stringify(trackedApplied.answer));
+  assert.doesNotMatch(trackedMsg, /--test-command "/u);
 
   // 2b. Refusal control (8bitworkshop shape): when `test-node` targets untracked compiled `gen/test`,
   //     do NOT emit a line that fails in a clean checkout.
@@ -339,10 +304,9 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
   const rwMsg = String(rwRefused.answer.message);
   assert.match(
     rwMsg,
-    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"\. This runs only step 2 of "test"; "node source\/test\.js" is not part of it\./u,
+    /A command for step 2 of "test" alone would leave out "node source\/test\.js"\. Name one command that runs all suites together/u,
   );
-  const rwApplied = await riteway.init(...extractCopyableFlags(rwMsg));
-  assert.equal(rwApplied.exit, EXIT.passed, JSON.stringify(rwApplied.answer));
+  assert.doesNotMatch(rwMsg, /--test-command "/u);
 });
 
 test('V1.300: refused monorepos emit exact workspace copyable lines (complete up to 6 members, none above 6) and round-trip through init', async (t) => {
@@ -528,13 +492,12 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   const oaRefused = await openApi.init();
   assert.equal(oaRefused.exit, EXIT.refused);
   const oaMsg = String(oaRefused.answer.message);
+  // "pretest" builds, and a line for the packages would leave it out.
   assert.match(
     oaMsg,
-    /--workspace=packages\/express-openapi run test -- --reporter xunit --reporter-options output=\{reports\}\/mocha-packages-express-opena\.xml/u,
+    /"packages\/express-openapi" and "packages\/fs-routes" alone would leave out "pretest"\. Name one command that runs all suites together/u,
   );
-  assert.match(oaMsg, /--workspace=packages\/fs-routes/u);
-  const oaApplied = await openApi.init(...extractCopyableFlags(oaMsg));
-  assert.equal(oaApplied.exit, EXIT.passed, JSON.stringify(oaApplied.answer));
+  assert.doesNotMatch(oaMsg, /--test-command "/u);
 });
 
 test('V1.300: sibling unit/node scripts emit exact working lines and broken bare fallbacks (dexcalibur, ng test) are eliminated', async (t) => {
@@ -557,10 +520,9 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const vsMsg = String(vsRefused.answer.message);
   assert.match(
     vsMsg,
-    /--test-command "pnpm[^\n"]*run test-node --reporter xunit --reporter-options output=\{reports\}\/mocha-test-node\.xml" --test-reports "\{reports\}\/mocha-test-node\.xml"\. This runs only "test-node"; "test" is not part of it\./u,
+    /A command for "test-node" alone would leave out "test"\. Name one command that runs all suites together/u,
   );
-  const vsApplied = await vscode.init(...extractCopyableFlags(vsMsg));
-  assert.equal(vsApplied.exit, EXIT.passed, JSON.stringify(vsApplied.answer));
+  assert.doesNotMatch(vsMsg, /--test-command "/u);
 
   // 2. Sibling `bun test` scripts beside batch-loop launcher (claude-mem shape)
   const claudeMem = project(t, {
@@ -581,10 +543,9 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const cmMsg = String(cmRefused.answer.message);
   assert.match(
     cmMsg,
-    /--test-command "bun run test:agents --reporter=junit --reporter-outfile=\{reports\}\/bun-test-agents\.xml" --test-reports "\{reports\}\/bun-test-agents\.xml"/u,
+    /"test:agents" alone would leave out "test" and 1 other test script\. Name one command that runs all suites together/u,
   );
-  const cmApplied = await claudeMem.init(...extractCopyableFlags(cmMsg));
-  assert.equal(cmApplied.exit, EXIT.passed, JSON.stringify(cmApplied.answer));
+  assert.doesNotMatch(cmMsg, /--test-command "/u);
 
   // 3. Multiline backslash-newline + env + `node --import ... mocha.js test/*.test.ts` (dexcalibur shape)
   //    MUST NOT emit broken bare `npx --no-install mocha`.

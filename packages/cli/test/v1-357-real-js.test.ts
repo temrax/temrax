@@ -1099,7 +1099,9 @@ test('V1.357 T8: AVA, tap, and node --test fallback refusals mention test paths 
   if (typeof nodePlan !== 'string')
     assert.fail(`expected refusal, got: ${JSON.stringify(nodePlan)}`);
   assert.match(nodePlan, /posttest/u);
-  assert.match(nodePlan, /--test-reporter=junit/u);
+  // A line for the tests alone would leave out "npm run lint".
+  assert.match(nodePlan, /one command that runs all suites together/u);
+  assert.doesNotMatch(nodePlan, /--test-command "/u);
   assert.match(nodePlan, /test paths/u);
   assert.match(nodePlan, /usual tests/u);
 

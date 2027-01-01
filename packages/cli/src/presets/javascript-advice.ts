@@ -30,6 +30,7 @@ import {
 } from './javascript-project.ts';
 import {
   DEV_FLAG,
+  buildsBeforeNodeTest,
   expandRunAll,
   followScriptHop,
   followWrappedScriptHop,
@@ -37,7 +38,6 @@ import {
   hasUnitRunnerInScript,
   inspectScriptLink,
   isArglessHelperScript,
-  nodeBuildScript,
   resolveScript,
   splitAndChain,
   stripCoverageWrapper,
@@ -62,7 +62,6 @@ export interface RefusalAdviceInput {
   readonly rootDeps: ReadonlySet<string>;
   readonly pm: PackageManager | null;
   readonly pnpmConfigArgs: readonly string[];
-  readonly switchStop: () => string | null;
   readonly emitTarget: (
     target: PlannedTarget,
     member: WorkspaceMember | undefined,
@@ -261,7 +260,6 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
       (arg) => /^--test-coverage-/u.test(arg) && /[*?[\]]/u.test(arg),
     );
     const cleaned: string[] = [];
-    let droppedCoverage = false;
     for (let i = 0; i < rawArgs.length; i += 1) {
       const arg = rawArgs[i]!;
       const [flag, inline] = splitFlag(arg);
@@ -273,9 +271,8 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
         hasGlobCoverage &&
         (flag === '--experimental-test-coverage' || flag.startsWith('--test-coverage-'))
       ) {
-        if (inline === undefined && flag !== '--experimental-test-coverage') i += 1;
-        droppedCoverage = true;
-        continue;
+        // A quoted pattern does not fit into the line, and without it the coverage check would end.
+        return `Keep the coverage flags with the JUnit reporter of Node. ${ONE_COMMAND}`;
       }
       cleaned.push(arg);
     }
@@ -295,10 +292,7 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
     };
     const formatted = formatCommandOptions([reordered]);
     if ('value' in formatted) return null;
-    const note = droppedCoverage
-      ? ' Coverage flags with glob patterns are omitted so the line stays shell-safe.'
-      : '';
-    return `Name its test command, for example ${formatted.options}.${note}`;
+    return `Name its test command, for example ${formatted.options}.`;
   }
 
   return null;
@@ -974,39 +968,36 @@ function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
 }
 
 /**
- * The script, the ignored report and the setup for a build before `node --test`, or `null`. Ask
- * `switchStop` before printing them: the setup command replaces what the built-in adapter checks.
+ * For a build before `node --test`. It holds no ready command: a new test command ends the checks
+ * that the Node adapter runs, and only the default branch shows which they are.
  */
-export function nodeBuildLines(
-  scripts: Readonly<Record<string, string>>,
-  manager: string,
-): string | null {
-  const script = nodeBuildScript(scripts);
-  return script === null
-    ? null
-    : `Add this entry to "scripts" in package.json.\n"test:temrax": ${JSON.stringify(script)}\n` +
-        'Add temrax-report.xml to .gitignore and run\n' +
-        `temrax init --test-command "${manager} run test:temrax" --test-reports "temrax-report.xml"`;
-}
+export const NODE_BUILD_ADVICE =
+  'Change the setup on the default branch, because it decides how a change is tested: name one script of your own in "evidence.stack" of temrax.config.json, with the "command" adapter and schemaVersion 10 or later. ' +
+  'Join with && in this script all that has to stay checked: the build, the type check (tsc --noEmit -p) for every tsconfig.json of this branch and of the default branch, every other check, and all tests with a JUnit XML report.';
+
+const PART =
+  /^Name its test command, for example .*? This runs only (.*?); (.*) (?:is|are) not part of it\./su;
 
 export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
+  const advice = refusalAdvice(input);
+  if (advice === null) return null;
+  const part = PART.exec(advice);
+  // What a line leaves out can be a check or a suite. So there is no line for a part.
+  return part === null
+    ? advice
+    : `A command for ${part[1]} alone would leave out ${part[2]}.${advice.slice(part[0].length)} ${ONE_COMMAND}`;
+}
+
+function refusalAdvice(input: RefusalAdviceInput): string | null {
   if (/Plug'n'Play/u.test(input.refusal)) return null;
 
   if (
     input.pm &&
     input.pm !== 'bun' &&
-    input.refusal.startsWith('Script "test" in package.json ')
-  ) {
-    const manager = input.pm.startsWith('yarn') ? 'yarn' : input.pm;
-    const lines = nodeBuildLines(
-      scriptsOf(input.root),
-      [manager, ...input.pnpmConfigArgs].join(' '),
-    );
-    const stop = lines && input.switchStop();
-    if (stop) return stop;
-    if (lines)
-      return `${lines}\nLand this setup on the default branch first, keeping its current test script.`;
-  }
+    input.refusal.startsWith('Script "test" in package.json ') &&
+    buildsBeforeNodeTest(scriptsOf(input.root))
+  )
+    return NODE_BUILD_ADVICE;
 
   // 0. Refused nested subproject `&&` chain with a clean runner step (e.g. frontend `vitest && tsx`).
   const nestedAdvice = buildNestedSubprojectAdvice(input);

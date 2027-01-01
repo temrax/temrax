@@ -23,8 +23,8 @@ const node = (scripts: object, runner: string): Files => ({
 
 test('an example for a project in a folder works as it is printed, typed in the root', async (t) => {
   for (const [folder, tool, files] of [
-    ['web', 'npx', node({ test: 'jest && echo done' }, 'jest')],
-    ['web', 'npx', node({ test: 'node build.js | mocha' }, 'mocha')],
+    ['web', 'npx', node({ test: 'jest --watch' }, 'jest')],
+    ['web', 'npx', node({ test: 'mocha --watch' }, 'mocha')],
     ['svc', 'go', { 'svc/go.mod': 'module example.org/x\n', 'svc/x.go': 'package x\n' }],
     [
       'my app',

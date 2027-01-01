@@ -51,14 +51,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { isEarlierSkill, skillFilesFor } from './skills.ts';
 import { isInstalledStack, languageRunners } from './stacks.ts';
-import {
-  configuration,
-  isUntouchedDefault,
-  json,
-  nodeDefaultSettings,
-  sameConfiguration,
-} from './default-settings.ts';
-import { checkProblem, suiteProblem, switchStop } from './suite-problem.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { wholeSuiteAdvice, type Suites } from './presets/whole-suite.ts';
 import { otherSetup } from './init-origin.ts';
 import { setupHint } from './setup-hint.ts';
@@ -138,6 +131,13 @@ import {
 import type { TeamCheckMode } from './init-team-rulesets.ts';
 import { TEAM_WORKFLOW_PATH } from './init-team-template.ts';
 
+const configuration = {
+  schemaVersion: 7,
+  operation: { mode: 'single-user' },
+  evidence: { verify: { effectLevel: 'required' } },
+  mergeGovernance: { gate: { effectLevel: 'required' } },
+};
+
 const deny = [
   'Read(./.env*)',
   'Read(**/.env*)',
@@ -182,6 +182,22 @@ const previousShip = new Map([
     '8fb2b7e13c82619874a7833d2b5c637dacfaf45cea48fbb5983202b6e12a0c56',
   ],
 ]);
+const json = (value: unknown, indent = '  ') => JSON.stringify(value, null, indent) + '\n';
+const nodeDefaultSettings = json(configuration);
+const pythonDefaultSettings = json({
+  ...configuration,
+  evidence: { ...configuration.evidence, stack: { adapter: 'python' } },
+});
+
+function sameConfiguration(left: string, right: string): boolean {
+  try {
+    return isDeepStrictEqual(parseConfig(left), parseConfig(right));
+  } catch (error) {
+    if (error instanceof ConfigRefusal) return false;
+    throw error;
+  }
+}
+
 function normalizeYamlText(text: string): string {
   return lines(text)
     .split('\n')
@@ -405,7 +421,10 @@ function prepareConfiguration(
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
   if (previous !== undefined && !sameConfiguration(previous, settings)) {
-    if (stack === COMMAND_STACK && isUntouchedDefault(previous)) {
+    const untouchedDefault =
+      sameConfiguration(previous, nodeDefaultSettings) ||
+      sameConfiguration(previous, pythonDefaultSettings);
+    if (stack === COMMAND_STACK && untouchedDefault) {
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
     }
@@ -1072,6 +1091,10 @@ function retainedPython(observed: readonly Observation[], setup: CommandSetup) {
 }
 
 /** The commands of the presets, and the tests they see but do not start. */
+/** Whether the Node adapter may check types here. It reads the root and the workspaces. */
+const hasTypeCheck = (paths: readonly string[]) =>
+  paths.some((path) => posix.basename(path) === 'tsconfig.json');
+
 function recognized(
   root: string,
   paths: readonly string[],
@@ -1112,16 +1135,14 @@ function recognized(
       preset: {
         ...entry.preset,
         commands: (project) => {
-          const answer = entry.preset.commands({
-            ...project,
-            switchStop: () => switchStop(root, entry.folder),
-            ...(rules.size
+          const answer = entry.preset.commands(
+            rules.size
               ? {
-                  ignored: (path: string, candidates: () => readonly string[]) =>
-                    isIgnored(entry.folder, path, candidates),
+                  ...project,
+                  ignored: (path, candidates) => isIgnored(entry.folder, path, candidates),
                 }
-              : {}),
-          });
+              : project,
+          );
           observed.push({ project: entry, answer });
           return answer;
         },
@@ -1149,14 +1170,11 @@ function recognized(
     // The Python preset can leave its tests to the adapter and name no command.
     if (adapter === 'python' && running === 0 && alsoFound === 0 && paths.some(isPythonTest))
       if (![...places].some((place) => place.startsWith('Python '))) places.add('Python .');
-    const settings = saved ?? (keepsAdapter && adapter === 'node' ? nodeDefaultSettings : null);
     return {
       count: running + places.size + alsoFound,
-      isReplaceable:
-        settings === null ||
-        (adapter === 'python'
-          ? isUntouchedDefault(settings)
-          : switchStop(root, '.', settings) === null),
+      // A saved setup can hold checks and settings that only the default branch shows. The Node
+      // adapter that setup is about to choose checks the types as well.
+      isReplaceable: saved === null && !(keepsAdapter && adapter === 'node' && hasTypeCheck(paths)),
       isSetUp: isSetUp || saved !== null,
     };
   };
@@ -1594,7 +1612,11 @@ async function stackSettings(
       }
     const coverageNote = unmatchedSuites(setup, [], active);
     const upgradeSetupNote =
-      setup && !coverageNote && !hasSavedRequirements(keptBuiltIn)
+      setup &&
+      !coverageNote &&
+      !hasSavedRequirements(keptBuiltIn) &&
+      // The new commands would end the type check of the Node adapter.
+      !(adapter === 'node' && hasTypeCheck(files.paths))
         ? `Temrax kept your existing temrax.config.json, though it can now configure this project with explicit test commands. Deleting this file discards all saved settings. To switch to the new setup, delete temrax.config.json and run ${temraxCommand('init')} again.`
         : null;
     // A retained Node adapter must choose its own launcher. A competing root lock
@@ -2002,7 +2024,7 @@ export async function init(
   const hint =
     problem === cures.scriptUnread &&
     scriptsOf(readManifest(read, 'package.json'))['test']?.startsWith('node --test ')
-      ? 'Temrax cannot reproduce this Node test script, so give the full command and report with --test-command and --test-reports.'
+      ? cures.nodeScript
       : problem;
   const mixedChoice = phpAndNodeChoice(files.paths, stack, configured);
   const pendingChecks =
@@ -2186,7 +2208,7 @@ export async function init(
         )
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${isUntouchedDefault(settings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports. Include every check that runs today, such as the type check.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
     ...notRunLines(notRun),

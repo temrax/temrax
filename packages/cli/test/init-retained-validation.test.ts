@@ -113,7 +113,10 @@ test('setup asks for the complete Node command when a preload cannot be replayed
     'cart.test.js': '',
   });
   const { answer } = await p.init();
-  assert.match(answer.hint, /Node.*full.*--test-command.*--test-reports/u);
+  assert.match(
+    answer.hint,
+    /Node.*evidence\.stack on the default branch, with every check that runs today/u,
+  );
   assert.doesNotMatch(answer.hint, /remove|drop/iu);
 });
 

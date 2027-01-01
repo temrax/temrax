@@ -5,11 +5,13 @@ import test from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { commands as rust } from '../src/presets/rust.ts';
 import { wholeSuiteAdvice, withoutReadyLines } from '../src/presets/whole-suite.ts';
+import { suiteProblem } from '../src/suite-problem.ts';
 import { project } from './support/init-project.ts';
 import { commitAll, type Files } from './support/test-command.ts';
 
+const script = (test: string) => JSON.stringify({ scripts: { test } });
 const node: Files = {
-  'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+  'package.json': script('node --test'),
   'cart.test.js': 'require("node:test")("cart", () => {});\n',
 };
 const bazel: Files = {
@@ -90,6 +92,42 @@ const places: readonly {
     files: poetry,
     line: '--test-command "poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml"',
   },
+  {
+    name: 'Node with a custom reporter',
+    files: { ...node, 'package.json': script('node --test --test-reporter=./own.mjs') },
+    line: '--test-command "node --test --test-reporter=junit --test-reporter-destination={reports}/node.xml" --test-reports "{reports}/node.xml"',
+  },
+  {
+    name: 'Node with a custom reporter and a coverage threshold (803b)',
+    files: {
+      ...node,
+      'package.json': script(
+        "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-exclude='**/*.test.*' --test-reporter=./own.mjs",
+      ),
+    },
+    line: null,
+  },
+  {
+    name: 'a unit script beside a type check and browser tests',
+    files: {
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'npm run types && npm run test:unit && node scripts/e2e.js',
+          types: 'tsc --noEmit',
+          'test:unit': 'vitest run',
+        },
+        devDependencies: { vitest: '3.0.0' },
+      }),
+      'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
+      'cart.test.js': '',
+    },
+    line: null,
+  },
+  {
+    name: 'a test runner with a check behind it',
+    files: { ...node, 'package.json': script('node --test --watch && tsc --noEmit') },
+    line: null,
+  },
   { name: 'Python without pytest beside Bazel', files: { ...poetry, ...bazel }, line: null },
 ];
 
@@ -127,6 +165,28 @@ test('V1.466: a second run of setup prints no line that ends the saved commands'
   assert.match(text, /shop\/mix\.exs/u);
   assert.doesNotMatch(text, /--test-command \\?["']/u);
   assert.match(text, /\\"evidence\.stack\\" of temrax\.config\.json/u);
+});
+
+test('V1.466: a change of a Node project to Mocha names the checks that have to stay', async (t) => {
+  const p = project(t, { ...node, 'tsconfig.json': '{}' });
+  assert.equal((await p.init()).exit, 0);
+  commitAll(p.folder, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'mocha' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+  });
+  const hint = suiteProblem('node', p.folder)!.hint;
+  assert.match(
+    hint,
+    /on the default branch, with every check that runs today, such as the type check/u,
+  );
+  assert.doesNotMatch(hint, /--test-command/u);
+  const { answer } = await p.init();
+  assert.doesNotMatch(
+    JSON.stringify(answer),
+    /--test-command \\?["']|delete temrax\.config\.json/u,
+  );
 });
 
 test('V1.466: Rust names an example only for the one project that holds all tests', () => {

@@ -19,7 +19,6 @@ import {
   MOCHA_CONFIG,
   OWN_LAUNCHER_REFUSAL,
   PLAYWRIGHT_CONFIG,
-  pnpmConfigArgsOf,
   RUNNER_MENTION,
   UNSUPPORTED_RUNNERS,
   VITEST_CONFIG,
@@ -1754,9 +1753,27 @@ function formatOmittedSteps(items: readonly string[]): string {
   return `${items.slice(0, 5).join(', ')}, and ${items.length - 5} other steps`;
 }
 
-/** The refusal names the largest nested project. A line for it alone would leave out the others. */
-const nestedRefusal = (refusal: string, count: number) =>
-  wholeSuiteAdvice(refusal, { count, isReplaceable: true, isSetUp: false });
+function pnpmConfigArgsOf(
+  pm: PackageManager | null,
+  disablePnpmVersionManage: boolean,
+  disablePnpmDepsVerify: boolean,
+): readonly string[] {
+  if (pm !== 'pnpm') return [];
+  return [
+    ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
+    ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
+  ];
+}
+
+/** The advice without a line that would run only one of `count` suites or steps. */
+const withoutPart = (advice: string, count: number) =>
+  wholeSuiteAdvice(advice, { count, isReplaceable: true, isSetUp: false });
+
+/** Whether "test" does more than one thing. A line for its test runner would leave out the rest. */
+function hasSeveralSteps(manifest: Manifest | null): boolean {
+  const { pretest, test = '', posttest } = scriptsOf(manifest);
+  return Boolean(pretest || posttest) || /&&|[|;\r\n]/u.test(test);
+}
 
 function splitShellSegments(script: string): string[] {
   const segments: string[] = [];
@@ -2219,7 +2236,6 @@ export function commands(project: PresetProject): PresetAnswer {
           rootDeps,
           pm,
           pnpmConfigArgs,
-          switchStop: project.switchStop ?? (() => null),
           emitTarget: (target, member, used) =>
             emitTarget(
               target,
@@ -2248,7 +2264,8 @@ export function commands(project: PresetProject): PresetAnswer {
       '(or a separate unit runner if the project has one), and pass --test-command and --test-reports.'
     );
   }
-  return fitRefusalAdvice(answer, runner, customAdvice);
+  const advice = fitRefusalAdvice(answer, runner, customAdvice);
+  return hasSeveralSteps(root) ? withoutPart(advice, 2) : advice;
 }
 
 function planCommands(
@@ -3646,7 +3663,7 @@ function planCommands(
       const largest = [...nested].sort(
         (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
       )[0]!;
-      return nestedRefusal(largest.refusal, nested.length + (effectiveMainTestFiles > 0 ? 1 : 0));
+      return withoutPart(largest.refusal, nested.length + (effectiveMainTestFiles > 0 ? 1 : 0));
     }
     for (const entry of nested) {
       notRun.push({ folder: entry.folder, file: entry.file, reason: entry.reason });
@@ -4353,7 +4370,10 @@ function planNestedSubprojects(
         ...entry,
         testFiles,
         reason: `could not be set up automatically (${cause}); to include it, pass ${add}`,
-        refusal: `Found a nested JavaScript project in "${entry.folder}" outside workspaces: ${cause}. Name its test command, for example ${add}.`,
+        refusal: withoutPart(
+          `Found a nested JavaScript project in "${entry.folder}" outside workspaces: ${cause}. Name its test command, for example ${add}.`,
+          hasSeveralSteps(workspace.root) ? 2 : 1,
+        ),
       });
       continue;
     }
@@ -4461,10 +4481,7 @@ function planNestedSubprojects(
     const largest = [...skipped].sort(
       (one, two) => two.testFiles - one.testFiles || (one.folder < two.folder ? -1 : 1),
     )[0]!;
-    return nestedRefusal(
-      largest.refusal,
-      skipped.length + kept.length + (mainTestFiles > 0 ? 1 : 0),
-    );
+    return withoutPart(largest.refusal, skipped.length + kept.length + (mainTestFiles > 0 ? 1 : 0));
   }
   return { commands: [], environment: [] };
 }

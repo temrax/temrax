@@ -7,6 +7,7 @@ import { renderTeamWorkflow } from '../src/init-team-template.ts';
 import { resolveOptionalPythonEnvironment } from '../src/python-env.ts';
 import { createInitPythonLookup, pythonInProjectVenvNote } from '../src/python-init-note.ts';
 import { setupHint } from '../src/setup-hint.ts';
+import { installFixturePytest } from './support/conda.ts';
 import { commitAll } from './support/test-command.ts';
 import { project } from './support/init-project.ts';
 import { makeHost } from './support/world.ts';
@@ -120,7 +121,8 @@ test('V1.337 fault 1: init on command-mode tool:python does not emit false PATH 
 
   // End-to-end `temrax init` with external CONDA_PREFIX and empty PATH (Conda project).
   const condaDir = join(outside, 'conda-env');
-  const condaBin = join(condaDir, process.platform === 'win32' ? 'Scripts' : 'bin');
+  const condaBin = process.platform === 'win32' ? condaDir : join(condaDir, 'bin');
+  installFixturePytest(condaDir);
   mkdirSync(condaBin, { recursive: true });
   makeFakeExecutable(join(condaBin, process.platform === 'win32' ? 'python.exe' : 'python'));
   const repoConda = project(t, {
@@ -270,7 +272,7 @@ test('V1.337: setupHint and pythonInProjectVenvNote share Python resolution per 
     host,
     repo.folder,
     (candidate, env, platform, opt) => {
-      refusalCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.allowConda}`);
+      refusalCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.requiresPytest}`);
       return resolveOptionalPythonEnvironment(candidate, env, platform, opt);
     },
   );
@@ -289,7 +291,7 @@ test('V1.337: setupHint and pythonInProjectVenvNote share Python resolution per 
     host,
     repo.folder,
     (candidate, env, platform, opt) => {
-      resolvedCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.allowConda}`);
+      resolvedCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.requiresPytest}`);
       return resolveOptionalPythonEnvironment(candidate, env, platform, opt);
     },
   );
@@ -313,7 +315,7 @@ test('V1.337: setupHint and pythonInProjectVenvNote share Python resolution per 
     overrideHost,
     repo.folder,
     (candidate, env, platform, opt) => {
-      overrideCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.allowConda}`);
+      overrideCalls.push(`${opt?.toolName}:${opt?.cwd}:${opt?.requiresPytest}`);
       return resolveOptionalPythonEnvironment(candidate, env, platform, opt);
     },
   );

@@ -136,7 +136,7 @@ test('init suggests no command for previously created files on a second setup', 
   );
 });
 
-for (const rule of ['review', 'qa', 'checks', 'defaults']) {
+for (const rule of ['review', 'qa', 'checks', 'a type check', 'defaults']) {
   test(`init protects saved settings in upgrade advice (${rule})`, async (t) => {
     const devDependencies = { vitest: '4.0.0', typescript: '5.9.3' };
     const saved = JSON.stringify({
@@ -156,7 +156,8 @@ for (const rule of ['review', 'qa', 'checks', 'defaults']) {
       'temrax.config.json': saved,
       'lib/a.test.js': 'import { test } from "vitest"; test("name", () => {});\n',
       'lib/a.ts': 'export const sum = 0;\n',
-      'tsconfig.json': '{"compilerOptions":{"noEmit":true}}\n',
+      // The new commands would end the type check that the Node adapter runs for this file.
+      ...(rule === 'defaults' ? {} : { 'tsconfig.json': '{"compilerOptions":{"noEmit":true}}\n' }),
       'package.json': JSON.stringify({
         scripts: { test: 'vitest run --reporter=verbose', typecheck: 'tsc --noEmit' },
         devDependencies,

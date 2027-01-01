@@ -4032,7 +4032,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof vueShape, 'string');
   assert.match(
     String(vueShape),
-    /--test-command "pnpm run test:unit --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"\. This runs only "test:unit"; "ts-check", "test:types", and "test:e2e" are not part of it\./u,
+    /A command for "test:unit" alone would leave out "ts-check", "test:types", and "test:e2e"\. Name one command that runs all suites together/u,
   );
   assert.doesNotMatch(String(vueShape), /npx --no-install/u);
 
@@ -4056,7 +4056,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof bootstrapShape, 'string');
   assert.match(
     String(bootstrapShape),
-    /--test-command "npm run js-test-unit -- --reporter=junit --outputFile=\{reports\}\/vitest-js-test-unit\.xml" --test-reports "\{reports\}\/vitest-js-test-unit\.xml" --test-environment PLAYWRIGHT_BROWSERS_PATH\. This runs only "js-test-unit"; "lint", "dist", and "js-test-integration" are not part of it\./u,
+    /A command for "js-test-unit" alone would leave out "lint", "dist", and "js-test-integration"\. Name one command that runs all suites together/u,
   );
 
   //    immerjs/immer regression shape (leading direct vitest run before build/flow).
@@ -4075,7 +4075,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof immerShape, 'string');
   assert.match(
     String(immerShape),
-    /--test-command "npx --no-install vitest run --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"\. This runs only the first step of "test"; "test:build" and "test:flow" are not part of it\./u,
+    /A command for the first step of "test" alone would leave out "test:build" and "test:flow"\. Name one command that runs all suites together/u,
   );
 
   //    Omitted build/generation links (both script hops and raw commands) are explicitly named.
@@ -4095,7 +4095,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof buildAndSuites, 'string');
   assert.match(
     String(buildAndSuites),
-    /This runs only "test:unit"; "build" and "test:e2e" are not part of it\./u,
+    /A command for "test:unit" alone would leave out "build" and "test:e2e"\. Name one command that runs all suites together/u,
   );
 
   const rawBuildBeforeUnit = planPure({
@@ -4112,7 +4112,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   assert.equal(typeof rawBuildBeforeUnit, 'string');
   assert.match(
     String(rawBuildBeforeUnit),
-    /This runs only "test:unit"; "tsc -b" and "node scripts\/e2e\.js" are not part of it\./u,
+    /A command for "test:unit" alone would leave out "tsc -b" and "node scripts\/e2e\.js"\. Name one command that runs all suites together/u,
   );
 
   //    Never print a script line when env values stand in front along the path from `test`.
@@ -4176,7 +4176,7 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
       'export default { test: { browser: { enabled: true, provider: "webdriverio" } } };\n',
   });
   assert.equal(typeof wdioBrowser, 'string');
-  assert.match(String(wdioBrowser), /--test-command "npm run test:unit/u);
+  assert.match(String(wdioBrowser), /"test:unit" alone would leave out "node scripts\/e2e\.js"/u);
   assert.doesNotMatch(String(wdioBrowser), /PLAYWRIGHT_BROWSERS_PATH/u);
   assert.match(
     String(wdioBrowser),
@@ -4196,7 +4196,10 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
       'export default { test: { browser: { enabled: false, provider: "playwright" }, coverage: { enabled: true } } };\n',
   });
   assert.equal(typeof disabledBrowserWithCoverage, 'string');
-  assert.match(String(disabledBrowserWithCoverage), /--test-command "npm run test:unit/u);
+  assert.match(
+    String(disabledBrowserWithCoverage),
+    /"test:unit" alone would leave out "node scripts\/e2e\.js"/u,
+  );
   assert.doesNotMatch(
     String(disabledBrowserWithCoverage),
     /PLAYWRIGHT_BROWSERS_PATH|browser mode/u,
@@ -4451,7 +4454,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   assert.equal(styleDictRes.exit, EXIT.refused);
   assert.match(
     String(styleDictRes.answer.message),
-    /--test-command "npm run test:node -- --reporter xunit --reporter-options output=\{reports\}\/mocha-test-node\.xml" --test-reports "\{reports\}\/mocha-test-node\.xml"\. This runs only "test:node"; "test" is not part of it\./u,
+    /A command for "test:node" alone would leave out "test"\. Name one command that runs all suites together/u,
   );
   assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
 
@@ -4582,7 +4585,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   const yamlExtMatch = project(t, {
     'package.json': JSON.stringify({
       name: 'yaml-ext-match',
-      scripts: { test: 'mocha | tee mocha.log' },
+      scripts: { test: 'mocha --watch' },
       devDependencies: { mocha: '11.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
@@ -4667,7 +4670,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   const validMochaRc = project(t, {
     'package.json': JSON.stringify({
       name: 'valid-mocharc-spec',
-      scripts: { test: 'mocha | tee mocha.log' },
+      scripts: { test: 'mocha --watch' },
       devDependencies: { mocha: '11.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
@@ -4700,7 +4703,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   assert.equal(peacockRes.exit, EXIT.refused);
   assert.match(
     String(peacockRes.answer.message),
-    /--test-command "npm run test:unit -- --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"/u,
+    /"test:unit" alone would leave out "test-compile" and "just-test"\. Name one command that runs all suites together/u,
   );
 });
 

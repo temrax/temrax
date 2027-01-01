@@ -21,8 +21,9 @@ export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax 
 
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
-const OWN_COMMAND =
-  'or configure your test commands and reports in evidence.stack on the default branch. Use schemaVersion 10 or later and the command adapter. Keep all review rules and other settings.';
+const CONFIGURE =
+  'configure your test commands and reports in evidence.stack on the default branch, with every check that runs today, such as the type check. Use schemaVersion 10 or later and the command adapter. Keep all review rules and other settings.';
+const OWN_COMMAND = 'or ' + CONFIGURE;
 
 /** What an operating system writes into a folder by itself. */
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
@@ -241,7 +242,9 @@ export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json. To test the configured commands without a change, run "temrax verify check".',
   scriptUnread:
-    'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, specify --test-command and --test-reports during setup.',
+    'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, ' +
+    CONFIGURE,
+  nodeScript: 'Temrax cannot reproduce this Node test script, so ' + CONFIGURE,
   testsUnread:
     'Temrax cannot read which tests this project has: check the project file and the configuration of its test tool, ' +
     OWN_COMMAND,
@@ -455,17 +458,31 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
 }
 
 const MISSING_COMMAND_TOOL =
-  /(?:(?:^|:\s*)(?:sh|bash|zsh|dash|ash|env)[^\n]*:\s*[^\n]*\bnot found\b|\bcommand not found\b|\berror Command "[^"\n]+" not found\b|\bis not recognized as an internal or external command\b|npx canceled due to missing packages|could not determine executable to run)/iu;
+  /^(?:error Command "[^"\r\n]+" not found\.?|npm error (?:npx canceled due to missing packages[^\r\n]*|could not determine executable to run))$/iu;
 
-function testEnvironmentHint(where: string) {
-  return `A test failed. Read ${where}. Tests inherit only a fixed list of shell variables (including PATH), so for project commands add non-secret names to evidence.stack.environment or name the program in evidence.stack.commands[].tool in temrax.config.json on the default branch. Nothing was merged.`;
+function testHint(original: string, program: string | undefined) {
+  return program
+    ? `${original} The test says the program "${program}" was not found. Check its installation and PATH.`
+    : original;
+}
+
+function missingTestProgram(commands: readonly CommandAnswer[]): string | undefined {
+  for (const { failed, reasons } of commands) {
+    for (const { index, name, reason } of reasons ?? []) {
+      if (index === undefined ? !failed.includes(name) : failed[index] !== name) continue;
+      const program = missingProgram(reason);
+      if (program) return program;
+    }
+  }
+  return undefined;
 }
 
 function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
   return commands.some(
     ({ exit, problems }) =>
       exit === 127 ||
-      (exit !== 0 && problems.some((problem) => MISSING_COMMAND_TOOL.test(problem))),
+      (exit !== 0 &&
+        problems.some((problem) => missingProgram(problem) || MISSING_COMMAND_TOOL.test(problem))),
   );
 }
 
@@ -596,9 +613,12 @@ export function runCure(
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined) {
-        if (failures.some((step) => step[programNotFound] && step.details))
-          return testEnvironmentHint('the report in "failures[].details"');
-        if (failures.some(({ failed }) => failed.length > 0)) return cures.redTest;
+        const tests = failures.filter(({ failed }) => failed.length > 0);
+        if (tests.length)
+          return testHint(
+            cures.redTest,
+            tests.find((step) => step[programNotFound])?.[programNotFound],
+          );
         if (failures.some(({ globalSetup }) => globalSetup))
           return 'Playwright global setup failed. Read the report named in "failures" under "details" for the cause.';
         if (failures.some(({ step, details }) => step.startsWith('playwright') && details))
@@ -612,12 +632,12 @@ export function runCure(
       const failedTests = commands.filter(
         (entry) => entry.failed.length > 0 && !isCheckFailure(entry),
       );
-      if (failedTests.some(({ reasons }) => reasons?.some(({ reason }) => missingProgram(reason))))
-        return testEnvironmentHint('"commands[].reasons"');
-      if (failedTests.length > 0)
-        return failedTests.some(({ output }) => output !== undefined)
+      if (failedTests.length > 0) {
+        const original = failedTests.some(({ output }) => output !== undefined)
           ? cures.redTestOfCommand
           : cures.redTestOfSilentCommand;
+        return testHint(original, missingTestProgram(failedTests));
+      }
       const failedChecks = commands.filter(isCheckFailure);
       if (failedChecks.length > 0)
         return failedChecks.some(({ output }) => output !== undefined)
@@ -661,8 +681,7 @@ export function runCure(
       if (stoppedCommands.length > 0) {
         const buildAgain =
           'If this computer lacks what the project asks for, install it and run Temrax again (no commit needed). ' +
-          'Otherwise repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.' +
-          ' If the command needs a non-secret variable from your shell, list its name in evidence.stack.environment in temrax.config.json on the default branch.';
+          'Otherwise repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.';
         const withTail = stoppedCommands.find(
           ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );

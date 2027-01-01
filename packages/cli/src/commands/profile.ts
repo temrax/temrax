@@ -30,6 +30,7 @@ import {
   isLinkedWorktree,
   resolveOptionalPythonEnvironment,
   resolvePythonEnvironment,
+  runsPytest,
 } from '../python-env.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
 import { below, moduleOf, RUN_FOLDER } from './patterns.ts';
@@ -239,14 +240,20 @@ export function resolveConfiguredCommand(input: {
   let boundFiles: readonly string[] = [];
   let pythonConfigFiles: readonly string[] = [];
   if (pythonTool !== null) {
-    const checked = resolveOptionalPythonEnvironment(candidate, host.environment, host.platform, {
+    const options = {
       allowFlagHint: false,
-      allowConda: true,
+      requiresPytest: runsPytest(args),
       cwd,
       head,
       toolName: pythonTool,
       allowWorkingTreeIgnore,
-    });
+    };
+    const checked = resolveOptionalPythonEnvironment(
+      candidate,
+      host.environment,
+      host.platform,
+      options,
+    );
     if (checked !== null) {
       start = checked.executable;
       file = realpathSync.native(checked.executable);
@@ -258,14 +265,7 @@ export function resolveConfiguredCommand(input: {
     } else if (isLinkedWorktree(candidate, host.platform)) {
       // A second worktree without an environment gets a clear missing_python refusal instead of
       // silently falling back to the system Python on PATH.
-      resolvePythonEnvironment(candidate, host.environment, host.platform, {
-        allowFlagHint: false,
-        allowConda: true,
-        cwd,
-        head,
-        toolName: pythonTool,
-        allowWorkingTreeIgnore,
-      });
+      resolvePythonEnvironment(candidate, host.environment, host.platform, options);
       throw new Error('unreachable');
     } else {
       const program = programOnPath(host.platform, environment['PATH'], tool, candidate.repository);
