@@ -4,12 +4,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { operationSettings } from '@temrax/core/config';
 import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
-import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify';
+import type { BasePlan, GreenRecord, PlanApproval, StepRecord } from '@temrax/schema/verify';
 import { approvalAccountAllowed } from './approval.ts';
 import { baseConfiguration } from './provenance.ts';
 import { commandPlanMatches, readCommandChange, requiresAllCommands } from './command-selection.ts';
 import { readRecordSet, type ApprovalStore } from './approval-store.ts';
-import { canonicalJson, readCanonicalRecord } from './canonical.ts';
+import { canonicalJson, readCanonicalRecord, recordDigest } from './canonical.ts';
 import {
   completeReceipt,
   indexJournals,
@@ -67,16 +67,58 @@ export async function receiptsHold(
   steps: ReadonlySet<string>,
   current = false,
 ): Promise<string[]> {
-  const read = () => indexJournals(input.journal, '', input.evidence, input.store);
+  const index = await readReceiptIndex(() =>
+    indexJournals(input.journal, '', input.evidence, input.store),
+  );
+  if (index === null) return green.steps.map((entry) => entry.step);
+  return brokenReceipts(input, green, steps, current, index, (digest) =>
+    storedRecord(input.evidence, digest),
+  );
+}
+
+export async function readReceiptIndex(read: () => ReturnType<typeof indexJournals>) {
   let index = await read();
   // Another checkout of the clone can be at the beginning of its journal or in the middle of a line.
   for (let look = 1; index === null && look < LOOKS; look += 1) {
     await delay(AGAIN_MS);
     index = await read();
   }
-  if (index === null) return green.steps.map((entry) => entry.step);
+  return index;
+}
+
+/** Delivery has just read every end for the local input check. A full selection
+ * can only name those fresh records. Re-hash their canonical bytes to exclude
+ * any lossy UTF-8 conversion by the journal reader. */
+export async function deliveryReceiptsHold(
+  input: GreenRecordSources,
+  green: GreenRecord,
+  plan: BasePlan,
+  index: readonly IndexedDispatch[],
+) {
+  if (green.approval !== green.scaffold) return false;
+  const fresh = new Map<string, StepRecord>();
+  for (const item of index) {
+    if (item.run === green.run && item.terminal?.entry === 'end')
+      fresh.set(item.terminal.recordDigest, item.terminal.record);
+  }
+  const steps = new Set(plan.steps.map((step) => step.id));
+  const broken = await brokenReceipts(input, green, steps, true, index, async (digest) => {
+    const record = fresh.get(digest);
+    return record && recordDigest(record) === digest ? record : null;
+  });
+  return broken.length === 0;
+}
+
+async function brokenReceipts(
+  input: GreenRecordSources,
+  green: GreenRecord,
+  steps: ReadonlySet<string>,
+  current: boolean,
+  index: readonly IndexedDispatch[],
+  readStep: (digest: string) => Promise<StepRecord | null>,
+): Promise<string[]> {
   const byDispatch = new Map(index.map((entry) => [entry.digest, entry]));
-  const reused = readReuseList(input.journal, green.run);
+  const reused = green.approval === green.scaffold ? null : readReuseList(input.journal, green.run);
   const bound = canonicalJson(green.binding);
   // Several checkouts of one clone share this journal. What one of them runs on another tree, or has
   // not ended yet, says nothing about this one.
@@ -100,7 +142,7 @@ export async function receiptsHold(
     (await judge(entry, entry.step, input.evidence));
   const broken: string[] = [];
   for (const entry of green.steps) {
-    const record = await storedRecord(input.evidence, entry.record);
+    const record = await readStep(entry.record);
     let holds =
       steps.has(entry.step) &&
       record !== null &&
@@ -168,6 +210,22 @@ export async function checkGreenRecord(
   digest: string,
   current = false,
 ): Promise<GreenRecordCheck> {
+  const checked = await checkGreenBinding(input, digest);
+  if (checked.outcome === 'invalid') return checked;
+  const { green, approval, plan } = checked;
+  const broken = await receiptsHold(
+    input,
+    green,
+    new Set(plan.steps.map((step) => step.id)),
+    current && green.approval === green.scaffold,
+  );
+  if (broken.length > 0)
+    return { outcome: 'invalid', reason: 'receipt_broken', detail: broken.sort() };
+  return { outcome: 'valid', green, approval, plan };
+}
+
+/** Binding and coverage only. Receipts still have to hold at the decision. */
+export async function checkGreenBinding(input: GreenRecordSources, digest: string) {
   const invalid = (
     reason: Extract<GreenRecordCheck, { outcome: 'invalid' }>['reason'],
     detail: readonly string[] = [],
@@ -230,12 +288,5 @@ export async function checkGreenRecord(
   ];
   if (uncovered.length > 0 || new Set(named).size !== named.length)
     return invalid('uncovered_step', uncovered);
-  const broken = await receiptsHold(
-    input,
-    green,
-    new Set(plan.steps.map((step) => step.id)),
-    current && full,
-  );
-  if (broken.length > 0) return invalid('receipt_broken', broken);
-  return { outcome: 'valid', green, approval, plan };
+  return { outcome: 'bound', green, approval, plan, scaffold } as const;
 }

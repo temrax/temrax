@@ -29,7 +29,7 @@ import { readStoredRecords, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, recordDigest } from './canonical.ts';
 import { readExecutionRecord, type AnyExecutionRecord } from './execution-record.ts';
 import { changedPaths, isAncestor, type GitRepository } from './git.ts';
-import { loadJournal } from './journal.ts';
+import { loadJournalText, readJournal } from './journal.ts';
 import { scopeCovers } from './scope.ts';
 
 /**
@@ -105,6 +105,26 @@ async function storedText(store: EvidenceStore, digest: string): Promise<string 
   }
 }
 
+/** Check each distinct plan once. The original must still prove its plan in the store. */
+export async function matchingPlans(
+  store: ApprovalStore,
+  digests: readonly string[],
+  plan: BasePlan,
+) {
+  const exact = recordDigest(plan);
+  const matching = new Set([exact]);
+  if (digests.every((digest) => digest === exact)) return matching;
+  const expected = canonicalJson(plan);
+  const others = await readStoredRecords(
+    store,
+    digests.filter((digest) => digest !== exact),
+    'base-plan',
+  );
+  for (const [digest, original] of others)
+    if (canonicalJson({ ...original, base: plan.base }) === expected) matching.add(digest);
+  return matching;
+}
+
 class Unreadable extends Error {}
 const need = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Unreadable();
@@ -123,16 +143,48 @@ export async function indexJournals(
   store: EvidenceStore,
   approvals: ApprovalStore,
 ): Promise<readonly IndexedDispatch[] | null> {
+  return readIndex(root, current, store, approvals);
+}
+
+type DispatchRecords = Omit<IndexedDispatch, 'step' | 'adapter'>;
+interface CheckedRun {
+  readonly text: string;
+  readonly digests: readonly string[];
+  readonly entries: readonly DispatchRecords[];
+}
+
+/** A fallback candidate needs its own fresh check. Only reuse decodes when the
+ * journal still has identical bytes and every named record still hashes correctly. */
+export function deliveryHistory(root: string, store: EvidenceStore, approvals: ApprovalStore) {
+  const runs = new Map<string, CheckedRun>();
+  return () => readIndex(root, '', store, approvals, runs);
+}
+
+async function readIndex(
+  root: string,
+  current: string,
+  store: EvidenceStore,
+  approvals: ApprovalStore,
+  runs?: Map<string, CheckedRun>,
+): Promise<readonly IndexedDispatch[] | null> {
   if (!isAbsolute(root)) return null;
   if (!existsSync(root)) return [];
-  const entries: Omit<IndexedDispatch, 'step' | 'adapter'>[] = [];
+  const entries: DispatchRecords[] = [];
   try {
     for (const name of readdirSync(root).sort()) {
       need(runPattern.test(name) ? name : null);
       if (name === current) continue;
-      const journal = loadJournal(root, name);
+      const contents = loadJournalText(root, name);
+      const prior = runs?.get(name);
+      if (prior?.text === contents) {
+        for (const digest of prior.digests) need(await readEvidence(store, digest));
+        for (const entry of prior.entries) entries.push(entry);
+        continue;
+      }
+      const journal = readJournal(contents, name);
       // A last line without its line end may have been a start: what it said is not known.
       need(journal.torn ? null : journal);
+      const start = entries.length;
       for (const entry of journal.dispatches) {
         const text = need(await storedText(store, entry.dispatch));
         const dispatch = parseVerifyRecord(text, 'dispatch');
@@ -162,6 +214,13 @@ export async function indexJournals(
           terminal,
         });
       }
+      runs?.set(name, {
+        text: contents,
+        entries: entries.slice(start),
+        digests: journal.dispatches.flatMap(({ dispatch, terminal }) =>
+          terminal?.entry === 'end' ? [dispatch, terminal.record, terminal.execution] : [dispatch],
+        ),
+      });
     }
     // The plans come last and together. A run stores its plan before its journal starts, so none is
     // missing because it was asked for too early.

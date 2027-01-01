@@ -55,6 +55,7 @@ import {
   localEvidenceStore,
   mandatoryGroups,
   readApproval,
+  readGreenRecord,
   requiresAllCommands,
   mixedChangeGuard,
   planBinding,
@@ -108,7 +109,6 @@ import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
-  greenBindingTree,
   greenCaseCounts,
   redSteps,
   retriedSteps,
@@ -1581,9 +1581,13 @@ async function operateIn(
           boundLaunchers(candidate.repository, planned.basePlan, profile.tools),
         ),
       );
+      const original =
+        digest &&
+        (await readGreenRecord(localEvidenceStore(places.evidence), digest).catch(() => null));
       if (
         digest &&
-        (await greenBindingTree(places.evidence, digest)) === planned.tree &&
+        original &&
+        original.binding.tree === planned.tree &&
         (!images || images.current(digest)?.base === planned.base) &&
         (!request.reusable || (await request.reusable(digest)))
       ) {
@@ -1591,7 +1595,7 @@ async function operateIn(
           host.write(
             JSON.stringify({ ...(pythonEnvironment ? { pythonEnvironment } : {}), ...omissions }),
           );
-        onOriginal(digest, await greenCaseCounts(places.evidence, digest), planned.head);
+        onOriginal(digest, await greenCaseCounts(places.evidence, original), planned.head);
         return EXIT.passed;
       }
     }
