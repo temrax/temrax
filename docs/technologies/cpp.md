@@ -173,19 +173,12 @@ in `temrax.config.json`.
 
 Use a test preset with a Visual Studio generator. Without a preset the command needs GNU Make and GCC.
 
-The Microsoft compiler starts `vctip.exe`, which sends usage data and keeps running after the build.
-Temrax waits for it until the runtime limit. To keep the compiler from starting it, run this in the
-developer prompt of Visual Studio:
+With Ninja, start Temrax from the developer prompt of Visual Studio.
 
-```sh
-vctip.exe -unstable:mark
-```
-
-This is a setting of your Windows account for this compiler version. Repeat it after an update of
-Visual Studio.
-
-With Ninja, start Temrax from the developer prompt too. Debug builds also start `mspdbsrv.exe`, which
-stays as well. Set `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` to `Embedded` in the preset to avoid it.
+On Windows, the generated `.cmake/temrax-ctest.cmake` sets `MSBUILDDISABLENODEREUSE=1`
+for configuration and the build so MSBuild workers can exit. Tests keep their original environment.
+If an older setup still waits for MSBuild, check the committed script. Running `init` again
+keeps the existing command and script.
 
 To reach **Verified**, assert each result first and report the measured value (never the expected
 text itself) at the end of the test via `TEMRAX_PROOF`. In C++, use the stream insertion operator.
