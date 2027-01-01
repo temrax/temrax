@@ -107,6 +107,20 @@ test('a quoted shell error in output without a report is not a missing tool', ()
   assert.match(hint('/bin/sh: 1: initdb: not found') ?? '', /could not find its tool/u);
 });
 
+test('Windows npm output before a missing runner still calls for dependencies', () => {
+  const hint = (problem: string) =>
+    runCure('red_evidence', [], [command([], 'log', { problems: [problem] })]);
+  const script = '> unit-app@1.0.0 test\n> vitest run\n\n';
+  const english =
+    "'vitest' is not recognized as an internal or external command,\r\noperable program or batch file.";
+  const german =
+    'Der Befehl "vitest" ist entweder falsch geschrieben oder\nkonnte nicht gefunden werden.';
+  for (const error of [english, german]) {
+    assert.equal(hint(script + error), cures.missingCommandTool(true));
+    assert.equal(hint(script + 'AssertionError: expected\n' + error), cures.redCommand);
+  }
+});
+
 test('a project command ignores reasons outside its failed cases', () => {
   const reasons = [
     { name: 'skipped', reason: 'spawn initdb ENOENT' },
