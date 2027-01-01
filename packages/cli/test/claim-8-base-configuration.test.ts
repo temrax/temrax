@@ -91,7 +91,13 @@ test('claim 8 at `temrax verify`: a base configuration of an unknown version sto
       [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
       [
         ...['blocked', 'plan', 'configuration_refused'],
-        { hint: issue?.message ?? baseCure('configuration_refused', { code }), code, ...issue },
+        {
+          hint: issue
+            ? `Temrax cannot use the temrax.config.json of the base commit (invalid_document). Correct it on the default branch first. ${issue.message}`
+            : baseCure('configuration_refused', { code }),
+          code,
+          ...issue,
+        },
       ],
       name,
     );

@@ -14,6 +14,7 @@ import { compileResultSchema, type SchemaTrace } from './schema.ts';
 import {
   ConfigRefusal,
   type ClientAgent,
+  type ConfigIssue,
   type ConfigLayer,
   type ConfigVersion,
   type EvidenceSettings,
@@ -180,15 +181,32 @@ export const mergeGovernanceDefaults: MergeGovernanceSettings = Object.freeze({
   verdict: Object.freeze({ effectLevel: 'observing' }),
 });
 
+function tryIssue(explain: () => ConfigIssue | undefined): ConfigIssue | undefined {
+  try {
+    return explain();
+  } catch {
+    // An explanation is optional. Keep the original refusal if it fails.
+    return undefined;
+  }
+}
+
 function checkUnique(values: readonly string[], place: string): void {
   if (new Set(values).size !== values.length)
-    throw new ConfigRefusal('invalid_document', undefined, listIssue(place));
+    throw new ConfigRefusal(
+      'invalid_document',
+      undefined,
+      tryIssue(() => listIssue(place)),
+    );
 }
 
 /** Sorted by JavaScript string order (UTF-16 code units) and free of duplicates. */
 function checkSortedUnique(values: readonly string[], place: string): void {
   if (!values.every((value, index) => index === 0 || values[index - 1]! < value))
-    throw new ConfigRefusal('invalid_document', undefined, listIssue(place, values));
+    throw new ConfigRefusal(
+      'invalid_document',
+      undefined,
+      tryIssue(() => listIssue(place, values)),
+    );
 }
 
 /** Two refs collide when they are equal or one lies inside the other (Git cannot hold both). */
@@ -478,7 +496,7 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
 
 export function parseConfig(text: string): ConfigLayer {
   const refuse: Refuse = (code, problem) =>
-    new ConfigRefusal(code, undefined, problem && jsonIssue(text, problem));
+    new ConfigRefusal(code, undefined, problem && tryIssue(() => jsonIssue(text, problem)));
   const document = decodeJsonText(text, maximumConfigLength, refuse);
   const version = readSchemaVersion(document, supportedVersions, refuse);
   if (
@@ -492,15 +510,21 @@ export function parseConfig(text: string): ConfigLayer {
     throw new ConfigRefusal(
       'team_check_unknown',
       undefined,
-      allowedIssue(
-        'teamCheck',
-        (version === 10 ? schemaV10 : schemaV11).properties.teamCheck.enum,
-        document.teamCheck,
+      tryIssue(() =>
+        allowedIssue(
+          'teamCheck',
+          (version === 10 ? schemaV10 : schemaV11).properties.teamCheck.enum,
+          document.teamCheck,
+        ),
       ),
     );
   const trace: SchemaTrace = {};
   if (!schemas.get(version)!(document, trace))
-    throw new ConfigRefusal('invalid_document', undefined, schemaIssue(trace));
+    throw new ConfigRefusal(
+      'invalid_document',
+      undefined,
+      tryIssue(() => schemaIssue(trace)),
+    );
   const layer: ConfigLayer = JSON.parse(text);
   checkSectionSemantics(layer);
   return layer;

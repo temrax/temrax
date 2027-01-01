@@ -1525,6 +1525,7 @@ async function operateIn(
     }
   } catch (error) {
     if (error instanceof PlanStopped) {
+      const cure = baseCure(error.stop, error.detail);
       const planHint =
         error.stop === 'unsupported_submodule' && typeof error.detail['hint'] === 'string'
           ? error.detail['hint']
@@ -1539,7 +1540,7 @@ async function operateIn(
           ...(error.skippedCommands.length ? { skippedCommands: error.skippedCommands } : {}),
           ...(planHint === undefined ? {} : { hint: planHint }),
           detail: {
-            hint: error.issue?.message ?? baseCure(error.stop, error.detail) ?? undefined,
+            hint: [cure, error.issue?.message].filter(Boolean).join(' ') || undefined,
             ...error.detail,
           },
         }),

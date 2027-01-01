@@ -159,7 +159,7 @@ function syntaxOffset(text: string, error: SyntaxError): number | undefined {
   for (const { 0: token, index } of text.matchAll(
     /"(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[^ \t\r\n]/gu,
   )) {
-    if (token.length === 1 && !/[\d{}\[\],:]/u.test(token)) {
+    if (/^[^\d{}\[\],:]$/u.test(token)) {
       for (const literal of ['true', 'false', 'null']) {
         if (!literal.startsWith(token)) continue;
         let n = 1;

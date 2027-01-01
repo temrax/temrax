@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
@@ -77,6 +77,13 @@ const cases: [string, string, string, string, RegExp][] = [
     '{\n "schemaVersion": private-text}',
     '{\n "schemaVersion": 11}',
     'line 2, column 19',
+    /Invalid JSON/u,
+  ],
+  [
+    'unquoted astral character before a trailing comma',
+    '{"schemaVersion": 😀,}',
+    '{"schemaVersion": 11}',
+    'line 1, column 19',
     /Invalid JSON/u,
   ],
   [
@@ -206,26 +213,75 @@ test('only names and permitted values reach an explanation', () => {
   }
 });
 
-test('a refusal with no matching explanation keeps the old sentence', async (t) => {
+test('duplicate keys that are not plain or look like secrets are masked', () => {
+  for (const key of ['private.text', 'sk-' + 'x'.repeat(16)]) {
+    const project = `{"schemaVersion":11,"${key}":1,"${key}":2}`;
+    const place = `[key of length ${key.length}]`;
+    assert.throws(() => resolveConfig({ project }), {
+      code: 'invalid_document',
+      issue: { place, message: place + ' is a duplicate key.' },
+      message: 'invalid_document: ' + place + ' is a duplicate key.',
+    });
+  }
+});
+
+async function initRefusal(t: TestContext, project: string) {
   const directory = mkdtempSync(join(tmpdir(), 'temrax-config-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(
-    join(directory, 'temrax.config.json'),
-    '{"schemaVersion":11,"execution":{"slots":{"lanes":2,"load":1}}}',
-  );
+  writeFileSync(join(directory, 'temrax.config.json'), project);
   const lines: string[] = [];
   assert.equal(
     await run(
       ['init', '--repository', directory],
       localHost(directory, (line) => lines.push(line)),
     ),
-    3,
+    EXIT.refused,
   );
-  assert.deepEqual(JSON.parse(lines[0]!), {
+  return JSON.parse(lines[0]!);
+}
+
+test('a fault locating a syntax error keeps the refusal and the old sentence', async (t) => {
+  const project = '{"schemaVersion": private-text}';
+  const matchAll = String.prototype.matchAll;
+  let faults = 0;
+  t.mock.method(String.prototype, 'matchAll', function (this: string, pattern: RegExp) {
+    if (this !== project) return matchAll.call(this, pattern);
+    faults++;
+    throw new RangeError('cannot locate token');
+  });
+  assert.throws(() => resolveConfig({ project }), {
+    name: 'ConfigRefusal',
+    code: 'invalid_json',
+    layer: 'project',
+    message: 'invalid_json',
+  });
+  assert.deepEqual(await initRefusal(t, project), {
     command: 'init',
     exit: 3,
     refusal: 'init_conflict',
     message:
-      'cannot install without changing existing content in temrax.config.json: Correct the configuration (invalid_document) and retry. Check for duplicate JSON keys.',
+      'cannot install without changing existing content in temrax.config.json: Correct the configuration (invalid_json) and retry.',
   });
+  assert.equal(faults, 2);
 });
+
+for (const [name, project] of [
+  [
+    'a refusal with no matching explanation',
+    '{"schemaVersion":11,"execution":{"slots":{"lanes":2,"load":1}}}',
+  ],
+  [
+    'an ambiguous oneOf',
+    '{"schemaVersion":11,"execution":{"resources":[{"name":"db","port":false}]}}',
+  ],
+] as const) {
+  test(name + ' keeps the old sentence', async (t) => {
+    assert.deepEqual(await initRefusal(t, project), {
+      command: 'init',
+      exit: 3,
+      refusal: 'init_conflict',
+      message:
+        'cannot install without changing existing content in temrax.config.json: Correct the configuration (invalid_document) and retry. Check for duplicate JSON keys.',
+    });
+  });
+}
