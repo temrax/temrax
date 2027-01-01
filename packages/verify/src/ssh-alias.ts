@@ -15,7 +15,7 @@ function userEnvironment(repository: string): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
-  // No `ssh` that lies in the checkout is ever started.
+  // No `ssh` of the checkout is found over PATH.
   const isOutside = (folder: string) => {
     const path = relative(repository, resolve(folder));
     return isAbsolute(folder) && (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path));
@@ -51,8 +51,11 @@ export function sshLeadsToGithub(target: GitRepository, host: string, isGit: boo
   if (!/^[A-Za-z0-9][\w.-]*$/u.test(host)) return false;
   try {
     const env = userEnvironment(target.repository);
+    const command = sshCommand(target, env);
+    // PuTTY's programs cannot answer, and TortoisePlink would open a window to say so.
+    if (/plink/iu.test(command)) return false;
     // An alias of Git with "!" runs in the shell and with the PATH of Git, as SSH does for a push.
-    const alias = `alias.temrax-ssh=!${sshCommand(target, env)} -G`;
+    const alias = `alias.temrax-ssh=!${command} -G`;
     const answer = execFileSync(
       target.git,
       ['-c', alias, 'temrax-ssh', `${isGit ? 'git@' : ''}${host}`],
