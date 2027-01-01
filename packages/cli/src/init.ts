@@ -28,7 +28,7 @@ import {
 } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { parseConfig, type TestCommandConfig } from '@temrax/schema/config';
-import { projectLockfile, projectTools } from '@temrax/stack-node';
+import { checkSteps, projectLockfile, projectTools, projectWorkspaces } from '@temrax/stack-node';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -1373,6 +1373,8 @@ function unmatchedSuites(
  * look at the project never stops a setup that names its own commands.
  */
 function replacedSetup(
+  root: string,
+  adapter: 'node' | 'python' | null,
   look: (observed: Observation[]) => ReturnType<typeof recognized>,
   configured: readonly TestCommandConfig[],
 ) {
@@ -1393,6 +1395,13 @@ function replacedSetup(
       );
     const missing = unmatchedSuites({ commands, environment: [] }, configured)?.missing ?? [];
     replaced.push(...missing.map(({ name, cwd }) => place(name, cwd)));
+    // The Node adapter checks the types as well.
+    if (setup === null && adapter === 'node') {
+      const checks = checkSteps({ root, required: [], workspaces: projectWorkspaces(root) });
+      if (checks.outcome === 'found')
+        for (const { command } of checks.steps)
+          replaced.push(place('the type check', posix.dirname(command.args.at(-1)!)));
+    }
     left = notRun.filter((item) => !isLockNotice(item));
     found = left.map(({ technology, folder }) => place(technology, folder));
   } catch (error) {
@@ -1485,7 +1494,12 @@ async function stackSettings(
   if (named)
     return {
       ...withCommands(named, [], { fromCaller: true }),
-      ...replacedSetup((seen) => recognize(root, paths, adapter, host, seen), named.commands),
+      ...replacedSetup(
+        root,
+        adapter,
+        (seen) => recognize(root, paths, adapter, host, seen),
+        named.commands,
+      ),
       files,
     };
   const kept = isFresh ? null : ownCommands(root);

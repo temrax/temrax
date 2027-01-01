@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { project } from './support/init-project.ts';
-import type { Files } from './support/test-command.ts';
+import { commitAll, type Files } from './support/test-command.ts';
 
 const dotnet =
   '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <IsTestProject>true</IsTestProject>\n  </PropertyGroup>\n  <ItemGroup>\n    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />\n    <PackageReference Include="xunit" Version="2.9.2" />\n    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />\n  </ItemGroup>\n</Project>\n';
@@ -215,3 +215,34 @@ for (const { name, files, options, replaced, found = [], covered } of cases)
     assert.match(shown, /Next, review the setup files/u);
     assert.doesNotMatch(JSON.stringify([message, answer.notRun]) + shown, /--test-command/u);
   });
+
+// Not in the table of the order: the Node adapter checks the types beside the tests.
+test('V1.471: the note names the type check that the command replaces', async (t) => {
+  const typescript = {
+    version: '5.9.3',
+    resolved: 'https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz',
+    integrity: `sha512-${Buffer.alloc(64, 7).toString('base64')}`,
+    bin: { tsc: 'bin/tsc' },
+  };
+  const manifest = {
+    scripts: { test: 'node --test' },
+    devDependencies: { typescript: '5.9.3' },
+  };
+  const p = project(t, {
+    'package.json': JSON.stringify(manifest),
+    'package-lock.json': JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': manifest, 'node_modules/typescript': typescript },
+    }),
+    'tsconfig.json': '{}',
+    'cart.test.mjs': 'import test from "node:test"; test("cart", () => {});\n',
+  });
+  // The setup that is there already ends as well.
+  assert.equal((await p.init()).exit, 0);
+  commitAll(p.folder, {});
+  const { exit, answer } = await p.init(
+    ...commandWords('--test-command "npm run own" --test-reports "own.xml"')!,
+  );
+  assert.equal(exit, 0, JSON.stringify(answer));
+  assert.match(answer.message, /would have run javascript in "\.", the type check in "\."\./u);
+});
