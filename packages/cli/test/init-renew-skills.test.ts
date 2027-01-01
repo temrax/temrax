@@ -225,28 +225,6 @@ test('both DEFINE files ask for agreement across places for one choice, includin
   }
 });
 
-test('both DEFINE files ask for the rules of the data, and what a stand-in refuses', () => {
-  for (const { name, text } of defineFiles) {
-    const flat = text.replace(/\s+/gu, ' ');
-    const from = flat.indexOf('4. Ask for the rules of the data.');
-    const step = flat.slice(from, flat.indexOf('5. Account for every promise'));
-    assert.ok(from > 0 && from < flat.indexOf('## A package, such as'), name);
-    for (const part of [
-      'What makes one unique, and what happens to a second one?',
-      'May periods overlap or leave gaps?',
-      'what if something is still open?',
-      'ask about a past day, and which state counts then?',
-      'If the source is silent, choose the simplest rule yourself and record it with the rejected one under "Decisions".',
-      'Ask the owner only if the answer drops or weakens a promise of the source or adds notable cost.',
-      'proves it by a refusal and the nearest valid case.',
-      'Add no rule without a reason in the source.',
-    ])
-      assert.ok(step.includes(part), `${name}: ${part}`);
-    assert.match(flat, /A stand-in for a server refuses in the test what the real one refuses\./u);
-    assert.deepEqual(text.match(/^\d+\. /gmu), ['1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ']);
-  }
-});
-
 test('init refuses an edit to DEFINE from 1.6.4 and renews both untouched copies', async (t) => {
   // SHA-256 of the complete DEFINE file on tag v1.6.4, with LF endings.
   const digest = '690c8571ced1ec58fa837ab6b86c03d754fcd010d506b4349231835ac7ffa56d';

@@ -293,48 +293,13 @@ const define164 = define163
     'Account for every promise of the milestone and every rule under "For every milestone": a package\n   whose check proves it, existing behavior or the remainder with its reason. A numbered point that\n   stands only under "Source" is not covered.',
   );
 
-// Every package can be proven while two records still claim the same days, or a past month changes.
-const define = [
-  [
-    'what it protects.',
-    `what it protects.
+const define = define164.replace(
+  'what it protects.',
+  `what it protects.
    If the same number, list or state appears in several places (page, table, export, message,
    API), say in one statement of \`Check\` that they agree for the same choice. Name the choice and
    its value (such as team Blue) in that statement, including the date if it is in the past.`,
-  ],
-  [
-    '\n4. Account for every promise',
-    `
-4. Ask for the rules of the data. For each thing the milestone stores: What makes one unique, and
-   what happens to a second one? May periods overlap or leave gaps? When a person, a contract or a
-   thing ends, what ends with it, and what if something is still open? Does somebody ask about a
-   past day, and which state counts then? If the source is silent, choose the simplest rule
-   yourself and record it with the rejected one under "Decisions". Ask the owner only if the answer
-   drops or weakens a promise of the source or adds notable cost. Write each answer as a rule into
-   the plan file, with the package whose \`Check\` proves it by a refusal and the nearest valid
-   case. A thing without periods and without an end needs one line. Add no rule without a reason in
-   the source.
-5. Account for every promise`,
-  ],
-  ['\n5. Recommend the first', '\n6. Recommend the first'],
-  ['\n6. Publish the list', '\n7. Publish the list'],
-  [
-    'nearest valid case. If the change touches a `qa.required` path, run `temrax qa`. Each time the\ndraft is open or changed, run\n',
-    'nearest valid case. A stand-in for a server refuses in the test what the real one refuses. If the\nchange touches a `qa.required` path, run `temrax qa`. Each time the draft is open or changed, run\n',
-  ],
-  [
-    ' It notes whose work this is, so that its cost has\na name. Without a local copy use `npx temrax`. If it answers `not_marked`, follow its hint once.\nThen go on, whatever it answers.',
-    ' Without a local copy\nuse `npx temrax`. On `not_marked`, follow its hint once. Always go on.',
-  ],
-  [
-    'If your order already has a draft that nobody is building, continue\nthere. If somebody is building it, stop and say so. If two drafts claim the same package, the\nearlier one keeps it. If',
-    'Continue a draft of your order that nobody is building. If\nsomebody is building it, stop and say so. Of two drafts for one package, the earlier one counts.\nIf',
-  ],
-  [
-    '\n   Correct the open entries that depended on it. Do not bend the packages around a wrong milestone.',
-    '\n   Correct the open entries that depended on it.',
-  ],
-].reduce((text, [before, after]) => text.replace(before!, after!), define164);
+);
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
