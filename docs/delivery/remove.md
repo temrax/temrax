@@ -149,7 +149,8 @@ stay ordinary pull requests.
 ### 2. The refs in your clone
 
 Verification and delivery keep their records in refs below `refs/temrax/`. They exist only in the
-clone that ran Temrax and are never pushed. Linked worktrees share these refs, so running the
+clone that ran Temrax and are never pushed, except for [shared results](configuration-contract.md#share-the-results-of-landed-changes).
+Linked worktrees share these refs, so running the
 command once clears them for all worktrees. See them, then delete them (bash, Git Bash or
 PowerShell). The second command deletes these refs and no other:
 
@@ -157,6 +158,9 @@ PowerShell). The second command deletes these refs and no other:
 git for-each-ref refs/temrax
 git for-each-ref --format="delete %(refname)" refs/temrax | git update-ref --stdin
 ```
+
+If the project shared results, delete them on the server too with
+`git push origin --delete refs/temrax/shared`.
 
 Worktrees that an agent made for its deliveries are ordinary worktrees. `git worktree list` shows
 them.

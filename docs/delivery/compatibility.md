@@ -118,7 +118,8 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 All listed keys are **stable** within their schema version. Start with
 [`schemaVersion` 10](../../packages/schema/config-v10.schema.json) for a project with its own test
 commands, a written list of its agents or reviewers for each author. Use version 11 to
-[reserve the merge for the owner](configuration-contract.md#reserve-the-merge-for-the-owner). The
+[reserve the merge for the owner](configuration-contract.md#reserve-the-merge-for-the-owner) and
+version 12 to [share the results of landed changes](configuration-contract.md#share-the-results-of-landed-changes). The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -156,7 +157,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `mergeGovernance` | `approvers gate verdict` |
 | `mergeGovernance.gate` | `effectLevel` |
 | `mergeGovernance.verdict` | `effectLevel` |
-| `observation` | `destination namespace freeText paths predicate measurementLine collectAfterDelivery` |
+| `observation` | `destination namespace freeText paths predicate measurementLine collectAfterDelivery`, `shareResults` (single-user projects from [v12](../../packages/schema/config-v12.schema.json)) |
 | `execution` | `slots resources` |
 | `execution.slots` | `load lanes exclusive acquisitionDeadlineMs runtimeLimitMs reportIntervalMs cancelWaitMs stateDir` |
 | `execution.resources[]` | `name provider container port image` |
@@ -183,9 +184,9 @@ not on this list.
 <!-- prettier-ignore -->
 | Versions | Record names |
 | --- | --- |
-| v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `delivery-proof`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-step-record`, `verify-step`, `review-round-grant` |
+| v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `delivery-proof`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-step-record`, `verify-step`, `review-round-grant`, `shared-result` |
 | v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `gate-decision`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `verify-result`, `price-catalog` |
-| v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11 | `config` |
+| v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
 | v1, v2, v3 | `result`, `verify-plan-approval` |

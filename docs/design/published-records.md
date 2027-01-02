@@ -24,6 +24,10 @@ binding, round, family and model from the record itself, never from a digest alo
 The list needs configuration version 5, which names the contract store; a configured ref that
 collides with a governance ref refuses (`ref_collision`), as it does for every writer.
 
+The [shared results](../delivery/configuration-contract.md#share-the-results-of-landed-changes) of a
+single-user project in `refs/temrax/shared` are not on this list. They are in the same form, and
+no gate reads them.
+
 **Never published:** the acceptances, the gate
 decisions (they stay local, [gate](gate.md), "No older approval over a newer block"), the review reports below
 `refs/temrax/reports/` (they hold finding text), the evidence and marker stores, the journals and

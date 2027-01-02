@@ -23,6 +23,7 @@ Keep older readers and fixtures.
 | 9 | [API budget policy](../../packages/router/README.md#limits-and-budgets) |
 | 10 | [Test commands of the project](../design/test-commands.md), [agents that work in a client](../../packages/cli/README.md#all-agents-of-a-project), [reviewers for each author](../../packages/cli/README.md#temrax-agents-review), and `review.rounds` up to 50 |
 | 11 | [Reserve the merge for the owner](#reserve-the-merge-for-the-owner) in a single-user project |
+| 12 | [Share the results of landed changes](#share-the-results-of-landed-changes) in a single-user project |
 
 The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`
@@ -52,7 +53,7 @@ on the target branch so `schemaVersion` is `11` and the operation entry reads
 to return to direct delivery.
 
 The target branch decides. A setting added in a pull request takes effect only after
-it lands. Versions 1 through 10 and team mode reject `operation.merge`. In version 11,
+it lands. Versions 1 through 10 and team mode reject `operation.merge`. From version 11,
 omit the field or set it to `"default"` to use the usual delivery path.
 
 Before switching, update the copies of Temrax that read this configuration, including
@@ -70,6 +71,45 @@ If either branch moved, run `temrax deliver` again.
 A handover counts as zero deliveries. After you merge on GitHub, a matching squash,
 merge commit or rebase can count once. Temrax needs evidence tying the landing to
 the checked change and base. A different base cannot inherit the earlier result.
+
+## Share the results of landed changes
+
+The proof of a delivery stays on the computer that delivered it. To let colleagues see what
+was checked, set `schemaVersion` to `12` and `"observation": { "shareResults": true }` in
+`temrax.config.json` on the target branch. It is off by default. Team mode and earlier
+versions reject it.
+
+Everybody who can read the repository can then read the results. Each landed change adds one
+small record to `refs/temrax/shared` on the project's own Git server:
+
+- the landed commit, its base, the tested commit and its files as Git names them
+- the digest of the verification, and whether a review was required and read the request
+- how many criteria were proven by a test, a command or a line in a file, and how many are
+  open, dropped, changed or unreadable
+- the version of Temrax
+
+Names of criteria, expected values, texts, logs, paths, accounts and costs stay on your
+computer. A change counts from the first landing whose base has the switch. Earlier ones are
+never sent.
+
+On a Git server other than GitHub `temrax deliver` shares the result after its push. On GitHub
+the [background collection](needs.md#cost-figures-what-is-opened-processed-and-kept) does. If you turned it off, or you merge yourself or
+through a queue, run `temrax observe --fetch` once the change has landed. The same command
+repeats a result that could not be shared. It never asks for a sign-in, and a landed change
+stays landed.
+
+A colleague runs `temrax observe --fetch`. It names the newest change on the target branch and
+says what the delivering computer reported, `Verified` or checks passed with the proof open, or that
+there is no shared result. Under `shared.changes` the answer lists the results of the newest 50
+changes by commit. A result counts only for the commit it names, with the same files and on a
+base that the branch held before.
+
+A shared result is a report. Everybody who may push can write or remove one. It saves no test
+and no review, counts in no figure, and starts no merge. No shared result says nothing about
+whether a change was checked.
+
+Update every copy of Temrax that reads this configuration first. Versions before 2.0.0 stop
+with `unsupported_version`.
 
 ## Layers and trust
 

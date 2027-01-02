@@ -2145,7 +2145,12 @@ or written (`missing_option`). `observe emit` still needs the repository and the
    live under the external root.
 
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
-configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
+configuration, no telemetry file. Only in a project that
+[shares its results](../../docs/delivery/configuration-contract.md#share-the-results-of-landed-changes)
+does `observe --fetch` also write `refs/temrax/shared`, here and on the project's Git server. The answer then
+has `shared`: `newest` for the newest change on the main line, `changes` with the state (`verified` or
+`open`) of each of the newest 50 changes that has a shared result, `unreadable` when a record could not
+be read, and `waiting` with `trouble` when this computer could not share a result of its own. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
 `report` (the full path of the report for a person), `reportJson` (the full openable path of the same report for programs), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
@@ -2162,7 +2167,8 @@ the report then shows what the journal held; 3 for a refused command line or con
 The report's sections, states and gaps are fixed English identifiers; the observer package's
 README lists them. A display per locale is a later phase.
 
-The observer uses read-only Git commands without transport, user or system configuration.
+The observer uses read-only Git commands without transport, user or system configuration. Only `--fetch`
+reaches the server.
 It checks the usual installation first, then absolute search path entries outside the checkout.
 It skips `node_modules` folders, including those above the checkout. Use `--git` to specify
 a trusted executable for the reads that accept it.

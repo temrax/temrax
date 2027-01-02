@@ -112,6 +112,8 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
   never counts as **Verified**. Any dropped criterion, changed expected value, or result proven by
   a file line instead of a test appears in the same sentence as the word **Verified**. See
   [Criteria and Verified](criteria.md). An ordinary clone does not bring over these local records.
+  If the owner [shares results](configuration-contract.md#share-the-results-of-landed-changes), a colleague reads what the
+  delivering computer reported. That report is no proof and counts for nothing.
   [`temrax verify check`](first-check.md) tries the current checkout and writes no delivery proof.
 - **Milestone acceptance (text rule).** `Verified` applies to a package. Even if every package is
   verified, its criteria may miss a requirement. For example, a report and its export may disagree.

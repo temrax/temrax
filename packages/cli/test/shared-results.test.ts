@@ -175,6 +175,18 @@ test('a checkout whose settings start a program asks no server', async (t) => {
   assert.deepEqual(server.calls, []);
 });
 
+test('a computer that cannot prepare the exchange answers, and nothing is thrown at a delivery', async (t) => {
+  const { host, server, clone } = world(t);
+  const lea = clone('lea');
+  const homeless = { ...host, home: join(host.home, 'missing') };
+  const line = gitServer(host, GIT, ORIGIN);
+  const own = [sharedResult('1')];
+  assert.equal(await exchangeSharedResults(homeless, lea, line, own, 'sha1'), 'local');
+  const broken = { ...host, gitPush: () => ({ run: () => Promise.reject(new Error('no Git')) }) };
+  assert.equal(await exchangeSharedResults(broken, lea, line, own, 'sha1'), 'local');
+  assert.deepEqual(server.calls, []);
+});
+
 test('no line to a server ever asks for a sign-in', async (t) => {
   const { root, host } = makeHost(t);
   const asked = join(root, 'asked');

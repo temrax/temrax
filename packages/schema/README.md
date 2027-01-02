@@ -8,7 +8,7 @@ Versioned JSON schemas and strict parsers for [`temrax`](https://www.npmjs.com/p
 
 - `@temrax/schema`: router result parsers (`parseResult`, `ResultRefusal`) and schemas for [version 1](https://github.com/temrax/temrax/blob/main/packages/schema/result-v1.schema.json) and [version 3](https://github.com/temrax/temrax/blob/main/packages/schema/result-v3.schema.json).
 - `@temrax/schema/work-result`: work-turn result parser (`parseWorkResult`) and [version 2 schema](https://github.com/temrax/temrax/blob/main/docs/design/work-result.md).
-- `@temrax/schema/config`: project configuration parser (`parseConfig`) across `config-v1.schema.json` through `config-v11.schema.json` (including `operation.merge`, `evidence.stack.commands`, `qa.required`, `router.budgetPolicy` and `security.providerData`).
+- `@temrax/schema/config`: project configuration parser (`parseConfig`) across `config-v1.schema.json` through `config-v12.schema.json` (including `observation.shareResults`, `operation.merge`, `evidence.stack.commands`, `qa.required`, `router.budgetPolicy` and `security.providerData`).
 - `@temrax/schema/slot-state`: slot-state parser (`parseSlotState`) and `slot-state-v1.schema.json`.
 - `@temrax/schema/verify`: verification record parser (`parseVerifyRecord`) and schemas for plans, approvals, steps, green records, markers, history indexes and aggregate runs ([verify contracts](https://github.com/temrax/temrax/blob/main/docs/design/verify-contracts.md)).
 - `@temrax/schema/governance`: review verdict, role result, round grant, gate decision and acceptance record parsers ([governance records](https://github.com/temrax/temrax/blob/main/docs/design/governance-records.md)).
