@@ -322,20 +322,13 @@ function titleNumber(subject: string): number | null {
   return number === undefined ? null : Number.parseInt(number, 10);
 }
 
-/** The pull request and latest decision time of each head that the gate decided about, unless two share it. */
-function decidedPulls(
-  decisions: readonly StoredDecision[],
-): ReadonlyMap<string, { readonly pullRequest: number; readonly decidedAt: string | null }> {
+/** The pull request of each head that the gate decided about, unless two share it. */
+function decidedPulls(decisions: readonly StoredDecision[]): ReadonlyMap<string, number> {
   const pulls = Map.groupBy(decisions, ({ head }) => head);
   return new Map(
     [...pulls].flatMap(([head, all]) => {
       const numbers = new Set(all.map(({ pullRequest }) => pullRequest));
-      if (numbers.size !== 1) return [];
-      const decidedAt = all
-        .flatMap(({ decidedAt }) => (decidedAt === null ? [] : [decidedAt]))
-        .toSorted((a, b) => Date.parse(a) - Date.parse(b))
-        .at(-1);
-      return [[head, { pullRequest: all[0]!.pullRequest, decidedAt: decidedAt ?? null }] as const];
+      return numbers.size === 1 ? [[head, all[0]!.pullRequest] as const] : [];
     }),
   );
 }
@@ -405,7 +398,6 @@ export async function readMainLine(
   let totalUnnamed = 0;
   const unnamedThrough = new Map<string, number>();
   let unregistered = 0;
-  const unregisteredPulls = new Set<number>();
   /** The number that the gate or the subject gives a commit, and the gate's decision about it. */
   const identify = ({ commit, tree, parents, subject }: LineCommit, index: number) => {
     // A project with a pattern of its own names a delivery by its first word, which says nothing here.
@@ -422,17 +414,12 @@ export async function readMainLine(
     // judging the merges its subjects name by their single events. The words of the button itself come first:
     // two branches can end on one commit, and then the gate can have looked at it for the other one.
     const button = branch !== null && !LOCAL_MERGE.test(subject);
-    const decidedHead = matcher === null && parents.length === 1 ? pulls.get(commit) : undefined;
-    const certain =
-      own?.pullRequest ??
-      (button ? (pressed ?? pulls.get(branch)?.pullRequest) : undefined) ??
-      decidedHead?.pullRequest;
+    const certain = own?.pullRequest ?? (button ? (pressed ?? pulls.get(branch)) : undefined);
     const known = certain ?? titled ?? undefined;
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
     const pullRequest = own?.pullRequest === null ? null : (known ?? decision?.pullRequest);
-    const decidedAt = own ? null : (decidedHead?.decidedAt ?? null);
-    return { titled, directHead, own, decision, pullRequest, decidedAt };
+    return { titled, directHead, own, decision, pullRequest };
   };
   const identified = commits.map((item, index) =>
     parts.has(item.commit) ? null : identify(item, index),
@@ -444,17 +431,13 @@ export async function readMainLine(
   for (const [index, { commit, tree, parents, committedAt, subject }] of commits.entries()) {
     const found = identified[index];
     if (!found) continue;
-    const { titled, directHead, own, decision, decidedAt } = found;
+    const { titled, directHead, own, decision } = found;
     const number = found.pullRequest ?? null;
     const former = number !== null && index < (first.get(number) ?? 0);
     const pullRequest = former ? undefined : found.pullRequest;
     const base = line.at(-1)?.commit ?? parents[0] ?? null;
     // The marks go by this time, too: the pull request's own commit is written before its landing.
-    const mergedAt = landedAt(
-      { commit, committedAt, titled: titled !== null },
-      decision,
-      decidedAt,
-    );
+    const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
     line.push({ commit, tree, base, mergedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined) totalUnnamed += 1;
     else unnamedThrough.set(commit, totalUnnamed);
@@ -475,10 +458,8 @@ export async function readMainLine(
     if (pullRequest !== null && head !== undefined && head !== commit)
       heads.push({ head, pullRequest, landing: commit });
     const delivery = pullRequest === null ? commit : nameOf(subject, pullRequest, matcher);
-    if (delivery === null) {
-      unregistered += 1;
-      if (pullRequest !== null) unregisteredPulls.add(pullRequest);
-    } else
+    if (delivery === null) unregistered += 1;
+    else
       merges.push({
         delivery,
         commit,
@@ -509,7 +490,6 @@ export async function readMainLine(
       }
     },
     unregistered,
-    unregisteredPulls,
     landings,
     heads,
     witnessedHeads,
@@ -568,12 +548,8 @@ function firstWords(commits: readonly LineCommit[], merges: readonly DeliveryMer
 function landedAt(
   { commit, committedAt, titled }: { commit: string; committedAt: string; titled: boolean },
   decision: MergeDecision | undefined,
-  decidedAt: string | null = null,
 ): string {
-  if (decision === undefined) {
-    if (decidedAt !== null && Date.parse(decidedAt) > Date.parse(committedAt)) return decidedAt;
-    return committedAt;
-  }
+  if (decision === undefined) return committedAt;
   if (decision.head === commit) return decision.decidedAt;
   const later = Date.parse(decision.decidedAt) > Date.parse(committedAt);
   return later && !titled ? decision.decidedAt : committedAt;
