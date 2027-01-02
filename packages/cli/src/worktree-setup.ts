@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readProjectManifest } from '@temrax/core/project-files';
 import { readWorkspaces } from '@temrax/core/workspaces';
@@ -49,26 +49,21 @@ function ignoredFile(main: string, checkout: string, path: string, git: string):
   return true;
 }
 
-// A test tool that cannot load a package says so and names it, or the file it looked for inside
-// node_modules. A message that only mentions a package says nothing about loading it.
-function unloadedPackages(message: string): string[] {
-  const errors =
-    /(?:Failed to resolve (?:entry for package|import)|Cannot find (?:module|package)) ['"]([^'"\n]+)['"]/gu;
-  return Array.from(message.matchAll(errors), (match) => {
-    const wanted = match[1]!.replaceAll('\\', '/');
-    const inside = wanted.split('/node_modules/');
-    if (inside.length === 1) return wanted;
-    const parts = inside.at(-1)!.split('/');
-    return parts.slice(0, parts[0]!.startsWith('@') ? 2 : 1).join('/');
-  });
-}
+// Two kinds of message show that a package was reached and say what is missing: Node names the
+// missing file with its whole path, and Vite names a package whose entry it cannot resolve. A bare
+// name that was not found says only that the package was not reached, which a build does not change.
+const FILE = /Cannot find (?:module|package) ['"]([^'"\n]+)['"]/gu;
+const ENTRY = /Failed to resolve entry for package "([^"\n]+)"/gu;
 
-/** The files a manifest names for loading its package: `exports` of ".", or without it `main`. */
-function entryFiles(manifest: Readonly<Record<string, unknown>>): string[] {
+/**
+ * The files a manifest names for loading: of its root (`exports` of ".", or without `exports`
+ * `main` and `module`), or with `every` of all that it exports.
+ */
+function entryFiles(manifest: Readonly<Record<string, unknown>>, every: boolean): string[] {
   const named: string[] = [];
   const add = (value: unknown): void => {
     if (typeof value === 'string') named.push(value.replace(/^\.\//u, ''));
-    else if (typeof value === 'object' && value !== null && !Array.isArray(value))
+    else if (typeof value === 'object' && value !== null)
       for (const [condition, own] of Object.entries(value)) if (condition !== 'types') add(own);
   };
   const exported = manifest['exports'];
@@ -78,7 +73,7 @@ function entryFiles(manifest: Readonly<Record<string, unknown>>): string[] {
   } else {
     const paths = typeof exported === 'object' && exported !== null && !Array.isArray(exported);
     const subpaths = paths && Object.keys(exported).some((key) => key.startsWith('.'));
-    add(subpaths ? (exported as Record<string, unknown>)['.'] : exported);
+    add(subpaths && !every ? (exported as Record<string, unknown>)['.'] : exported);
   }
   // Without an ending the runtime tries several files, so a missing one says nothing.
   return named.filter(
@@ -86,31 +81,87 @@ function entryFiles(manifest: Readonly<Record<string, unknown>>): string[] {
   );
 }
 
+interface Member {
+  readonly folder: string;
+  readonly name: string;
+  readonly manifest: Readonly<Record<string, unknown>>;
+}
+
+function membersOf(repository: string): Member[] {
+  const workspaces = readWorkspaces(repository);
+  if (workspaces.outcome !== 'found') return [];
+  return workspaces.members.flatMap((folder) => {
+    const manifest = readProjectManifest(join(repository, ...folder.split('/')));
+    const name = manifest?.['name'];
+    return typeof name === 'string' ? [{ folder, name, manifest: manifest! }] : [];
+  });
+}
+
+/** The member and its declared entry file that a missing file with this whole path stands for. */
+function namedFile(repository: string, members: readonly Member[], file: string) {
+  if (!isAbsolute(file)) return;
+  const path = relative(repository, resolve(file));
+  if (isAbsolute(path) || path.split(sep)[0] === '..') return;
+  const parts = path.split(sep);
+  const at = parts.lastIndexOf('node_modules');
+  let member: Member | undefined;
+  let rest: string[];
+  if (at < 0) {
+    member = members.find(({ folder }) => parts.join('/').startsWith(`${folder}/`));
+    rest = member ? parts.slice(member.folder.split('/').length) : [];
+  } else {
+    const end = at + (parts[at + 1]?.startsWith('@') ? 3 : 2);
+    member = members.find(({ name }) => name === parts.slice(at + 1, end).join('/'));
+    rest = parts.slice(end);
+    // Only the link to the member: a copy of the package is not what its build writes.
+    const installed = join(repository, ...parts.slice(0, end));
+    if (
+      !member ||
+      realpathSync.native(installed) !==
+        realpathSync.native(join(repository, ...member.folder.split('/')))
+    )
+      return;
+  }
+  const entry = rest.join('/');
+  return member && entryFiles(member.manifest, true).includes(entry)
+    ? { member, entry }
+    : undefined;
+}
+
 /**
- * A hint only: a test could not load a package of this workspace, and the entry file of that
- * package is missing here and ignored by Git, so it is not built in this folder.
+ * A hint only: a test could not load a package of this workspace, and the entry file that this
+ * needs is missing here and ignored by Git, so the package is not built in this folder.
  */
 export function unbuiltPackage(
   { repository, git }: GitRepository,
   reasons: readonly FailedReason[] | undefined,
 ): string | undefined {
   try {
-    const wanted = new Set(reasons?.flatMap(({ reason }) => unloadedPackages(reason)));
-    if (wanted.size === 0) return;
-    const workspaces = readWorkspaces(repository);
-    if (workspaces.outcome !== 'found') return;
-    for (const member of workspaces.members) {
-      const manifest = readProjectManifest(join(repository, ...member.split('/')));
-      const name = manifest?.['name'];
-      if (typeof name !== 'string' || !wanted.has(name)) continue;
-      for (const entry of entryFiles(manifest!)) {
-        const path = `${member}/${entry}`;
-        if (fileState(repository, join(...path.split('/'))) !== 'absent') continue;
-        checkIgnored(repository, path, git);
-        return `The package "${name}" is not built in this folder: its entry file "${path}" is missing and Git ignores it. Please run the project's build first, then run Temrax again.`;
-      }
-    }
-    return;
+    const messages = reasons?.map(({ reason }) => reason).join('\n') ?? '';
+    const files = Array.from(messages.matchAll(FILE), (match) => match[1]!);
+    const packages = Array.from(messages.matchAll(ENTRY), (match) => match[1]!);
+    if (files.length === 0 && packages.length === 0) return;
+    const members = membersOf(repository);
+    const absent = ({ folder }: Member, entry: string) =>
+      fileState(repository, join(...folder.split('/'), ...entry.split('/'))) === 'absent';
+    const found = [
+      ...files.flatMap((file) => {
+        const named = namedFile(repository, members, file);
+        return named && absent(named.member, named.entry) ? [named] : [];
+      }),
+      // A name alone counts only when no entry of the root is there, whichever one was tried.
+      ...members.flatMap((member) => {
+        if (!packages.includes(member.name)) return [];
+        const entries = entryFiles(member.manifest, false);
+        return entries.length > 0 && entries.every((entry) => absent(member, entry))
+          ? [{ member, entry: entries[0]! }]
+          : [];
+      }),
+    ][0];
+    if (!found) return;
+    const path = `${found.member.folder}/${found.entry}`;
+    checkIgnored(repository, path, git);
+    return `The package "${found.member.name}" is not built in this folder: its entry file "${path}" is missing and Git ignores it. Please run the project's build first, then run Temrax again.`;
   } catch {
     return;
   }
