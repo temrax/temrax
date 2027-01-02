@@ -407,10 +407,9 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   spelling before permitting transmission.
 - **Company-host and setup limits (for later):** Temrax's config-free Git calls ignore
   `safe.directory`, so repositories on network drives or owned by another OS account are refused
-  even when plain `git` works; `TEMRAX_HELPER_STORE` under Windows AppLocker needs Full Control
-  (Modify-only fails ownership checks); `--test-environment NPM_TOKEN` stays refused for credential
-  safety (affecting Yarn 4 `npmAuthToken`); Prettier JSON-specific `overrides` can still differ
-  from generated JSON formatting; and Bun repositories with zero recognized test files refuse with
+  even when plain `git` works; `--test-environment NPM_TOKEN` stays refused for credential safety
+  (affecting Yarn 4 `npmAuthToken`); Prettier JSON-specific `overrides` can still differ from
+  generated JSON formatting; and Bun repositories with zero recognized test files refuse with
   `stack_unknown` instead of emitting a generic Bun command.
 
 ## Routing and observations

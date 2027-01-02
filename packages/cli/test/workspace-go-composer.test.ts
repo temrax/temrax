@@ -501,5 +501,110 @@ test('Composer refuses a mirror of a tracked package from outside and allows loc
   };
   await check('path', 'packages/price');
   await check('zip', 'artifact.zip');
-  await assert.rejects(check('path', other), /shop\/price.*outside this checkout/u);
+  await assert.rejects(
+    check('path', other),
+    /shop\/price.*outside this checkout.*vendor\/shop\/price.*composer install/u,
+  );
 });
+
+const altCases = [
+  'adjacent comment',
+  'adjacent use comment',
+  'double slash in quotes',
+  'linked go.work',
+  'linked go.mod',
+] as const;
+for (const variant of altCases) {
+  test(
+    'Go reads the selected folder through ' + variant,
+    { skip: goOptions.skip || (process.platform === 'win32' && variant.startsWith('linked')) },
+    async (t) => {
+      const price = 'module example.org/price\n\ngo 1.18\n';
+      const cart = 'module example.org/cart\n\ngo 1.18\nrequire example.org/price v1.0.0\n';
+      const { root, other, repository } = shop(t, { 'cart/go.mod': cart, 'price/go.mod': price });
+      writeFileSync(join(other, 'go.mod'), price);
+      const mod = join(repository, 'cart/go.mod');
+      const alternate = join(root, 'with space', 'active.mod');
+      mkdirSync(dirname(alternate));
+      const env: Record<string, string> = { HOME: root, APPDATA: root, USERPROFILE: root };
+      let file = mod;
+      if (variant === 'adjacent use comment') file = join(repository, 'go.work');
+      if (variant === 'linked go.work') {
+        file = join(root, 'active.work');
+        symlinkSync(file, join(repository, 'go.work'));
+      }
+      if (variant === 'linked go.mod') {
+        unlinkSync(mod);
+        file = alternate;
+        symlinkSync(file, mod);
+      }
+      const cwd = dirname(mod);
+      for (const outside of [false, true]) {
+        const suffix = variant.endsWith('comment') ? '//selected' : '';
+        const replacement =
+          variant === 'double slash in quotes'
+            ? outside
+              ? '"../..//other"'
+              : '"..//price"'
+            : outside
+              ? '../../other'
+              : '../price';
+        const content =
+          variant === 'linked go.work' || variant === 'adjacent use comment'
+            ? 'go 1.18\nuse ./cart\nuse ' + (outside ? '../other' : './price')
+            : cart + 'replace example.org/price => ' + replacement;
+        writeFileSync(file, content + suffix + '\n');
+        const result = spawnSync(go!.found, ['list', '-m', '-f', '{{.Dir}}', 'example.org/price'], {
+          cwd,
+          env: {
+            ...stepEnvironment(process.platform, process.env),
+            ...env,
+            GOPROXY: 'off',
+            GOTOOLCHAIN: 'local',
+          },
+          windowsHide: true,
+          timeout: 5000,
+          encoding: 'utf8',
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(
+          realpathSync.native(result.stdout.trim()),
+          realpathSync.native(outside ? other : join(repository, 'price')),
+        );
+        const check = checkModules(
+          { repository, git: gitPath() },
+          [{ name: 'cart', tool: 'go', cwd: 'cart', format: 'go-json', reports: 'stdout' }],
+          env,
+        );
+        if (outside) await assert.rejects(check, /price.*outside this checkout/u);
+        else await check;
+      }
+    },
+  );
+}
+
+test(
+  'duplicate local modules are named without suggesting an invalid go work init',
+  goOptions,
+  async (t) => {
+    const price = 'module example.org/price\n\ngo 1.18\n';
+    const { repository, root, other } = shop(t, {
+      'cart/go.mod': 'module example.org/cart\n\ngo 1.18\n',
+      'price/go.mod': price,
+      'alt-price/go.mod': price,
+    });
+    writeFileSync(join(other, 'go.mod'), price);
+    writeFileSync(join(root, 'go.work'), 'go 1.18\nuse ./repository/cart\nuse ./other\n');
+    await assert.rejects(
+      checkModules({ repository, git: gitPath() }, [
+        { name: 'cart', tool: 'go', cwd: 'cart', format: 'go-json', reports: 'stdout' },
+      ]),
+      (error: Error) => {
+        assert.match(error.message, /"alt-price"/u);
+        assert.match(error.message, /"price"/u);
+        assert.doesNotMatch(error.message, /go work init/u);
+        return true;
+      },
+    );
+  },
+);

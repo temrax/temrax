@@ -37,6 +37,99 @@ function shop(t: TestContext, files: Record<string, string> = {}) {
   return { ...world, other, link, check };
 }
 
+for (const scheme of ['file', 'link'])
+  test(
+    scheme + ': distinguishes a home path from a local path with the same last name',
+    async (t) => {
+      const { repository, other, link, check } = shop(t, {
+        'package.json': '{}',
+        'pnpm-workspace.yaml': "packages:\n- 'packages/*'\n",
+        'packages/cart/package.json': JSON.stringify({
+          name: 'cart',
+          dependencies: { lib: scheme + ':~/lib' },
+        }),
+      });
+      const manifest = join(repository, 'packages/cart/package.json');
+      link(join(repository, 'packages/cart/node_modules/lib'), other);
+      await check();
+      writeFileSync(
+        manifest,
+        JSON.stringify({ name: 'cart', dependencies: { lib: scheme + ':../lib' } }),
+      );
+      await assert.rejects(check(), /lib.*outside this checkout/u);
+    },
+  );
+
+test('an explicit sibling pattern allows only its selected outside packages', async (t) => {
+  const { repository, root, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml':
+      "packages:\n- 'packages/cart'\n- '../sibling/*'\n- '!../sibling/excluded'\n",
+  });
+  const installed = join(repository, 'packages/cart/node_modules', pkg);
+  for (const path of ['sibling/price', 'sibling/excluded', 'other/price']) {
+    const dir = join(root, path);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: pkg }));
+    writeFileSync(join(dir, 'index.js'), 'module.exports = 4;');
+    link(installed, dir);
+    if (path === 'sibling/price') await check();
+    else await assert.rejects(check(), /outside this checkout/u);
+    unlinkSync(installed);
+  }
+});
+
+for (const publish of [false, true])
+  test(
+    'a broken link to missing build output needs a build for ' +
+      (publish ? 'publishConfig.directory' : 'link:'),
+    async (t) => {
+      const version = publish ? 'workspace:*' : 'link:packages/price/dist';
+      const { repository, root, link, check, other } = shop(t, {
+        'package.json': JSON.stringify({ dependencies: { [pkg]: version } }),
+        'packages/cart/package.json': JSON.stringify({
+          name: 'cart',
+          dependencies: { [pkg]: publish ? 'workspace:*' : 'link:../price/dist' },
+        }),
+        'packages/price/package.json': JSON.stringify({
+          name: pkg,
+          ...(publish && { publishConfig: { directory: 'dist' } }),
+        }),
+        'pnpm-workspace.yaml': "packages:\n- 'packages/*'\n",
+      });
+      const output = join(repository, 'packages/price/dist');
+      mkdirSync(output);
+      link(join(repository, 'node_modules', pkg), output);
+      rmdirSync(output);
+      link(join(root, 'node_modules', pkg), other);
+      assert.equal(createRequire(join(repository, 'test.cjs'))(pkg), 5);
+      await assert.rejects(check(), (error: Error) => {
+        assert.match(error.message, /shop\/price.*outside this checkout.*not built.*build first/u);
+        assert.doesNotMatch(error.message, /install/u);
+        return true;
+      });
+      mkdirSync(output);
+      writeFileSync(join(output, 'index.js'), 'module.exports = 4;');
+      await check();
+    },
+  );
+
+test('a pnpm namesake above an unrequested app needs no reinstall here', async (t) => {
+  const { root, repository, link, check } = shop(t, {
+    'packages/server/package.json': '{"name":"server","private":true}',
+    'packages/server/index.js': 'module.exports = 4;',
+  });
+  const stored = join(root, 'node_modules/.pnpm/server@1/node_modules/server');
+  mkdirSync(stored, { recursive: true });
+  writeFileSync(join(stored, 'index.js'), 'module.exports = 5;');
+  const name = join(root, 'node_modules/server');
+  link(name, stored);
+  assert.equal(createRequire(join(repository, 'test.cjs'))('server'), 5);
+  await assert.rejects(check(), /server.*pnpm remove server/u);
+  unlinkSync(name);
+  await check();
+});
+
 test('a shared installation must resolve a workspace package inside this checkout', async (t) => {
   const { root, repository, other, link, check, host, lines } = shop(t);
   const shared = join(root, 'other', 'node_modules');

@@ -339,6 +339,25 @@ async function answered(t: TestContext, runner: string, report: string, linked =
 const junit = (cases: string) =>
   `<testsuites><testsuite name="all">${cases}</testsuite></testsuites>`;
 
+test('only a failure typed cancelledByParent points to the parent in both JUnit answers', async (t) => {
+  const xml = junit(
+    '<testcase name="invoice"><failure type="cancelledByParent" message="cancelled">child stopped</failure></testcase>' +
+      '<testcase name="stock"><failure type="hookFailed">real setup error</failure></testcase>' +
+      '<testcase name="price"><failure type="testCodeFailure">cancelledByParent</failure></testcase>',
+  );
+  const { reasons } = await answered(t, 'node', xml);
+  const read = readReport(junitXml, Buffer.from(xml));
+  assert.equal(read.outcome, 'read');
+  for (const messages of [
+    reasons?.map(({ reason }) => reason),
+    read.cases.map(({ message }) => message),
+  ]) {
+    assert.match(messages?.[0] ?? '', /before hook or an enclosing suite may have failed/u);
+    assert.match(messages?.[0] ?? '', /Run the test file directly[\s\S]*cancelled\nchild stopped/u);
+    assert.deepEqual(messages?.slice(1), ['real setup error', 'cancelledByParent']);
+  }
+});
+
 test('a failure written as an attribute of its case keeps its message', async (t) => {
   const cases =
     '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>';

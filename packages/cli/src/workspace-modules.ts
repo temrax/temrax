@@ -34,61 +34,17 @@ function here(root: string, target: string) {
   return target === root || inCheckout(root, target);
 }
 
-const moduleName = (source: string | null) => /^\s*module\s+"?([^\s"]+)/mu.exec(source ?? '')?.[1];
-
-// Collect possible local folders and line numbers, never decide which version is active.
-function* directives(file: string, base = dirname(file)) {
-  const text = reader(dirname(file))(basename(file));
-  let block = '';
-  for (const [index, raw] of (text ?? '').split(/\r?\n/u).entries()) {
-    const line = raw.replace(/(?:^|\s)\/\/.*$/u, '').trim();
-    if (line === ')') {
-      block = '';
-      continue;
-    }
-    const start = /^(use|replace)\s*\($/u.exec(line);
-    if (start) {
-      block = start[1]!;
-      continue;
-    }
-    const entry = block ? block + ' ' + line : line;
-    const match = /^(?:use|replace\s+"?([^"\s]+)"?(?:\s+\S+)?\s+=>)\s+("[^"]+"|\S+)$/u.exec(entry);
-    if (!match) continue;
-    const path = match[2]!.replace(/^"|"$/gu, '');
-    const folder = resolve(base, path);
-    const target = real(folder);
-    if (!target) continue;
-    const name = match[1] ?? moduleName(reader(target)('go.mod'));
-    if (name) yield { name, target, file, line: index + 1, use: !match[1], folder };
-  }
-}
-
-function* sources(work: string | null, cwd: string, alternate: string | null) {
-  if (!work) {
-    const mod = enclosing(cwd, 'go.mod');
-    if (mod) yield* directives(alternate ?? mod, dirname(mod));
-    return;
-  }
-  for (const source of directives(work)) {
-    yield source;
-    if (source.use) yield* directives(join(source.folder, 'go.mod'));
-  }
-}
-
-// Leave vendor selection to Go. A missing module must not hide the other answers.
-// If the offline question fails, leave the diagnosis to the actual test command.
-function listed(root: string, cwd: string, env: Environment, names: string[], flags: string[]) {
+// All three questions use the same executable, working directory and toolchain
+// selection as the test. On failure the test itself will give Go's diagnosis.
+function goQueries(root: string, cwd: string, env: Environment) {
   const go = programOnPath(process.platform, env['PATH'], 'go', root);
-  if (!go) return [];
-  try {
-    return execFileSync(
-      go.found,
-      ['list', '-m', '-e', ...flags, '-f', '{{.Path}}|{{.Dir}}', '--', ...names],
-      {
+  function ask(args: string[]) {
+    if (!go) return null;
+    try {
+      return execFileSync(go.found, args, {
         cwd,
-        // Go may switch to a newer toolchain on PATH or in the module cache.
-        // Cached toolchains still require checksum verification. Permit cached
-        // answers, with a local file URL so a cache miss cannot contact a server.
+        // Cached toolchains require checksum verification. Permit cached
+        // answers without contacting a server on a cache miss.
         env: {
           ...env,
           GOPROXY: 'off',
@@ -100,11 +56,105 @@ function listed(root: string, cwd: string, env: Environment, names: string[], fl
         killSignal: 'SIGKILL',
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-      },
-    ).split(/\r?\n/u);
-  } catch {
-    return [];
+      });
+    } catch {
+      return null;
+    }
   }
+  const parsed = new Map<string, ReturnType<typeof readManifest>>();
+  function edit(file: string, kind: 'mod' | 'work' = 'mod') {
+    if (!parsed.has(file))
+      parsed.set(
+        file,
+        readManifest(() => ask([kind, 'edit', '-json', file]), file),
+      );
+    return parsed.get(file);
+  }
+  function name(file: string) {
+    const module = edit(file)?.['Module'];
+    if (isRecord(module) && typeof module['Path'] === 'string') return module['Path'];
+    return null;
+  }
+  function listed(names: string[], flags: string[]) {
+    // Preserve automatic vendor mode. A missing dependency must not hide
+    // the other answers.
+    return (
+      ask(['list', '-m', '-e', ...flags, '-f', '{{.Path}}|{{.Dir}}', '--', ...names])?.split(
+        /\r?\n/u,
+      ) ?? []
+    );
+  }
+  return { edit, name, listed };
+}
+
+function goText(file: string) {
+  const source = real(file);
+  return source ? reader(dirname(source))(basename(source)) : null;
+}
+
+// Only Go interprets directives. The original text saves a process for files
+// without local directives and gives a line number when the path is unique.
+function lineOf(text: string, path: string) {
+  const lines = text
+    .split('\n')
+    .flatMap((line, i) =>
+      line.includes(path) || line.includes(JSON.stringify(path)) ? [i + 1] : [],
+    );
+  return lines.length === 1 ? ' at line ' + lines[0] : '';
+}
+
+function sources(
+  go: ReturnType<typeof goQueries>,
+  root: string,
+  work: string | null,
+  cwd: string,
+  alternate: string | null,
+) {
+  const external: { file: string; target: string; name: string; line: string; use: boolean }[] = [];
+  const members = new Set<string>();
+  const mod = enclosing(cwd, 'go.mod');
+  if (mod) members.add(dirname(mod));
+  function replacements(file: string, base = dirname(file)) {
+    const text = goText(file);
+    if (!text?.includes('replace')) return;
+    const rows = go.edit(file, file === work ? 'work' : 'mod')?.['Replace'];
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!isRecord(row) || !isRecord(row['Old']) || !isRecord(row['New'])) continue;
+      const name = row['Old']['Path'],
+        path = row['New']['Path'];
+      if (typeof name !== 'string' || typeof path !== 'string' || row['New']['Version']) continue;
+      const target = real(resolve(base, path));
+      if (target && !here(root, target))
+        external.push({ name, target, file, line: lineOf(text, path), use: false });
+    }
+  }
+  if (!work) {
+    if (mod) replacements(alternate ?? mod, dirname(mod));
+    return { external, members };
+  }
+  replacements(work);
+  const text = goText(work);
+  if (!text?.includes('use')) return { external, members };
+  const uses = go.edit(work, 'work')?.['Use'];
+  if (Array.isArray(uses))
+    for (const entry of uses) {
+      if (!isRecord(entry) || typeof entry['DiskPath'] !== 'string') continue;
+      const path = entry['DiskPath'];
+      // Relative paths belong to the directory of the link, even if go.work
+      // or go.mod is itself a symbolic link.
+      const folder = resolve(dirname(work), path),
+        target = real(folder);
+      if (!target) continue;
+      const file = join(folder, 'go.mod');
+      if (here(root, target)) members.add(target);
+      else {
+        const name = go.name(file);
+        if (name) external.push({ name, target, file: work, line: lineOf(text, path), use: true });
+      }
+      replacements(file);
+    }
+  return { external, members };
 }
 
 // The Go command resolves relative replacements from the module root,
@@ -142,10 +192,15 @@ function ownWorkspace(root: string, modules: Set<string>) {
   const command = 'go work init' + args;
   const init = process.platform === 'win32' ? command : 'GOWORK=off ' + command;
   const set = process.platform === 'win32' ? 'Set GOWORK=off for this command only. ' : '';
-  const exists = real(join(root, 'go.work'));
-  const next = exists
-    ? 'Use the go.work in this checkout with its own module folders.'
-    : `${set}From the root of this checkout run "${init}".${add}`;
+  const existing = real(join(root, 'go.work'));
+  const unlink =
+    existing && !here(root, dirname(existing))
+      ? 'Remove only the go.work link in this checkout. '
+      : '';
+  const next =
+    existing && !unlink
+      ? 'Use the go.work in this checkout with its own module folders.'
+      : `${unlink}${set}From the root of this checkout run "${init}".${add}`;
   return `${next} Clear any GOWORK override before running "temrax verify check".`;
 }
 
@@ -161,26 +216,27 @@ function checkGo(
   const key = JSON.stringify([work ?? cwd, flags]);
   if (seen.has(key)) return;
   seen.add(key);
-  const all = [...sources(work, cwd, alternate)];
-  const external = all.filter(({ target }) => !here(root, target));
+  const go = goQueries(root, cwd, env);
+  const { external, members } = sources(go, root, work, cwd, alternate);
   if (!external.length) return;
-  const read = reader(root);
-  const local = new Map<string, string>();
-  const members = new Set<string>();
-  const module = enclosing(cwd, 'go.mod');
+  const local = new Map<string, string[]>();
+  const folders = new Set<string>();
   for (const file of tracked()) {
     if (posix.basename(file) !== 'go.mod') continue;
-    const name = moduleName(read(file));
-    if (
-      name &&
-      (resolve(root, file) === module || all.some((entry) => entry.use && entry.name === name))
-    )
-      members.add(posix.dirname(file));
-    if (name && external.some((source) => source.name === name))
-      local.set(name, posix.dirname(file));
+    const path = join(root, file);
+    const folder = posix.dirname(file);
+    if (members.has(dirname(path))) folders.add(folder);
+    const text = goText(path);
+    if (!text || !external.some(({ name }) => text.includes(name) || text.includes('\\'))) continue;
+    const name = go.name(path);
+    if (!name || !external.some((entry) => entry.name === name)) continue;
+    if (external.some((entry) => entry.use && entry.name === name)) folders.add(folder);
+    const choices = local.get(name) ?? [];
+    choices.push(folder);
+    local.set(name, choices);
   }
   if (!local.size) return;
-  for (const row of listed(root, cwd, env, [...local.keys()], flags)) {
+  for (const row of go.listed([...local.keys()], flags)) {
     const bar = row.indexOf('|');
     const name = row.slice(0, bar),
       path = row.slice(bar + 1);
@@ -196,20 +252,32 @@ function checkGo(
     if (!source) continue;
     const problem = `Go module ${JSON.stringify(name)} resolves to folder ${JSON.stringify(basename(source.target))} outside this checkout.`;
     const origin = real(source.file);
-    if (origin && !here(root, dirname(origin))) {
+    const outside = origin && !here(root, dirname(origin));
+    const file = outside ? basename(source.file) : relative(root, source.file);
+    const where = `The file ${JSON.stringify(file)}${source.line} is outside this checkout. Leave it unchanged.`;
+    const choices = local.get(name)!;
+    const copies = outside
+      ? [...local].find(([, dirs]) => dirs.length > 1)
+      : choices.length > 1
+        ? ([name, choices] as const)
+        : undefined;
+    if (copies) {
+      const [module, dirs] = copies;
+      throw new CliRefusal(
+        'workspace_outside_checkout',
+        `${problem} ${outside ? where + ' ' : ''}Folders ${dirs.map((dir) => JSON.stringify(dir)).join(', ')} declare ${JSON.stringify(module)}. Choose only one for this checkout's workspace.`,
+      );
+    }
+    if (outside) {
       const advice =
         source.file === alternate
           ? 'Remove the external -modfile override and run "temrax verify check".'
-          : ownWorkspace(root, new Set([...members, local.get(name)!]));
-      throw new CliRefusal(
-        'workspace_outside_checkout',
-        `${problem} The file ${JSON.stringify(basename(source.file))} at line ${source.line} is outside this checkout. Leave it unchanged. ${advice}`,
-      );
+          : ownWorkspace(root, new Set([...folders, ...choices]));
+      throw new CliRefusal('workspace_outside_checkout', `${problem} ${where} ${advice}`);
     }
-    const file = relative(root, source.file);
     throw new CliRefusal(
       'workspace_outside_checkout',
-      `${problem} In ${JSON.stringify(file)} at line ${source.line} select ${JSON.stringify(local.get(name))} from this checkout and run "temrax verify check".`,
+      `${problem} In ${JSON.stringify(file)}${source.line} select ${JSON.stringify(choices[0])} from this checkout and run "temrax verify check".`,
     );
   }
 }
@@ -285,11 +353,11 @@ function checkComposer(root: string, folder: string, tracked: Tracked) {
     if (shared) refuseSharedVendor(vendor);
     const fix =
       source && !here(root, source)
-        ? "Point the path repository and its lock entry at this checkout's package. "
-        : '';
+        ? `Correct the path repository in composer.json and run "composer update ${name}". Remove only ${JSON.stringify(posix.join(dir, name))} in this checkout, leaving any link target untouched. Then run "composer install".`
+        : `Run "composer reinstall ${name}".`;
     throw new CliRefusal(
       'workspace_outside_checkout',
-      `Composer package ${JSON.stringify(name)} comes from folder ${JSON.stringify(basename(foreign))} outside this checkout. ${fix}In ${JSON.stringify(folder)} run "composer reinstall ${name}".`,
+      `Composer package ${JSON.stringify(name)} comes from folder ${JSON.stringify(basename(foreign))} outside this checkout. Work in ${JSON.stringify(folder)}. ${fix}`,
     );
   }
 }
