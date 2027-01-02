@@ -19,6 +19,8 @@ export interface ProofRecord {
     readonly state: 'proven' | 'open' | 'dropped';
     readonly by: 'test' | 'check' | 'file' | null;
   }[];
+  /** Reason given with `Criterion none: <reason>` when a landed change intentionally names no criterion. */
+  readonly none?: string | null;
 }
 
 export type OpenLanding =
