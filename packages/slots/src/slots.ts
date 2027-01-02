@@ -804,6 +804,13 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       }
       const job = { generation: ticket.generation, token: ticket.token };
       let jobRecorded = false;
+      let retried = false;
+      // A retry spends the run's one chance. Both sides of it read the authoritative hold.
+      const checkRetry = async () => {
+        retried = true;
+        const { hold } = await own();
+        return hold.cancel === null && sameJob(hold.job, job);
+      };
       let stop = startFailed;
       const started = Date.now();
       let nextReport = started + slots.reportIntervalMs;
@@ -865,7 +872,9 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           ? undefined
           : stop
             ? supervisor.cancel(ticket)
-            : supervisor.inspect(ticket);
+            : !retried && supervisor.inspectWaiting
+              ? await supervisor.inspectWaiting(ticket, deadline, checkRetry)
+              : supervisor.inspect(ticket);
         if (state !== undefined && isTerminal(state)) {
           terminal = state;
           break;

@@ -75,6 +75,12 @@ export interface HostSupervisor {
    */
   start(jobDirectory: string, command: Command, requestId?: string): Promise<Ticket>;
   inspect(ticket: Ticket): State;
+  /** Normal slot waits alone may repeat one missed ownership read while the same job is wanted. */
+  inspectWaiting?(
+    ticket: Ticket,
+    deadline: number,
+    current: () => Promise<boolean>,
+  ): Promise<State>;
   cancel(ticket: Ticket): State;
   /**
    * Whether a job this process started plainly still runs, so that an inspection could not tell
@@ -332,6 +338,7 @@ export const hostSupervisor: HostSupervisor =
           return windows.start(jobDirectory, command, requestId);
         },
         inspect: windows.inspect,
+        inspectWaiting: windows.inspectWaiting,
         cancel: windows.cancel,
         seenRunning: windows.seenRunning,
         recover: windows.recover,

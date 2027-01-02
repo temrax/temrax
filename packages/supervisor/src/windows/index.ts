@@ -27,7 +27,8 @@ import {
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
-import { checkOwnedFolder } from './folders.ts';
+import { checkOwnedFolder, FOLDER_TIMEOUT_MS } from './folders.ts';
+import { StorageTimeout } from './storage-reader.ts';
 import {
   checkedWindowsHelper,
   chooseVersion,
@@ -424,28 +425,85 @@ export function diagnose(slot: string): SlotDiagnosis {
     };
   }
 }
-export function reap(ticket: Ticket): State {
+function inspectionFailure(error: unknown): State {
+  return error instanceof HelperFailure
+    ? unknown('helper-failed', error)
+    : unknown('record-unreadable');
+}
+
+function inspectOwned(ticket: Ticket): State {
+  if (!validTicket(ticket)) return unknown('invalid-ticket');
   let state: State;
   try {
-    // The job directory is checked at every call, as before.
-    checkOwnedFolder(ticket.slot);
-    state = validTicket(ticket) ? inspectRecorded(ticket) : unknown('invalid-ticket');
+    state = inspectRecorded(ticket);
   } catch (error) {
-    // A helper that cannot be built or run answers nothing about the job: unproven, cause kept.
-    state =
-      error instanceof HelperFailure
-        ? unknown('helper-failed', error)
-        : unknown('record-unreadable');
+    state = inspectionFailure(error);
   }
-  // The job's first helper failure, recorded once in its generation folder, is the cause.
-  return validTicket(ticket) ? withFirstCause(directory(ticket), state) : state;
+  return withFirstCause(directory(ticket), state);
 }
 const validTicket = (t: Ticket) =>
   typeof t.slot === 'string' &&
   Number.isSafeInteger(t.generation) &&
   t.generation >= 1 &&
   nonce.test(t.token);
+export function reap(ticket: Ticket): State {
+  try {
+    checkOwnedFolder(ticket.slot);
+  } catch (error) {
+    const state = inspectionFailure(error);
+    return validTicket(ticket) ? withFirstCause(directory(ticket), state) : state;
+  }
+  return inspectOwned(ticket);
+}
 export const inspect = reap;
+
+function currentRequest(ticket: Ticket): boolean {
+  const folder = directory(ticket);
+  return (
+    generations(ticket.slot, 'latest').at(-1) === ticket.generation &&
+    requestAt(folder)?.token === ticket.token &&
+    !isStopRequested(folder, ticket.token)
+  );
+}
+
+/** Only the slot wait can repeat the ownership read, before inspection or cause persistence. */
+export async function inspectWaiting(
+  ticket: Ticket,
+  deadline: number,
+  current: () => Promise<boolean>,
+): Promise<State> {
+  try {
+    checkOwnedFolder(ticket.slot);
+  } catch (error) {
+    const failed = inspectionFailure(error);
+    if (!validTicket(ticket)) return failed;
+    const keep = () => withFirstCause(directory(ticket), failed);
+    if (!(error instanceof HelperFailure) || error.record.outcome !== 'helper_start_failed')
+      return keep();
+    const { cause } = error.record;
+    if (
+      !(error instanceof StorageTimeout) &&
+      !(cause.call === 'owner-check' && cause.code === 'ETIMEDOUT')
+    )
+      return keep();
+    try {
+      if (!(deadline - Date.now() > FOLDER_TIMEOUT_MS)) return keep();
+      if (error instanceof StorageTimeout) await error.retire();
+      if (!(await current()) || deadline - Date.now() <= FOLDER_TIMEOUT_MS) return keep();
+      checkOwnedFolder(ticket.slot);
+      if (!currentRequest(ticket) || Date.now() >= deadline) return keep();
+      // Read only. Neither seal nor cleanup can be decided by a delayed observation.
+      const state = inspectRecorded(ticket, false);
+      if (!(await current()) || !currentRequest(ticket) || Date.now() >= deadline) return keep();
+      if (state.state === 'unconfirmed' && state.reason !== 'writer-outstanding') return keep();
+      return withFirstCause(directory(ticket), state);
+    } catch {
+      // A second miss, refusal or unreadable hold leaves the first failure and the hold intact.
+      return keep();
+    }
+  }
+  return inspectOwned(ticket);
+}
 /**
  * Whether a job this process started plainly still runs: its keeper lives and has published nothing
  * about an end, so an inspection could not answer more. A wait asks this between inspections. It
