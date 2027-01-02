@@ -3,6 +3,7 @@
 import { posix } from 'node:path';
 import {
   accountForRepositoryTests,
+  coverageContext,
   standaloneSuiteTitles,
   type ObservedPreset,
   type RefusedPreset,
@@ -15,7 +16,8 @@ import * as elixir from './elixir.ts';
 import * as go from './go.ts';
 import * as java from './java.ts';
 import * as javascript from './javascript.ts';
-import { onlyNames } from './javascript-project.ts';
+import { keysOfNote, onlyNames } from './javascript-project.ts';
+import { extractRunScript, jsCommandCoversFile, jsCommandTargetDir } from './account-coverage.ts';
 import * as php from './php.ts';
 import * as python from './python.ts';
 import * as ruby from './ruby.ts';
@@ -80,6 +82,50 @@ export interface FoundProject {
 const inTests = /^tests?\/[^/]*$/u;
 export interface TestsNotRun extends NotRun {
   readonly technology: string;
+}
+
+const originalNotice = new WeakMap<TestsNotRun, { note: NotRun; folder: string }>();
+
+/** A saved plan can add its own commands. Reuse the preset's names, grouping and file checks. */
+export function savedPlanOmissions(
+  notes: readonly TestsNotRun[],
+  inferred: ReadonlySet<TestsNotRun>,
+  configured: readonly PresetCommand[],
+  paths: readonly string[],
+  read: (path: string) => string | null,
+): TestsNotRun[] {
+  if (!notes.length) return [];
+  const ctx = coverageContext(paths, read);
+  const pytest = configured.map((command) =>
+    python.savedPytestSelection(command, ctx.pathSet, read),
+  );
+  const scripts = configured.map((command) => ({
+    folder: jsCommandTargetDir(command, ctx),
+    key: extractRunScript(command.tool, command.args ?? [])?.scriptKey,
+  }));
+  const left: TestsNotRun[] = [];
+  for (const entry of notes) {
+    const source = originalNotice.get(entry);
+    if (source && keysOfNote(source.note).length) {
+      const runs = (key: string) =>
+        scripts.some((script) => script.folder === entry.folder && script.key === key);
+      for (const part of javascript.missingScripts(source.note, runs)) {
+        left.push({
+          ...entry,
+          reason: inFolder(part.reason, source.folder),
+        });
+      }
+    } else if (entry.technology === 'Python' && source && source.note.folder !== '.') {
+      if (!pytest.some((selects) => selects?.(entry.folder))) left.push(entry);
+    } else if (
+      entry.technology === 'JavaScript' &&
+      inferred.has(entry) &&
+      !configured.some((command) => jsCommandCoversFile(command, entry.file, ctx, 'require-match'))
+    ) {
+      left.push(entry);
+    }
+  }
+  return left;
 }
 
 interface FoundMetadata {
@@ -302,6 +348,7 @@ export function notingNotRun(
                 existing.reason === entry.reason,
             )
           ) {
+            originalNotice.set(entry, { note, folder });
             notRun.push(entry);
             if (onlyNames.has(note)) onlyNames.add(entry);
           }
