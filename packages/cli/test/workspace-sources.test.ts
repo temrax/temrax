@@ -287,17 +287,22 @@ test('a partial pnpm install can leave another importer using the checkout above
   await check();
 });
 
-function nestedShop(t: TestContext, files: Record<string, string> = {}) {
+function nestedShop(
+  t: TestContext,
+  files: Record<string, string> = {},
+  installation: 'own' | 'shared' | 'absent' = 'own',
+) {
   const { repository, check, link } = shop(t, files);
   const nested = join(repository, 'nested');
   git(repository, ['worktree', 'add', '--quiet', '--detach', nested, 'HEAD']);
   const local = join(nested, 'packages/price');
   const outer = join(repository, 'packages/price');
-  const installed = join(nested, 'node_modules', pkg);
-  link(installed, local);
   link(join(repository, 'node_modules', pkg), outer);
+  if (installation === 'own') link(join(nested, 'node_modules', pkg), local);
+  if (installation === 'shared')
+    link(join(nested, 'node_modules'), join(repository, 'node_modules'));
   const load = createRequire(join(nested, 'packages/cart/test.cjs'));
-  return { local, outer, installed, load, check: () => check(nested) };
+  return { local, outer, load, check: () => check(nested) };
 }
 
 test('require skips a local manifest when only the outer package has an index', async (t) => {
@@ -313,9 +318,22 @@ test('require skips a local manifest when only the outer package has an index', 
   await check();
 });
 
+for (const installation of ['shared', 'absent', 'own'] as const)
+  test('subpath-only package, installation = ' + installation, async (t) => {
+    const { local, load, check } = nestedShop(
+      t,
+      { 'packages/price/lib/a.js': 'module.exports = 5;' },
+      installation,
+    );
+    writeFileSync(join(local, 'lib/a.js'), 'module.exports = 4;');
+    assert.equal(load(pkg + '/lib/a'), installation === 'own' ? 4 : 5);
+    if (installation === 'own') await check();
+    else await assert.rejects(check(), /shop\/price.*outside this checkout.*npm install/u);
+  });
+
 for (const kind of ['subpath', 'application', 'types'])
   test('no root entry in either checkout for the ' + kind + ' package', async (t) => {
-    const { local, outer, installed, load, check } = nestedShop(t, {
+    const { local, outer, load, check } = nestedShop(t, {
       'packages/price/package.json': JSON.stringify({
         name: pkg,
         ...(kind === 'types' && { types: './index.d.ts' }),
@@ -332,8 +350,6 @@ for (const kind of ['subpath', 'application', 'types'])
     }
     if (kind === 'subpath') assert.equal(load(pkg + '/lib/a'), 4);
     assert.throws(() => load(pkg), { code: 'MODULE_NOT_FOUND' });
-    await check();
-    unlinkSync(installed);
     await check();
   });
 

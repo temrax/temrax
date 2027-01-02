@@ -315,6 +315,10 @@ function workspaceInstallations(
         // Only a broken link on this importer's path in this checkout counts.
         if (target === null) member = true;
         else if (isInside(checkout, target.missingEntry)) missingEntry = true;
+        // An outer package can supply a subpath without an index. Only after
+        // a local manifest did we come here looking just for the root entry.
+        else if (!missingEntry)
+          return member ? { dir, target: target.missingEntry, local, missingEntry } : undefined;
       }
       if (dir === dirname(dir) || (!member && dir === checkout)) return;
     }
