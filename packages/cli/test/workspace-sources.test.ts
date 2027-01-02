@@ -195,6 +195,65 @@ test('a command below a workspace root checks that installation, including its m
   await check();
 });
 
+test('pnpm ignores an unrequested member above a nested worktree', async (t) => {
+  const { root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'packages/cart/package.json': '{"name":"cart"}',
+  });
+  link(join(root, 'node_modules', pkg), other);
+  await check();
+});
+
+test('pnpm checks declarations at the root and in members before using an ancestor', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'packages/cart/package.json': '{"name":"cart"}',
+  });
+  link(join(root, 'node_modules', pkg), other);
+  for (const folder of ['.', 'packages/cart']) {
+    const file = join(repository, folder, 'package.json');
+    for (const field of [
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+      'peerDependencies',
+    ]) {
+      writeFileSync(file, JSON.stringify({ name: 'consumer', [field]: { [pkg]: 'workspace:*' } }));
+      await assert.rejects(check(), /shop\/price.*in "\.\.".*pnpm install/u);
+    }
+    writeFileSync(file, '{}');
+  }
+});
+
+test('pnpm accepts a registry version of a member in the global virtual store', async (t) => {
+  const { repository, root, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\nenableGlobalVirtualStore: true\n",
+    'packages/cart/package.json': JSON.stringify({
+      name: 'cart',
+      dependencies: { [pkg]: '^1.0.0' },
+    }),
+  });
+  const installed = join(root, 'store', 'links', 'price', 'node_modules', pkg);
+  mkdirSync(installed, { recursive: true });
+  writeFileSync(join(installed, 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }));
+  link(join(repository, 'packages/cart/node_modules', pkg), installed);
+  await check();
+});
+
+test('pnpm follows a shared node_modules through to the other worktree source', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+  });
+  const shared = join(root, 'other', 'node_modules');
+  link(join(shared, pkg), other);
+  link(join(repository, 'packages/cart/node_modules'), shared);
+  await assert.rejects(check(), /shop\/price.*packages\/cart.*folder "price".*pnpm install/u);
+});
+
 test('pnpm resolves a member at the importer before looking above the checkout', async (t) => {
   const { repository, root, other, link, check } = shop(t, {
     'package.json': '{}',

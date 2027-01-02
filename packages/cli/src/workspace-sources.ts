@@ -2,7 +2,7 @@
 // to an ordinary dependency says nothing about which checkout the tests import.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { GitRepository } from '@temrax/verify';
@@ -47,14 +47,19 @@ function entries(folder: string): string[] {
   }
 }
 
+const dependencyFields = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+];
+
 function explicitPath(manifest: Manifest | null, name: string) {
-  return ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].some(
-    (field) => {
-      const deps = manifest?.[field];
-      const value = isRecord(deps) ? deps[name] : undefined;
-      return typeof value === 'string' && /^(?:file|link):/u.test(value);
-    },
-  );
+  return dependencyFields.some((field) => {
+    const deps = manifest?.[field];
+    const value = isRecord(deps) ? deps[name] : undefined;
+    return typeof value === 'string' && /^(?:file|link):/u.test(value);
+  });
 }
 
 // Go selects the nearest go.work, including one ignored by Git. An external module
@@ -211,16 +216,24 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     manifest,
     above: false,
   }));
-  // Node continues above the workspace, even above this checkout. Only names
-  // missing at the workspace root can be supplied by those ancestors.
+  // pnpm need not link a member that nobody requests. Only look above the
+  // workspace for declared members we have not found inside it.
+  const missing = new Set<string>();
+  for (const folder of ['.', ...folders]) {
+    const manifest = manifests.get(folder);
+    for (const field of dependencyFields) {
+      const deps = manifest?.[field];
+      if (!isRecord(deps)) continue;
+      for (const name of Object.keys(deps)) if (names.has(name)) missing.add(name);
+    }
+  }
   for (let dir = join(checkout, base); dir !== dirname(dir); dir = dirname(dir))
     places.push({
-      folder: base,
+      folder: relative(checkout, dirname(dir)).split(sep).join('/') || '.',
       modules: join(dirname(dir), 'node_modules'),
       manifest: null,
       above: true,
     });
-  const missing = new Set(names);
   for (const { folder, modules, manifest, above } of places) {
     if (above && !missing.size) break;
     const installed = entries(modules).flatMap((entry) =>
@@ -240,6 +253,8 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     );
     for (const { name, target } of links) {
       if (!target || target === checkout || isInside(checkout, target)) continue;
+      // Installed copies in a shared store also resolve outside this checkout.
+      if (target.split(sep).includes('node_modules')) continue;
       const manager = classifyPackageManager(paths, read, root, folders);
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const install =
