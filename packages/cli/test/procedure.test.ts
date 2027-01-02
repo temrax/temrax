@@ -80,8 +80,9 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   );
   assert.match(
     defineSkill,
-    /Result names start with a-z and use only a-z, 0-9, - or _ \(1-64 characters, no dots\)\./u,
+    /Result names start with a-z and use only a-z, 0-9, - or _ \(1-64 characters, no dots\); expected values are plain single-line text up to 200 characters \(no quotes, line breaks or JSON\)\./u,
   );
+  assert.ok(skill.includes('plain single-line value, no quotes or JSON, max 200 chars'));
   assert.match(
     defineSkill,
     /On GitHub, each time this pull request is open or changed, run `temrax observe session --role architect --pull-request <number>`/u,

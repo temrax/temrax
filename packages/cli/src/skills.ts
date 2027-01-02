@@ -329,7 +329,7 @@ const define = beforeAcceptance
   )
   .replace(
     'On a Git server other than GitHub the message of the first, empty commit takes the place of the\ndraft. Push the branch.',
-    'On a Git server other than GitHub the message of the first, empty commit takes the place of the\ndraft. Result names start with a-z and use only a-z, 0-9, - or _ (1-64 characters, no dots). Push the branch.',
+    'On a Git server other than GitHub the message of the first, empty commit takes the place of the\ndraft. Result names start with a-z and use only a-z, 0-9, - or _ (1-64 characters, no dots); expected values are plain single-line text up to 200 characters (no quotes, line breaks or JSON). Push the branch.',
   )
   .replace(
     'the refusal with its reason and the\nnearest valid case.',
@@ -493,7 +493,7 @@ Other Git servers: continue on the pushed draft branch and land with \`temrax de
 Read package, milestone, shared rules, decisions, sources; tick only \`- [x] delivered: <provider>\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
-\`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).
+\`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`; plain single-line value, no quotes or JSON, max 200 chars).
 Copy a message or number the user gave exactly as written. Measure in the running program, not at a helper. To prove absence, first send it through.
 Let the test assert the result, then report the measured value under that name on its last line.
 Report what the test measured, never the expected text itself.
