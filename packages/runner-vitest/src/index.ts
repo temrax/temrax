@@ -14,6 +14,7 @@
 import { globSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import type {
   InventoryFile,
@@ -287,6 +288,26 @@ function readListing(bytes: Uint8Array, root: string, exact = false): Listed {
   return { cases, files, identities: available ? identities : null, byFile };
 }
 
+const withoutControls = (name: string) => name.replaceAll(/[\x00-\x08\x0b\x0c\x0e-\x1f]/gu, '');
+
+/**
+ * Vitest writes a name into its JUnit report without the colour codes that its listing and its JSON
+ * results keep: Vitest 3 drops the control characters alone, Vitest 5 the whole sequences. This maps
+ * each such written form of a case identity back to that identity. A form that is an identity
+ * itself, or that two of them would take, maps to none, so two tests never become one.
+ */
+function writtenForms(identities: ReadonlySet<string>): ReadonlyMap<string, string | null> {
+  const forms = new Map<string, string | null>();
+  for (const key of identities) {
+    const [file, name] = JSON.parse(key) as [string, string];
+    if (withoutControls(name) === name) continue;
+    const written = [name, stripVTControlCharacters(name)].map(withoutControls);
+    for (const form of new Set(written.map((title) => identity(file, title))))
+      forms.set(form, identities.has(form) || forms.has(form) ? null : key);
+  }
+  return forms;
+}
+
 /** How a case ended, in the classes the JUnit report and the JSON results share. */
 type Ending = 'passed' | 'failed' | 'skipped';
 /** A case's identity with how it ended. */
@@ -380,6 +401,10 @@ export function readVitestEvidence(input: {
     if (error instanceof JUnitRefusal) throw new VitestReportRefusal('unreadable_report');
     throw error;
   }
+  const results = readResults(input.results, input.root);
+  // A skipped case is in no listing; the JSON results have it under its own name.
+  const named = [...results.keys()].map((entry) => (JSON.parse(entry) as [string, Ending])[0]);
+  const forms = writtenForms(new Set([...listed.cases.keys(), ...named]));
   const reported = new Map<string, number>();
   const passed = new Map<string, number>();
   const outcomes = new Map<string, number>();
@@ -392,7 +417,8 @@ export function readVitestEvidence(input: {
     if (!members.has(file)) throw new VitestReportRefusal('foreign_file');
     const ending = nativeOutcome('vitest', testcase);
     if (ending === null) throw new VitestReportRefusal('unreadable_report');
-    const key = identity(file, testcase.name);
+    const written = identity(file, testcase.name);
+    const key = forms.get(written) ?? written;
     add(reported, key);
     const tally = tallies.get(file) ?? { cases: 0, failed: 0, skipped: 0 };
     tally.cases += 1;
@@ -419,7 +445,6 @@ export function readVitestEvidence(input: {
   // The JSON results must be the JUnit report case by case and ending by ending; only a failing
   // case of the report may be missing from them (Vitest writes a file that fails to load as a
   // failing case of the report and as no case of the results).
-  const results = readResults(input.results, input.root);
   for (const key of new Set([...results.keys(), ...outcomes.keys()])) {
     const inResults = results.get(key) ?? 0;
     const inReport = outcomes.get(key) ?? 0;

@@ -693,3 +693,48 @@ test('a Vitest 5.1.2 list agrees with four independently named results and rejec
     code: 'unreadable_listing',
   });
 });
+
+test('a coloured name is its own test in both ways Vitest writes it, and never two in one', (t) => {
+  const root = project(t, toy());
+  const green = '\u001b[32msame';
+  const red = '\u001b[31msame';
+  // Each row: the listed names, the names in the report, then the names the results have.
+  const run = (listed: readonly string[], written: readonly string[], failing?: string) => {
+    const ending = (name: string) => (name === failing ? 'failed' : 'passed');
+    return read(root, {
+      listing: listing(
+        root,
+        listed.map((name) => ['src/a.test.ts', name] as const),
+      ),
+      report: junit({
+        'src/a.test.ts': written.map((name, at) => [name, ending(listed[at]!)] as const),
+      }),
+      outputs: [
+        jsonResults(root, {
+          'src/a.test.ts': listed.map((name) => [name, ending(name)] as const),
+        }),
+      ],
+      exit: failing === undefined ? 0 : 1,
+    }).cases;
+  };
+  const both = { total: 2, passed: 2, failed: 0, skipped: 0 };
+  // Vitest 3 leaves the digits of the sequence, Vitest 5 drops it whole.
+  assert.deepEqual(run([green, 'plain'], ['[32msame', 'plain']), both);
+  assert.deepEqual(run([green, 'plain'], ['same', 'plain']), both);
+  assert.deepEqual(run([green, red], ['[32msame', '[31msame']), both);
+  assert.deepEqual(run(['same', green], ['same', '[32msame']), both);
+  assert.deepEqual(run([green, 'plain'], ['same', 'plain'], green), {
+    total: 2,
+    passed: 1,
+    failed: 1,
+    skipped: 0,
+  });
+  // Written alike, they cannot be told apart: refused, as before.
+  for (const listed of [
+    [green, red],
+    ['same', green],
+  ])
+    assert.throws(() => run(listed, ['same', 'same']), { code: 'listing_mismatch' });
+  // A name that only differs in its text is still another test.
+  assert.throws(() => run([green], ['other']), { code: 'listing_mismatch' });
+});
