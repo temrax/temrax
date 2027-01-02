@@ -89,6 +89,7 @@ test('each command describes its own syntax without touching the host', async (t
     review: 'status',
     gate: '--pull-request',
     host: 'mark-personal',
+    clean: '--apply',
   };
   const lines: string[] = [];
   const names = Array.from(USAGE.matchAll(/^  ([a-z]+) +/gmu), (row) => row[1]);

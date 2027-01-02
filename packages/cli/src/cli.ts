@@ -20,6 +20,7 @@ import { CliRefusal, EXIT, heldCode } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
+import { clean } from './clean.ts';
 import { route } from './route.ts';
 import { sayProgress } from './progress.ts';
 import { markCaller, showsWork } from './session-mark.ts';
@@ -44,6 +45,7 @@ const COMMANDS = {
   review: reviewCommand,
   gate: gateCommand,
   host: hostCommand,
+  clean,
 } as const;
 
 type CommandName = keyof typeof COMMANDS;
@@ -90,6 +92,8 @@ Copy a message or number the user gave exactly as written. Never report the expe
     'temrax review <status|run|authorize> [options]\nInspect or run the next review that the pull request of this checkout needs, or allow one extra check at the terminal. No option is needed.\nName another pull request with --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role>. See temrax review run --help.\nFor an extra review with the original request, use temrax review authorize --request-file <file> and supply the same words to temrax review run.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
+  clean:
+    'temrax clean [--apply] [--older-than <days>]\nPreview or remove old redundant files in ~/.temrax (superseded reports, old session marks, old verify notes, failed helper builds). Proofs, journals, verification evidence and active job folders are kept.',
 } satisfies Record<CommandName, string>;
 
 const VERIFY_CHECK_HELP = `temrax verify check [options]
@@ -208,6 +212,7 @@ export const USAGE = [
   '  gate     decide a pull request, report it and merge it when the gate allows; accept surfaces;',
   '           choose the contract and check the records to publish',
   "  host     mark this host personal for named providers' subscriptions, or unmark it",
+  '  clean    preview or remove old redundant files in ~/.temrax while keeping proofs and journals',
   '',
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');
