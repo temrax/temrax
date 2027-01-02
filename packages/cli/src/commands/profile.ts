@@ -26,6 +26,7 @@ import { nonExecutableWrapperNotes } from '../wrapper-mode-note.ts';
 import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
+import { pythonFolders } from '../python-checkout.ts';
 import {
   checkedPathPython,
   isLinkedWorktree,
@@ -298,6 +299,10 @@ export function resolveConfiguredCommand(input: {
     start = program?.found ?? wrapperScript(host, candidate.repository, command, own, skipped);
     file = program?.file ?? null;
   }
+  const folders =
+    pythonTool || tool === 'pytest' || tool === 'uv' || tool === 'poetry' || tool === 'hatch'
+      ? pythonFolders(candidate, start, environment, pythonTool ? 'python' : tool, cwd)
+      : [];
   if (host.platform === 'win32' && isWindowsScript(start)) {
     const folder = state.replaceAll('/', sep);
     const unsafe = args.find((arg) =>
@@ -315,6 +320,7 @@ export function resolveConfiguredCommand(input: {
     format: command.format,
     reports,
     git: candidate.git,
+    ...(folders.length ? { pythonFolders: folders } : {}),
     ...(protectIndex ? { protectIndex: true } : {}),
   };
   const resolved: ToolCommand = {

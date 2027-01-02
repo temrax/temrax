@@ -100,7 +100,7 @@ function unknownReason(
     return context?.unrecordedResults ? `${said} ${unrecordedSentence}` : said;
   }
   const them = `the verified ${changes(verified.length)}`;
-  if (verified.some((item) => Object.keys(item.cost.gaps).length > 0))
+  if (isPartlyPriced(verified))
     return `The usage recorded for ${them} has no known price or no token counts.`;
   return figures.unattributed.valued > 0
     ? `Sessions of this project were found, but none can be tied to ${them}.`
@@ -149,6 +149,11 @@ function price(rows: readonly Entry[], divisor = 1) {
   });
 }
 
+/** As in the report, where an amount with a call without a price or token counts is `partial`. */
+const isPartlyPriced = (rows: readonly Entry[]) =>
+  rows.some(({ cost }) => Object.keys(cost.gaps).length > 0);
+const partialOf = (rows: readonly Entry[]) => (isPartlyPriced(rows) ? ' (partial)' : '');
+
 /** Whether a record is missing that could hold a cost. An unknown time touches no amount. */
 const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
   !Object.values(coverage.sources).every(Boolean) ||
@@ -162,9 +167,9 @@ function isWithoutCriterion(proof: ReturnType<typeof proofOf>): boolean {
 }
 
 function spentWithout(lost: readonly Entry[], more: string) {
-  const amount = price(lost);
+  const amount = price(lost.filter(({ cost }) => cost.valued > 0));
   if (!amount) return '';
-  const said = `${amount}${more} went into ${lost.length} ${changes(lost.length)} that did not land verified.`;
+  const said = `${amount}${more}${partialOf(lost)} went into ${lost.length} ${changes(lost.length)} that did not land verified.`;
   return said[0]!.toUpperCase() + said.slice(1);
 }
 
@@ -184,8 +189,8 @@ function spentWithoutCriterion(
   const unpriced = total - planned.length;
   const said =
     unpriced > 0
-      ? `${amount}${more} went into ${planned.length} of ${total} ${changes(total)} without a criterion (cost unknown for ${unpriced}).`
-      : `${amount}${more} went into ${total} ${changes(total)} without a criterion.`;
+      ? `${amount}${more}${partialOf(planned)} went into ${planned.length} of ${total} ${changes(total)} without a criterion (cost unknown for ${unpriced}).`
+      : `${amount}${more}${partialOf(planned)} went into ${total} ${changes(total)} without a criterion.`;
   return { text: said[0]!.toUpperCase() + said.slice(1), priced: true };
 }
 
@@ -200,7 +205,9 @@ function earlierLine(
     return `${count} earlier ${changes(count)} ${count === 1 ? 'is' : 'are'} not in this figure.`;
   const priced = earlier.filter((item) => item.cost.valued > 0);
   const amount = price(priced, priced.length);
-  const figure = amount ? `${amount} over ${priced.length} ${changes(priced.length)}` : 'unknown';
+  const figure = amount
+    ? `${amount}${partialOf(priced)} over ${priced.length} ${changes(priced.length)}`
+    : 'unknown';
   return `Cost per change with passed checks${since ? ' before 1.6' : ''}: ${figure}.`;
 }
 
@@ -217,7 +224,7 @@ export function outcomeLine(
   const openUnverified = open.filter((item) => !isWithoutCriterion(proofOf(item, proofs)));
   const planned = withoutCriterion.filter((item) => item.cost.valued > 0);
   const lost = [...openUnverified, ...(groups.get(undefined) ?? [])].filter(
-    (item) => item.cost.valued > 0,
+    (item) => item.cost.valued > 0 || isPartlyPriced([item]),
   );
   const counted = verified.filter((item) => item.cost.valued > 0);
   const amount = price(counted, counted.length);
@@ -268,7 +275,7 @@ function costLine(
   const missing = [
     ...(left > 0 ? [`the cost of ${left} more verified ${changes(left)} is unknown`] : []),
     ...(unwritten > 0 ? [`the cost of writing ${unwritten} ${changes(unwritten)} is unknown`] : []),
-    ...(counted.some((item) => Object.keys(item.cost.gaps).length > 0)
+    ...(isPartlyPriced(counted)
       ? ['part of the usage has no known price or no token counts']
       : verified.some(lacksCostData)
         ? ['part of the recorded data is missing']

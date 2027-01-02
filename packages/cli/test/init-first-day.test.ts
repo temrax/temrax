@@ -323,7 +323,7 @@ test('a section whose words were changed is refused with the two ways on, and bo
   assert.equal(p.answer().refusal, 'init_conflict');
   assert.match(
     p.answer().message,
-    /was edited\. Restore it from Git, or delete it from the start mark to the end mark, and run temrax init again$/u,
+    /was edited\. Restore it from Git, or delete it from the start mark to the end mark and commit the removal\. Then run temrax init again$/u,
   );
   assert.equal(p.read('AGENTS.md'), edited);
 
