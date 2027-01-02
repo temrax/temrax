@@ -83,7 +83,7 @@ test('counts that contradict each other, other lengths and other bytes are refus
   for (const other of [
     fraction,
     text.replace('"test":4,', ''),
-    text.replace('"test":4,', '').replace('"open":0', '"open":0,"test":4'),
+    text.replace('"test":4,', '').replace('"unreadable":0', '"unreadable":0,"test":4'),
     text + '\n',
     ' ' + text,
     JSON.stringify(example),

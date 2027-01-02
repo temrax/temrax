@@ -373,6 +373,31 @@ export async function fetchGithubCommit(
   return fetchOne(repository, commit, programs, github, 'github.com', true);
 }
 
+/**
+ * How Git reaches the project on GitHub: with the sign-in that the GitHub CLI holds and no other
+ * program, and without ever asking anybody.
+ */
+export function githubLine(
+  gh: string | undefined,
+  github: string | null,
+  host: string,
+  more: readonly string[] = [],
+) {
+  // As in every other Git call of the observer: no variable points Git at another repository.
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !/^(?:(?:GIT|GCM)_|GH_HOST$|SystemRoot$)/iu.test(name),
+    ),
+  );
+  const { remote, settings } = source(github, host);
+  const configured = [...SETTINGS, ...settings, ...more].flatMap((setting) => ['-c', setting]);
+  return {
+    remote,
+    args: [...configured, ...signIn(gh)],
+    env: { ...environment, ...ALONE, GIT_NO_LAZY_FETCH: '1' } as NodeJS.ProcessEnv,
+  };
+}
+
 function fetchOne(
   repository: string,
   refspec: string,
@@ -381,22 +406,10 @@ function fetchOne(
   host: string,
   commitOnly = false,
 ): Promise<boolean> {
-  // As in every other Git call of the observer: no variable points Git at another repository.
-  const environment = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !/^(?:(?:GIT|GCM)_|GH_HOST$|SystemRoot$)/iu.test(name),
-    ),
-  );
-  const { remote, settings } = source(github, host);
   const integrity = commitOnly ? ['transfer.fsckObjects=true', 'http.followRedirects=false'] : [];
-  const configured = [...SETTINGS, ...settings, ...integrity].flatMap((setting) => ['-c', setting]);
-  const args = [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec];
-  const env = {
-    ...environment,
-    ...ALONE,
-    GIT_NO_LAZY_FETCH: '1',
-    ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}),
-  };
+  const line = githubLine(gh, github, host, integrity);
+  const args = [...line.args, 'fetch', ...ONE_BRANCH, line.remote, refspec];
+  const env = { ...line.env, ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}) };
   return whileChanging(() => spawnBoundedGitFetch(git, args, repository, env, timeoutMs));
 }
 

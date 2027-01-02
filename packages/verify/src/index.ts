@@ -338,3 +338,10 @@ export {
 } from './history.ts';
 export { approveFailures, readKnownFailures, type FailureCheck } from './known-failing.ts';
 export { proposeFailures, type FailureProposal } from './failure-proposal.ts';
+
+export {
+  addSharedResults,
+  readSharedResults,
+  sharedResultRef,
+  type SharedResults,
+} from './shared-results.ts';
