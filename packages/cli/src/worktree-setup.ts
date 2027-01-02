@@ -10,9 +10,12 @@ import { mainCheckoutFolder } from './observe-root.ts';
 function missingNames(message: string) {
   const errors =
     /(?:ENOENT: no such file or directory, open |FileNotFoundError: \[Errno 2\] No such file or directory: )([^\r\n]*)|java\.nio\.file\.NoSuchFileException: ([^\r\n]+)/gu;
-  return Array.from(message.matchAll(errors), (match) =>
-    match[1] === undefined ? match[2] : /^'([^']+)'$/u.exec(match[1])?.[1],
-  );
+  return Array.from(message.matchAll(errors), (match) => {
+    if (match[1] === undefined) return match[2];
+    // Node wraps the first copy in [Error [ERR_TEST_FAILURE]: ...] { before repeating the cause.
+    const path = match[0].startsWith('ENOENT:') ? match[1].replace(/\] \{$/u, '') : match[1];
+    return /^'([^']+)'$/u.exec(path)?.[1];
+  });
 }
 
 // Stop before following a link, including a directory junction.
