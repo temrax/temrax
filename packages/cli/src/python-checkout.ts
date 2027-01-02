@@ -47,7 +47,14 @@ function sitePackages(cwd: string, executable: string, env: Environment, tool: s
   if (!versions.length) return;
   // Conda can link python3.1 to the same library as python3.10 or later.
   const folders = new Set(versions.map((name) => realpathSync.native(join(lib, name))));
-  const version = folders.size === 1 ? versions[0]! : basename(realpathSync.native(executable));
+  if (folders.size === 1) return join(lib, versions[0]!, 'site-packages');
+  // A launcher such as pytest has no Python version in its own filename.
+  const python =
+    tool === 'python'
+      ? executable
+      : ['python', 'python3'].map((name) => join(prefix, 'bin', name)).find(existsSync);
+  if (!python) return;
+  const version = basename(realpathSync.native(python));
   if (versions.includes(version)) return join(lib, version, 'site-packages');
 }
 

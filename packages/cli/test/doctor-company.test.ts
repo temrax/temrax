@@ -3,8 +3,10 @@
 // program in the user's folder. The words of Windows are the ones printed in the trials of V1.192;
 // folders are invented.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { helperDiagnosis } from '../src/doctor.ts';
@@ -63,6 +65,62 @@ test('a refused folder on a disk of the computer keeps the advice about its righ
   assert.match(step, /^Check write access by other accounts/u);
   assert.ok(step.includes('X:\\invented\\.temrax\\state'));
 });
+
+for (const [refusedStep, right] of [
+  ['create', 'the right to create folders there'],
+  ['/reset', 'the right to change permissions and take ownership there'],
+  ['/setowner', 'the right to change permissions and take ownership there'],
+] as const)
+  test(
+    `doctor names the private folder and the missing right, and no other path (${refusedStep})`,
+    { skip: process.platform !== 'win32' },
+    async (t) => {
+      const { home, host, lines } = makeHost(t);
+      const folder = join(home, '.temrax');
+      fs.rmSync(folder, { recursive: true, force: true });
+      const { mkdtempSync } = fs;
+      const { execFileSync } = childProcess;
+      t.mock.method(fs, 'mkdtempSync', (prefix: string, ...more: []) => {
+        if (refusedStep !== 'create' || !prefix.endsWith('.temrax-'))
+          return mkdtempSync(prefix, ...more);
+        const message = `EPERM: operation not permitted, mkdtemp '${prefix}XXXXXX'`;
+        throw Object.assign(new Error(message), { code: 'EPERM', errno: -4048 });
+      });
+      t.mock.method(
+        childProcess,
+        'execFileSync',
+        (file: string, args: string[], options: object) => {
+          if (args[1] !== refusedStep) return execFileSync(file, args, options);
+          const stderr = `${args[0]}: Access is denied.\r\n`;
+          throw Object.assign(new Error('denied'), { status: 5, stderr });
+        },
+      );
+      syncBuiltinESMExports();
+      t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+      await run(['doctor'], host);
+      const texts: string[] = [];
+      const answer = JSON.parse(lines.at(-1)!, (_key, value: unknown) => {
+        if (typeof value === 'string') texts.push(value);
+        return value;
+      });
+      const refused = `Temrax could not make the private folder ${folder}. `;
+      const steps = texts.filter((text) => text.startsWith(refused));
+      assert.equal(steps.length, 1, lines.at(-1));
+      assert.ok(steps[0]!.includes(right), steps[0]);
+      assert.doesNotMatch(steps[0]!, /sandbox|Check write access/u);
+      const helper = answer.checks.find(({ id }: { id: string }) => id === 'native.helper').detail
+        .helper;
+      assert.equal(helper.cause.status, refusedStep === 'create' ? null : 5);
+      assert.equal(helper.cause.code, refusedStep === 'create' ? 'EPERM' : null);
+      const others = texts
+        .map((text) => text.replaceAll(folder, ''))
+        .filter((text) => /[A-Z]:[\\/]|\.temrax-/iu.test(text));
+      assert.deepEqual(others, []);
+    },
+  );
 
 test('a program that Windows refuses to start gets the two ways out', () => {
   const program = 'X:\\invented\\.temrax\\helpers\\win32-x64-python\\build\\python.exe';
