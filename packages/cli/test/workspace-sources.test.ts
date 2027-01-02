@@ -337,6 +337,53 @@ for (const kind of ['subpath', 'application', 'types'])
     await check();
   });
 
+const resolutionCases = [
+  ['exports', false, 'outer'],
+  ['exports', true, 'outer'],
+  ['exports', 0, 'outer'],
+  ['exports', 1, 'outer'],
+  ['exports', -0.5, 'outer'],
+  ['exports', null, 'outer'],
+  ['exports', '', 'ERR_INVALID_PACKAGE_TARGET'],
+  ['exports', './rate.js', 'local'],
+  ['exports', {}, 'ERR_PACKAGE_PATH_NOT_EXPORTED'],
+  ['exports', { '.': './rate.js' }, 'local'],
+  ['exports', [], 'ERR_PACKAGE_PATH_NOT_EXPORTED'],
+  ['exports', ['./rate.js'], 'local'],
+  ['main', false, 'outer'],
+  ['main', true, 'outer'],
+  ['main', 1, 'outer'],
+  ['main', null, 'outer'],
+  ['main', {}, 'outer'],
+  ['main', [], 'outer'],
+  ['main', '', 'outer'],
+  ['main', './rate.js', 'local'],
+  ['main', './lib', 'local index'],
+] as const;
+
+for (const [field, value, expected] of resolutionCases)
+  test('require with ' + field + ' = ' + JSON.stringify(value), async (t) => {
+    const { local, outer, load, check } = nestedShop(t);
+    writeFileSync(join(local, 'package.json'), JSON.stringify({ name: pkg, [field]: value }));
+    writeFileSync(join(local, 'rate.js'), 'module.exports = "local";');
+    mkdirSync(join(local, 'lib'));
+    writeFileSync(join(local, 'lib/index.js'), 'module.exports = "local index";');
+    writeFileSync(join(outer, 'index.js'), 'module.exports = "outer";');
+    if (expected.startsWith('ERR_')) assert.throws(() => load(pkg), { code: expected });
+    else assert.equal(load(pkg), expected);
+    if (expected === 'outer') await assert.rejects(check(), /shop\/price.*[Bb]uild.*main/u);
+    else await check();
+  });
+
+for (const broken of ['local', 'outer'])
+  test('require stops at a broken ' + broken + ' package.json', async (t) => {
+    const { local, outer, load, check } = nestedShop(t);
+    writeFileSync(join(broken === 'local' ? local : outer, 'package.json'), '{');
+    writeFileSync(join(outer, 'index.js'), 'module.exports = "outer";');
+    assert.throws(() => load(pkg), { code: 'ERR_INVALID_PACKAGE_CONFIG' });
+    await check();
+  });
+
 for (const field of ['main', 'exports'])
   test('a missing file named by ' + field + ' stops Node at the local package', async (t) => {
     const { outer, load, check } = nestedShop(t, {

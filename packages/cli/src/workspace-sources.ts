@@ -217,7 +217,8 @@ async function isFile(path: string) {
 
 // Only a dangling link (null) is evidence of a deleted member. Remember a
 // manifest without an entry so we can explain why require searched further.
-type PackageTarget = string | null | { missingEntry: string };
+const invalidManifest = Symbol('invalid package.json');
+type PackageTarget = string | null | { missingEntry: string } | typeof invalidManifest;
 async function packageTarget(
   path: string,
   members: ReadonlyMap<string, Manifest>,
@@ -228,9 +229,18 @@ async function packageTarget(
     if (entry?.isSymbolicLink()) return null;
     return;
   }
-  const manifest = members.get(target) ?? readManifest(reader(target), 'package.json');
+  const known = members.get(target);
+  const text = known ? null : reader(target)('package.json');
+  const manifest = known ?? readManifest(() => text, 'package.json');
+  if (text !== null && !manifest) return invalidManifest;
   const main = manifest?.['main'];
-  if ((typeof main === 'string' && main) || manifest?.['exports'] != null) return target;
+  const exports = manifest?.['exports'];
+  if (
+    (typeof main === 'string' && main) ||
+    typeof exports === 'string' ||
+    (typeof exports === 'object' && exports !== null)
+  )
+    return target;
   for (const file of ['index.js', 'index.json', 'index.node']) {
     if (await isFile(join(target, file))) return target;
   }
@@ -298,6 +308,8 @@ function workspaceInstallations(
       const found = (await installedAt(dir)).get(name);
       if (found) {
         const { target, local } = found;
+        // Node reports the parse error before trying an index or another installation.
+        if (target === invalidManifest) return;
         if (typeof target === 'string')
           return member ? { dir, target, local, missingEntry } : undefined;
         // Only a broken link on this importer's path in this checkout counts.
