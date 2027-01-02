@@ -398,15 +398,18 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
     const locked = lockedCheckoutPath(host, rest, error);
-    if (locked !== null)
+    if (locked !== null) {
+      const subcommands = KNOWN_SUBCOMMANDS[name as CommandName];
+      const invoked = rest[0] && subcommands?.has(rest[0]) ? `${name} ${rest[0]}` : name;
       return refusal(
         host,
         new CliRefusal(
           locked === 'temrax.config.json' ? 'configuration_refused' : 'file_locked',
-          lockedProjectFileAdvice(locked),
+          lockedProjectFileAdvice(locked, invoked),
         ),
         name,
       );
+    }
     // Of what the system said only a code of this closed list is named, never a path or a message.
     const code = heldCode(error);
     // Only Temrax's own folder in the user's home is named.

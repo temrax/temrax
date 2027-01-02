@@ -1531,6 +1531,7 @@ async function operateIn(
       profile,
       profileDigest,
       places,
+      command: `verify ${operation}`,
     });
     // These operations do not run admitPlan. Refuse before a listing loads candidate code
     // or an approval reaches the store, including for the predicted merge.
@@ -1821,7 +1822,7 @@ async function operateIn(
       (verification.result.reason === 'dirty_tree' ||
         verification.result.reason === 'stale_plan' ||
         verification.result.reason === 'no_results')
-        ? lockedProjectFileAdvice(busy)
+        ? lockedProjectFileAdvice(busy, `verify ${operation}`)
         : undefined;
     // Said here for every red or stopped run in which a command of the project was dispatched.
     const leftRunning =

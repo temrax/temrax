@@ -1061,7 +1061,7 @@ async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Pr
   const busy = difference === 'dirty_tree' ? lastBusyRead() : null;
   let hint: string;
   if (busy !== null) {
-    hint = lockedProjectFileAdvice(busy);
+    hint = lockedProjectFileAdvice(busy, 'deliver');
   } else if (difference === 'dirty_tree_line_endings') {
     hint = treeDifferenceHint(difference, null);
   } else {

@@ -112,7 +112,7 @@ export async function confirm<R extends ConfirmRequest>(
         const busy = lastBusyRead();
         throw new CliRefusal(
           'unsupported_submodule',
-          busy === null ? issue.hint : lockedProjectFileAdvice(busy),
+          busy === null ? issue.hint : lockedProjectFileAdvice(busy, 'verify confirm'),
         );
       }
       return await run(

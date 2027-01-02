@@ -105,7 +105,7 @@ test(
       assert.equal(blocked.line.reason, 'dirty_tree');
       assert.equal(
         blocked.line.hint,
-        'Another program is using src/value.txt. Close that program or try again.',
+        'Another program is using src/value.txt. Close that program or try again later with "temrax verify run" and the same options.',
       );
       assert.ok(!JSON.stringify(blocked.line).includes(world.root));
     } finally {
@@ -142,7 +142,7 @@ test(
       assert.equal(blocked.line.reason, 'dirty_tree');
       assert.equal(
         blocked.line.hint,
-        'Another program is using src/alias.txt. Close that program or try again.',
+        'Another program is using src/alias.txt. Close that program or try again later with "temrax verify run" and the same options.',
       );
     } finally {
       await release();
@@ -195,7 +195,7 @@ test(
       assert.equal(blocked.line.reason, 'unsupported_submodule');
       assert.equal(
         blocked.line.hint,
-        'Another program is using libs/sub/lib.txt. Close that program or try again.',
+        'Another program is using libs/sub/lib.txt. Close that program or try again later with "temrax verify run" and the same options.',
       );
     } finally {
       await release();
@@ -261,7 +261,7 @@ if (!existsSync(go)) {
     assert.equal(blocked.line.reason, 'stale_plan', JSON.stringify(blocked.line));
     assert.match(
       String(blocked.line.hint),
-      /^Another program is using src\/value\.txt\. Close that program or try again\./u,
+      /^Another program is using src\/value\.txt\. Close that program or try again later with "temrax verify run" and the same options\./u,
     );
     assert.doesNotMatch(String(blocked.line.hint), /Tests changed tracked files/u);
   },
@@ -284,16 +284,16 @@ test(
     const cfgPath = join(repository, 'temrax.config.json');
     const releaseCfg = await holdExclusively(cfgPath);
     try {
-      for (const cmd of [
-        ['verify', 'check', ...args],
-        ['init', '--repository', repository],
-      ]) {
-        assert.equal(await run(cmd, host), EXIT.refused, lines.at(-1));
+      for (const [cmd, expectedCommand] of [
+        [['verify', 'check', ...args], 'temrax verify check'],
+        [['init', '--repository', repository], 'temrax init'],
+      ] as const) {
+        assert.equal(await run([...cmd], host), EXIT.refused, lines.at(-1));
         const answer = JSON.parse(lines.at(-1)!);
         assert.equal(answer.refusal, 'configuration_refused');
         assert.equal(
           answer.message,
-          'Another program is using temrax.config.json. Close that program or try again.',
+          `Another program is using temrax.config.json. Close that program or try again later with "${expectedCommand}" and the same options.`,
         );
         assert.ok(!lines.at(-1)!.includes(root));
       }
@@ -314,7 +314,7 @@ test(
       assert.equal(answer.refusal, 'file_locked');
       assert.equal(
         answer.message,
-        'Another program is using package.json. Close that program or try again.',
+        'Another program is using package.json. Close that program or try again later with "temrax init" and the same options.',
       );
       assert.ok(!lines.at(-1)!.includes(root));
     } finally {

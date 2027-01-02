@@ -731,6 +731,7 @@ async function withCheckout<T>(
   commit: string,
   base: string,
   run: (checkout: GitRepository) => Promise<T>,
+  command = 'gate',
 ): Promise<T> {
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
@@ -751,7 +752,7 @@ async function withCheckout<T>(
       const busy = lastBusyRead();
       throw new CliRefusal(
         'unsupported_submodule',
-        busy === null ? issue.hint : lockedProjectFileAdvice(busy),
+        busy === null ? issue.hint : lockedProjectFileAdvice(busy, command),
       );
     }
     return await run({
@@ -1064,7 +1065,8 @@ async function decide(
     resetBusyRead();
     if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
       const busy = lastBusyRead();
-      if (busy !== null) throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busy));
+      if (busy !== null)
+        throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busy, 'deliver'));
       const cure = await untrackedCure(delivery.repository, expected.head);
       const changed = 'The checkout changed after verification.';
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);

@@ -269,6 +269,8 @@ export interface PlanInput {
    * read from `candidate`.
    */
   readonly checkout?: string;
+  /** Command name for lock advice when a submodule file is held on Windows. */
+  readonly command?: string;
 }
 
 const refusals = [VerifyRefusal, ConfigRefusal];
@@ -564,7 +566,9 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     const busy = lastBusyRead();
     throw new PlanStopped(
       'unsupported_submodule',
-      busy === null ? issue : { ...issue, hint: lockedProjectFileAdvice(busy) },
+      busy === null
+        ? issue
+        : { ...issue, hint: lockedProjectFileAdvice(busy, input.command ?? 'verify run') },
     );
   }
   const prepared = input.profile.commandChange;

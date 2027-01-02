@@ -1,4 +1,5 @@
 import type { ConfigIssue } from '@temrax/schema/config';
+import { temraxCommand } from './cli-name.ts';
 
 // The exit codes of every command. A caller tells a technical completion apart from the domain
 // answer it carries: a finished review that requests changes is not a blocked job, and neither is
@@ -36,8 +37,8 @@ export class CliRefusal extends Error {
 }
 
 /** Use the known project name, never the operating system's path or error text. */
-export function lockedProjectFileAdvice(name: string): string {
-  return `Another program is using ${name}. Close that program or try again.`;
+export function lockedProjectFileAdvice(name: string, command: string): string {
+  return `Another program is using ${name}. Close that program or try again later with "${temraxCommand(command)}" and the same options.`;
 }
 
 /** What Windows answers while another program holds a file or folder. */
