@@ -207,11 +207,12 @@ function playwrightFailures(report: Uint8Array, messages: string[]): ReportedFai
           if (status !== 'unexpected') continue;
           const last = records(results).at(-1);
           let told = '';
-          for (const { message } of records([last?.error, ...records(last?.errors)]))
-            if (typeof message === 'string') {
-              missing ??= missingProgram(message);
-              told ||= message;
-            }
+          for (const { message, value } of records([last?.error, ...records(last?.errors)])) {
+            if (typeof message === 'string') missing ??= missingProgram(message);
+            // What a test threw that is no Error stands under `value`.
+            const said = message ?? value;
+            if (typeof said === 'string') told ||= said;
+          }
           messages.push(told);
           const prefix =
             typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';

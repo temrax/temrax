@@ -420,3 +420,39 @@ test('a failure beside them is red and named, and two names that differ in colou
   assert.deepEqual(failed, ['␛[31msame']);
   assert.match(readFileSync(details, 'utf8'), /real failure/u);
 });
+
+test('a control inside a key marker hides nothing from the redaction', async (t) => {
+  const marker = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
+  // The second one starts a sequence, which takes the letter behind it along when it is removed.
+  for (const broken of [marker('BEG&#0;IN'), marker('BEG&#27;IN')]) {
+    const cases = `<testcase name="${broken}"><failure>sent\n${broken}\nc2VjcmV0\n${marker('END')}</failure></testcase>`;
+    const { reasons } = await answered(t, 'node', junit(cases));
+    assert.deepEqual(reasons, [
+      { index: 0, name: '[withheld]', reason: 'sent\n[withheld]\n[withheld]\n[withheld]' },
+    ]);
+  }
+});
+
+test('a colour sequence of another kind leaves no rest in the message', async (t) => {
+  const cases =
+    '<testcase name="x"><failure>a &#27;]10;rgb:ff/00/00&#7;b&#27;]11;?&#27;\\ c</failure></testcase>';
+  const { reasons } = await answered(t, 'node', junit(cases));
+  assert.deepEqual(
+    reasons?.map(({ reason }) => reason),
+    ['a b c'],
+  );
+});
+
+test('a Playwright test that threw something else than an error keeps what it threw', async (t) => {
+  const thrown = { value: "'service unavailable'" };
+  const tests = [
+    { status: 'unexpected', results: [{ error: thrown }] },
+    { status: 'unexpected', results: [{ errors: [thrown] }] },
+  ];
+  const report = JSON.stringify({ suites: [{ title: 'a', specs: [{ title: 'opens', tests }] }] });
+  const { reasons } = await answered(t, 'playwright', report);
+  assert.deepEqual(
+    reasons?.map(({ reason }) => reason),
+    [thrown.value, thrown.value],
+  );
+});

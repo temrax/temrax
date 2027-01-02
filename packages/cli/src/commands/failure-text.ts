@@ -34,6 +34,16 @@ const CONTROL_CHAR = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
 const BEGIN_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 const END_PRIVATE_KEY = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 
+/**
+ * A report reader shows a forbidden C0 control as its picture, U+2400 to U+241F. Before a message is
+ * cleaned, each becomes the control again and takes the way of a raw one: it is removed with its
+ * sequence, and only then the search for secrets reads the line. A name is only searched this way.
+ */
+const withControls = (text: string): string =>
+  text.replaceAll(/[\u2400-\u241f]/gu, (found) =>
+    String.fromCharCode(found.charCodeAt(0) - 0x2400),
+  );
+
 /** Removes ANSI escape sequences and control characters, preserving newlines. */
 export function stripControlSequences(text: string): string {
   return text
@@ -58,21 +68,25 @@ export function sanitizeLines(
   let inPrivateKey = startsInPrivateKey;
   for (const raw of rawLines) {
     const clean = stripControlSequences(raw).trimEnd();
+    // Searched as shown, as written, and without the control characters alone: removing a whole
+    // sequence can take a letter of a key marker with it.
+    const forms = [clean, raw, raw.replaceAll(CONTROL_CHAR, '')];
+    const holds = (marker: RegExp) => forms.some((form) => marker.test(form));
     if (inPrivateKey) {
       out.push('[withheld]');
-      if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) inPrivateKey = false;
+      if (holds(END_PRIVATE_KEY)) inPrivateKey = false;
       continue;
     }
-    if (BEGIN_PRIVATE_KEY.test(clean) || BEGIN_PRIVATE_KEY.test(raw)) {
+    if (holds(BEGIN_PRIVATE_KEY)) {
       out.push('[withheld]');
-      if (!END_PRIVATE_KEY.test(clean) && !END_PRIVATE_KEY.test(raw)) inPrivateKey = true;
+      if (!holds(END_PRIVATE_KEY)) inPrivateKey = true;
       continue;
     }
-    if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) {
+    if (holds(END_PRIVATE_KEY)) {
       out.push('[withheld]');
       continue;
     }
-    if (hasFixedSecret([clean]) || hasFixedSecret([raw])) {
+    if (hasFixedSecret(forms)) {
       out.push('[withheld]');
       continue;
     }
@@ -92,7 +106,7 @@ export function firstLinesBounded(
   maxChars: number = MAX_TEST_MESSAGE_CHARS,
 ): string {
   if (maxLines <= 0 || maxChars <= 0) return '';
-  const lines = sanitizeLines(text);
+  const lines = sanitizeLines(withControls(text));
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
@@ -174,7 +188,10 @@ export function lastLinesBounded(
 
 export function cleanName(name: string): string {
   const stripped = stripControlSequences(name).replaceAll('\n', ' ').trim();
-  const safe = hasFixedSecret([stripped]) || hasFixedSecret([name]) ? '[withheld]' : stripped;
+  // The other forms only search: a control that stands as its picture hides nothing either.
+  const read = withControls(name);
+  const forms = [stripped, name, stripControlSequences(read), read.replaceAll(CONTROL_CHAR, '')];
+  const safe = hasFixedSecret(forms) ? '[withheld]' : stripped;
   return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;
 }
 
