@@ -300,8 +300,7 @@ export function workspaceFolders(
     for (const line of pnpmYaml.split(/\r?\n/u)) {
       const clean = line.replace(/\s+#.*$/u, '').trimEnd();
       if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
-      // YAML permits a block sequence at the same indentation as its key.
-      if (!/^\s/u.test(clean) && !(inPackages && /^-\s/u.test(clean))) {
+      if (!/^\s/u.test(clean)) {
         inPackages = /^packages\s*:\s*$/u.test(clean);
         if (/^packages\s*:\s*\[/u.test(clean)) {
           const body = /^packages\s*:\s*\[(.*)\]\s*(?:#.*)?$/u.exec(line)?.[1];
@@ -314,7 +313,7 @@ export function workspaceFolders(
           }
         }
       } else if (inPackages) {
-        const entry = /^\s*-\s+(.+)$/u
+        const entry = /^\s+-\s+(.+)$/u
           .exec(clean)?.[1]
           ?.trim()
           .replace(/^(['"])(.*)\1$/u, '$2');
@@ -429,10 +428,6 @@ function versionMajorAtLeast(version: string, minMajor: number): boolean {
   return true;
 }
 
-export function yarnNodeLinker(text: string | null) {
-  return /^\s*nodeLinker\s*:\s*['"]?([A-Za-z0-9_-]+)['"]?/mu.exec(text ?? '')?.[1];
-}
-
 export function classifyPackageManager(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -465,7 +460,10 @@ export function classifyPackageManager(
       return { refusal: pnpRefusal("Yarn Plug'n'Play is not supported.") };
     }
     if (has('.yarnrc.yml')) {
-      const linker = yarnNodeLinker(read('.yarnrc.yml')) ?? 'pnp';
+      const match = /^\s*nodeLinker\s*:\s*['"]?([A-Za-z0-9_-]+)['"]?/mu.exec(
+        read('.yarnrc.yml') ?? '',
+      );
+      const linker = match?.[1] ?? 'pnp';
       return linker === 'node-modules'
         ? { pm: 'yarn4' }
         : { refusal: pnpRefusal(`Yarn Berry with nodeLinker "${linker}" is not supported.`) };

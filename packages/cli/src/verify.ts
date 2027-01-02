@@ -83,7 +83,6 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
-import { checkWorkspaceSources } from './workspace-sources.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
@@ -1281,7 +1280,6 @@ async function profileOf(
 }> {
   const candidate = { repository: request.repository, git: request.git };
   const configuration = await checkedBase(candidate, request.base);
-  await checkWorkspaceSources(candidate, commandsOf(configuration.settings.stack));
   if (commandsOf(configuration.settings.stack).length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
       const tools = new Map(given.profile.tools);

@@ -40,7 +40,6 @@ import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
-import { checkWorkspaceSources } from './workspace-sources.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
 import { gitExecutable, hostPath } from './settings.ts';
@@ -821,10 +820,6 @@ export async function verifyCheck(
   if (!head) refuse('head_unresolved', 'Create at least one commit before "temrax verify check".');
 
   const selected = options.values('--command');
-  const commandsToCheck = commandsOf(cfg.settings.stack).filter(
-    ({ name }) => !selected.length || selected.includes(name),
-  );
-  await checkWorkspaceSources(repo, commandsToCheck);
   const stateRoot = placesOf(host.home).state;
   const execCfg = verifyExecutionSettings(cfg.config);
   const outputDir = join(stateRoot, 'verify', 'check-output', randomBytes(8).toString('hex'));
