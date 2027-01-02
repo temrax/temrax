@@ -338,16 +338,6 @@ function outcomeOf(testcase: Element): JUnitOutcome {
   return kinds.has('error') ? 'errored' : junitOutcome(kinds);
 }
 
-/** What a case's failure says. A case may write it as an attribute of its own instead. */
-function failureOf(testcase: Element): JUnitCase['failure'] {
-  const child = testcase.children.find(({ name }) => name === 'failure' || name === 'error');
-  const message = child ? attribute(child, 'message') : null;
-  const text = child?.text ?? '';
-  const own = attribute(testcase, 'failure');
-  if (own !== null && !message?.trim() && !text.trim()) return { message: own, text: '' };
-  return child && { message, text };
-}
-
 function caseOf(
   testcase: Element,
   suites: readonly string[],
@@ -356,7 +346,9 @@ function caseOf(
   const name = attribute(testcase, 'name');
   if (name === null || name === '') refuse('invalid_report');
   const skip = testcase.children.find((child) => child.name === 'skipped');
-  const failure = options.includeFailureDetails ? failureOf(testcase) : undefined;
+  const failure = options.includeFailureDetails
+    ? testcase.children.find((child) => child.name === 'failure' || child.name === 'error')
+    : undefined;
   const properties: (readonly [string, string])[] = [];
   for (const group of testcase.children.filter((child) => child.name === 'properties'))
     for (const property of group.children) {
@@ -370,7 +362,7 @@ function caseOf(
     classname: attribute(testcase, 'classname'),
     file: attribute(testcase, 'file'),
     outcome: outcomeOf(testcase),
-    ...(failure && { failure }),
+    ...(failure && { failure: { message: attribute(failure, 'message'), text: failure.text } }),
     skipType: skip === undefined ? null : attribute(skip, 'type'),
     properties,
     output: testcase.children

@@ -330,16 +330,6 @@ async function answered(t: TestContext, runner: string, report: string, linked =
 const junit = (cases: string) =>
   `<testsuites><testsuite name="all">${cases}</testsuite></testsuites>`;
 
-test('a failure written as an attribute of its case keeps its message', async (t) => {
-  const cases =
-    '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>';
-  const { reasons } = await answered(t, 'node', junit(cases));
-  assert.deepEqual(
-    reasons?.map(({ reason }) => reason),
-    ['wrong', 'late'],
-  );
-});
-
 test('a run folder that is a link gets no copy of the report', async (t) => {
   const report = junit('<testcase name="x"><failure message="no"/></testcase>');
   assert.match((await answered(t, 'node', report)).details ?? '', /report-node-1\.xml$/u);
