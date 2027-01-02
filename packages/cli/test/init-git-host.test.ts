@@ -46,7 +46,7 @@ test('plain setup on another host says what works and leaves the same files as e
   const { repo, origin, invoke, shown } = checkout(t);
   origin('git@forge.example:group/sub/cart.git');
   const { exit, result } = await invoke('init');
-  assert.equal(exit, EXIT.passed);
+  assert.equal(exit, EXIT.passed, JSON.stringify({ result, shown }));
   assert.equal(result.hostChecked, false);
   for (const text of [result.note, shown.join('\n')]) {
     assert.match(text, /setup.*verify run.*observe.*ui.*deliver/iu);
