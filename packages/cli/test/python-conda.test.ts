@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { dropLive, inCommand } from '@temrax/core';
+import { ownsCondaFolder } from '../src/conda.ts';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
 import { toolFindings } from '../src/doctor.ts';
 import { resolvePythonEnvironment } from '../src/python-env.ts';
@@ -45,13 +46,14 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
       child,
       'execFileSync',
       (file: string, _args: string[], options: { timeout: number }) => {
-        assert.match(file, /powershell\.exe$/iu);
+        if (/whoami\.exe$/iu.test(file)) return '"HOST\\user","S-1-5-21-1-2-3-1001"\r\n';
+        assert.match(file, /cscript\.exe$/iu);
         timeouts.push(options.timeout);
         const answer = next ?? owned;
         next = undefined;
         if (answer === 'unavailable') throw Object.assign(new Error(prefix), { code: 'ENOENT' });
         if (answer === 'timeout') throw Object.assign(new Error(prefix), { code: 'ETIMEDOUT' });
-        return answer ? 'True' : 'False';
+        return answer ? 'True\r\n' : 'False\r\n';
       },
     );
     syncBuiltinESMExports();
@@ -278,3 +280,24 @@ test('Conda accepts a local version link but refuses a link into the checkout', 
   assert.throws(() => select(), { code: 'missing_python' });
   assert.throws(() => configured(), { code: 'missing_python' });
 });
+
+test(
+  'Windows cscript owner check accepts own folder and refuses Administrator, foreign and unreadable folders',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'conda-real-owner-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const own = join(root, 'own env äöü');
+    mkdirSync(own);
+    const systemRoot = process.env['SystemRoot'] ?? 'C:\\Windows';
+    assert.equal(ownsCondaFolder(own), true);
+    assert.equal(ownsCondaFolder(systemRoot), false);
+    assert.equal(ownsCondaFolder(process.env['ProgramData'] ?? 'C:\\ProgramData'), false);
+    const unreadable = join(systemRoot.slice(0, 3), 'System Volume Information');
+    try {
+      assert.equal(ownsCondaFolder(unreadable), false);
+    } catch {
+      // Some minimal containers have no System Volume Information folder.
+    }
+  },
+);

@@ -1,8 +1,40 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { once } from '@temrax/core';
 import { CliRefusal } from './outcome.ts';
+
+const ownerCheck = fileURLToPath(new URL('./conda-owner.js', import.meta.url));
+
+function currentUserSid(SystemRoot: string): string | 'timeout' | null {
+  return once(
+    'lasting',
+    ['conda-user-sid', SystemRoot],
+    () => {
+      try {
+        const answer = execFileSync(
+          join(SystemRoot, 'System32', 'whoami.exe'),
+          ['/user', '/fo', 'csv', '/nh'],
+          {
+            cwd: SystemRoot,
+            env: { SystemRoot },
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 15_000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          },
+        );
+        return /"(S-1-[0-9-]+)"\s*$/iu.exec(answer)?.[1] ?? null;
+      } catch (error) {
+        return error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT'
+          ? 'timeout'
+          : null;
+      }
+    },
+    (sid) => typeof sid === 'string' && sid !== 'timeout',
+  );
+}
 
 // Node reports uid 0 for every Windows folder. Compare SIDs without interpolating the path
 // in the script or starting a program from the environment being checked.
@@ -25,20 +57,23 @@ export function ownsCondaFolder(folder: string): boolean | 'timeout' {
 
 function windowsOwner(folder: string): boolean | 'timeout' {
   const SystemRoot = process.env['SystemRoot'] ?? 'C:\\Windows';
-  const shell = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const query =
-    '[IO.Directory]::GetAccessControl($env:Folder).GetOwner([Security.Principal.SecurityIdentifier])' +
-    '.Equals([Security.Principal.WindowsIdentity]::GetCurrent().User)';
+  const userSid = currentUserSid(SystemRoot);
+  if (userSid === 'timeout') return 'timeout';
+  if (userSid === null) return false;
   try {
     return (
-      execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', query], {
-        cwd: SystemRoot,
-        env: { SystemRoot, Folder: folder },
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 15_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim() === 'True'
+      execFileSync(
+        join(SystemRoot, 'System32', 'cscript.exe'),
+        ['//nologo', '//E:JScript', ownerCheck],
+        {
+          cwd: SystemRoot,
+          env: { SystemRoot, Folder: folder, UserSid: userSid },
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15_000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        },
+      ).trim() === 'True'
     );
   } catch (error) {
     return error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT'

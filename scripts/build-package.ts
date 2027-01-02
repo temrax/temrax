@@ -97,8 +97,10 @@ export async function buildPackage(directory: string): Promise<BuildRecord> {
     for (const file of ['LICENSE', 'NOTICE']) cpSync(join(root, file), join(output, file));
     // The compiler leaves the page of `temrax ui` out: styles, scripts, fonts and logos.
     const page = join('src', 'ui', 'page');
-    if (basename(directory) === 'cli')
+    if (basename(directory) === 'cli') {
       cpSync(join(directory, page), join(output, page), { recursive: true });
+      cpSync(join(directory, 'src', 'conda-owner.js'), join(output, 'src', 'conda-owner.js'));
+    }
     if (basename(directory) === 'supervisor') {
       const { buildLinuxKeepers } = await import('./linux-keeper.ts');
       await buildLinuxKeepers(output, scratch);
