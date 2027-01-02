@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { helperStore } from '../artifact.ts';
-import { callCause, classifyHelper, type CallReport, type HelperFailure } from '../helper.ts';
+import { callCause, classifyHelper, type CallReport, HelperFailure } from '../helper.ts';
 
 const timeoutMs = 15_000;
 const digest = '137ffdf39a24706cd15027a88dcc6dbbef3ec4ef3bd08d96a34a92cbc8c5d90d';
@@ -16,6 +16,19 @@ interface Scope {
   failure?: HelperFailure;
 }
 const commands = new AsyncLocalStorage<Scope>();
+
+// Only the call that actually timed out gets this signal. Later calls see the stored failure.
+export class StorageTimeout extends HelperFailure {
+  async retire(): Promise<void> {
+    const scope = commands.getStore();
+    const reader = scope?.reader;
+    if (!scope || !reader || reader.failure?.record !== this.record) throw this;
+    await reader.close();
+    // Back to the independent bootstrap check. Only provisioning can start another reader.
+    if (scope.reader !== reader || scope.closed) throw this;
+    delete scope.reader;
+  }
+}
 
 export async function withFolderChecks<T>(run: () => Promise<T>): Promise<T> {
   if (process.platform !== 'win32') return run();
@@ -120,8 +133,11 @@ class Reader {
     const { port1, port2 } = new MessageChannel();
     try {
       this.worker.postMessage({ number, line, ready, port: port2 }, [port2]);
-      if (Atomics.wait(ready, 0, 0, timeoutMs) === 'timed-out')
-        return this.reject({ stderr: 'storage check timed out' }, since);
+      if (Atomics.wait(ready, 0, 0, timeoutMs) === 'timed-out') {
+        this.failure = unavailable(this.executable, { stderr: 'storage check timed out' }, since);
+        this.worker.postMessage(null);
+        throw new StorageTimeout(this.failure.record);
+      }
       const reply = receiveMessageOnPort(port1)?.message;
       if (typeof reply?.allowed === 'boolean') return reply.allowed;
       return this.reject(reply?.failure ?? {}, since);

@@ -11,9 +11,10 @@ import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
 const DIRECTORY_CHECK_DIGEST = '6c630a3729f10d399f6b2cc6a5c669b158f9f371aa6af804659e6a57c481c9e3';
+export const FOLDER_TIMEOUT_MS = 15_000;
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
 const quiet = (windows: string) =>
-  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
+  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: FOLDER_TIMEOUT_MS }) as const;
 
 /**
  * One provisioning step. A failure keeps what Node reported and is classified as a helper failure;
