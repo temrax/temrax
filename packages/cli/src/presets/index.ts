@@ -170,6 +170,24 @@ export function inFolder(text: string, folder: string): string {
   return said + text.slice(from);
 }
 
+/** A complete init command for one omitted suite would replace the planned checks.
+ * Keep the preparation steps and option lists that explain how to combine suites. */
+export function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
+  const { reason } = item;
+  let from = 0;
+  let kept = '';
+  for (const match of reason.matchAll(/\btemrax init (?=--test-)/gu)) {
+    const { options, end } = printedOptions(reason, match.index + match[0].length);
+    if (!options.some(({ name }) => name === '--test-command')) continue;
+    const quoted = reason[match.index - 1] === '`' && reason[end] === '`';
+    kept += reason.slice(from, quoted ? match.index - 1 : match.index);
+    kept +=
+      'one setup that includes these tests and every check already planned in temrax.config.json';
+    from = quoted ? end + 1 : end;
+  }
+  return from === 0 ? item : { ...item, reason: kept + reason.slice(from) };
+}
+
 /** A refusal that prints no example still has to say where the command runs. */
 function refusalIn(folder: string, text: string): string {
   const named = inFolder(text, folder);

@@ -140,10 +140,6 @@ test('a folder that an example names already counts from the project, whatever i
 });
 
 test('an example for a project inside another one names the whole way to it', async (t) => {
-  const go: Files = {
-    'svc/go.mod': 'module example.org/x\n',
-    'svc/x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
-  };
   const mix = 'defmodule A.MixProject do\nend\n';
   const manifest = (name: string) =>
     JSON.stringify({ name, scripts: { test: 'jest' }, devDependencies: { jest: '1.0.0' } });
@@ -176,13 +172,28 @@ test('an example for a project inside another one names the whole way to it', as
       },
     ],
   ] as [string, Files][]) {
-    const one = project(t, { ...go, ...files });
-    const { answer } = await one.init();
-    const { reason } =
-      answer.notRun.find((left: { folder: string }) => left.folder === folder) ?? {};
+    const { exit, answer } = await project(t, files).init();
+    // The JavaScript example explicitly asks for every suite in one setup.
+    const workspace = folder === 'web/my tools';
+    assert.equal(exit, workspace ? EXIT.passed : EXIT.refused);
+    if (!workspace) {
+      const mixed = await project(t, {
+        ...files,
+        'svc/go.mod': 'module example.org/x\n',
+        'svc/x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
+      }).init();
+      assert.equal(mixed.exit, EXIT.passed);
+      const left = mixed.answer.notRun.find((item: { folder: string }) => item.folder === folder);
+      assert.match(left.reason, /every check/u);
+      assert.doesNotMatch(left.reason, /--test-command|--test-folder/u);
+    }
+    const reason = workspace
+      ? answer.notRun.find((left: { folder: string }) => left.folder === folder)?.reason
+      : answer.message;
+    if (workspace) assert.match(reason, /every suite in one setup/u);
     const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(reason ?? '')?.[0];
     assert.ok(example, `${folder}: ${JSON.stringify(answer)}`);
-    const fresh = project(t, { ...go, ...files });
+    const fresh = project(t, files);
     const typed = await fresh.init(...commandWords(example)!);
     assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);
     assert.deepEqual(
