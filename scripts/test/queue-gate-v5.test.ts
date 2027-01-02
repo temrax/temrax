@@ -394,6 +394,8 @@ const RUN = Buffer.from('a successful run');
 interface Options {
   /** The exit of the pinned tool's P, V or G. */
   readonly exit?: number;
+  /** The record V's tool leaves, whatever its exit. */
+  readonly record?: Buffer;
   readonly ancestor?: boolean;
   readonly paths?: readonly string[];
   readonly mode?: 'team' | 'single-user';
@@ -544,7 +546,8 @@ function runWorld(options: Options = {}) {
       const exit = options.exit ?? 0;
       if (args[1] === 'gate' && args[2] === 'queue-plan' && exit === 0)
         files.set(`${places.plan}/manifest.json`, options.plan ?? MANIFEST);
-      if (args[1] === 'verify' && exit === 0) files.set(places.verify + '/manifest.json', RUN);
+      if (args[1] === 'verify' && (exit === 0 || options.record))
+        files.set(places.verify + '/manifest.json', options.record ?? RUN);
       if (args[1] === 'gate' && args[2] === 'queue-run') {
         files.set(`${places.out}/queue-run.json`, Buffer.from('{"outcome":"blocked","exit":1}\n'));
         files.set(`${places.out}/report.md`, Buffer.from('# Queue run of the gate: blocked\n'));
@@ -734,6 +737,34 @@ test('V: Q is installed and run in its checkout with no token, after the tool is
   const failed = runWorld({ install: 1 });
   await run(failed, 'verify');
   assert.deepEqual(failed.toolRuns('verify queue-run'), []);
+});
+
+test('V: a red part names each file with a failed case in its log, one line each', async () => {
+  const file = (path: string, failed: number) => ({ path, cases: 9, failed });
+  const record = Buffer.from(
+    JSON.stringify({
+      steps: [
+        { files: [file('packages/cli/test/a.test.ts', 1), file('green.test.ts', 0)] },
+        { files: [file('b.test.ts\n::error::x', 2)] },
+      ],
+    }),
+  );
+  const red = await run(runWorld({ exit: 1, record }), 'verify');
+  assert.equal(red.exitCode, 0, red.lines.join('\n'));
+  assert.deepEqual(
+    red.lines.filter((line) => line.includes('failed:')),
+    ['- failed: packages/cli/test/a.test.ts (1 of 9)', '- failed: b.test.ts?::error::x (2 of 9)'],
+  );
+  // A record of another shape adds no line and fails nothing here; G judges the record.
+  for (const other of ['x', 'null', '{"steps":[{"files":[{"failed":1}]}]}']) {
+    const odd = await run(runWorld({ exit: 1, record: Buffer.from(other) }), 'verify');
+    assert.equal(odd.exitCode, 0, odd.lines.join('\n'));
+    assert.deepEqual(
+      odd.lines.filter((line) => line.includes('failed:')),
+      [],
+      other,
+    );
+  }
 });
 
 test('G keeps the history folder even when P supplies no valid digest', async () => {

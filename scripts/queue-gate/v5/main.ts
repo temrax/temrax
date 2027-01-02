@@ -579,7 +579,27 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
   if ((ran.exit !== 0 && ran.exit !== VERIFY_DOMAIN_BLOCKED) || bytes === null)
     throw new Error(`part ${part.index} has no usable manifest (exit ${ran.exit ?? 'none'})`);
   sources.output('digest', part.index + ':' + sha256(bytes));
-  return { lines };
+  return { lines: [...lines, ...failedFilesOf(bytes)] };
+}
+
+/**
+ * The red files of V's record, for the log of the part. Candidate code ran beside this record, so
+ * these lines decide nothing, and a name cannot start a line of its own.
+ */
+function failedFilesOf(bytes: Uint8Array): string[] {
+  const record = exactJsonOf(bytes);
+  const listed = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  return listed(isRecord(record) ? record.steps : null)
+    .flatMap((step) => listed(isRecord(step) ? step.files : null))
+    .flatMap((file) =>
+      isRecord(file) &&
+      typeof file.path === 'string' &&
+      typeof file.cases === 'number' &&
+      typeof file.failed === 'number' &&
+      file.failed > 0
+        ? [`- failed: ${file.path.replace(/\p{Cc}/gu, '?')} (${file.failed} of ${file.cases})`]
+        : [],
+    );
 }
 
 async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcome: Outcome }> {
