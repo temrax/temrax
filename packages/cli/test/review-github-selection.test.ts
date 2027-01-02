@@ -340,6 +340,9 @@ test('selection oracle: explicit selection has no fallback, default selection re
   const [v] = p.verdicts();
   assert.equal(v?.profile.requested, 'low');
   assert.equal(v?.profile.used.id, 'high');
+  // The first model was not available, so the answer names the one that took its place.
+  const { model, effort, commit, verdict } = p.last().reviewed;
+  assert.deepEqual([model, effort, commit, verdict], ['gemini-4-neon', 'high', p.head, 'APPROVE']);
   calls.length = 0;
   for (const sub of ['status', 'run'] as const) {
     assert.equal(await check(sub, 'low'), EXIT.refused);
