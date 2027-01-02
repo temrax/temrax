@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFile, execFileSync } from 'node:child_process';
-import {
+import fs, {
   existsSync,
   mkdirSync,
   readFileSync,
@@ -15,6 +15,8 @@ import test from 'node:test';
 import { HelperFailure } from '@temrax/supervisor/execution';
 import { disposableFolder, processElevation } from '@temrax/supervisor/host';
 import { inspect, share, syntheticHome } from '../../supervisor/test/support/work-root.ts';
+import { folderRefusal } from '../src/adapter-diagnostic.ts';
+import { helperDiagnosis } from '../src/doctor.ts';
 import { createPrivateFolder } from '../src/places.ts';
 
 test(
@@ -179,6 +181,154 @@ test(
     }
     assert.equal(existsSync(settings), false);
     assert.equal(inspect(replacement).permissions, before);
+  },
+);
+
+const icacls = (...args: string[]) =>
+  execFileSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), args, {
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+
+// As directly below C:\\: everybody signed in may change files, and only administrators have full
+// control. The user owns a new folder there, but may not set an owner.
+function modifyOnly(folder: string) {
+  icacls(folder, '/reset');
+  icacls(folder, '/inheritance:r', '/grant:r', '*S-1-5-11:(OI)(CI)M', '*S-1-5-32-544:(OI)(CI)F');
+}
+
+test(
+  'Windows makes a private folder where the user may only modify, as strict as in the profile',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    const home = dirname(settings);
+    createPrivateFolder(settings, process.platform, process.env);
+    const usual = inspect(settings);
+    renameSync(settings, settings + '-usual');
+    modifyOnly(home);
+    createPrivateFolder(settings, process.platform, process.env);
+    assert.deepEqual(inspect(settings), usual);
+    assert.ok(usual.owned && !usual.shared);
+    assert.deepEqual(
+      readdirSync(home).filter((name) => name.startsWith('.temrax')),
+      ['.temrax', '.temrax-usual'],
+    );
+  },
+);
+
+test(
+  'a new Windows folder belongs to the user alone before its owner is set',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    modifyOnly(dirname(settings));
+    const original = execFileSync;
+    const steps: string[] = [];
+    let shared: boolean | undefined;
+    const mock = t.mock.method(
+      childProcess,
+      'execFileSync',
+      (file: string, args: string[], options: object) => {
+        if (/icacls\.exe$/u.test(file)) steps.push(args[1]!);
+        if (args[1] === '/setowner') ({ shared } = inspect(args[0]!));
+        return original(file, args, options);
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+    createPrivateFolder(settings, process.platform, process.env);
+    assert.deepEqual(steps, ['/reset', '/inheritance:r', '/setowner']);
+    assert.equal(shared, false);
+  },
+);
+
+for (const refused of ['/reset', '/inheritance:r', '/setowner'])
+  test(
+    `a refused ${refused} names the folder and leaves nothing behind`,
+    { skip: process.platform !== 'win32' },
+    (t) => {
+      const { root } = syntheticHome(t);
+      const settings = dirname(dirname(root));
+      const original = execFileSync;
+      const mock = t.mock.method(
+        childProcess,
+        'execFileSync',
+        (file: string, args: string[], options: object) => {
+          if (args[1] === refused)
+            throw Object.assign(new Error('denied'), {
+              status: 5,
+              stderr: 'X: Zugriff verweigert',
+            });
+          return original(file, args, options);
+        },
+      );
+      syncBuiltinESMExports();
+      t.after(() => {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      });
+      assert.throws(
+        () => createPrivateFolder(settings, process.platform, process.env),
+        (error) => {
+          assert.ok(error instanceof HelperFailure);
+          const advice = folderRefusal(error.record);
+          assert.match(advice ?? '', /did not let your account set the owner or the permissions/u);
+          assert.ok(advice!.includes(`the private folder ${settings}. `));
+          assert.doesNotMatch(advice!, /sandbox|\.temrax-/u);
+          assert.ok(helperDiagnosis([error.record], 'not_elevated').steps[0]!.startsWith(advice!));
+          // The record keeps its closed form with the program and the words of Windows.
+          assert.deepEqual(Object.keys(error.record), ['outcome', 'cause', 'evidence', 'policy']);
+          const { executable, status, detail } = error.record.cause;
+          assert.match(executable, /\\System32\\icacls\.exe$/u);
+          assert.deepEqual({ status, detail }, { status: 5, detail: 'X: Zugriff verweigert' });
+          return true;
+        },
+      );
+      assert.deepEqual(
+        readdirSync(dirname(settings)).filter((name) => name.startsWith('.temrax')),
+        [],
+      );
+    },
+  );
+
+test(
+  'a folder that Windows does not let the user create keeps what Node reported',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    const mock = t.mock.method(fs, 'mkdtempSync', (prefix: string) => {
+      throw Object.assign(new Error(`EPERM: operation not permitted, mkdtemp '${prefix}XXXXXX'`), {
+        code: 'EPERM',
+        errno: -4048,
+      });
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+    assert.throws(
+      () => createPrivateFolder(settings, process.platform, process.env),
+      (error) => {
+        assert.ok(error instanceof HelperFailure);
+        const { call, code, errno, status } = error.record.cause;
+        assert.deepEqual(
+          { call, code, errno, status },
+          { call: 'owner-create', code: 'EPERM', errno: -4048, status: null },
+        );
+        const advice = folderRefusal(error.record);
+        assert.ok(advice?.includes(`the private folder ${settings}. `), advice ?? 'no advice');
+        assert.match(advice!, /the right to create folders there/u);
+        return true;
+      },
+    );
   },
 );
 

@@ -17,6 +17,8 @@ import {
   type SessionMark,
   workJobPseudonym,
 } from '@temrax/telemetry';
+import { helperRecordOf } from '@temrax/supervisor/host';
+import { folderRefusal } from './adapter-diagnostic.ts';
 import type { Host } from './host.ts';
 import { checkoutOf, rootState } from './observe-root.ts';
 import { parseOptions } from './options.ts';
@@ -52,6 +54,7 @@ export async function markSession(
   host: MarkHost,
   folder: string,
   named = UNNAMED,
+  refused?: (advice: string) => void,
 ): Promise<'marked' | 'no_session' | 'not_marked'> {
   try {
     const caller = callingSession(host.environment);
@@ -73,8 +76,12 @@ export async function markSession(
     const facts = { ...caller, ...place, ...named, made };
     const mark = { schemaVersion: 3, kind: 'session-mark', ...facts } as const;
     return keep(host, mark) ? 'marked' : 'not_marked';
-  } catch {
-    // Observation is optional. Even a message could disclose where the project is.
+  } catch (error) {
+    // Observation is optional. Even a message could disclose where the project is, so only the
+    // folder of Temrax itself is named, and only to who asked for the mark.
+    const failure = helperRecordOf(error);
+    const advice = failure && folderRefusal(failure);
+    if (advice) refused?.(advice);
     return 'not_marked';
   }
 }
@@ -114,14 +121,19 @@ export async function nameSession(argv: readonly string[], host: Host): Promise<
   if (number !== undefined && !/^[1-9][0-9]{0,8}$/u.test(number))
     throw new CliRefusal('invalid_option', 'option --pull-request needs a pull request number');
   const pullRequest = number === undefined ? null : Number(number);
-  const session = await markSession(host, options.value('--repository') ?? '.', {
-    role,
-    pullRequest,
-  });
+  let unmade: string | undefined;
+  const session = await markSession(
+    host,
+    options.value('--repository') ?? '.',
+    { role, pullRequest },
+    (advice) => (unmade = advice),
+  );
   // A client that runs commands in a sandbox often lets them write to the project only.
   const named = pullRequest === null ? '' : ` --pull-request ${pullRequest}`;
   const again = `temrax observe session --role ${role}${named}`;
-  const hint = `Nothing was noted. In the checkout of the project, run this one command outside the sandbox: ${again}`;
+  const hint = unmade
+    ? `Nothing was noted. ${unmade}`
+    : `Nothing was noted. In the checkout of the project, run this one command outside the sandbox: ${again}`;
   const answer = { command: 'observe', operation: 'session', exit: EXIT.passed, role, session };
   host.write(JSON.stringify(session === 'not_marked' ? { ...answer, hint } : answer));
   return EXIT.passed;

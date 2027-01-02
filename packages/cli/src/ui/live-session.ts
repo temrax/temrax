@@ -79,6 +79,7 @@ type ReaderNotice =
       readonly read?: ReadPosition;
     }
   | { readonly kind: 'stream'; readonly folder: string }
+  | { readonly kind: 'sourcesChanged' }
   | { readonly kind: 'released' }
   | { readonly kind: 'warning'; readonly text: string }
   | { readonly kind: 'deferred' }
@@ -256,8 +257,10 @@ function watchPublications(
     checkProject = false;
     // A timer needs evidence of movement. A retained inbox entry or unreadable
     // position alone must not restart the collector every minute.
-    if (current === projectAtStart && (covered || (!notified && position === read?.position)))
+    if (current === projectAtStart && (covered || (!notified && position === read?.position))) {
+      if (!notified) reader.postMessage('check');
       return;
+    }
     projectAtStart = current;
     collectAgentsEpoch = page.agentsEpoch?.() ?? 0;
     running = Promise.withResolvers<void>();
@@ -297,6 +300,13 @@ function watchPublications(
       return;
     }
     if (stopped) return;
+    if (message.kind === 'sourcesChanged') {
+      if (!running) {
+        projectAtStart = undefined;
+        changed(false);
+      }
+      return;
+    }
     if (message.kind === 'stream') {
       if (stream !== message.folder) {
         stream = message.folder;

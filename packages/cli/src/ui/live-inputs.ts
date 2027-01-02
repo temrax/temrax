@@ -65,6 +65,29 @@ export function projectPosition(git: string, files: ReadonlyMap<string, readonly
   }
 }
 
+/** Take the baseline before the collector reads. A concurrent append must still be noticed. */
+export function sourceChanges(files: () => Iterable<string>) {
+  function* metadata(): Generator<[string, string]> {
+    try {
+      for (const path of files()) {
+        try {
+          const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (stat?.isFile()) yield [path, `${stat.size}:${stat.mtimeNs}`];
+        } catch {
+          // A busy file must not hide a change in another session.
+        }
+      }
+    } catch {
+      // A folder can disappear during enumeration. Only a known change warrants a read.
+    }
+  }
+  const previous = new Map(metadata());
+  return () => {
+    for (const [path, stamp] of metadata()) if (previous.get(path) !== stamp) return true;
+    return false;
+  };
+}
+
 export interface LiveCollection {
   warn(text: string): void;
   problem?(message: string): void;
@@ -73,6 +96,7 @@ export interface LiveCollection {
   working(): void;
   leave(): void;
   watchStream?(folder: string): void;
+  watchSources?(files: () => Iterable<string>): void;
   beforeRead(repository: string, folder: string, ref: string | null): void;
 }
 

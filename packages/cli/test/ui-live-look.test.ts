@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import fs, { mkdirSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import threads, { Worker, type WorkerOptions } from 'node:worker_threads';
 import { world } from '../../observer/test/support/world.ts';
 import { processHost } from '../src/host.ts';
-import { positionOf } from '../src/ui/live-inputs.ts';
+import { liveSourceFiles } from '../src/observe.ts';
+import { positionOf, sourceChanges } from '../src/ui/live-inputs.ts';
 import { runLivePage } from '../src/ui/live-session.ts';
 import { startLivePage, type LivePage } from '../src/ui/live-service.ts';
 import { fetchAndClose } from './support/fetch-and-close.ts';
@@ -89,8 +90,25 @@ async function connectedPage(t: TestContext, layout: Layout = 'linked') {
   const started = Promise.withResolvers<void>();
   let collections = 0;
   let duringRead: (() => void) | undefined;
+  let check: (() => boolean) | undefined;
+  const sources = {
+    claudeProjects: join(root, 'projects'),
+    projectFolders: [],
+    codexFolders: [join(root, 'sessions')],
+    antigravityConversations: [join(root, 'conversation')],
+    verifyResults: [join(root, 'checks')],
+    routerResults: [],
+    keptRuns: join(root, 'runs'),
+  };
+  const files = () =>
+    liveSourceFiles({ home: root, platform: process.platform }, sources, [repository], new Set());
   t.mock.method(Worker.prototype, 'postMessage', function (this: Worker, command: string) {
+    if (command === 'check') {
+      if (check?.()) this.emit('message', { kind: 'sourcesChanged' });
+      return;
+    }
     assert.equal(command, 'collect');
+    check = sourceChanges(files);
     collections++;
     const store = { repository, folder, ref, git: shared };
     const data = {
@@ -150,6 +168,8 @@ async function connectedPage(t: TestContext, layout: Layout = 'linked') {
   await started.promise;
   return {
     git,
+    sources,
+    repository,
     questions,
     duringRead(edit: () => void) {
       duringRead = edit;
@@ -168,6 +188,111 @@ async function connectedPage(t: TestContext, layout: Layout = 'linked') {
     },
   };
 }
+
+test('one unavailable source cannot hide a later append', (t) => {
+  const root = world(t, { repository: false });
+  const files = ['one.jsonl', 'two.jsonl'].map((name) => join(root, name));
+  for (const file of files) writeFileSync(file, 'before');
+  const changed = sourceChanges(() => files);
+  fs.appendFileSync(files[1]!, 'after');
+  const stat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (path: fs.PathLike, options?: fs.StatOptions) => {
+    if (path === files[0]) throw Error('access denied');
+    return stat(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(changed(), true);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('checking sources opens no records and follows no linked folders', (t) => {
+  const home = world(t, { repository: false });
+  const sessions = join(home, 'sessions');
+  const outside = join(home, 'outside');
+  mkdirSync(sessions);
+  mkdirSync(outside);
+  fs.symlinkSync(outside, join(sessions, 'linked'), 'junction');
+  writeFileSync(join(sessions, 'rollout-own.jsonl'), 'one');
+  const files = () =>
+    liveSourceFiles(
+      { home, platform: process.platform },
+      {
+        claudeProjects: join(home, 'projects'),
+        projectFolders: [],
+        codexFolders: [sessions],
+        antigravityConversations: [],
+        verifyResults: [],
+        routerResults: [],
+        keptRuns: join(home, 'runs'),
+      },
+      [],
+      new Set(),
+    );
+  const check = sourceChanges(files);
+  writeFileSync(join(outside, 'rollout-away.jsonl'), 'two');
+  const results = join(home, '.temrax', 'state', 'verify', 'results', 'first');
+  mkdirSync(results, { recursive: true });
+  const record = join(results, 'verify-result.json');
+  const opens = t.mock.method(fs, 'openSync');
+  const reads = t.mock.method(fs, 'readFileSync');
+  const writes = t.mock.method(fs, 'writeFileSync');
+  syncBuiltinESMExports();
+  try {
+    assert.equal(check(), false);
+    assert.equal(opens.mock.callCount() + reads.mock.callCount() + writes.mock.callCount(), 0);
+    writeFileSync(record, 'result');
+    const before = opens.mock.callCount();
+    assert.equal(check(), true);
+    assert.equal(opens.mock.callCount(), before);
+    assert.equal(reads.mock.callCount(), 0);
+    assert.equal(writes.mock.callCount(), 1);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a session or result wakes the page once, even with no Git movement', async (t) => {
+  const page = await connectedPage(t);
+  const { claudeProjects, codexFolders, antigravityConversations, verifyResults, keptRuns } =
+    page.sources;
+  const own = join(claudeProjects, page.repository.replace(/[^A-Za-z0-9]/gu, '-'));
+  const write = (file: string) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'first');
+    return file;
+  };
+  const minute = async (expected: number) => {
+    await page.state();
+    page.tick(60_000);
+    page.tick(500);
+    assert.equal(page.collections(), expected);
+  };
+  write(join(claudeProjects, 'other', 'session.jsonl'));
+  write(join(codexFolders[0]!, 'notes.jsonl'));
+  write(join(verifyResults[0]!, 'ignored.json'));
+  await minute(1);
+  const session = write(join(own, 'session.jsonl'));
+  await minute(2);
+  await minute(2);
+  fs.appendFileSync(session, 'more');
+  await minute(3);
+  const record = write(join(verifyResults[0]!, 'run', 'verify-result.json'));
+  await minute(4);
+  fs.utimesSync(record, new Date(), new Date(Date.now() + 5000));
+  await minute(5);
+  write(join(codexFolders[0]!, '2027', 'rollout-new.jsonl'));
+  await minute(6);
+  write(join(antigravityConversations[0]!, '.system_generated', 'logs', 'transcript.jsonl'));
+  await minute(7);
+  write(join(keptRuns, 'job', 'result.json'));
+  await minute(8);
+  await minute(8);
+});
 
 for (const layout of ['ordinary', 'submodule', 'separate', 'bare'] as const) {
   test('Git names the folders once and quiet minutes skip collection: ' + layout, async (t) => {

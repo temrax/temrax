@@ -184,6 +184,8 @@ import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords, type StoredRuns } from './observe-records.ts';
 import {
   RESULT_BYTES,
+  RESULT_FILE,
+  VERIFY_RESULT_FILE,
   candidateRecord,
   resultSources,
   type ResultKind,
@@ -1296,6 +1298,72 @@ export function markedConversations(host: ClientHost, marked: ReadonlySet<string
   });
 }
 
+function claudeProject(host: ClientHost, folders: readonly string[]) {
+  const prefixes = folders
+    .filter((folder) => folderKey(host.platform, folder) !== null)
+    .map((folder) => claudeFolderName(host, folder));
+  return (name: string) => {
+    const folded = folds(host.platform) ? name.toLowerCase() : name;
+    return prefixes.some(
+      (prefix) =>
+        folded === prefix || folded.startsWith(prefix.endsWith('-') ? prefix : `${prefix}-`),
+    );
+  };
+}
+
+/** Candidates only. In shared folders the collector still decides which records belong here. */
+export function* liveSourceFiles(
+  host: ClientHost,
+  request: Pick<
+    ObserveRequest,
+    | 'antigravityConversations'
+    | 'projectFolders'
+    | 'claudeProjects'
+    | 'codexFolders'
+    | 'verifyResults'
+    | 'routerResults'
+    | 'keptRuns'
+  >,
+  worktrees: readonly string[],
+  marked: ReadonlySet<string>,
+) {
+  const folder = (path: string) => rootState(host.platform, path) === 'folder';
+  function* matching(roots: readonly string[], test: (name: string) => boolean) {
+    for (const root of roots) {
+      if (!folder(root)) continue;
+      for (const entry of entriesBelow(root, test)) if (entry.kind === 'file') yield entry.path;
+    }
+  }
+  // The default result folders can appear with the first run, after the page opened.
+  const { verifyResults, routerResults, claudeProjects } = request;
+  yield* matching(
+    verifyResults.length
+      ? verifyResults
+      : [join(placesOf(realHome(host.home)).state, 'verify', 'results')],
+    (name) => name === VERIFY_RESULT_FILE,
+  );
+  yield* matching(
+    routerResults.length ? routerResults : [request.keptRuns],
+    (name) => name === RESULT_FILE,
+  );
+  yield* matching(request.codexFolders, (name) => ROLLOUT_FILE.test(name));
+  for (const path of [...request.antigravityConversations, ...markedConversations(host, marked)]) {
+    const logs = join(path, '.system_generated', 'logs');
+    if (folder(logs)) yield join(logs, 'transcript.jsonl');
+  }
+  if (!folder(claudeProjects)) return;
+  const own = claudeProject(host, [...worktrees, ...request.projectFolders]);
+  for (const entry of readdirSync(claudeProjects, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const path = join(claudeProjects, entry.name);
+    if (own(entry.name)) yield* matching([path], (name) => name.endsWith('.jsonl'));
+    else if (marked.size) {
+      for (const file of markedEntries(path, (session) => session !== null && marked.has(session)))
+        if (file.kind === 'file') yield file.path;
+    }
+  }
+}
+
 export function readClients(
   host: ClientHost,
   request: Pick<
@@ -1359,18 +1427,15 @@ export function readClients(
   }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
   const byFolder = new Map<string, string>();
-  const claudeNames = new Set<string>();
   for (const worktree of worktrees) {
     const key = folderKey(host.platform, worktree);
     if (key === null) continue;
     byFolder.set(key, worktree);
-    claudeNames.add(claudeFolderName(host, worktree));
   }
   // A host-named project folder can also cover a worktree that is gone. Read it without a place.
   const projects = request.projectFolders.flatMap((folder) => {
     const key = folderKey(host.platform, folder);
     if (key === null) return [];
-    claudeNames.add(claudeFolderName(host, folder));
     return [key];
   });
   // A nested worktree owns its sessions, even when its parent is listed first.
@@ -1393,14 +1458,7 @@ export function readClients(
   };
   // A Claude project folder belongs to the project when its name is a worktree's or starts with a
   // project folder's name.
-  const prefixes = [...claudeNames];
-  const projectName = (name: string) => {
-    const folded = folds(host.platform) ? name.toLowerCase() : name;
-    return prefixes.some(
-      (prefix) =>
-        folded === prefix || folded.startsWith(prefix.endsWith('-') ? prefix : `${prefix}-`),
-    );
-  };
+  const projectName = claudeProject(host, [...worktrees, ...request.projectFolders]);
   const claude = claudeTranscriptSource.adapter;
   // A default root that does not exist holds nothing; one that is a link or no folder is refused.
   const claudeRoot = rootState(host.platform, request.claudeProjects);
@@ -3071,6 +3129,7 @@ async function collectProject(
   };
   const streamFolder = join(layout.root, ...layout.streamLevels);
   host.liveCollection?.watchStream?.(streamFolder);
+  host.liveCollection?.watchSources?.(() => liveSourceFiles(host, request, worktrees, marked));
   const destination = openDestination(layout, settings.destination);
   const seen = new Map<string, JournalEntry>();
   const verifyHints =
