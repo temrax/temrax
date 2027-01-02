@@ -13,6 +13,8 @@ import {
   type DeliveryFacts,
 } from '../src/index.ts';
 import { event, journal, reviewRound, sha256 } from './support/events.ts';
+import { judgeTeamDelivery } from '../src/predicates.ts';
+import { teamFacts } from '../src/team-facts.ts';
 
 // Hand-classified examples (REQ-OBS-004). Delivery TOY.1 merged at 10:00; every time is invented.
 const facts: DeliveryFacts = {
@@ -395,6 +397,30 @@ test('interim: the decision of the merge queue counts, and an approval stays the
 test('an observing gate that would merge has no reason against it', () => {
   assert.throws(() => queued('would-merge', { reasonCount: 1 }), /invalid_document/u);
   assert.equal(landed(queued('would-block')).merges[0]!.decision, undefined);
+});
+
+test('without a decision the entire landing second is unordered for local and team results', () => {
+  const local = (events: ObserverEvent[]) => judge([...events, approved]);
+  const shared = (events: ObserverEvent[]) =>
+    judgeTeamDelivery(
+      defaultPredicate,
+      facts,
+      teamFacts('First', 'operational', journal([...events, approved]), new Map()),
+    );
+  for (const decide of [local, shared]) {
+    const earlier = verification('2026-01-02T09:59:59.999Z');
+    const red = verification('2026-01-02T09:59:59.999Z', 'failed');
+    assert.equal(decide([earlier]).checked, true);
+    for (const ms of ['000', '731', '999']) {
+      const tied = '2026-01-02T10:00:00.' + ms + 'Z';
+      assert.deepEqual(decide([verification(tied)]).reasons, ['verification_missing']);
+      assert.deepEqual(decide([red, verification(tied)]).reasons, ['verification_not_green']);
+      assert.deepEqual(decide([earlier, verification(tied, 'failed')]).reasons, [
+        'verification_order_unknown',
+      ]);
+    }
+    assert.equal(decide([earlier, verification('2026-01-02T10:00:01Z', 'failed')]).checked, true);
+  }
 });
 
 test('a configuration names its predicate by id', () => {

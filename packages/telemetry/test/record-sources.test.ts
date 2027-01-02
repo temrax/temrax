@@ -267,6 +267,12 @@ test('a fresh and a reused step link to the one existing verify outcome', () => 
   }
 });
 
+test('a rerun on the same candidate and tree cannot claim the steps of the accepted run', () => {
+  const rerun = recordOf({ ...verification, run: sha('another run') });
+  assert.deepEqual(kindsOf(steps(fresh, green, rerun)), ['gap']);
+  assert.deepEqual(kindsOf(steps(fresh, green, outcome)), ['verification_step']);
+});
+
 test('unknown or damaged evidence stays a gap, independently of the measured outcome', () => {
   assert.equal(gapsOf(steps(null))[0]!.reason, 'missing_source');
   for (const change of [

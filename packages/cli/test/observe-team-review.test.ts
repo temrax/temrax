@@ -177,6 +177,8 @@ test('an app review completes the team figure while a missing personal ref leave
   };
   const verification = {
     ...base,
+    // No gate decision in the shared journal. The run must precede the merge second.
+    occurredAt: '2030-01-02T03:04:04Z',
     eventId: hash('verification'),
     kind: 'verification_outcome',
     payload: { status: 'passed', complete: true, gateValid: true },

@@ -218,13 +218,18 @@ A predicate plug-in judges a delivery from its merges (Git) and the journal's ev
   decides to merge only when everything the project requires was green, so the delivery is checked at
   the `level` the decisions show. A merge queue's gate record for exactly the landed commit counts as
   such a decision (`withQueueDecisions`), also from an observing gate. It names no level unless an
-  approving review is recorded. Without a decision: the last verification outcome of the delivery
-  before its last merge (by time; an outcome without time cannot be placed before the merge) is passed, complete and with a valid gate; at least one review assignment (`context.role`,
-  operation `review`; QA and role calls excluded), each with a last outcome that is a finished
-  approval with no blocker or major finding. Outcomes without time are ordered only when they all
-  agree; otherwise `review_order_unknown`. A verification outcome without time never makes a delivery
-  checked, and one that is not green leaves the order unknown (`verification_order_unknown`), since
-  it could have been the last.
+  approving review is recorded. A stored decision identifies the verification it accepted by digest.
+  A later run can test the same commit and files.
+
+  Without a decision, the last verification before the second of the last merge must have passed,
+  completed its plan and had a valid gate. A run without a time or in that same second cannot establish
+  that it came first. A green run with this uncertainty cannot supply missing evidence. A failed or
+  incomplete run could have come last and leaves the order unknown (`verification_order_unknown`).
+  The delivery also needs at least one review assignment (`context.role`, operation `review`, excluding
+  QA and role calls). The last outcome of each must be a finished approval without a blocker or major
+  finding. When review times are missing the outcomes must agree, or the result is
+  `review_order_unknown`.
+
 - `merged-router-approval` (interim, for a project without its own verification and gate records):
   the gate's decision as above, or merged on the main line; required checks passed, because the main
   line's ruleset refuses a merge without them (the records cannot show a bypass or a ruleset change, a
