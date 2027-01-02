@@ -63,6 +63,7 @@ import {
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
+import { rememberChecks, sayEarlierRun } from './last-run.ts';
 import { GITHUB_WAIT_SECONDS, waitForNetwork } from './network-wait.ts';
 import { parseOptions } from './options.ts';
 import {
@@ -1150,6 +1151,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `This branch has no commits yet. Commit your changes, push your branch, and run "${deliver}" again.`,
     );
 
+  sayEarlierRun(host, head);
   return deliverToRemote(host, repo, origin, branch, head).catch((error: unknown) =>
     handleBranchAdvice(host, repo, head, error),
   );
@@ -1301,6 +1303,8 @@ async function deliverToRemote(
       : null);
   if ((await resolveCommit(repo, 'HEAD')) !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+  const checked = { verification, original: originalCandidate, passed: !!green, line };
+  await rememberChecks(host, repo, head, checked);
   if (!green) return writeBlockedVerification(host, line, verification);
 
   const verifiedCandidate = verification ? verification.result.candidate : originalCandidate;
@@ -1461,6 +1465,7 @@ async function deliverToRemote(
 
 export async function deliverProject(host: Host, target: Project, git = branchGit) {
   const delivered: { readonly pullRequest: number; readonly main: string }[] = [];
+  sayEarlierRun(host, target.head);
   // A caller with an already resolved project can enter here without the CLI dispatcher.
   const exit = await withFolderChecks(() =>
     decide(host, target, git, (config, pullRequest, main) => {
@@ -1725,6 +1730,8 @@ async function verifyAndDeliver(
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
       ? verification.green
       : null);
+  const checked = { verification, original: originalCandidate, passed: !!green, line };
+  await rememberChecks(host, repo, head, checked);
   if (!green) {
     host.write(
       JSON.stringify({

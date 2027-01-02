@@ -6,9 +6,10 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
+import { EARLIER_GREEN } from './support/earlier-run.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
@@ -38,7 +39,7 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   const { failures, ...red } = await stopped('red');
   assert.deepEqual(red, {
     ...{ command: 'deliver', exit: EXIT.domainBlocked, outcome: 'blocked' },
-    ...{ stage: 'execution', reason: 'red_evidence', hint: cures.redTest },
+    ...{ stage: 'execution', reason: 'red_evidence', hint: withLeftRunning(cures.redTest) },
   });
   assert.equal(failures.length, 1);
   assert.deepEqual(failures[0].failed, ['fails']);
@@ -84,7 +85,8 @@ test('V1.127 Part A: merged delivery starts with message, red delivery names no 
   });
   assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
 
-  // Second delivery without a terminal (`terminal: () => null` and `terminal: undefined`): quiet stderr.
+  // Second delivery without a terminal (`terminal: () => null` and `terminal: undefined`): standard
+  // error has only how the earlier run ended.
   for (const terminal of [() => null, undefined] as const) {
     const silentStderr: string[] = [];
     const silentHost = {
@@ -106,7 +108,8 @@ test('V1.127 Part A: merged delivery starts with message, red delivery names no 
       status: 'repeated',
       where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
     });
-    assert.deepEqual(silentStderr, []);
+    assert.equal(silentStderr.length, 1);
+    assert.match(silentStderr[0]!, EARLIER_GREEN);
   }
 
   // 2. Red delivery gives cures.redTest without guessing about the environment and never says merged.
@@ -126,7 +129,7 @@ test('V1.127 Part A: merged delivery starts with message, red delivery names no 
     EXIT.domainBlocked,
   );
   const envStopped = envWorld.world.last();
-  assert.equal(envStopped.hint, cures.redTest);
+  assert.equal(envStopped.hint, withLeftRunning(cures.redTest));
   assert.equal('environmentHint' in envStopped, false);
   assert.doesNotMatch(JSON.stringify(envStopped), /is merged into/u);
 });

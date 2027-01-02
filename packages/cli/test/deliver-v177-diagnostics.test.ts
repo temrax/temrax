@@ -20,7 +20,7 @@ import { mergeCommit } from '@temrax/vcs-github';
 import { changedPaths, localEvidenceStore, recheck } from '@temrax/verify';
 import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import {
   baseImpactBeforeVerify,
   checkDefaultBranch,
@@ -1019,7 +1019,7 @@ test('checkoutPull accepts draft PRs for review and refuses malformed or wrong-t
 
 test('T30: exit-zero command without report gives no_results and names prerequisites and problems before config edit in verify run and deliver', async (t) => {
   const assertNoReportOrder = (hint: unknown) => {
-    assert.equal(hint, cures.noReport);
+    assert.equal(hint, withLeftRunning(cures.noReport));
     const text = String(hint);
     const problemsAt = text.indexOf('"problems"');
     const outputAt = text.indexOf('"output"');
@@ -1110,7 +1110,7 @@ test('T30: exit-zero command without report gives no_results and names prerequis
   const skipVerifyLine = skipped.last();
   assert.equal(skipVerifyExit, EXIT.domainBlocked, JSON.stringify(skipVerifyLine));
   assert.equal(skipVerifyLine.reason, 'no_results');
-  assert.equal(skipVerifyLine.hint, cures.noResult);
+  assert.equal(skipVerifyLine.hint, String(withLeftRunning(cures.noResult)));
   assert.doesNotMatch(skipVerifyLine.hint, /"problems"|temrax\.config\.json/u);
 
   // 3. Control 2: exit-0 command writing a valid passing report passes with no hint in verify run and deliver.

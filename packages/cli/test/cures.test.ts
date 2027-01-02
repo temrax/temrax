@@ -92,10 +92,7 @@ test('ordinary failures keep their answer even when a test name mentions a missi
     'Missing environment variable: PG_BIN',
   ]) {
     const failed = { ...command([name], 'log'), reasons: [{ name, reason }] };
-    assert.equal(
-      runCure('red_evidence', [], [failed]),
-      'A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. Repair the cause, commit, push and run Temrax again.',
-    );
+    assert.equal(runCure('red_evidence', [], [failed]), cures.redTestOfCommand);
   }
 });
 
@@ -148,10 +145,7 @@ test('Node keeps the original failure and adds only the missing program', () => 
     });
     return runCure('red_evidence', [], undefined, [step]);
   };
-  assert.equal(
-    hint('Expected 3, got 2'),
-    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
-  );
+  assert.equal(hint('Expected 3, got 2'), cures.redTest);
   assert.equal(hint('spawn initdb ENOENT'), cures.redTest + programAdvice);
 });
 
@@ -430,7 +424,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       'red_evidence',
       [],
       [command([]), command(['adds'], '/state/output')],
-      /its name stands under "failed", and the file under "output"/u,
+      /its name stands under "failed"\. Its message starts under "reasons"/u,
     ],
     // When a failing command prints nothing to stdout/stderr, do not point to an absent "output" field.
     [
@@ -847,7 +841,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     [
       [command(['adds'])],
       [],
-      /^A test failed; its name stands under "failed"\. Nothing was merged\. Read its message in the files under "reports" if available\./u,
+      /^A test failed; its name stands under "failed"\. Nothing was merged\. Read its message under "reasons" and in the files under "reports" if available\./u,
     ],
   ] as readonly [Parameters<typeof runCure>[2], Parameters<typeof runCure>[3], RegExp][]) {
     const cure = runCure('red_evidence', [], commands, failures);

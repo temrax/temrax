@@ -301,7 +301,20 @@ const beforeAcceptance = define164.replace(
    its value (such as team Blue) in that statement, including the date if it is in the past.`,
 );
 
-const define = beforeAcceptance.replace('    ### M2.1', '    - [ ] accepted\n\n    ### M2.1');
+const define = beforeAcceptance
+  .replace('    ### M2.1', '    - [ ] accepted\n\n    ### M2.1')
+  .replace(
+    'Look at\nthe open pull requests first.',
+    'Look at\nthe open pull requests first (on another Git server, pushed branches).',
+  )
+  .replace(
+    'the refusal with its reason and the\nnearest valid case.',
+    'the refusal with its reason and the\nnearest valid case. A stand-in for a server refuses in the test what the real one refuses.',
+  )
+  .replace(
+    'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
+    'Show the draft and stop. Tell the user the next step in a fresh conversation is `/temrax-ship <ID>`.\nOnly if you build this change in the same conversation, first run `temrax observe session --role implementer`.',
+  );
 
 const define120 = define161.replace(
   ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
@@ -446,6 +459,7 @@ Land with \`Criterion none: only the plan\`.
 Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
+Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
 Read package, milestone, shared rules, decisions, sources. Tick only its \`delivered\` box.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
