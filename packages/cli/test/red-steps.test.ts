@@ -421,18 +421,6 @@ test('a failure beside them is red and named, and two names that differ in colou
   assert.match(readFileSync(details, 'utf8'), /real failure/u);
 });
 
-test('a control inside a key marker hides nothing from the redaction', async (t) => {
-  const marker = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
-  // The second one starts a sequence, which takes the letter behind it along when it is removed.
-  for (const broken of [marker('BEG&#0;IN'), marker('BEG&#27;IN')]) {
-    const cases = `<testcase name="${broken}"><failure>sent\n${broken}\nc2VjcmV0\n${marker('END')}</failure></testcase>`;
-    const { reasons } = await answered(t, 'node', junit(cases));
-    assert.deepEqual(reasons, [
-      { index: 0, name: '[withheld]', reason: 'sent\n[withheld]\n[withheld]\n[withheld]' },
-    ]);
-  }
-});
-
 test('a colour sequence of another kind leaves no rest in the message', async (t) => {
   const cases =
     '<testcase name="x"><failure>a &#27;]10;rgb:ff/00/00&#7;b&#27;]11;?&#27;\\ c</failure></testcase>';
@@ -458,20 +446,45 @@ test('a Playwright test that threw something else than an error keeps what it th
 });
 
 const token = (middle: string) => ['ghp', 'A'.repeat(12) + middle + 'A'.repeat(12)].join('_');
+const keyLine = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
 
-// Each one is a secret broken by a tab, or by a picture of a control that the program wrote itself.
-for (const [label, body, reason] of [
-  ['a tab in a token', `got ${token('\t')}\nafter`, '[withheld]\nafter'],
-  ['the picture of a tab in a token', `got ${token('␉')}\nafter`, '[withheld]\nafter'],
-  [
-    'the picture of a line feed in a key marker',
-    `sent\n-----BEG␊IN ${'PRIVATE'} KEY-----\nc2VjcmV0`,
-    'sent\n[withheld]\n[withheld]',
-  ],
+// Each one is a secret that the search line by line does not find, as a report can write it.
+for (const [label, secret] of [
+  ['a control in a key marker', keyLine('BEG&#0;IN')],
+  ['the start of a sequence in a key marker', keyLine('BEG&#27;IN')],
+  ['a line feed in a key marker', keyLine('BEG\nIN')],
+  ['the picture of a line feed in a key marker', keyLine('BEG␊IN')],
+  ['a tab in a token', token('\t')],
+  ['the picture of a tab in a token', token('␉')],
+  ['a tab and a colour code in a token', token('&#27;[31m\t')],
 ] as const) {
-  test(`no secret passes the search: ${label}`, async (t) => {
-    const cases = `<testcase name="${token('␉')}"><failure>${body}</failure></testcase>`;
+  test(`a message that hides a secret is withheld whole: ${label}`, async (t) => {
+    const cases = `<testcase name="x"><failure>sent\n${secret}\nc2VjcmV0</failure></testcase>`;
     const { reasons } = await answered(t, 'node', junit(cases));
-    assert.deepEqual(reasons, [{ index: 0, name: '[withheld]', reason }]);
+    assert.deepEqual(
+      reasons?.map(({ reason }) => reason),
+      ['[withheld]'],
+    );
   });
 }
+
+test('a name that hides a secret is withheld', async (t) => {
+  const cases = [keyLine('BEG&#0;IN'), token('&#9;')]
+    .map((name) => `<testcase name="${name}"><failure>no</failure></testcase>`)
+    .join('');
+  const { reasons } = await answered(t, 'node', junit(cases));
+  assert.deepEqual(
+    reasons?.map(({ name }) => name),
+    ['[withheld]', '[withheld]'],
+  );
+});
+
+test('an ordinary message of several lines with tabs stays whole', async (t) => {
+  const body = 'expected\tactual\n\t25.00\t99.99\n    at sum (sum.js:3)';
+  const cases = `<testcase name="x"><failure>${body}</failure></testcase>`;
+  const { reasons } = await answered(t, 'node', junit(cases));
+  assert.deepEqual(
+    reasons?.map(({ reason }) => reason),
+    ['expected  actual\n  25.00  99.99\n    at sum (sum.js:3)'],
+  );
+});
