@@ -1,7 +1,4 @@
-// The push audit of the commit a merge group is built on. This control observes: G writes what it
-// finds into its summary, and no decision reads it (`docs/design/queue-gate.md`, "The audit of the
-// base"). It asks GitHub two questions about that one commit, so its cost does not grow with the
-// history.
+// Read the push audit of the exact base. The trusted stage determines whether G must wait for it.
 
 import { isRecord, parseExactJson } from './json.ts';
 
@@ -45,7 +42,7 @@ export type RepositoryApi = (
 type Fields = Record<string, unknown>;
 
 /** A complete list as GitHub answers it. Anything else throws and leaves the audit unread. */
-async function listOf(api: RepositoryApi, question: string, key: string): Promise<Fields[]> {
+export async function listOf(api: RepositoryApi, question: string, key: string): Promise<Fields[]> {
   const answer = await api(`${question}per_page=${PAGE}`);
   const body = answer.status === 200 ? parseExactJson(answer.text) : undefined;
   const list = isRecord(body) ? body[key] : undefined;
@@ -122,13 +119,23 @@ async function readAudit(
   const [audit, ...others] = runs.filter((entry) => isAuditOf(entry, base, repositoryId));
   if (audit === undefined) return { reason: 'base_audit_missing', run: null };
   if (others.length > 0) throw new Error('more than one run audits the base');
-  if (typeof audit.status !== 'string') throw new Error('the audit run has no state');
   // GitHub lists a run with its newest attempt.
   const run = { id: numberOf(audit.id), attempt: numberOf(audit.run_attempt) };
+  if (typeof audit.status !== 'string') return { reason: 'base_audit_unreadable', run };
   if (audit.status !== 'completed') return { reason: 'base_audit_pending', run };
-  if (!succeeded(audit)) return { reason: 'base_audit_failed', run };
-  const jobs = await listOf(api, `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?`, 'jobs');
-  return { reason: jobReason(jobs, base, run), run };
+  if (!succeeded(audit)) {
+    const failed = ['failure', 'cancelled', 'timed_out'].some(
+      (value) => value === audit.conclusion,
+    );
+    return { reason: failed ? 'base_audit_failed' : 'base_audit_unreadable', run };
+  }
+  try {
+    const jobs = await listOf(api, `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?`, 'jobs');
+    return { reason: jobReason(jobs, base, run), run };
+  } catch {
+    // The run list still establishes which attempt was seen.
+    return { reason: 'base_audit_unreadable', run };
+  }
 }
 
 /**
@@ -147,7 +154,65 @@ export async function baseAudit(
   }
 }
 
-export function baseAuditLine({ reason, run }: BaseAudit): string {
+const WAIT_MS = 5 * 60_000;
+const POLL_MS = 10_000;
+
+export interface AuditClock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+const clock: AuditClock = {
+  now: () => performance.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** Keep the complete run and job reads within one budget, including the final confirmation. */
+export function auditWindow(
+  read: (signal: AbortSignal) => Promise<BaseAudit>,
+  time: AuditClock = clock,
+) {
+  const deadline = time.now() + WAIT_MS;
+  const signal = AbortSignal.timeout(WAIT_MS);
+  const expired = () => signal.aborted || time.now() >= deadline;
+  const unreadable: BaseAudit = { reason: 'base_audit_unreadable', run: null };
+  let newest: BaseAudit['run'] = null;
+  let conflictingRuns = false;
+  async function confirm(): Promise<BaseAudit> {
+    if (expired()) return unreadable;
+    const answer = await read(signal);
+    if (expired()) return unreadable;
+    // A delayed response cannot undo a rerun already seen, even after a failed job lookup.
+    const { run } = answer;
+    if (newest && answer.reason === 'base_audit_missing') return unreadable;
+    if (run && newest && run.id !== newest.id) conflictingRuns = true;
+    if (conflictingRuns || (run && newest && run.attempt < newest.attempt)) return unreadable;
+    if (run) newest = run;
+    return answer;
+  }
+  async function wait(): Promise<BaseAudit> {
+    let answer = await confirm();
+    while (
+      answer.reason === 'base_audit_missing' ||
+      answer.reason === 'base_audit_pending' ||
+      answer.reason === 'base_audit_unreadable'
+    ) {
+      const remaining = deadline - time.now();
+      if (expired()) break;
+      await time.sleep(Math.min(POLL_MS, remaining));
+      if (expired()) break;
+      answer = await confirm();
+    }
+    return answer;
+  }
+  return { wait, confirm };
+}
+
+export function baseAuditLine(
+  { reason, run }: BaseAudit,
+  stage: 'observing' | 'required' = 'observing',
+): string {
   const judged = run === null ? '' : `; run ${run.id} attempt ${run.attempt}`;
-  return `- base audit (observing, blocks nothing): ${reason ?? 'green'}${judged}`;
+  const label = stage === 'required' ? stage : 'observing, blocks nothing';
+  return `- base audit (${label}): ${reason ?? 'green'}${judged}`;
 }

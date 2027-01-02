@@ -1,0 +1,30 @@
+# prettier-ignore
+{
+  "name": "Approve a base audit repair",
+  "run-name": "${{ inputs.repair }}",
+  "on": { "workflow_dispatch": { "inputs": {
+    "repair": { "description": "Exact repair line from the merge group plan", "required": true, "type": "string" }
+  } } },
+  "permissions": {},
+  "jobs": {
+    "check": {
+      "if": "github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.QUEUE_REPAIR_OWNER != ''",
+      "runs-on": "ubuntu-latest",
+      "permissions": { "actions": "read" },
+      "outputs": { "existing": "${{ steps.check.outputs.existing }}" },
+      "steps": [{
+        "id": "check",
+        "env": { "GH_TOKEN": "${{ github.token }}" },
+        "run": "test \"$(gh api \"repos/$GITHUB_REPOSITORY/environments/base-audit-repair\" --jq .name)\" = base-audit-repair\necho \"existing=base-audit-repair\" >> \"$GITHUB_OUTPUT\""
+      }]
+    },
+    "approve": {
+      "needs": "check",
+      "if": "needs.check.outputs.existing == 'base-audit-repair'",
+      "name": "${{ inputs.repair }}",
+      "runs-on": "ubuntu-latest",
+      "environment": "${{ needs.check.outputs.existing }}",
+      "steps": [{ "run": "echo 'Approval recorded by GitHub'" }]
+    }
+  }
+}

@@ -15,12 +15,19 @@ import {
 } from 'node:fs';
 import { delimiter, posix } from 'node:path';
 
-import { baseAudit, baseAuditLine } from './base-audit.ts';
+import {
+  auditWindow,
+  baseAudit,
+  baseAuditLine,
+  type BaseAuditReason,
+  type AuditClock,
+} from './base-audit.ts';
 import { ENFORCING } from './enforcing.ts';
 import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
+import { approvedRepair, repairRequest } from './repair-approval.ts';
 import { queueEntry, repairOnly } from './repair.ts';
 import { queueRunner, RUNNER_OUTPUT } from './runner.ts';
 import {
@@ -74,6 +81,7 @@ const COMMIT = /^[0-9a-f]{40}$/u;
 
 export type PinReason = 'pin_unknown' | 'pin_unsupported';
 export type GateReason =
+  | BaseAuditReason
   | 'plan_failed'
   | 'tool_unavailable'
   | 'queue_run_blocked'
@@ -142,6 +150,7 @@ export interface DecideInput {
   readonly gate: GateResult;
   readonly repair: boolean;
   readonly planFailed?: boolean;
+  readonly auditFailure?: BaseAuditReason | null;
 }
 
 /** An unreadable successor always blocks. At the required stage any reason blocks. */
@@ -150,6 +159,7 @@ export function decide(input: DecideInput): Outcome {
   const gateReasons: GateReason[] = [
     ...(input.planFailed ? (['plan_failed'] as const) : []),
     ...(gateReason === null ? [] : [gateReason]),
+    ...(input.auditFailure ? [input.auditFailure] : []),
   ];
   const decided = decidedBy(input.gate);
   const any =
@@ -167,7 +177,10 @@ export function decide(input: DecideInput): Outcome {
     gateReasons,
     decided,
     decision: any ? 'would-block' : 'would-pass',
-    red: input.wouldRunReasons.length > 0 || (input.stage === 'required' && any),
+    red:
+      !!input.auditFailure ||
+      input.wouldRunReasons.length > 0 ||
+      (input.stage === 'required' && any),
     repair: input.repair,
   };
 }
@@ -233,7 +246,11 @@ export interface WrapperSources extends ToolSources {
   eventText(): string;
   readModule: WouldRunSources['readModule'];
   /** One answer of the repository's REST API (`path` below `/repos/{repository}`), as text. */
-  api(path: string): Promise<{ readonly status: number; readonly text: string }>;
+  api(
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly status: number; readonly text: string }>;
+  readonly auditClock?: AuditClock;
   /** The Node executable that runs this launcher. */
   readonly node: string;
   /** Writes a text file. */
@@ -379,7 +396,8 @@ export function readRun(sources: WrapperSources) {
   const atSource = (path: string) => blob(run.workflowSha, path);
   if (launcherGraph(SELF, atSource, sources.readModule, true).reasons.length > 0)
     throw new Error("the wrapper's own files are not whole at its commit");
-  const ownStage = stageOf(atSource(CONFIG_PATH));
+  const configuration = atSource(CONFIG_PATH);
+  const ownStage = stageOf(configuration);
   if ('reason' in ownStage)
     throw new Error(`the configuration at the workflow's commit: ${ownStage.reason}`);
 
@@ -421,6 +439,7 @@ export function readRun(sources: WrapperSources) {
     event,
     atSource,
     ownStage,
+    configuration,
     subjectGit,
   };
 }
@@ -508,6 +527,16 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
       include = matrixOf(bytes);
       checkPythonAction(include, read.atSource(REQUIRED_PATH));
       manifest = sha256(bytes);
+      const audit = stageOf(read.configuration, 'base-audit');
+      if ('stage' in audit && audit.stage === 'required') {
+        const plan = exactJsonOf(bytes);
+        const request = repairRequest(
+          read.run.repositoryId,
+          target,
+          isRecord(plan) ? plan.subject : null,
+        );
+        if (request) lines.push('- For a base audit repair only: `' + request + '`');
+      }
       lines.push(`- planned V jobs: ${include.length}`);
     }
     lines.push(
@@ -584,7 +613,7 @@ export async function verifyJob(sources: WrapperSources): Promise<JobRun> {
 
 async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcome: Outcome }> {
   const read = readRun(sources);
-  const { required, blob, onMain, rulesOfMain, run, event, atSource, ownStage, subjectGit } = read;
+  const { required, blob, onMain, rulesOfMain, run, event, ownStage, subjectGit } = read;
   const mode = run.eventName === 'merge_group' ? 'queue' : 'pull_request';
   const readSubject = (rules: RulesRead): SubjectReason[] => {
     if (run.eventName === 'merge_group')
@@ -638,15 +667,35 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     }
   }
 
-  // Observing: the answer goes into the summary alone, and the rules are still read after it.
-  const audited =
-    mode === 'queue'
-      ? [baseAuditLine(await baseAudit(mergeGroupOf(event).baseSha, run.repositoryId, sources.api))]
-      : [];
+  const base = mode === 'queue' ? mergeGroupOf(event).baseSha : '(none)';
+  const auditStage = stageOf(read.configuration, 'base-audit');
+  if ('reason' in auditStage) throw new Error(auditStage.reason);
+  const readAudit = (signal?: AbortSignal) =>
+    baseAudit(base, run.repositoryId, (path) => sources.api(path, signal));
+  const window =
+    mode === 'queue' && auditStage.stage === 'required'
+      ? auditWindow(readAudit, sources.auditClock)
+      : null;
+  let audit = mode === 'queue' ? await (window ? window.wait() : readAudit()) : null;
 
-  // The subject again, right before the result: the rules are read once more.
+  // Confirm a green audit after refreshing the active rules, never after a refusal.
   const lastRules = await rulesOfMain();
   const subjectReasons = unique([...subjectFirst, ...readSubject(workflowEntries(lastRules))]);
+  if (window && audit?.reason === null) audit = await window.confirm();
+  const grant =
+    window &&
+    (audit?.reason === 'base_audit_failed' || audit?.reason === 'base_audit_missing') &&
+    ownStage.stage === 'required' &&
+    gateRun?.exit === 0 &&
+    gateRun.decision !== null
+      ? await approvedRepair(
+          sources.api,
+          run.repositoryId,
+          targetOf(sources, read),
+          sources.env('QUEUE_REPAIR_OWNER'),
+          gateRun.line,
+        )
+      : null;
   const outcome = decide({
     mode,
     stage: ownStage.stage,
@@ -656,8 +705,8 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     gate,
     repair,
     planFailed,
+    auditFailure: window && audit && !grant ? audit.reason : null,
   });
-  const base = mode === 'queue' ? mergeGroupOf(event).baseSha : '(none)';
   const lines = [
     `- mode: ${mode}, queue gate stage at the workflow commit: ${outcome.stage}`,
     `- workflow commit S ${run.workflowSha}; commit under test ${run.sha}; base ${base}`,
@@ -671,7 +720,8 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     `- gate reasons: ${outcome.gateReasons.join(', ') || 'none'}; decision reported: ${outcome.decided ? 'yes' : 'no'}`,
     `- would-run: ${wouldRunReasons.join(', ') || 'holds'}`,
     `- result: ${outcome.red ? 'red' : 'green'}`,
-    ...audited,
+    ...(audit ? [baseAuditLine(audit, auditStage.stage)] : []),
+    ...(grant ? ['- Owner approved: `' + grant + '`'] : []),
     '',
     '### Active rules of main, as the job token reads them',
     ...rulesSummary(lastRules),
@@ -767,7 +817,7 @@ function liveSources(token: string | undefined): WrapperSources {
     },
     readModule,
     node: process.execPath,
-    api: async (path) => {
+    api: async (path, signal) => {
       const apiUrl = process.env.GITHUB_API_URL || 'https://api.github.com';
       const repository = process.env.GITHUB_REPOSITORY;
       if (!token || !repository) throw new Error('GITHUB_TOKEN or GITHUB_REPOSITORY is not set');
@@ -777,7 +827,9 @@ function liveSources(token: string | undefined): WrapperSources {
           Authorization: `Bearer ${token}`,
           'X-GitHub-Api-Version': '2022-11-28',
         },
-        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(API_TIMEOUT_MS)])
+          : AbortSignal.timeout(API_TIMEOUT_MS),
       });
       return { status: response.status, text: await response.text() };
     },

@@ -54,12 +54,13 @@ export function pinOf(value: unknown): { commit: string; tag?: string } | undefi
 export type Stage = 'observing' | 'required';
 
 /**
- * The stage of the queue gate in a configuration: the last `queue-gate` record of the stage plan,
+ * The last record for the selected control in the stage plan,
  * `observing` when there is none. Undefined when the configuration or its stage plan has another
  * form, or the record names another stage; `config` tells the two apart.
  */
 export function stageOf(
   bytes: Uint8Array | null,
+  component: 'queue-gate' | 'base-audit' = STAGE_COMPONENT,
 ): { stage: Stage } | { reason: 'config_unreadable' | 'config_stage_unreadable' } {
   const config = exactJsonOf(bytes);
   if (!isRecord(config) || !supportedVersion(config.schemaVersion))
@@ -71,7 +72,7 @@ export function stageOf(
   if (stages === undefined) return { stage: 'observing' };
   if (!Array.isArray(stages) || !stages.every(isRecord))
     return { reason: 'config_stage_unreadable' };
-  const record = stages.filter((entry) => entry.component === STAGE_COMPONENT).at(-1);
+  const record = stages.filter((entry) => entry.component === component).at(-1);
   if (record === undefined) return { stage: 'observing' };
   if (record.stage !== 'observing' && record.stage !== 'required')
     return { reason: 'config_stage_unreadable' };
@@ -105,8 +106,11 @@ export function wouldRun(at: WouldRunInput, sources: WouldRunSources): WouldRunR
   if (pin === undefined) reasons.add('pin_unreadable');
   else if (!sources.onMain(pin.commit)) reasons.add('pin_not_on_main');
 
-  const stage = stageOf(atSubject(CONFIG_PATH));
-  if ('reason' in stage) reasons.add(stage.reason);
+  const configuration = atSubject(CONFIG_PATH);
+  for (const component of [STAGE_COMPONENT, 'base-audit'] as const) {
+    const stage = stageOf(configuration, component);
+    if ('reason' in stage) reasons.add(stage.reason);
+  }
 
   return [...reasons];
 }
