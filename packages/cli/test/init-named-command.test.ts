@@ -52,10 +52,10 @@ const cases: readonly {
     },
     options: [
       ...['--test-folder', 'Core.Tests', '--test-command'],
-      'dotnet test ./Core.Tests.csproj -f net10.0 --no-restore --disable-build-servers --results-directory {reports} --logger "trx;LogFileName=dotnet-1.trx"',
-      ...['--test-format', 'trx', '--test-reports', '{reports}/dotnet-1.trx'],
+      'dotnet test ./Core.Tests.csproj -f net10.0 --no-restore --disable-build-servers --results-directory {reports} --logger "trx;LogFileName=core-tests.trx"',
+      ...['--test-format', 'trx', '--test-reports', '{reports}/core-tests.trx'],
     ],
-    replaced: [['dotnet-1', 'Billing.Tests']],
+    replaced: [['billing-tests', 'Billing.Tests']],
     covered: 'Core.Tests',
   },
   {
