@@ -25,7 +25,7 @@ import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
 import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup as delivery } from './support/delivery.ts';
@@ -418,14 +418,23 @@ test(
       );
       assert.doesNotMatch(state, /\?\?|\.temrax/u);
     }
-    // A red one names its test and the file with the message.
+    // A red one names its test, how its message starts and the file with the whole message.
     commitAll(w.repository, {
       'tests/test_spout.py': 'def test_pours():\n    assert 1 == 2, "the spout leaks"\n',
     });
     assert.equal(await verify(), EXIT.domainBlocked, w.lines.at(-1));
-    assert.deepEqual([w.line().reason, w.line().hint], ['red_evidence', cures.redTest]);
-    const [{ failed, details }, ...others] = w.line().failures;
+    assert.deepEqual(
+      [w.line().reason, w.line().hint],
+      ['red_evidence', withLeftRunning(cures.redTest)],
+    );
+    const [{ failed, reasons, details }, ...others] = w.line().failures;
     assert.deepEqual([failed, others], [['tests.test_spout test_pours'], []]);
+    assert.deepEqual(
+      reasons.map(({ index, name }: { index: number; name: string }) => [index, name]),
+      [[0, 'tests.test_spout test_pours']],
+    );
+    assert.match(reasons[0].reason, /the spout leaks/u);
+    assert.match(details, /report-pytest-1\.xml$/u);
     assert.match(readFileSync(details, 'utf8'), /the spout leaks/u);
   },
 );
