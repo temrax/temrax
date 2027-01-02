@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } fro
 import { fileURLToPath } from 'node:url';
 import { checkoutOf, isInside } from '@temrax/core/project-files';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
-import { hasSetupProjectName, pythonProjectName } from './presets/python.ts';
+import { hasSetupProjectName, pythonPackageSection, pythonProjectName } from './presets/python.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 const inside = (root: string, folder: string) =>
@@ -18,6 +18,14 @@ function text(path: string) {
     // Missing or unreadable metadata is not an import location.
   }
   return '';
+}
+
+function describesProject(folder: string): boolean {
+  return (
+    existsSync(join(folder, 'setup.py')) ||
+    pythonPackageSection.test(text(join(folder, 'pyproject.toml'))) ||
+    hasSetupProjectName(text(join(folder, 'setup.cfg')))
+  );
 }
 
 function sitePackages(cwd: string, executable: string, env: Environment, tool: string) {
@@ -151,13 +159,7 @@ export function pythonFolders(
     }
     // Bind a path from the step's cwd, stable across temporary merge checkouts.
     function add(here: string, there: string) {
-      if (
-        !isInside(root, here) ||
-        existsSync(join(here, 'pyproject.toml')) ||
-        existsSync(join(here, 'setup.py')) ||
-        hasSetupProjectName(text(join(here, 'setup.cfg')))
-      )
-        return;
+      if (!isInside(root, here) || describesProject(here)) return;
       const folder = relative(start, here) || '.';
       if (!folder.includes(delimiter) && relative(here, there) !== '' && differs(git, here, there))
         local.add(folder);
