@@ -44,6 +44,33 @@ test('a shared installation must resolve a workspace package inside this checkou
   assert.equal(JSON.parse(lines.at(-1)!).refusal, 'workspace_outside_checkout');
 });
 
+test('a linked Node workspace matters only when a command might use it', async (t) => {
+  const { root, repository, other, link } = shop(t);
+  const shared = join(root, 'other', 'node_modules');
+  link(join(shared, pkg), other);
+  link(join(repository, 'node_modules'), shared);
+  const repo = { repository, git: gitPath() };
+  const python = {
+    name: 'unit',
+    tool: 'uv',
+    args: ['run', 'python', '-m', 'pytest'],
+    format: 'junit-xml',
+    reports: 'stdout',
+  } as const;
+  await checkWorkspaceSources(repo, [python]);
+  for (const tool of ['python', 'python3', 'pytest', 'poetry', 'hatch', 'php', 'composer', 'go'])
+    await checkWorkspaceSources(repo, [{ ...python, tool, args: ['test'] }]);
+  await assert.rejects(
+    checkWorkspaceSources(repo, [{ ...python, args: ['run', 'npm', 'test'] }]),
+    /shop\/price.*npm install/u,
+  );
+  for (const tool of ['node', 'npm', 'custom'])
+    await assert.rejects(
+      checkWorkspaceSources(repo, [python, { ...python, name: 'web', tool, args: ['test'] }]),
+      /shop\/price.*npm install/u,
+    );
+});
+
 test('pnpm checks the importer even with a local root link and an external store', async (t) => {
   const { repository, root, other, link, check } = shop(t, {
     'package.json': '{}',

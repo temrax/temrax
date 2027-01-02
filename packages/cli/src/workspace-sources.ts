@@ -163,6 +163,15 @@ export async function checkWorkspaceSources(
     return;
   }
   for (const { cwd } of go) checkGo(repository, cwd ?? '.', paths);
+  if (
+    commands.length &&
+    commands.every(
+      ({ tool, args }) =>
+        /^(?:python3?|pytest|uv|poetry|hatch|php|composer|go)$/u.test(tool) &&
+        !args?.some((arg) => /^(?:node|npm|pnpm|yarn|bun|npx|deno)$/u.test(arg)),
+    )
+  )
+    return;
   for (const base of node) {
     const prefix = base + '/';
     const local =
