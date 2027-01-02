@@ -832,7 +832,7 @@ export async function verifyCheck(
     if (keys.length) refuse('unsafe_git_configuration', cures.gitSettings(keys));
     head = await vc.resolveCommit(repo, 'HEAD');
   } catch (e) {
-    if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused', repository);
+    if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused');
     throw e;
   }
   const cfg = readWorkingConfig(repository);
