@@ -21,7 +21,7 @@ import { type ClientHost, macAdvice } from './mac-advice.ts';
 import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/judge.ts';
 import { isCheckFormat } from './commands/settings.ts';
 import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
-import { worktreeSetup } from './worktree-setup.ts';
+import { unbuiltPackage, worktreeSetup } from './worktree-setup.ts';
 import { shellWord } from './shell-word.ts';
 import { CLAUDE_FILE, localLine } from './tool-folders.ts';
 
@@ -659,7 +659,8 @@ export function redTestHint(
   failure: RedStep | CommandAnswer,
 ): string {
   if (!hint.includes(AGAIN)) return hint;
-  const setup = worktreeSetup(target, cwd, failure.reasons);
+  const setup =
+    unbuiltPackage(target, failure.reasons) ?? worktreeSetup(target, cwd, failure.reasons);
   return setup ? hint.replace(AGAIN, () => setup) : hint;
 }
 

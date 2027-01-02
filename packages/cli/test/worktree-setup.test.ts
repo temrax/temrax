@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { cures, withLeftRunning } from '../src/cures.ts';
-import { worktreeSetup } from '../src/worktree-setup.ts';
+import { unbuiltPackage, worktreeSetup } from '../src/worktree-setup.ts';
 import { git } from './support/gate-world.ts';
 import { command, commandWorld, configuration, suite, writeFiles } from './support/test-command.ts';
 import { gitPath } from './support/world.ts';
@@ -89,4 +89,109 @@ test('only one unambiguous missing name within the checkout qualifies', (t) => {
   );
   writeFiles(linked, { 'build/password.txt': 'present' });
   assert.equal(hint(missing), undefined);
+});
+
+const VITE =
+  'Error: Failed to resolve entry for package "@studio/quotes". The package may have incorrect main/module/exports specified in its package.json.';
+const workspace = (manifest: Record<string, unknown>) => ({
+  'package.json': JSON.stringify({ private: true, workspaces: ['packages/*'] }),
+  'packages/quotes/package.json': JSON.stringify({ name: '@studio/quotes', ...manifest }),
+});
+
+test('a red test that cannot load an unbuilt package of the workspace says to build first', async (t) => {
+  const report = suite(`<testcase name="price"><failure>${VITE}</failure></testcase>`);
+  const world = commandWorld(
+    t,
+    {
+      '.gitignore': 'target/\n.temrax/\ndist/\n',
+      'plan.json': JSON.stringify({ write: { 'target/result.xml': report }, exit: 1 }),
+      ...workspace({ exports: './dist/index.js' }),
+    },
+    configuration([command()]),
+  );
+  const args = ['--repository', world.repository, '--git', gitPath()];
+  const said = /"@studio\/quotes" is not built.*"packages\/quotes\/dist\/index\.js".*build first/u;
+  assert.equal(await run(['verify', 'run', ...args, '--base', world.base], world.host), 1);
+  const answer = JSON.parse(world.lines.at(-1)!);
+  assert.match(answer.hint, said);
+  assert.doesNotMatch(answer.hint, /commit, push/u);
+  assert.equal(await run(['verify', 'check', ...args], world.host), 1);
+  assert.match(JSON.parse(world.lines.at(-1)!).commands[0].hint, said);
+  // Built, and the same failure: the words of today.
+  writeFiles(world.repository, { 'packages/quotes/dist/index.js': 'export {};\n' });
+  assert.equal(await run(['verify', 'run', ...args, '--base', world.base], world.host), 1);
+  assert.equal(JSON.parse(world.lines.at(-1)!).hint, withLeftRunning(cures.redTestOfSilentCommand));
+});
+
+// The folder of @studio/quotes in a new repository, installed as a link unless `link` is false.
+function installed(t: TestContext, manifest: Record<string, unknown>, link = true) {
+  const { repository } = commandWorld(
+    t,
+    { '.gitignore': 'dist/\nbuilt/\n', ...workspace(manifest) },
+    configuration([command()]),
+  );
+  const folder = join(repository, 'node_modules', '@studio', 'quotes');
+  mkdirSync(join(repository, 'node_modules', '@studio'), { recursive: true });
+  if (link) symlinkSync(join(repository, 'packages', 'quotes'), folder, 'junction');
+  const at = (path: string) => join(folder, ...path.split('/'));
+  const hint = (reason: string) =>
+    unbuiltPackage({ repository, git: gitPath() }, [{ name: 'price', reason }]);
+  return { repository, at, hint };
+}
+
+const TWO = { import: './dist/index.mjs', require: './dist/index.cjs' };
+
+test('a load failure that names the missing entry file of a workspace package counts', (t) => {
+  const { at, hint, repository } = installed(t, { exports: { '.': TWO } });
+  for (const reason of [
+    `Cannot find module '${at('dist/index.mjs')}' imported from ${repository}/a.mjs`,
+    `Cannot find package '${at('dist/index.mjs')}' imported from ${repository}/a.mjs`,
+    `Cannot find module '${at('dist/index.cjs')}'. Please verify that "main" is valid`,
+    `Cannot find module '${join(repository, 'packages', 'quotes', 'dist', 'index.cjs')}'`,
+    VITE,
+  ])
+    assert.match(hint(reason) ?? '', /packages\/quotes\/dist\/index\.[cm]js/u, reason);
+  assert.match(hint(`Cannot find module '${at('dist/index.cjs')}'`) ?? '', /index\.cjs/u);
+});
+
+test('a missing link or another missing file keeps the words of before', (t) => {
+  // No link: only the name of the package is said, and a build would not make it reachable.
+  const absent = installed(t, { exports: { '.': TWO } }, false);
+  for (const reason of [
+    "Cannot find package '@studio/quotes' imported from a.mjs",
+    "Cannot find module '@studio/quotes' from 'src/price.ts'",
+    'Failed to resolve import "@studio/quotes" from "src/price.ts". Does the file exist?',
+  ])
+    assert.equal(absent.hint(reason), undefined, reason);
+
+  // Linked and built for import; what is missing is a file that Git does not ignore.
+  const other = installed(t, { exports: { '.': TWO, './extra': './lib/extra.mjs' } });
+  writeFiles(other.repository, { 'packages/quotes/dist/index.mjs': 'export {};\n' });
+  for (const reason of [
+    `Cannot find module '${other.at('lib/extra.mjs')}' imported from a.mjs`,
+    `Cannot find module '${other.at('dist/helpers.js')}' imported from a.mjs`,
+    VITE,
+    "AssertionError: expected '@studio/quotes' to equal '@studio/rates'",
+    `Cannot find module '${join(other.repository, '..', 'node_modules', '@studio', 'quotes', 'dist', 'index.cjs')}'`,
+  ])
+    assert.equal(other.hint(reason), undefined, reason);
+
+  // The same export in an ignored folder is named itself.
+  const extra = installed(t, { exports: { '.': TWO, './extra': './built/extra.mjs' } });
+  const reason = `Cannot find module '${extra.at('built/extra.mjs')}' imported from a.mjs`;
+  assert.match(extra.hint(reason) ?? '', /"packages\/quotes\/built\/extra\.mjs"/u);
+
+  // A copy of the package that is no link to the workspace member: building does not reach it.
+  const copied = installed(t, { exports: { '.': TWO } }, false);
+  writeFiles(copied.repository, { 'node_modules/@studio/quotes/package.json': '{}' });
+  assert.equal(copied.hint(`Cannot find module '${copied.at('dist/index.mjs')}'`), undefined);
+
+  // No ignored entry, an entry without an ending, and one outside the package.
+  for (const manifest of [
+    { exports: './src/index.js' },
+    { exports: { types: './dist/index.d.ts', default: './package.json' } },
+    { main: 'dist/index' },
+    { exports: '../../dist/outside.js' },
+  ])
+    assert.equal(installed(t, manifest).hint(VITE), undefined, JSON.stringify(manifest));
 });
