@@ -250,6 +250,25 @@ export function resolveSshConfigHost(home: string, alias: string): string | null
 }
 
 /**
+ * The name and repository of an address whose SSH name the settings lead to GitHub, else null. It is
+ * for advice alone: nothing is asked of SSH, and nothing is pushed because of it.
+ */
+export function githubSshName(home: string, address: string) {
+  // What is a GitHub address is said by the same recognition as for the delivery itself.
+  const resolve = (alias: string) => resolveSshConfigHost(home, alias);
+  if (parsePushOrigin(address, resolve).kind !== 'github') return null;
+  // The name and the repository, in each form that it takes: with a user, a port or a leading slash.
+  const match =
+    /^(?:ssh:\/\/(?:[^/@:]+@)?([\w.-]+)(?::\d+)?\/|(?:[^/@:]+@)?([\w.-]+):\/?)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu.exec(
+      address,
+    );
+  const name = match?.[1] ?? match?.[2];
+  if (!name || isGithubHost(name, false)) return null;
+  const leadsTo = resolve(name);
+  return leadsTo && isGithubHost(leadsTo, false) ? { name, repository: match![3]! } : null;
+}
+
+/**
  * Classifies a single `remote.origin.url` without echoing credentials.
  * - Any `github.com` address, `ssh.github.com`, or SSH alias resolving to GitHub returns `github`
  *   (always stays on GitHub).

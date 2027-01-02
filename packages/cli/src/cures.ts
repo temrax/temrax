@@ -396,6 +396,8 @@ export const cures = {
         ? 'Put the new name into the address: "git remote get-url origin" shows it and "git remote set-url origin" with the new address changes it.'
         : `Run: git remote set-url origin "${address}"`
     } Then start again.`,
+  sshName: ({ name, repository }: { readonly name: string; readonly repository: string }) =>
+    `Temrax does not deliver through the SSH name "${name}" yet. If it stands for github.com, set the address for this project alone with "git remote set-url origin https://YOUR-ACCOUNT@github.com/${repository}.git", with your account name in it, sign in once with "git fetch", and run "${temraxCommand('deliver')}" again.`,
   aheadOfGithub:
     'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
   behindGithub:
