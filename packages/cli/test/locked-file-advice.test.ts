@@ -159,12 +159,18 @@ test(
     }
 
     // 2. Clean 205-file repo with item 204.txt held -> never says commit or discard!
+    // With unchanged bytes and a racy/changed timestamp, Git may report item 204.txt and allow
+    // naming it directly; otherwise the generic locked-file message is returned.
     const releaseLate = await holdExclusively(latePath);
     try {
       const blocked = await deliver();
       assert.equal(blocked.exit, EXIT.domainBlocked, JSON.stringify(blocked.answer));
       assert.equal(blocked.answer.reason, 'dirty_tree');
-      assert.equal(blocked.answer.hint, `Another program holds a file in this folder. ${RETRY}`);
+      assert.ok(
+        blocked.answer.hint === `Another program holds a file in this folder. ${RETRY}` ||
+          blocked.answer.hint === `"item 204.txt" is held by another program. ${RETRY}`,
+        `unexpected hint: ${blocked.answer.hint}`,
+      );
       assert.doesNotMatch(blocked.answer.hint, /git fsck|git status|commit or discard/u);
       assert.equal(blocked.answer.hint.includes(world.work), false);
     } finally {

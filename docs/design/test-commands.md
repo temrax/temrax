@@ -236,7 +236,8 @@ contract, tools and environment must still match. This check applies only to loc
 
 A step ends only when every process it started has ended. A compiler or build daemon therefore holds
 it until the runtime limit. Switch daemons off in the arguments. Temrax shows the name and the
-number of such a process in the terminal while it waits.
+number of such a process in the terminal while it waits. Two helpers of the Microsoft compiler,
+`vctip.exe` and `mspdbsrv.exe`, are ended when nothing else of the command is left.
 
 Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
 in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle. Every preset
@@ -419,7 +420,9 @@ Verification refuses these names, compared without case:
   under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
   left.
 - A project that already has test commands keeps them.
-- For everything else the caller names the command:
+- For everything else the caller names the command. A named command replaces the automatic setup.
+  Setup then says once what it would have run itself and which other tests it found, so the caller
+  can check that the command runs them too:
 
 ```sh
 temrax init --test-command "mvn --batch-mode verify" \

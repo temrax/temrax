@@ -96,8 +96,8 @@ inline POSIX prefixes in npm/pnpm/Yarn 1 scripts (without ever reading `.env*` c
 - **`node --test` (`junit-xml`):** appends `--test-reporter=junit --test-reporter-destination={reports}/<name>.xml`
   for bare or flag-only scripts. Node needs those flags before paths, so Temrax runs unwrapped
   `node --test <paths>` directly. A wrapper can block setup or put an extra suite in `notRun`.
-  If a build comes first, follow the [`test:temrax` instructions](../delivery/when-it-stops.md#find-the-words-in-the-setup-message)
-  when offered. Land that setup on the default branch first.
+  If a build comes first, name [one script of your own](../delivery/when-it-stops.md#find-the-words-in-the-setup-message)
+  that keeps every check. Land that setup on the default branch first.
 
 ## Config-only setups, workspaces, chains and task runners
 
@@ -132,7 +132,7 @@ precedence) support:
   script leaves out. It also lists builds declared by a Turbo dependency such as `^build` or a
   chain like `pnpm -r build && pnpm -r test`. Run those builds before `npx temrax deliver` and
   keep their output in `.gitignore`. If tests import a workspace package whose entry point Git
-  ignores, check `notes`. Put the suggested build before the tests in the same script.
+  ignores, check `notes` and see [Building workspace packages](#building-workspace-packages).
   Only plain package names and folder filters are accepted. Dynamic filters (`--affected`,
   `--since`, `...` dependency graphs) refuse by name.
 - **`&&` chains, preparation steps, hooks, and hops:** unquoted `&&` chains and same-manifest script
@@ -186,8 +186,25 @@ precedence) support:
 - **Multiple lockfiles:** When a repository contains more than one lockfile, Temrax picks the
   package manager declared in `packageManager` or `devEngines.packageManager` (otherwise `pnpm`
   when `pnpm-workspace.yaml` and `pnpm-lock.yaml` exist, else `npm`), writes explicit test commands
-  to `temrax.config.json`, and lists the ignored lockfiles under `notRun`. Workspace monorepos and
-  Vitest projects likewise use explicit test commands rather than the single-package Node adapter.
+  to `temrax.config.json`, and lists the ignored lockfiles under `notRun`. Vitest and workspaces
+  with separate member test commands also use explicit test commands.
+
+## Building workspace packages
+
+Suppose the cart tests import `@shop/api`, its entry points to `dist/index.js`, and Git ignores
+`dist/`. A clean checkout lacks that file. If the API imports `@shop/tax`, build tax first,
+then the API, then run the cart tests. Use the project's build that follows this dependency order.
+
+- If Temrax runs your test script through a package manager, put the build at the start of that
+  script. Stop on a failed build and pass the report arguments to the test runner.
+- If Temrax runs the runner directly, use one entry in `evidence.stack.commands` to call a script
+  that performs all three steps. Keep the runner's report format and path. Separate entries
+  do not guarantee build order.
+
+The built-in Node adapter reads a plain `node --test` script. Keep that script intact. To run a
+build and tests together, use a separate script with the
+[command adapter](../design/test-commands.md#configuration) and preserve your existing review rules.
+The note itself changes no settings.
 
 ## Excluded setups (refused at `temrax init`)
 

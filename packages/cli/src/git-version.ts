@@ -7,6 +7,7 @@ import { gitEnvironment, VerifyRefusal } from '@temrax/verify';
 import { lockedFileCure } from './locked-file.ts';
 import { clientAdvice, type ClientHost } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
+import { projectOwnerAdvice } from './project-owner.ts';
 
 /** `git --attr-source` came with it. A checkout with other line ends than its commit needs it. */
 const TO_VERIFY = [2, 41] as const;
@@ -58,7 +59,9 @@ function answerOf(git: string): string {
 /** The sentence for a call of `git` that failed. */
 export const gitCure = (git: string, repository?: string): string =>
   older(answerOf(git), git, TO_VERIFY) ??
-  (repository === undefined ? null : lockedFileCure(repository, { git })) ??
+  (repository
+    ? (projectOwnerAdvice({ git, repository }) ?? lockedFileCure(repository, { git }))
+    : null) ??
   'Git ended with an error. Run "git fsck" in this repository to see why.';
 
 /** The refusal of a merge that Git did not compute. Its message is one of the fixed texts of that call. */

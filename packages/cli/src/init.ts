@@ -28,7 +28,7 @@ import {
 } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { parseConfig, type TestCommandConfig } from '@temrax/schema/config';
-import { projectLockfile, projectTools } from '@temrax/stack-node';
+import { checkSteps, projectLockfile, projectTools, projectWorkspaces } from '@temrax/stack-node';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -110,7 +110,12 @@ import { javascriptExternalNote } from './presets/javascript.ts';
 import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
-import { readManifest, scriptsOf } from './presets/javascript-project.ts';
+import {
+  NO_COMMAND_OF_ITS_OWN,
+  onlyNames,
+  readManifest,
+  scriptsOf,
+} from './presets/javascript-project.ts';
 import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
 import {
   buildTeamWorkflow,
@@ -165,8 +170,9 @@ const wordsOf = (text: string) =>
     .map((line) => line.trimEnd())
     .filter((line) => line !== '')
     .join('\n');
+const currentProcedureWords = wordsOf(procedure);
 const earlier = previousProcedures.map(wordsOf);
-const known = [wordsOf(procedure), ...earlier];
+const markdownSkillFiles = skillFilesFor().filter(({ name }) => name.endsWith('.md'));
 const editedAdvice = () =>
   `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run ${temraxCommand('init')} again`;
 const previousShip = new Map([
@@ -238,7 +244,68 @@ function sectionOf(previous: string): Section | null {
 export function procedureState(previous: string) {
   if (!previous.includes(start) && !previous.includes(end)) return 'missing';
   const section = sectionOf(previous);
-  return section !== null && known.includes(section.words) ? 'current' : 'changed';
+  if (section === null) return 'changed';
+  if (section.words === currentProcedureWords) return 'current';
+  return earlier.includes(section.words) ? 'earlier' : 'changed';
+}
+
+function readRegularProjectFile(root: string, name: string): string | null | undefined {
+  for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
+    const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
+    if (!folder) return undefined;
+    if (!folder.isDirectory()) return null;
+  }
+  const file = join(root, name);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile() || stat.nlink !== 1) return null;
+  try {
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = fstatSync(fd);
+      if (stat.dev !== current.dev || stat.ino !== current.ino || current.nlink !== 1) return null;
+      return readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One sentence when this project carries untouched instructions or skill files from an earlier
+ * Temrax version; null when current, absent, or edited by the user (whose changes stay untouched).
+ */
+export function earlierProjectTextsNotice(
+  directory: string,
+  procedureStatus: ReturnType<typeof procedureState> | 'unreadable',
+): string | null {
+  if (procedureStatus === 'changed') return null;
+  let hasEarlier = procedureStatus === 'earlier';
+  for (const { name, text, previous } of markdownSkillFiles) {
+    const existing = readRegularProjectFile(directory, name);
+    if (existing === undefined || existing === null) continue;
+    const prevLines = lines(existing);
+    const strippedPrev = stripLeadingLicenceHeader(prevLines);
+    const nextLines = lines(text);
+    if (
+      prevLines === nextLines ||
+      strippedPrev === nextLines ||
+      previousShip.get(name) === sha256(prevLines)
+    )
+      continue;
+    const matchesEarlier =
+      previous.some((old) => {
+        const oldLines = lines(old);
+        return prevLines === oldLines || strippedPrev === oldLines;
+      }) || isEarlierSkill(name, existing);
+    if (!matchesEarlier) return null;
+    hasEarlier = true;
+  }
+  return hasEarlier
+    ? `The Temrax instructions or skill files in this project are from an older version. Run "${temraxCommand('init')}" on the default branch to renew them.`
+    : null;
 }
 
 /** The text with the section of an earlier version replaced by today's, in the line ends it has. */
@@ -612,11 +679,16 @@ export function instructionFile(
 }
 
 export function onPath(host: Pick<Host, 'environment' | 'platform'>, name: string) {
+  return programOnPath(host, name) !== undefined;
+}
+
+/** For discovery and diagnostics only. A project can supply this program. */
+export function programOnPath(host: Pick<Host, 'environment' | 'platform'>, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
   const names = host.platform === 'win32' ? [name + '.exe', name + '.cmd'] : [name];
-  return Boolean(installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file)))));
+  return installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file))));
 }
 
 const GEMINI_FILE = 'GEMINI.md';
@@ -733,14 +805,12 @@ export async function foreignChangesIn(
   const formattedOwn =
     own === null
       ? null
-      : style.jsonIndent === '  ' && style.jsonPrintWidth === null
-        ? own.settings
-        : formatProjectJson(
-            JSON.parse(own.settings),
-            style.jsonIndent,
-            style.jsonPrintWidth,
-            style.yamlIndent.length,
-          );
+      : formatProjectJson(
+          JSON.parse(own.settings),
+          style.jsonIndent,
+          style.jsonPrintWidth,
+          style.yamlIndent.length,
+        );
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
   const work = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   // The project has a folder of its own there, since a file of it can have any name.
@@ -941,7 +1011,7 @@ const isLockNotice = ({ technology, reason }: TestsNotRun) =>
   technology === 'JavaScript' && /^is a competing (?:member )?lockfile\b/u.test(reason);
 
 const SECONDARY_NOT_RUN =
-  /^(?:runs the same tests with other settings|runs interactive or debug mode|runs browser or end-to-end tests|has a separate |defines Python tests outside pytest collection patterns|has its own pytest configuration|shows no execution for )/u;
+  /^(?:runs the same tests with other settings|runs interactive or debug mode|runs browser or end-to-end tests|has (?:a )?separate |defines Python tests outside pytest collection patterns|has its own pytest configuration|shows no execution for )/u;
 
 function notRunTier({ reason }: TestsNotRun): 0 | 1 | 2 {
   if (reason.startsWith('could not be configured automatically:')) return 0;
@@ -1008,7 +1078,7 @@ function notRunLines(items: readonly TestsNotRun[], refused = false) {
     .filter((item) => !isLockNotice(item))
     .map(
       ({ technology, folder, file, reason }) =>
-        `${technology} tests in "${folder}" do not run: "${file}" ${reason}${reason.endsWith('.') ? '' : '.'}`,
+        `${technology} ${reason.endsWith(NO_COMMAND_OF_ITS_OWN) ? `in "${folder}":` : `tests in "${folder}" do not run:`} "${file}" ${reason}${reason.endsWith('.') ? '' : '.'}`,
     );
   if (refused && locks.length > 1) lines.push(`Found ${locks.length} competing lockfiles.`);
   else if (locks.length === 1)
@@ -1093,9 +1163,10 @@ function recognized(
   paths: readonly string[],
   adapter: 'node' | 'python' | null,
   host: Host,
+  /** What the presets answer. A caller that gets a refusal still sees what was found. */
+  observed: Observation[] = [],
 ) {
   const notRun: TestsNotRun[] = [];
-  const observed: Observation[] = [];
   const realRoot = realpathSync.native(root);
   const readMarker = (path: string): string | null => {
     try {
@@ -1363,6 +1434,85 @@ function unmatchedSuites(
 }
 
 /**
+ * What the automatic setup would have run or has found, and the named commands do not repeat. The
+ * look at the project never stops a setup that names its own commands.
+ */
+function replacedSetup(
+  root: string,
+  adapter: 'node' | 'python' | null,
+  look: (observed: Observation[]) => ReturnType<typeof recognized>,
+  configured: readonly TestCommandConfig[],
+) {
+  const seen: Observation[] = [];
+  const place = (name: string, folder = '.') => `${name} in "${folder}"`;
+  const replaced: string[] = [];
+  let found: string[];
+  let left: readonly TestsNotRun[] = [];
+  try {
+    const { setup, notRun } = look(seen);
+    // A kept adapter has no commands of its own, but the presets name what it runs.
+    const commands =
+      setup?.commands ??
+      seen.flatMap(({ project: { folder }, answer }) =>
+        typeof answer === 'string'
+          ? []
+          : answer.commands.map((command) => ({ ...command, cwd: command.cwd ?? folder })),
+      );
+    const missing = unmatchedSuites({ commands, environment: [] }, configured)?.missing ?? [];
+    replaced.push(...missing.map(({ name, cwd }) => place(name, cwd)));
+    // The Node adapter checks the types as well.
+    if (setup === null && adapter === 'node') {
+      const checks = checkSteps({ root, required: [], workspaces: projectWorkspaces(root) });
+      if (checks.outcome === 'found')
+        for (const { command } of checks.steps)
+          replaced.push(place('the type check', posix.dirname(command.args.at(-1)!)));
+    }
+    left = notRun.filter((item) => !isLockNotice(item));
+    found = left.map(({ technology, folder }) => place(technology, folder));
+  } catch (error) {
+    if (error instanceof SetupRefusal) left = error.notRun.filter((item) => !isLockNotice(item));
+    found = [
+      ...seen
+        .filter(({ answer }) => typeof answer === 'string' || answer.commands.length > 0)
+        .map(({ project: { preset, folder } }) => place(preset.title, folder)),
+      ...left.map(({ technology, folder }) => place(technology, folder)),
+    ];
+  }
+  // A launcher of the project can check more than the tests behind it, so the note names the script.
+  const scripts = seen.flatMap(({ project: { preset, folder }, answer }) =>
+    typeof answer === 'string' &&
+    preset.title === 'JavaScript' &&
+    scriptsOf(readManifest(textIn(root), posix.join(folder, 'package.json')))['test']
+      ? [folder]
+      : [],
+  );
+  found = found.filter((item) => !scripts.some((folder) => item === place('JavaScript', folder)));
+  const listed = (items: readonly string[]) => [...new Set(items)].join(', ');
+  return {
+    replacedNote:
+      replaced.length + found.length + scripts.length === 0
+        ? null
+        : [
+            'Your command replaces the automatic setup.',
+            ...(replaced.length > 0 ? [`That would have run ${listed(replaced)}.`] : []),
+            ...(scripts.length > 0
+              ? [
+                  `It takes the place of ${listed(scripts.map((folder) => place('the script "test"', folder)))}, which Temrax cannot read.`,
+                ]
+              : []),
+            ...(found.length > 0 ? [`Temrax also found tests of ${listed(found)}.`] : []),
+            'Check that it also runs these tests.',
+          ].join(' '),
+    // A reason with a command to copy would offer a second replacement.
+    notRun: left.map((item) =>
+      item.reason.includes('--test-command')
+        ? { ...item, reason: 'is not part of the automatic setup' }
+        : item,
+    ),
+  };
+}
+
+/**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
@@ -1420,7 +1570,17 @@ async function stackSettings(
   };
 
   const named = namedCommands(options, files);
-  if (named) return { ...withCommands(named, [], { fromCaller: true }), files };
+  if (named)
+    return {
+      ...withCommands(named, [], { fromCaller: true }),
+      ...replacedSetup(
+        root,
+        adapter,
+        (seen) => recognize(root, paths, adapter, host, seen),
+        named.commands,
+      ),
+      files,
+    };
   const kept = isFresh ? null : ownCommands(root);
   if (kept) {
     // A script that its command needs comes back when it is gone. One that is there stays as it is.
@@ -1440,16 +1600,6 @@ async function stackSettings(
       const extraNotes = unconfiguredCommands(observed, configured);
       const existing = { ...saved, presetNotes: extraNotes };
       if (setup && isDeepStrictEqual(configured, setup.commands)) {
-        if (options.flag('--json'))
-          return {
-            ...existing,
-            presetNotes: [
-              ...extraNotes,
-              ...presetNotes.filter((note) => note.startsWith(WORKSPACE_BUILD_NOTE)),
-            ],
-            notCovered: setup.withoutTests ?? [],
-            notRun,
-          };
         return {
           ...existing,
           presetNotes: [...new Set([...extraNotes, ...presetNotes])],
@@ -1713,6 +1863,7 @@ export async function init(
   const notRun = allNotRun.filter((item) => isLockNotice(item) || remaining-- > 0);
   const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
+  const replacedNote = 'replacedNote' in selected ? selected.replacedNote : null;
   const style = detectProjectStyle(host, root, files);
   const clients = installedClients(host);
   let knownRepoName: string | undefined;
@@ -1774,15 +1925,12 @@ export async function init(
       settings = json({ ...config, schemaVersion: Math.max(config.schemaVersion, 10), githubHost });
   }
 
-  const formattedSettings =
-    style.jsonIndent === '  ' && style.jsonPrintWidth === null
-      ? settings
-      : formatProjectJson(
-          JSON.parse(settings),
-          style.jsonIndent,
-          style.jsonPrintWidth,
-          style.yamlIndent.length,
-        );
+  const formattedSettings = formatProjectJson(
+    JSON.parse(settings),
+    style.jsonIndent,
+    style.jsonPrintWidth,
+    style.yamlIndent.length,
+  );
   const teamRepo = team
     ? await readTeamRepository(host, root, githubHost, knownRepoName, knownGh)
     : null;
@@ -2001,6 +2149,27 @@ export async function init(
       ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
       : null;
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
+  // A first check needs no commit. Keep advice about running the commands apart
+  // from how to share setup, format files or troubleshoot a later test result.
+  const noteLines = (note: unknown) => (typeof note === 'string' && note ? note.split('\n') : []);
+  const commandNotes = [
+    pythonVenvNote,
+    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
+    externalNote,
+  ].flatMap(noteLines);
+  const readyToCheck =
+    !planningOnly &&
+    !topHint &&
+    !mixedChoice &&
+    commandNotes.length === 0 &&
+    presetNotes.length === 0 &&
+    total === allNotRun.filter((item) => onlyNames.has(item)).length;
+  const renewed = changes.filter(({ whole, name }) => whole && name !== CONFIGURATION);
+  const renewalNext =
+    renewed.length > 0
+      ? `Review and commit the renewed files on the default branch${readyToCheck ? `, then run "${temraxCommand('verify check')}"` : ''}.`
+      : null;
+  const firstCheck = renewalNext ?? (readyToCheck ? cures.checkSetup : null);
   const advice = [
     ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,
     ...ignored
@@ -2009,17 +2178,14 @@ export async function init(
         ({ name }) =>
           `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
       ),
-    externalNote,
     rustNote,
     upgradeSetupNote,
-    pythonVenvNote,
     unreadNote,
     rewrapNote,
-    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
     changes.length > 0 && reports.length > 0
       ? `Git has to ignore the test reports: ${reports.join(', ')}.`
       : null,
-  ].flatMap((note) => (typeof note === 'string' && note ? note.split('\n') : []));
+  ].flatMap(noteLines);
   const jsonNotes = [
     ...presetNotes.filter(
       (note) =>
@@ -2027,12 +2193,14 @@ export async function init(
         note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX) ||
         note.startsWith(WORKSPACE_BUILD_NOTE),
     ),
+    ...commandNotes,
     ...advice,
   ];
   host.write(
     JSON.stringify({
       command: 'init',
       exit: EXIT.passed,
+      ...(firstCheck ? { next: firstCheck } : {}),
       stack,
       ...(team ? { teamCheck: team.mode } : {}),
       ...(teamWarning ? { warning: teamWarning } : {}),
@@ -2047,8 +2215,8 @@ export async function init(
       hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
-      ...(planningNote || coverageNote
-        ? { message: planningNote ?? coverageNote?.message }
+      ...(planningNote || coverageNote || replacedNote
+        ? { message: planningNote ?? coverageNote?.message ?? replacedNote }
         : changes.length === 0
           ? { message: pendingChecks ?? 'Already set up.' }
           : {}),
@@ -2098,24 +2266,28 @@ export async function init(
     pendingChecks ??
     (changes.length
       ? changed.includes(GITIGNORE)
-        ? `Next, review the setup files and .gitignore with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
-        : `Next, review the setup files with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
-      : hint || submoduleAdviceNote
+        ? 'Next, review the setup files and .gitignore with your client before committing them.'
+        : 'Next, review the setup files with your client before committing them.'
+      : !readyToCheck
         ? 'Already set up. Open the project in your client to resolve this before verification.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const terminal = host.terminal?.();
   const notes = [
-    ...teamNotes,
+    ...(teamWarning ? [teamWarning] : []),
+    ...(firstCheck ? [firstCheck] : []),
     ...(mixedChoice ? [mixedChoice] : []),
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
+    ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
+    ...commandNotes,
+    ...presetNotes,
+    ...teamNotes.filter((line) => line !== teamWarning),
     ...(older.length
       ? ['An earlier SHIP instruction was preserved. Review it before replacing it.']
       : []),
-    ...presetNotes,
     ...(commands.length > 1
       ? [
           'To limit a test command to changes in its folders, add "paths" to it in temrax.config.json, including shared folders.',
@@ -2131,7 +2303,8 @@ export async function init(
             `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
-    ...notRunLines(notRun),
+    // The note names these places. Whether the named command runs them is for the user to say.
+    ...(replacedNote ? [replacedNote] : notRunLines(notRun)),
     ...(omitted > 0
       ? [`${omitted} more. Run ${temraxCommand('init --json')} for the full list.`]
       : []),
@@ -2157,7 +2330,6 @@ export async function init(
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(setupNote ? [setupNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),

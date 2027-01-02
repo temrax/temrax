@@ -52,8 +52,13 @@ if (older !== null) {
   const argv = process.argv.slice(2);
   if (argv[0] === 'observe' && argv[1] === 'hook') process.exitCode = await hook(argv.slice(2));
   else {
-    const { run } = await import('./cli.ts');
     const { processHost } = await import('./host.ts');
-    process.exitCode = await run(argv, processHost());
+    const host = processHost();
+    if (process.stdout.isTTY) {
+      const { terminalStart } = await import('./progress.ts');
+      terminalStart(host, argv);
+    }
+    const { run } = await import('./cli.ts');
+    process.exitCode = await run(argv, host);
   }
 }

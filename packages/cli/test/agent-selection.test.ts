@@ -86,10 +86,8 @@ test('a list belongs to one column, even without a price, and the page keeps loc
   assert.match(problem, /Try sample-two.*Example client 7.*--unchecked/u);
   const miss = await change(p, ...args, 'sample-tw:medium');
   assert.equal(miss.exit, EXIT.refused);
-  assert.match(
-    miss.text,
-    /Try sample-two.*Example client 7 .*private-test-location.*--refresh.*--unchecked/u,
-  );
+  assert.match(miss.text, /Try sample-two.*Example client 7 .*private-test-location.*--unchecked/u);
+  assert.doesNotMatch(miss.text, /--refresh/u);
   assert.equal((await change(p, ...args, 'sample-api:medium')).exit, EXIT.refused);
   assert.equal((await change(p, ...args, 'sample-two:high', '--unchecked')).exit, EXIT.refused);
   assert.equal(config(p), before);

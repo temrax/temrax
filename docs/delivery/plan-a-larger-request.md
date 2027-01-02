@@ -12,6 +12,7 @@ raw request
   -> temrax-define M1     maps promises and shared rules to checks, existing behavior or the remainder
   -> temrax-define M1.1   records observable acceptance in a pull request or empty commit
   -> temrax-ship M1.1     builds, proves each claim, ticks the package and delivers
+  -> temrax-ship M1       ships the first open package or runs independent acceptance
 ```
 
 Only `temrax-spec` asks you to confirm the plan. The agent records routine choices and rejected
@@ -50,6 +51,7 @@ signals a Python project.
 | `docs/plan/SOURCE.md`, `SOURCE-2.md`, ... | `temrax-spec`                  | Pasted text, verbatim. Never overwrite it. Number later inputs and link files already in the repository. |
 | `docs/plan/PLAN.md`                       | `temrax-spec`                  | Outcome, contexts, milestones (`M1`..`Mn`), decisions, `Already there` and `Remainder`. No live status.  |
 | `docs/plan/M<n>.md`                       | `temrax-define`, `temrax-ship` | One file per milestone. Each delivery ticks its own package `- [x] delivered` in the same change.        |
+| `docs/plan/M<n>-ACCEPTANCE.md`            | `temrax-ship`                  | Independent results by requirement. Keep the original observations when recording a replay.              |
 
 - **Never renumber or reuse IDs.** Pull requests and commits point to `M1` or `M1.1`. A dropped
   milestone keeps its ID with `- Dropped: <reason>`. A dropped package keeps its ID with
@@ -131,6 +133,8 @@ doesn't count. Here is part of `docs/plan/M1.md`.
 
 Plan: [PLAN.md](PLAN.md) · Base: `4f2a91c`
 
+- [ ] accepted
+
 ### M1.1 Staff see all gear from the spreadsheet
 
 - [ ] delivered
@@ -162,6 +166,90 @@ the acceptance in the message of the first empty commit and pushes the branch.
 `/temrax-ship M1.1` measures each statement of `Check`, refusals included, in the running program.
 To prove absence, send the input through first. Name changes for existing users in the pull request.
 Tick `docs/plan/M1.md` and run `npx temrax deliver`.
+
+## When a milestone is finished
+
+“Verified” applies to a package. The same agent may have misunderstood the request in its
+criterion, test and code. A separate acceptance checks the running program against the request.
+
+Run `/temrax-ship M1` to ship the first open package. Once the last package lands, open a fresh
+session with a provider that built none of the packages and run `/temrax-ship M1` there. If you
+only have one provider, say so there in a fresh session, and the record says “same provider”. If the
+builders are unknown, the agent asks you once.
+
+The agent reads the original request, later changes and startup instructions first. It finishes
+its list before opening the plan, code, tests or reports. It records the commit, provider, date,
+number played, steps, expected and observed values and verdicts in `docs/plan/M1-ACCEPTANCE.md`.
+Each failed case becomes a new package in `docs/plan/M1.md` with that case as its `Check`.
+The agent records deliberate exclusions. Dropping a requirement needs your approval. An unplayed
+requirement stays open. Land the plan changes with `Criterion none: only the plan`.
+
+Once all packages have landed, run `/temrax-ship M1` in a fresh independent session. It replays
+only failed and unplayed cases and adds the new observations to the record. Both block acceptance
+until they hold or you explicitly drop them. When every required case holds, replace the open box
+(or add it below the milestone title if an older plan has none) with
+`- [x] accepted: <provider>, <commit>, <n> of <m> played`.
+
+If other packages are still open, the bare command ships the first one. To check just a newly
+delivered fix, include the scope in your request, for example:
+
+```text
+/temrax-ship M1
+Replay M1.6 only. Do not build.
+```
+
+### Without the installed commands
+
+Use this order to run the same check manually.
+
+1. Open a fresh session with an agent of another provider, in an empty folder outside your
+   repository.
+2. Give it the original request and every later input that changed it, such as `SOURCE.md` and
+   `SOURCE-2.md`, wherever you keep them. Give it the running program with enough test data to
+   repeat a step. Do not give it the plan, the source code, or the reports and tests of the builder.
+   If the start command of a command line program leads to the source code, give a built copy.
+3. Copy this order and fill in the first two lines.
+
+**This order can find faults. It does not prove that there are none.**
+
+```text
+Request: <file, and the files that changed it later>
+Program: <address or start command with its folder, how to get help, test accounts with their roles>
+
+You did not build this program. Find out if it does what the request asks. Use only the request and
+the running program. Do not look for a plan, reports, tests or source code. Change only test data.
+
+1. List every requirement of the request. If one has several conditions ("only", "at most", "the
+   same"), list each condition.
+2. Play each one as its user would, on the pages or with the commands that the user has. A call
+   behind a page does not prove the page. Use other numbers, names and dates than the examples in
+   the request. Work out the right result from the request before you look at the program.
+3. Compare each value in two places, for example page and export, list and total, or chart and
+   table. Start with everything in view. Then change every choice on the page or option of the
+   command, one at a time, and compare all places again. Open exported files and count their rows.
+4. Play the opposite case too: what must be refused, left out or not counted.
+5. Two places that differ mean "does not hold", even if you can explain why. A total follows the
+   same rule as its parts. Put everything you notice into the list, not into a remark beside it.
+
+Answer with a list, one entry for each requirement or condition:
+- what the request asks
+- what you did, so that somebody else can repeat it
+- what you expected and what you saw, in both places
+- holds, does not hold or not proven
+
+Not played means not proven. So does a guess, or something you only read. If the program has no way
+to do it yet, write "not proven, not there". Put "does not hold" first and count all three results
+at the end. Fix nothing.
+```
+
+Save the answer as a file outside the repository. Look in the session if it opened the plan, the tests
+or the source code. Then work through the answer:
+
+- **Does not hold:** repeat the steps. What you can repeat becomes a new package with a new ID in
+  `docs/plan/M<n>.md`. Define and ship it like any other.
+- **Not proven:** have it played, or find it in a later milestone or the remainder of `PLAN.md`.
+- **The builder does not mark a finding as done.** `[x] delivered` in `M<n>.md` on the default branch
+  only says that the package landed. A finding is done when a stranger plays it again and it holds.
 
 ## What not to put in a public repository
 

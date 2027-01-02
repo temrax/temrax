@@ -85,7 +85,8 @@ import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
-import { cures, untrackedCure } from './cures.ts';
+import { cures, staleBaseHint, untrackedCure } from './cures.ts';
+export { staleBaseHint };
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { printedPath } from './printed-path.ts';
@@ -356,14 +357,6 @@ const BASE_MOVED_REASONS: ReadonlySet<string> = new Set([
   'configuration_changed',
   'test_impact',
 ]);
-
-/** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
-export function staleBaseHint(main?: string): string {
-  const deliver = temraxCommand('deliver');
-  if (main !== undefined)
-    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "${deliver}" again.`;
-  return `The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "${deliver}" again.`;
-}
 
 export function decisionSummary(answer: Decided, main?: string) {
   const { decision } = answer;
