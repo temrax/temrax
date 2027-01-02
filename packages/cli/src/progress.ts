@@ -24,6 +24,7 @@ export function terminalStart(host: Host, [name, ...args]: readonly string[]) {
   const line = starts.get(name ?? '');
   if (!line || !host.terminal?.()) return;
   if (args.some((arg) => ['--json', '--help', '-h', '--version', '-v'].includes(arg))) return;
+  if (name === 'deliver' && args.length > 0) return;
   if (name === 'observe' && ['emit', 'hook', 'session'].includes(args[0] ?? '')) return;
   const env = host.environment;
   if (

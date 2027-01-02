@@ -217,7 +217,7 @@ const PROGRESS_INTERVAL_MS = 55_000;
 // Only the outer command owns progress, including while delivery invokes verification.
 function progress(host: Host, name: string, rest: readonly string[]): (() => void) | undefined {
   const lines =
-    name === 'deliver'
+    name === 'deliver' && rest.length === 0
       ? {
           start: 'Delivering the change. This can take as long as the tests.\n',
           still: 'Still delivering the change.\n',
