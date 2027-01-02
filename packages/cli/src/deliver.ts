@@ -1065,7 +1065,6 @@ async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Pr
   } else {
     const dirty = await safeDirtyTreeStatus(repo);
     const lockedHint = lockedFileCure(repo.repository, {
-      git: repo.git,
       busyFile,
       candidates: dirty?.trackedOrStaged,
     });

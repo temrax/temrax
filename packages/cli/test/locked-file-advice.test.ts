@@ -2,8 +2,8 @@
 // Covers deterministic unit cases (cross-platform) and live Windows FileShare.None locks,
 // including a clean 205-file repository where the locked file is beyond index 200.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -12,6 +12,7 @@ import { commitAll } from './support/test-command.ts';
 import { gitCure } from '../src/git-version.ts';
 import { lockedFileCure, lockedFileMessage } from '../src/locked-file.ts';
 import { EXIT } from '../src/outcome.ts';
+import { safeDirtyTreeStatus } from '../src/verify.ts';
 import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 import { gitPath } from './support/world.ts';
@@ -73,7 +74,7 @@ test('lockedFileMessage names the file when known and gives the generic retry ad
   assert.equal(lockedFileMessage(null), `Another program holds a file in this folder. ${RETRY}`);
 });
 
-test('lockedFileCure checks EBUSY cheaply, ignores ACL-only errors, and respects worktree gitdir', (t) => {
+test('lockedFileCure checks EBUSY inside the checkout, ignores ACL-only errors, and skips an external gitdir', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'temrax-locked-unit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const gitDir = join(root, 'real-git-dir');
@@ -95,14 +96,20 @@ test('lockedFileCure checks EBUSY cheaply, ignores ACL-only errors, and respects
   // ACL-only EACCES is not misdiagnosed as a held file.
   assert.equal(lockedFileCure(worktree, { platform: 'win32', probe: () => 'EACCES' }), null);
 
-  // Worktree gitdir index lock displays `.git/index` and never leaks `gitDir`.
+  // A gitdir file must not send the lock probe into another folder.
   assert.equal(
     lockedFileCure(worktree, {
       platform: 'win32',
       probe: (path) => (path === join(gitDir, 'index') ? 'EBUSY' : null),
     }),
-    `".git/index" is held by another program. ${RETRY}`,
+    null,
   );
+
+  // A linked .git folder must not permit a probe of the external index either.
+  const linked = join(root, 'linked');
+  mkdirSync(linked);
+  symlinkSync(gitDir, join(linked, '.git'), 'junction');
+  assert.equal(lockedFileCure(linked, { platform: 'win32', probe: () => 'EBUSY' }), null);
 
   // Escaping and absolute candidates are ignored.
   assert.equal(
@@ -116,6 +123,54 @@ test('lockedFileCure checks EBUSY cheaply, ignores ACL-only errors, and respects
 
   // Non-Windows platforms return null.
   assert.equal(lockedFileCure(worktree, { platform: 'linux', probe: () => 'EBUSY' }), null);
+});
+
+test('a denied read of .git/index keeps the Git error advice', { skip: WINDOWS_ONLY }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'temrax-index-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  git(root, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(root, { 'sum.txt': '3\n' });
+  const index = join(root, '.git', 'index');
+  const acl = (...args: string[]) =>
+    execFileSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [index, ...args], {
+      windowsHide: true,
+    });
+  acl('/deny', '*S-1-1-0:(RD)');
+  try {
+    assert.throws(
+      () => readFileSync(index),
+      (error: NodeJS.ErrnoException) => error.code === 'EPERM' || error.code === 'EACCES',
+    );
+    const cure = gitCure(gitPath(), root);
+    assert.match(cure, /git fsck/u);
+    assert.doesNotMatch(cure, /held by|holds a file/u);
+  } finally {
+    acl('/remove:d', '*S-1-1-0');
+  }
+  assert.equal(git(root, ['status', '--porcelain']), '');
+});
+
+test('a linked parent stops the lock probe before it reaches the file', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'temrax-lock-link-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  const outside = join(root, 'outside');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'sum.txt'), 'outside');
+  symlinkSync(outside, join(repo, 'src', 'shared'), 'junction');
+  writeFileSync(join(repo, 'src', 'total.txt'), 'inside');
+  const seen: string[] = [];
+  const cure = lockedFileCure(repo, {
+    platform: 'win32',
+    candidates: ['src/shared/sum.txt', 'src/total.txt'],
+    probe: (file) => {
+      seen.push(file);
+      return 'EBUSY';
+    },
+  });
+  assert.deepEqual(seen, [join(repo, 'src', 'total.txt')]);
+  assert.equal(cure, `"src/total.txt" is held by another program. ${RETRY}`);
 });
 
 for (const flag of ['assume-unchanged', 'skip-worktree'])
@@ -233,12 +288,13 @@ test(
     const clean = await deliver();
     assert.equal(clean.answer.refusal, 'branch_unpushed');
 
-    // 3. Edited + locked item 204.txt -> gitCure names item 204.txt via diff-index (no 200-file cap!).
+    // 3. The normal dirty status names the edited file even beyond the first 200 paths.
     const originalLate = readFileSync(latePath, 'utf8');
     writeFileSync(latePath, 'edited 204\n');
     const releaseEditedLate = await holdExclusively(latePath);
     try {
-      const cure = gitCure(gitPath(), world.work);
+      const dirty = await safeDirtyTreeStatus({ git: gitPath(), repository: world.work });
+      const cure = lockedFileCure(world.work, { candidates: dirty?.trackedOrStaged });
       assert.equal(cure, `"item 204.txt" is held by another program. ${RETRY}`);
       assert.doesNotMatch(cure, /git fsck/u);
     } finally {

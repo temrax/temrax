@@ -19,7 +19,7 @@ function missingNames(message: string) {
 }
 
 // Stop before following a link, including a directory junction.
-function fileState(root: string, path: string) {
+export function fileState(root: string, path: string) {
   let current = root;
   const file = join(root, path);
   for (const part of path.split(sep)) {
