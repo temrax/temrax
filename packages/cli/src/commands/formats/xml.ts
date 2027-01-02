@@ -9,6 +9,7 @@ export interface XmlElement {
   readonly attributes: ReadonlyMap<string, string>;
   readonly children: readonly XmlElement[];
   readonly text: string;
+  readonly lastLineCut?: boolean;
 }
 
 const maximumDepth = 256;
@@ -93,6 +94,7 @@ export function readXml(bytes: Uint8Array): XmlElement {
     attributes: Map<string, string>;
     children: XmlElement[];
     text: string;
+    lastLineCut?: boolean;
     tag: string;
   };
   const open: Open[] = [];
@@ -100,8 +102,11 @@ export function readXml(bytes: Uint8Array): XmlElement {
   let at = declared(text, bytes);
   const appendText = (chunk: string) => {
     const current = open.at(-1);
-    if (!current || chunk.length === 0 || current.text.length >= maximumElementText) return;
-    current.text += chunk.slice(0, maximumElementText - current.text.length);
+    if (!current || !chunk || current.lastLineCut !== undefined) return;
+    const room = maximumElementText - current.text.length;
+    // The first omitted character can be in a later CDATA or text chunk.
+    if (chunk.length > room) current.lastLineCut = !/[\r\n]/u.test(chunk[room]!);
+    current.text += chunk.slice(0, room);
   };
   const match = (pattern: RegExp) => {
     pattern.lastIndex = at;
