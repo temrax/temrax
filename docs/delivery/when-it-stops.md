@@ -139,6 +139,13 @@ preset your CI runs.
   `top_level.txt` names a package or module under `src` in either copy. Without a match the tests
   still run. See [Python](../technologies/python.md) for layouts and launch options that can still
   load another copy.
+- **`workspace_outside_checkout`:** Before running or reusing tests, Temrax checks where
+  installed Node workspace packages and local `file:` or `link:` dependencies resolve in
+  `node_modules`. That search can reach a parent checkout from a nested worktree. Give each
+  worktree its own installation (a shared download cache is fine) and follow the suggested install
+  command, such as `yarn install --check-files` for Yarn 1. If a local workspace package has no
+  `index.js`, `index.json` or `index.node` (and no `"main"` or `"exports"` entry), build the local
+  package or set `"main"` in its `package.json`.
 - **`dirty_tree` or `tree_changed`:** When another program holds a file briefly on Windows, Temrax
   retries the read before stopping. Commit or discard uncommitted edits, and add generated build
   or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
