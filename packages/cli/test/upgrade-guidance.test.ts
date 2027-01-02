@@ -13,9 +13,16 @@ import { makeDoctorWorld as makeWorld, type World } from './support/world.ts';
 const GUIDE = fileURLToPath(
   new URL('../../../docs/delivery/plan-a-larger-request.md', import.meta.url),
 );
+const PREVIOUS_SHIP_FIXTURE = fileURLToPath(
+  new URL('./support/previous-ship.txt', import.meta.url),
+);
 const report = (world: World) => JSON.parse(world.lines.at(-1)!) as DoctorReport;
 const initAnswer = (world: World) =>
-  JSON.parse(world.lines.at(-1)!) as { readonly next?: string; readonly changed: string[] };
+  JSON.parse(world.lines.at(-1)!) as {
+    readonly next?: string;
+    readonly changed: string[];
+    readonly outdated?: string[];
+  };
 
 const writeProject = (dir: string) => {
   mkdirSync(join(dir, 'test'), { recursive: true });
@@ -133,6 +140,38 @@ test('V1.489: init after renewal tells the user to review and commit on the defa
   assert.equal(await run(['init', '--repository', dir], world.host), EXIT.passed);
   assert.deepEqual(initAnswer(world).changed, []);
   assert.match(initAnswer(world).next ?? '', /^Run "temrax verify check"/u);
+});
+
+test('V1.489: doctor does not promise init renewal for a preserved previous SHIP file (doctor -> init -> doctor)', async (t) => {
+  const world = makeWorld(t);
+  const dir = join(world.root, 'preserved-ship');
+  writeProject(dir);
+  assert.equal(await run(['init', '--repository', dir], world.host), EXIT.passed);
+
+  const shipName = '.agents/skills/temrax-ship/SKILL.md';
+  const shipPath = join(dir, shipName);
+  const preserved = readFileSync(PREVIOUS_SHIP_FIXTURE, 'utf8').replaceAll('\r\n', '\n');
+  writeFileSync(shipPath, preserved);
+
+  // First doctor: exit 0, no ineffective renewal promise for the preserved file.
+  assert.equal(await run(['doctor', '--config-dir', dir], world.host), EXIT.passed);
+  assert.equal(
+    report(world).operatorSteps.some((step) => /older version/u.test(step)),
+    false,
+  );
+
+  // init preserves the file without changing anything and reports it under outdated.
+  assert.equal(await run(['init', '--repository', dir], world.host), EXIT.passed);
+  assert.deepEqual(initAnswer(world).changed, []);
+  assert.deepEqual(initAnswer(world).outdated, [shipName]);
+  assert.equal(readFileSync(shipPath, 'utf8'), preserved);
+
+  // Second doctor stays quiet as well.
+  assert.equal(await run(['doctor', '--config-dir', dir], world.host), EXIT.passed);
+  assert.equal(
+    report(world).operatorSteps.some((step) => /older version/u.test(step)),
+    false,
+  );
 });
 
 test('V1.489: guide explains where to add the accepted line in an older plan without one', () => {

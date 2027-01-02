@@ -289,14 +289,17 @@ export function earlierProjectTextsNotice(
     const prevLines = lines(existing);
     const strippedPrev = stripLeadingLicenceHeader(prevLines);
     const nextLines = lines(text);
-    if (prevLines === nextLines || strippedPrev === nextLines) continue;
+    if (
+      prevLines === nextLines ||
+      strippedPrev === nextLines ||
+      previousShip.get(name) === sha256(prevLines)
+    )
+      continue;
     const matchesEarlier =
-      previousShip.get(name) === sha256(prevLines) ||
       previous.some((old) => {
         const oldLines = lines(old);
         return prevLines === oldLines || strippedPrev === oldLines;
-      }) ||
-      isEarlierSkill(name, existing);
+      }) || isEarlierSkill(name, existing);
     if (!matchesEarlier) return null;
     hasEarlier = true;
   }
