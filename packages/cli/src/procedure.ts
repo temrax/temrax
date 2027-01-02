@@ -359,7 +359,6 @@ const acceptanceProcedure = packageProcedure
 
 export const previousProcedures = [
   ...earlierProcedures,
-  acceptanceProcedure,
   // Keep the published versions at the end for upgrade checks.
   packageProcedure,
   versionOneOne,
@@ -379,8 +378,4 @@ export const procedure = acceptanceProcedure
   .replace(
     'Stay in a worktree your client gave you.',
     "Stay in a worktree your client gave you. Refresh only this delivery's clean worktree from `<base>`; else stop and say why.",
-  )
-  .replace(
-    'Broad requests: plan `docs/plan/PLAN.md` (outcome, source, domain milestones: user, result, prerequisite); owner confirms.',
-    'Broad requests: `docs/plan/PLAN.md`; owner confirms.',
   );

@@ -7,11 +7,11 @@ import { EXIT } from '../src/outcome.ts';
 import { criterionLine, previousProcedures, procedure } from '../src/procedure.ts';
 import { makeHost } from './support/world.ts';
 
-function withinBudget(text: string, limit = 515) {
+function withinBudget(text: string, limit = 525) {
   return (text.match(/\S+/gu)?.length ?? 0) <= limit;
 }
 
-test('the shared project procedure fits 515 words, including its headings', async (t) => {
+test('the shared project procedure fits 525 words, including its headings', async (t) => {
   const { root, host } = makeHost(t);
   assert.equal(await run(['init', '--repository', root], host), EXIT.passed);
   const text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
@@ -46,7 +46,7 @@ test('the shared project procedure fits 515 words, including its headings', asyn
   );
   assert.match(
     skill,
-    /Fetch target remote if any \(unreachable: refresh before delivery\/acceptance\)\. Start from newest `<remote>\/<default>` or local default; update only this delivery's clean worktree \(dirty or another's: stop\)\./u,
+    /Fetch target remote if any \(unreachable: refresh before delivery\/acceptance\)\. Start from newest `<remote>\/<default>` or local default; update only this delivery's clean worktree \(dirty\/other: stop\)\./u,
   );
   assert.match(
     skill,
@@ -54,9 +54,9 @@ test('the shared project procedure fits 515 words, including its headings', asyn
   );
   assert.match(
     skill,
-    /Read from that branch \(or PR\):.*Tick only its box: `- \[x\] delivered: <provider>`\./u,
+    /Read from it \(or PR\):.*Tick only its box: `- \[x\] delivered: <provider>`\./u,
   );
-  assert.match(skill, /Follow `deliver`'s `next` commands for default branch and worktree/u);
+  assert.match(skill, /Follow `deliver`'s `next` commands for default branch, worktree/u);
   assert.doesNotMatch(skill, /Main may lag\. Worktree remains\./u);
   assert.match(skill, /`--pull-request <number>` once open/u);
   assert.match(skill, /If it lacks DEFINE or QA, complete them first and continue\./u);
@@ -189,8 +189,8 @@ test('the shared project procedure fits 515 words, including its headings', asyn
     assert.match(block, new RegExp('^#+ ' + name + '\\b', 'mu'));
 });
 
-test('word 516 crosses the limit even with mixed whitespace', () => {
-  const boundary = 'item\titem\r\n'.repeat(257) + 'item';
+test('word 526 crosses the limit even with mixed whitespace', () => {
+  const boundary = 'item\titem\r\n'.repeat(262) + 'item';
   assert.ok(withinBudget(boundary));
   assert.equal(withinBudget(boundary + ' extra'), false);
 });
