@@ -468,12 +468,12 @@ Offline remote: refresh before delivery/acceptance.
 ## M2
 
 List IDs/boxes/authors: \`git grep -hE "^(### |- \\[)" <base> -- docs/plan/M2.md\` (\`<remote>/<default>\`/local); keep \`M2.md\` and commit messages closed until played.
-Unless replaying, ship the first open package. Otherwise:
+Unless asked to replay, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
 stop. State both options below. Continue only if fresh and the user says single provider.
 
-Replay only failed and unplayed cases in scope. Initially:
+If \`docs/plan/M2-ACCEPTANCE.md\` exists, replay only failed and unplayed cases in scope and what repairs touched. Otherwise:
 Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\`, \`PLAN.md\`'s \`Source:\` files, startup instructions.
 List every requirement and condition before opening plans, code, tests, reports, commits.
 Predict results, vary inputs, play via interface, include refusals.
@@ -481,26 +481,26 @@ Compare views, totals, exported rows (unfiltered and per filter).
 Missing features and discrepancies fail.
 
 Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
+Append replays; never change earlier observations.
 Per condition: steps, expected, actual (holds, does not hold, could not be played).
 Now open the plan. Name exclusions. Only owners drop requirements.
 Add an \`M2.md\` package per failure (\`Check\` reproduces it). Fix nothing.
 Failures and unplayed cases block acceptance; end with next command (\`/temrax-define <ID>\`). User-only check: say what to inspect and answer in \`/temrax-ship M2\`.
-When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
+When all latest verdicts hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
 Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
 Run \`temrax observe session --role implementer\` (GitHub: \`--pull-request <number>\` once open); follow \`not_marked\`, continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
-If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first and continue.
+Continue its pull request, draft or ready. Complete missing DEFINE or QA first, then continue.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
 Read package, milestone, rules, decisions, sources; tick only \`- [x] delivered: <provider>\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`; plain 1-line value, no quotes/JSON, <=200 chars).
 Copy a message or number the user gave exactly as written. Measure in the running program, not at a helper. To prove absence, first send it through.
-Let the test assert the result, then report the measured value under that name on its last line.
-Report what the test measured, never the expected text itself.
+Let the test assert the result, then report the measured value under that name on its last line, never the expected text.
 Visual risks: \`temrax image check --image <file> --expect <claim>\`. QA: \`temrax image check --from-tests\`.
 ${reviewOrder}
 \`temrax review run --request-file <file>\`.
@@ -509,7 +509,7 @@ Selects checks required for this change and can reuse matching results.
 Give the command as long as the tests take.
 Confirm that the pull request has merged before reporting delivery.
 In Antigravity, or in any other sandbox, run this after the merge with the repository
-root as working directory: \`temrax observe\`. On GitHub run
+root as cwd: \`temrax observe\`. On GitHub:
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Follow \`deliver\`'s \`next\` commands (unless client-owned). After the last package report M2 unfinished.
 Always say: \`/temrax-ship M2\` in another provider's fresh session.

@@ -807,7 +807,8 @@ time and run facts. Rendering consults neither the working tree nor the original
   All reads share five seconds. A timeout or read failure leaves gaps for unavailable
   sizes and process states. Failure after the last delivery preserves the delivery range.
   Version 2 and runs without registered deliveries skip these reads. Size counts changed files
-  and added and deleted lines against the first parent, with renames counted as deletion
+  and added and deleted lines against the first parent, counted from the commits alone
+  (never from files in the working tree, nor from its `.gitattributes` with Git 2.41 or newer), with renames counted as deletion
   and addition. Binary changes leave line totals unknown. A single Git landing identifies
   the merge endpoint. With multiple landing commits the endpoint and size stay unknown.
   A shallow boundary without a preceding tree cannot supply size either.

@@ -489,6 +489,19 @@ export function isDescendantInGraph(
   return false;
 }
 
+/**
+ * Counts lines by the commits alone. With an index Git takes an unchanged file of the working tree for
+ * its blob, line endings of Windows included. The empty tree as the source of attributes (Git 2.41 and
+ * newer) keeps a later `.gitattributes` from changing what counts.
+ */
+const commitsAlone = (commit: string) => ({
+  GIT_INDEX_FILE: join(import.meta.dirname, 'no-index'),
+  GIT_ATTR_SOURCE:
+    commit.length === 64
+      ? '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321'
+      : '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+});
+
 /** First-parent changes after the baseline through the last reported landing. */
 export function processLog(
   repository: string,
@@ -519,6 +532,9 @@ export function processLog(
       '--',
     ],
     timeout,
+    undefined,
+    undefined,
+    commitsAlone(tip),
   );
 }
 
@@ -553,6 +569,7 @@ export function processPairs(
     timeout,
     undefined,
     input,
+    commitsAlone(pairs[0]!.commit),
   );
 }
 
