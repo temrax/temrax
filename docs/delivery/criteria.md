@@ -86,7 +86,8 @@ Criterion none: <reason>
 - **Names:** `[a-z][a-z0-9_-]{0,63}`, max 50 active per branch; `none` is reserved; configured test
   command names are reserved for mandatory checks.
 - **Text, expected value, reason:** 1–200 characters, single line, UTF-8, no control characters,
-  split at the first `" => "` (staying within 100 characters avoids commit-linter refusals).
+  no quotation marks (no JSON; plain scalar/text values only), split at the first `" => "`
+  (staying within 100 characters avoids commit-linter refusals).
 - **File lines (`in <file>`):** proven when the trimmed exact line is in the delivered commit and
   absent from the default branch.
 - **Corrections without rewriting history:** later commits override earlier ones. Only unreadable

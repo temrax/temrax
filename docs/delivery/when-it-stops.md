@@ -112,7 +112,9 @@ preset your CI runs.
   `evidence.stack.environment` or name the program in `evidence.stack.commands[].tool` in
   `temrax.config.json` on the default branch.
 - **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
-  the same checkout to see why it exited or timed out.
+  the same checkout to see why it exited or timed out. If an earlier `temrax deliver` was cut off
+  while checks kept running on this commit, the next `temrax deliver` reports in one sentence how
+  that run ended (and the first failing test if it failed) before proceeding.
 - **`no_results`** means Temrax could not use a test result. Check whether the command started
   and finished. Read `problems` and `output` when available. If the command exited with `0`,
   check for skipped tests, a missing restore step or a report path in `temrax.config.json`

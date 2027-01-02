@@ -300,6 +300,10 @@ configuration version 11, which 1.6.0 and newer versions write.
 When the configured commands are ready, `temrax init` suggests `temrax verify check` first
 and includes the same advice in the JSON field `next`. This runs the commands on the current
 checkout, even with uncommitted setup files. A passing check gives no proof for a delivery.
+After renewing untouched instructions or skill files from an earlier version, `init` advises
+reviewing and committing the renewed files on the default branch before running
+`temrax verify check`. When the repository contains an `AGENTS.override.md` file, `notes` warns
+that Codex reads `AGENTS.override.md` instead of `AGENTS.md`.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
@@ -367,6 +371,9 @@ When verification stops delivery, the answer says where, why and what to do next
 
 A red test step runs once more. When it passes then, the delivery goes on, and the answer names the step
 and the tests that failed first in `retried`. One sentence on standard error says it too.
+If an earlier `temrax deliver` on the same commit was cut off while checks finished, the next
+`temrax deliver` reports in one sentence how that earlier run ended (and the first failed test if it
+failed) without ever turning a red run green.
 
 These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
 sends it anywhere and does not delete it. Look at it before you pass it on. See
@@ -1532,8 +1539,10 @@ of a state folder gives `state_unreadable`. Only `temrax slot reap` inspects hel
 counts steps recorded by `temrax verify`. `doctor` changes no host or distribution setting.
 
 The `procedure` field reports whether the marked instructions in `AGENTS.md` are `current`,
-`changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
-then the working directory. The observation never changes the exit code or rewrites the file.
+`earlier`, `changed`, `missing` or `unreadable`. It uses the verification checkout, then
+`--config-dir`, then the working directory. When `AGENTS.md` or untouched skill files are from an
+earlier version, `doctor` adds an advisory note pointing to `temrax init` on the default branch.
+The observation never changes the exit code or rewrites the file.
 
 The `recording` field says for each client what `temrax observe` cannot record of its work on this
 computer, and why. It only looks whether the client's session folder exists. The observation never
@@ -1959,7 +1968,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
 ```
 
 - **What did not land verified**, such as a change whose delivery was refused or whose proof stayed
-  open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
+  open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` Landed changes that explicitly declared `Criterion none` (such as plan-only deliveries) are counted separately rather than as unverified. The cost of a verified
   outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
   all-in.
 - **A verified outcome** is a landed change on the main line that meets all
