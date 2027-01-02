@@ -13,8 +13,10 @@ import {
   checkSubmodules,
   gitEnvironment,
   gitSettings,
+  lastBusyRead,
   pathsOutsideScope,
   predictedMerge,
+  resetBusyRead,
   symlinkSetting,
   VerifyRefusal,
   type GitRepository,
@@ -24,7 +26,7 @@ import { recoverCheckouts } from '@temrax/vcs-github';
 import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
-import { CliRefusal, type ExitCode } from './outcome.ts';
+import { CliRefusal, lockedProjectFileAdvice, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 
 /** What a confirmation needs of its request. */
@@ -102,10 +104,17 @@ export async function confirm<R extends ConfirmRequest>(
     }
     const admin = adminFolder(folder);
     try {
+      resetBusyRead();
       const { issue } = await checkSubmodules(target, merge.commit, request.base, {
         output: folder,
       });
-      if (issue) throw new CliRefusal('unsupported_submodule', issue.hint);
+      if (issue) {
+        const busy = lastBusyRead();
+        throw new CliRefusal(
+          'unsupported_submodule',
+          busy === null ? issue.hint : lockedProjectFileAdvice(busy),
+        );
+      }
       return await run(
         host,
         { ...request, repository: folder, moduleSource: target.repository },

@@ -98,6 +98,7 @@ export {
   type RuleKind,
 } from './guard.ts';
 export { isGithubHost, parseGithubOrigin } from './github-origin.ts';
+export { lastBusyRead, noteWindowsBusy, resetBusyRead } from './checkout.ts';
 export {
   blobBytes,
   blobContents,

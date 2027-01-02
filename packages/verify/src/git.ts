@@ -29,6 +29,7 @@ import {
   checkoutDifference,
   fileBlobDigest,
   gitBlobDigest,
+  noteWindowsBusy,
   retryWindowsBusy,
   type TreeDifference,
 } from './checkout.ts';
@@ -761,24 +762,37 @@ export async function runBounded<T>(
   if (failed) throw failure;
 }
 
-async function convertedFiles(target: GitRepository, commit: string, files: readonly TreeEntry[]) {
+async function convertedFiles(
+  target: GitRepository,
+  commit: string,
+  files: readonly TreeEntry[],
+  prefix = '',
+) {
   const settings = await lineSettings(target);
   const blobs = await blobContents(
     target,
     files.map((file) => file.object),
   );
   const objects = join(await commonDirectory(target), 'objects');
-  return checkoutDifference(target, commit, objects, files, blobs, async (scratch, args, input) => {
-    const env = { ...gitEnvironment(), GIT_ATTR_NOSYSTEM: '1' };
-    const options = [
-      '-c',
-      'core.attributesFile=' + join(scratch.repository, '.git', 'info', 'no-attributes'),
-      ...settings,
-    ];
-    const answer = await executeGit(scratch, [...options, ...args], env, input);
-    if (answer.code !== 0) throw new VerifyRefusal('git_failed');
-    return decodeText(answer.stdout);
-  });
+  return checkoutDifference(
+    target,
+    commit,
+    objects,
+    files,
+    blobs,
+    async (scratch, args, input) => {
+      const env = { ...gitEnvironment(), GIT_ATTR_NOSYSTEM: '1' };
+      const options = [
+        '-c',
+        'core.attributesFile=' + join(scratch.repository, '.git', 'info', 'no-attributes'),
+        ...settings,
+      ];
+      const answer = await executeGit(scratch, [...options, ...args], env, input);
+      if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+      return decodeText(answer.stdout);
+    },
+    prefix,
+  );
 }
 
 /**
@@ -817,7 +831,9 @@ async function treeDifference(
   commit: string,
   entries: readonly TreeEntry[],
   forbidGit = false,
+  prefix = '',
 ): Promise<TreeDifference> {
+  const named = (path: string) => (prefix ? prefix + path : path);
   let difference: TreeDifference = null;
   let dirty = false;
   // A path with a dot segment names another file here than in Git. One with a line feed or a carriage
@@ -856,7 +872,8 @@ async function treeDifference(
         const path = join(target.repository, ...entry.path.split('/'));
         try {
           if (!(await retryWindowsBusy(() => lstat(path))).isDirectory()) dirty = true;
-        } catch {
+        } catch (error) {
+          noteWindowsBusy(named(entry.path), error);
           dirty = true;
         }
       },
@@ -876,7 +893,8 @@ async function treeDifference(
       let status: Stats;
       try {
         status = await retryWindowsBusy(() => lstat(path));
-      } catch {
+      } catch (error) {
+        noteWindowsBusy(named(entry.path), error);
         dirty = true;
         return;
       }
@@ -893,7 +911,13 @@ async function treeDifference(
         } else if (status.isFile() && (await allowsTextLinks())) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {
-            const bytes = await retryWindowsBusy(() => readFile(path)).catch(() => null);
+            let bytes: Buffer | null;
+            try {
+              bytes = await retryWindowsBusy(() => readFile(path));
+            } catch (error) {
+              noteWindowsBusy(named(entry.path), error);
+              bytes = null;
+            }
             if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
               dirty = true;
           }
@@ -927,14 +951,14 @@ async function treeDifference(
     TREE_WALK_CONCURRENCY,
     async (file, index) => {
       const path = join(target.repository, ...file.path.split('/'));
-      hashed[index] = await fileBlobDigest(path, file.object.length);
+      hashed[index] = await fileBlobDigest(path, file.object.length, named(file.path));
       if (hashed[index] === null) dirty = true;
     },
     () => dirty,
   );
   if (dirty) return 'dirty_tree';
   const changed = files.filter((file, index) => file.object !== hashed[index]);
-  if (changed.length) difference = await convertedFiles(target, commit, changed);
+  if (changed.length) difference = await convertedFiles(target, commit, changed, prefix);
   return (await checkDirectoryEntries(target, entries, forbidGit)) ? difference : 'dirty_tree';
 }
 
@@ -1350,6 +1374,7 @@ function localIndex(
   target: GitRepository,
   commit: string,
   entries: readonly TreeEntry[],
+  prefix = '',
 ): LocalIndex {
   let folder: string | null = null;
   let fresh: Promise<string> | null = null;
@@ -1400,7 +1425,7 @@ function localIndex(
   let knownUnignoredFiles: readonly string[] = [];
   return {
     async difference(forbidGit = false) {
-      const onDisk = await treeDifference(target, commit, entries, forbidGit);
+      const onDisk = await treeDifference(target, commit, entries, forbidGit, prefix);
       if (onDisk === 'dirty_tree') return onDisk;
       // Git is asked last: a file that another program makes or removes meanwhile is seen as it is now.
       answered = await listBeside(['--directory', unignored]);
@@ -1575,12 +1600,20 @@ interface ModuleStoreInfo {
 async function moduleStore(
   folder: string,
   adminDir: () => Promise<string>,
+  modulePath: string,
 ): Promise<ModuleStoreInfo | '' | null> {
   const file = join(folder, '.git');
   const status = await lstat(file).catch(() => null);
   if (!status) return null;
   if (!status.isFile() || status.size > 8192) return '';
-  const match = /^gitdir: ([^\r\n]+)\r?\n?$/u.exec(decodeText(await readFile(file)));
+  let gitfile: Buffer;
+  try {
+    gitfile = await retryWindowsBusy(() => readFile(file));
+  } catch (error) {
+    noteWindowsBusy(modulePath + '/.git', error);
+    throw error;
+  }
+  const match = /^gitdir: ([^\r\n]+)\r?\n?$/u.exec(decodeText(gitfile));
   if (!match) return '';
   const admin = await adminDir();
   const store = resolve(folder, match[1]!);
@@ -1801,7 +1834,7 @@ async function compareModules(
         const uninitialized = 'Not initialized. ' + initAction;
         if (!(await lstat(repository).catch(() => null))) return fail(uninitialized);
         if (!(await moduleDirectory(parent.repository, path))) return fail(unsafe);
-        const storeInfo = await moduleStore(repository, adminDir);
+        const storeInfo = await moduleStore(repository, adminDir, name);
         if (storeInfo === null) return fail(uninitialized);
         if (!storeInfo) return fail(unsafe);
         const { store, objectsStamp } = storeInfo;
@@ -1847,7 +1880,7 @@ async function compareModules(
         }
         for (const { checkout, isCopy } of checks) {
           const changed = 'Commit or set aside local changes in this submodule.';
-          const index = localIndex(checkout, object, entries);
+          const index = localIndex(checkout, object, entries, name + '/');
           // The source is checked too on admission, while step checkpoints inspect the active copy.
           const keep = include && checkout === checks.at(-1)!.checkout;
           if (keep) include(index, name);

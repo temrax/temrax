@@ -30,6 +30,43 @@ function blobHash(size: number, length: number) {
 const READ_BYTES = 64 * 1024;
 export const WINDOWS_BUSY_DELAYS_MS = [50, 100, 200, 300] as const;
 
+// Plain module-level recorder for the first checkout-relative path whose Windows read failed for
+// good with EBUSY in the current operation. Never set on macOS/Linux, never set for non-EBUSY
+// errors, and never set on transient retries that later succeed.
+let busyReadPath: string | null = null;
+
+/** Clears the recorded Windows busy-read path at the start of a command or check. */
+export function resetBusyRead(): void {
+  busyReadPath = null;
+}
+
+/** The checkout-relative POSIX path of the first final Windows EBUSY read since the last reset. */
+export function lastBusyRead(): string | null {
+  return busyReadPath;
+}
+
+/**
+ * Records a checkout-relative POSIX path when our own read failed for good with `EBUSY` on Windows.
+ * Keeps the first path in a scope and ignores absolute or escaping paths.
+ */
+export function noteWindowsBusy(
+  relativePath: string,
+  error: unknown,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  if (platform !== 'win32' || busyReadPath !== null) return;
+  if ((error as NodeJS.ErrnoException | null)?.code !== 'EBUSY') return;
+  const clean = relativePath.replaceAll('\\', '/').replace(/^\.\//u, '');
+  if (
+    !clean ||
+    clean.startsWith('/') ||
+    /^[A-Za-z]:/u.test(clean) ||
+    clean.split('/').includes('..')
+  )
+    return;
+  busyReadPath = clean;
+}
+
 /**
  * Retries a read or stat on Windows only when another program briefly holds the file (`EBUSY`).
  * Never retries missing files, permission errors, content mismatches, or non-Windows platforms.
@@ -62,7 +99,11 @@ export async function retryWindowsBusy<T>(
  * one small buffer however large the file is. `null` for a file that is gone, cannot be read, is no
  * regular file or has another size at its end than at its beginning.
  */
-export async function fileBlobDigest(path: string, length: number): Promise<string | null> {
+export async function fileBlobDigest(
+  path: string,
+  length: number,
+  relativePath?: string,
+): Promise<string | null> {
   try {
     return await retryWindowsBusy(async () => {
       await using file = await open(path, 'r');
@@ -81,7 +122,8 @@ export async function fileBlobDigest(path: string, length: number): Promise<stri
       }
       return size === status.size ? hash.digest('hex') : null;
     });
-  } catch {
+  } catch (error) {
+    if (relativePath !== undefined) noteWindowsBusy(relativePath, error);
     return null;
   }
 }
@@ -151,6 +193,7 @@ export async function checkoutDifference(
   files: readonly TreeEntry[],
   blobs: ReadonlyMap<string, Buffer>,
   git: Plumbing,
+  prefix = '',
 ): Promise<TreeDifference> {
   const root = disposableFolder('temrax-verify-index');
   try {
@@ -165,7 +208,13 @@ export async function checkoutDifference(
       const object = checkedIn.get(file.path);
       if (!object) throw new VerifyRefusal('git_failed');
       if (object === file.object) continue;
-      const bytes = await readFile(join(target.repository, file.path));
+      let bytes: Buffer;
+      try {
+        bytes = await retryWindowsBusy(() => readFile(join(target.repository, file.path)));
+      } catch (error) {
+        noteWindowsBusy(prefix ? prefix + file.path : file.path, error);
+        return 'dirty_tree';
+      }
       if (!sameLines(blob, bytes)) return 'dirty_tree';
       difference = 'dirty_tree_line_endings';
     }

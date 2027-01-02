@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { inCommand } from '@temrax/core';
+import { checkoutOf } from '@temrax/core/project-files';
 import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
+import { resetBusyRead } from '@temrax/verify';
 import { folderRefusal, ownershipDenied } from './adapter-diagnostic.ts';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
@@ -16,7 +19,7 @@ import { hostCommand } from './host-mark.ts';
 import { init } from './init.ts';
 import { keys, KEYS_WORDS } from './keys-command.ts';
 import { observe } from './observe.ts';
-import { CliRefusal, EXIT, heldCode } from './outcome.ts';
+import { CliRefusal, EXIT, heldCode, lockedProjectFileAdvice } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
@@ -281,6 +284,52 @@ const isHelpFlag = (argument: string | undefined) => argument === '--help' || ar
 
 // Runs one command line and returns its exit code. A refusal and an unexpected failure are one
 // JSON line each; neither repeats an input value.
+/** Checkout-relative POSIX path when Windows EBUSY hit a regular file strictly inside the checkout. */
+function lockedCheckoutPath(host: Host, rest: readonly string[], error: unknown): string | null {
+  if (host.platform !== 'win32' || heldCode(error) !== 'EBUSY') return null;
+  const raw = (error as NodeJS.ErrnoException).path;
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  let root: string;
+  const repoIndex = rest.indexOf('--repository');
+  if (repoIndex >= 0 && rest[repoIndex + 1]) {
+    root = resolve(rest[repoIndex + 1]!);
+  } else {
+    const flagEq = rest.find((arg) => arg.startsWith('--repository='));
+    if (flagEq) {
+      root = resolve(flagEq.slice('--repository='.length));
+    } else {
+      try {
+        root = checkoutOf(process.cwd()) ?? process.cwd();
+      } catch {
+        root = process.cwd();
+      }
+    }
+  }
+  try {
+    const rootReal = realpathSync.native(root);
+    let fileReal: string;
+    try {
+      fileReal = realpathSync.native(raw);
+    } catch {
+      fileReal = resolve(raw);
+    }
+    const rel = relative(rootReal, fileReal);
+    if (!rel || isAbsolute(rel)) return null;
+    const posix = rel.replaceAll('\\', '/');
+    const parts = posix.split('/');
+    if (parts.includes('..') || parts.includes('')) return null;
+    let current = rootReal;
+    for (const part of parts) {
+      current = join(current, part);
+      const stat = lstatSync(current, { throwIfNoEntry: false });
+      if (!stat || stat.isSymbolicLink()) return null;
+    }
+    return posix;
+  } catch {
+    return null;
+  }
+}
+
 export async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const [name, ...rest] = argv;
   if (name === undefined || isHelpFlag(name) || name === 'help') {
@@ -336,16 +385,28 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       return EXIT.passed;
     }
     const stop = progress(host, name, rest);
+    resetBusyRead();
     try {
       if (showsWork(argv)) await markCaller(host, argv);
       const dispatch = () => withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
       // The live page serves for hours, and the project changes meanwhile: it remembers nothing.
       return await (name === 'ui' ? dispatch() : inCommand(dispatch));
     } finally {
+      resetBusyRead();
       stop?.();
     }
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
+    const locked = lockedCheckoutPath(host, rest, error);
+    if (locked !== null)
+      return refusal(
+        host,
+        new CliRefusal(
+          locked === 'temrax.config.json' ? 'configuration_refused' : 'file_locked',
+          lockedProjectFileAdvice(locked),
+        ),
+        name,
+      );
     // Of what the system said only a code of this closed list is named, never a path or a message.
     const code = heldCode(error);
     // Only Temrax's own folder in the user's home is named.

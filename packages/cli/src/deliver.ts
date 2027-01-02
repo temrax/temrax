@@ -37,6 +37,8 @@ import {
   githubCheckout,
   gitSettings,
   isAncestor,
+  lastBusyRead,
+  resetBusyRead,
   workingTreeDifference,
   changedPaths,
   mergeBase,
@@ -80,7 +82,7 @@ import {
 } from './cures.ts';
 import type { VerifiedCases } from './red-steps.ts';
 import { baseBranchMessage } from './init-advice.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, lockedProjectFileAdvice } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -1053,10 +1055,14 @@ async function handleBranchAdvice(host: Host, repo: GitRepository, head: string,
 
 /** Refine an existing stop only. A failed lookup must leave the original refusal intact. */
 async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
+  resetBusyRead();
   const difference = await workingTreeDifference(repo, head).catch(() => null);
   if (difference === null) return false;
+  const busy = difference === 'dirty_tree' ? lastBusyRead() : null;
   let hint: string;
-  if (difference === 'dirty_tree_line_endings') {
+  if (busy !== null) {
+    hint = lockedProjectFileAdvice(busy);
+  } else if (difference === 'dirty_tree_line_endings') {
     hint = treeDifferenceHint(difference, null);
   } else {
     const dirty = await safeDirtyTreeStatus(repo);

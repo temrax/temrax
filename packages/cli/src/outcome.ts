@@ -35,6 +35,11 @@ export class CliRefusal extends Error {
   }
 }
 
+/** Use the known project name, never the operating system's path or error text. */
+export function lockedProjectFileAdvice(name: string): string {
+  return `Another program is using ${name}. Close that program or try again.`;
+}
+
 /** What Windows answers while another program holds a file or folder. */
 const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
 

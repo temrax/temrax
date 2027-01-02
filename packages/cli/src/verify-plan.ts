@@ -35,7 +35,9 @@ import {
   checkSubmodules,
   hidingIgnoreFiles,
   isWorkingTreeClean,
+  lastBusyRead,
   recordDigest,
+  resetBusyRead,
   usesRepositoryHead,
   planChange,
   commitsAt,
@@ -53,6 +55,7 @@ import { commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
+import { lockedProjectFileAdvice } from './outcome.ts';
 import { CliRefusal } from './outcome.ts';
 import { isPytestConfig, pytestMarkerFilter } from './presets/python.ts';
 import { isInstalledStack, languageRunners, supervisedStackTransport } from './stacks.ts';
@@ -555,8 +558,15 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   if (!found || (input.head !== undefined && found.commit !== input.head))
     throw new PlanStopped('head_unresolved');
   const { commit: head, tree } = found;
+  resetBusyRead();
   const { pins, issue } = await checkSubmodules(candidate, head, base, { copy: input.checkout });
-  if (issue) throw new PlanStopped('unsupported_submodule', issue);
+  if (issue) {
+    const busy = lastBusyRead();
+    throw new PlanStopped(
+      'unsupported_submodule',
+      busy === null ? issue : { ...issue, hint: lockedProjectFileAdvice(busy) },
+    );
+  }
   const prepared = input.profile.commandChange;
   if (
     prepared &&

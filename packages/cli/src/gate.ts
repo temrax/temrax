@@ -54,10 +54,12 @@ import {
   isAncestor,
   checkSubmodules,
   isWorkingTreeClean,
+  lastBusyRead,
   localEvidenceStore,
   pathsOutsideScope,
   recordDigest,
   repositoryHead,
+  resetBusyRead,
   refTips,
   resolveCommit,
   readCommandChange,
@@ -91,7 +93,7 @@ import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import { printedPath } from './printed-path.ts';
 import type { ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, lockedProjectFileAdvice } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { forgetMaker, newCheckout } from './gate-checkouts.ts';
@@ -743,8 +745,15 @@ async function withCheckout<T>(
         throw new CliRefusal('checkout_unusable', 'the checkout of the merge commit failed');
       throw error;
     }
+    resetBusyRead();
     const { issue } = await checkSubmodules(delivery.repository, commit, base, { output: folder });
-    if (issue) throw new CliRefusal('unsupported_submodule', issue.hint);
+    if (issue) {
+      const busy = lastBusyRead();
+      throw new CliRefusal(
+        'unsupported_submodule',
+        busy === null ? issue.hint : lockedProjectFileAdvice(busy),
+      );
+    }
     return await run({
       repository: folder,
       git: delivery.repository.git,
@@ -1052,7 +1061,10 @@ async function decide(
     }
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+    resetBusyRead();
     if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
+      const busy = lastBusyRead();
+      if (busy !== null) throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busy));
       const cure = await untrackedCure(delivery.repository, expected.head);
       const changed = 'The checkout changed after verification.';
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);

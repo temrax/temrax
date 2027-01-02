@@ -39,6 +39,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { once } from '@temrax/core';
+import { noteWindowsBusy } from './checkout.ts';
 import {
   readEvidence,
   type EvidenceStore,
@@ -535,7 +536,8 @@ function ignoreFileDigest(checkout: string, entry: string): string | null {
   try {
     const path = local(checkout, entry);
     return lstatSync(path).isSymbolicLink() ? 'link' : sha256(readFileSync(path));
-  } catch {
+  } catch (error) {
+    noteWindowsBusy(entry, error);
     return null;
   }
 }
@@ -976,6 +978,7 @@ export async function scanUntracked(
     // have read it before.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') unbound = true;
     else {
+      noteWindowsBusy(relPath, error);
       unread.push(relPath);
       items.push([relPath, 'unread']);
     }
@@ -1500,7 +1503,8 @@ function reportBytes(checkout: string, path: string): Buffer | null {
     const status = lstatSync(file);
     if (!status.isFile() || status.size > maximumReportBytes) return null;
     return readFileSync(file);
-  } catch {
+  } catch (error) {
+    noteWindowsBusy(path, error);
     return null;
   }
 }

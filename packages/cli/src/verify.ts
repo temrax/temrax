@@ -51,12 +51,14 @@ import {
   gitEnvironment,
   gitSettings,
   isWorkingTreeClean,
+  lastBusyRead,
   localAggregateRefusal,
   localEvidenceStore,
   mandatoryGroups,
   readApproval,
   readGreenRecord,
   requiresAllCommands,
+  resetBusyRead,
   mixedChangeGuard,
   planBinding,
   planScaffold,
@@ -106,7 +108,7 @@ import { partReportArguments } from './queue-parts.ts';
 import { collectImages } from './commands/image-reports.ts';
 import { imageStore } from './commands/image-state.ts';
 import { jobSecurity } from './job-run.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, lockedProjectFileAdvice } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
@@ -1797,6 +1799,7 @@ async function operateIn(
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
+    resetBusyRead();
     const verification = await verifyWithSlots({
       ...input,
       execution: {
@@ -1805,17 +1808,26 @@ async function operateIn(
         ...(check ? { knownFailing: check } : {}),
       },
     });
+    const busy = lastBusyRead();
     const dirty =
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
     const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
     const shown = runView(verification, planned, dirty);
+    const lockedHint =
+      verification.result.verdict !== 'passed' &&
+      busy !== null &&
+      (verification.result.reason === 'dirty_tree' ||
+        verification.result.reason === 'stale_plan' ||
+        verification.result.reason === 'no_results')
+        ? lockedProjectFileAdvice(busy)
+        : undefined;
     // Said here for every red or stopped run in which a command of the project was dispatched.
     const leftRunning =
       verification.result.verdict !== 'passed' && hasDispatchedAttempt(verification.execution)
-        ? withLeftRunning(cause.hint ?? shown.hint)
-        : undefined;
+        ? withLeftRunning(lockedHint ?? cause.hint ?? shown.hint)
+        : lockedHint;
     let imageChecks = 0;
     if (images) {
       images.invalidate();
