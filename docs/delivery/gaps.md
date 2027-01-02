@@ -249,6 +249,15 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   verification stops. If it finds none, it can use an active [Conda environment](../technologies/python.md#hatch-and-conda)
   outside the checkout. A linked worktree can use an external environment. Without a selected
   environment it stops with `missing_python` instead of using Python on `PATH`.
+- **Go and Composer checkout limits.** If Composer copies a local path package (`symlink: false`)
+  instead of linking it, Temrax does not compare the copied files against the checkout; after
+  editing that package's PHP files, run `composer reinstall <vendor/package>` to refresh the copy.
+  A `vendor-dir` outside the checkout is refused even for a single application with its own
+  autoload, so set `config.vendor-dir` to `vendor` inside the checkout and run `composer install`.
+  Go can select another copy of a tracked module even if tests do not import it, so list the local
+  module in this checkout's `go.work` or remove the unused entry. If the requested Go version is
+  missing, the offline `go list -m` lookup has no answer and the tests may download it without this
+  check, so run `temrax verify check` again once that toolchain is cached.
 
 ## Qualification
 
