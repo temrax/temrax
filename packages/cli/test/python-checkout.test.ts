@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -50,8 +50,76 @@ function trial(t: TestContext) {
     });
     return JSON.parse(tool.args[1]!).pythonFolders;
   }
-  return { root, site, planned, dir };
+  return { root, site, planned, dir, prefix };
 }
+
+const unix = { skip: process.platform === 'win32' };
+test('a Conda compatibility link names the same Python library', unix, (t) => {
+  const { root, site, planned, dir, prefix } = trial(t);
+  const other = join(dir, 'other');
+  git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  symlinkSync('python3.13', join(prefix, 'lib/python3.1'));
+  assert.equal(planned(), undefined);
+  writeFiles(root, { [moduleFile]: 'value = 1\n' });
+  assert.deepEqual(planned(), ['src']);
+});
+
+test('two distinct Python libraries need a matching interpreter', unix, (t) => {
+  const { site, planned, dir, prefix } = trial(t);
+  const other = join(dir, 'other');
+  writeFiles(other, { 'pyproject.toml': project, [moduleFile]: 'value = 1\n' });
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  mkdirSync(join(prefix, 'lib/python3.12/site-packages'), { recursive: true });
+  assert.equal(planned(), undefined);
+  const python = join(prefix, 'bin/python');
+  renameSync(python, python + '3.13');
+  symlinkSync('python3.13', python);
+  writeFiles(prefix, { 'pyvenv.cfg': 'home = ' + join(prefix, 'bin') + '\n' });
+  assert.deepEqual(planned(), ['src']);
+});
+
+test('a project at the checkout root wins over a fixture with the same name', (t) => {
+  const { root, site, planned, dir } = trial(t);
+  const other = join(dir, 'other');
+  git(root, ['clone', '--quiet', '--no-local', root, other]);
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  commitAll(root, { 'tests/pyproject.toml': project, ['tests/' + moduleFile]: 'value = 1\n' });
+  assert.equal(planned(), undefined);
+  writeFiles(root, { [moduleFile]: 'value = 2\n' });
+  assert.deepEqual(planned(), ['src']);
+});
+
+test('equally near projects do not decide the import folder of a separate copy', (t) => {
+  const { root, site, planned, dir } = trial(t);
+  const other = join(dir, 'other');
+  writeFiles(other, { 'pyproject.toml': project, [moduleFile]: 'value = 1\n' });
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  commitAll(root, {
+    'pyproject.toml': '[project]\nname = "other"\n',
+    'one/pyproject.toml': project,
+    ['one/' + moduleFile]: 'value = 0\n',
+    'two/pyproject.toml': project,
+    ['two/' + moduleFile]: 'value = 0\n',
+  });
+  assert.equal(planned(), undefined);
+});
+
+test('an untracked build folder leaves the editable import name in use', (t) => {
+  const { root, site, planned, dir } = trial(t);
+  const other = join(dir, 'other');
+  git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+  const build = 'build/__editable__.water_meter';
+  for (const path of [root, other]) writeFiles(join(path, build), { 'water_meter.py': '' });
+  writeFiles(site, {
+    'active.pth': join(other, build) + '\n',
+    'water_meter.dist-info/direct_url.json': editable(other),
+    'water_meter.dist-info/top_level.txt': 'water_meter\n',
+  });
+  assert.equal(planned(), undefined);
+  writeFiles(root, { [moduleFile]: 'value = 1\n' });
+  assert.deepEqual(planned(), ['src']);
+});
 
 test('a nested worktree maps its source once, only when tracked files differ', (t) => {
   const { root, site, planned } = trial(t);

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkoutOf, isInside } from '@temrax/core/project-files';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
@@ -44,7 +44,11 @@ function sitePackages(cwd: string, executable: string, env: Environment, tool: s
   if (process.platform === 'win32') return join(prefix, 'Lib', 'site-packages');
   const lib = join(prefix, 'lib');
   const versions = readdirSync(lib).filter((name) => /^python3\.\d+t?$/u.test(name));
-  if (versions.length === 1) return join(lib, versions[0]!, 'site-packages');
+  if (!versions.length) return;
+  // Conda can link python3.1 to the same library as python3.10 or later.
+  const folders = new Set(versions.map((name) => realpathSync.native(join(lib, name))));
+  const version = folders.size === 1 ? versions[0]! : basename(realpathSync.native(executable));
+  if (versions.includes(version)) return join(lib, version, 'site-packages');
 }
 
 // Read only plain path rows. Never execute a hook to find an editable project.
@@ -123,6 +127,23 @@ function differs(git: string, here: string, there: string) {
   );
 }
 
+const nameAt = (path: string) => pythonProjectName(text(join(path, 'pyproject.toml')));
+
+function nearestProjects(root: string, tracked: readonly string[]) {
+  const projects = new Map<string, { depth: number; folder?: string }>();
+  for (const file of tracked) {
+    if (basename(file) !== 'pyproject.toml') continue;
+    const folder = dirname(join(root, file));
+    const name = nameAt(folder);
+    if (!name) continue;
+    const depth = file.split('/').length;
+    const nearest = projects.get(name);
+    if (!nearest || depth < nearest.depth) projects.set(name, { depth, folder });
+    else if (depth === nearest.depth) projects.set(name, { depth });
+  }
+  return projects;
+}
+
 export function pythonFolders(
   { repository, git }: GitRepository,
   executable: string,
@@ -144,21 +165,15 @@ export function pythonFolders(
       .filter(existsSync)
       .map((path) => realpathSync.native(path))
       .sort((a, b) => b.length - a.length);
-    const nameAt = (path: string) => pythonProjectName(text(join(path, 'pyproject.toml')));
-    const projects = new Map<string, string>();
-    for (const file of gitList(git, root, 'ls-files')) {
-      if (basename(file) !== 'pyproject.toml') continue;
-      const folder = dirname(join(root, file)),
-        name = nameAt(folder);
-      if (name) projects.set(name, folder);
-    }
+    const tracked = gitList(git, root, 'ls-files');
+    const projects = nearestProjects(root, tracked);
     function mapped(path: string) {
       const tree = trees.find((folder) => inside(folder, path));
       if (tree) return join(root, relative(tree, path));
       for (let dir = path; dir !== dirname(dir); dir = dirname(dir)) {
         const name = nameAt(dir) || editable.get(dir)?.name;
         if (name) {
-          const project = projects.get(name);
+          const project = projects.get(name)?.folder;
           return project && join(project, relative(dir, path));
         }
       }
@@ -175,6 +190,9 @@ export function pythonFolders(
     for (const row of rows) {
       const here = mapped(row);
       if (!here || !directory(here)) continue;
+      // An untracked editable build must not hide the import names in top_level.txt.
+      const folder = relative(root, here).split(sep).join('/');
+      if (folder && !tracked.some((file) => file.startsWith(folder + '/'))) continue;
       mappedRows.push(row);
       add(here, row);
     }
