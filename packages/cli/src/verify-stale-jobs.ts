@@ -9,6 +9,7 @@ import type { IdentityProbe, IdentityState, ProcessIdentity } from '@temrax/supe
 import type { JobDirectoryReport } from './job-directories.ts';
 
 export type StaleJobProof = 'rebooted' | 'process_ended';
+export type VerifyUnconfirmedAdvice = 'unreadable' | 'restart' | 'blocked';
 export type WindowsJobObjectState = 'empty' | 'active' | 'unknown';
 
 export interface StaleJobProbes {
@@ -40,8 +41,9 @@ const POSITIVE_INT = /^[1-9][0-9]{0,9}$/u;
 const JOB_QUERY_TIMEOUT_MS = 15_000;
 
 // Reasons whose generation records remain structurally intact enough to judge process liveness.
-// Corrupt/unclear states (`record-unreadable`, `identity-mismatch`, `witness-lost`, `helper-failed`)
-// are intentionally excluded and stay blocked.
+// Corrupt/unclear states (`record-unreadable`, `identity-mismatch`, `witness-lost`) are
+// intentionally excluded and stay blocked. Windows `helper-failed` with a known generation is
+// handled separately via the strict read-only reboot proof below (never same-boot).
 const STALE_ELIGIBLE_REASONS = new Set([
   'launch-undecided',
   'keeper-lost',
@@ -55,9 +57,11 @@ const STALE_ELIGIBLE_REASONS = new Set([
 /** Whether a restart can clear this `jobs.verify` reason in `temrax doctor` today. */
 export function isRebootClearableVerifyReason(
   reason: string | null,
-  _platform: NodeJS.Platform,
+  platform: NodeJS.Platform,
 ): boolean {
-  return reason !== null && STALE_ELIGIBLE_REASONS.has(reason);
+  if (reason === null) return false;
+  if (STALE_ELIGIBLE_REASONS.has(reason)) return true;
+  return platform === 'win32' && reason === 'helper-failed';
 }
 
 // Read-only Windows Job Object query (`JOB_OBJECT_QUERY = 4`). Exit 0: job absent (`ERROR_FILE_NOT_FOUND`)
@@ -148,6 +152,7 @@ function bootIdOf(created: string): string | null {
 
 interface ParsedGeneration {
   readonly token: string;
+  readonly requestMtimeMs: number;
   readonly parent: ProcessIdentity;
   readonly keeper: ProcessIdentity | 'retired' | null;
   readonly root: ProcessIdentity | null;
@@ -163,8 +168,11 @@ function readGeneration(
   try {
     const folder = join(records, `generation-${generation}`);
     if (!lstatSync(folder).isDirectory()) return null;
-    const rawRequest = readRegularFile(join(folder, 'request'));
-    if (rawRequest === undefined) return null;
+    const requestPath = join(folder, 'request');
+    const requestStat = lstatSync(requestPath);
+    if (!requestStat.isFile() || !Number.isFinite(requestStat.mtimeMs)) return null;
+    const requestMtimeMs = requestStat.mtimeMs;
+    const rawRequest = readFileSync(requestPath, 'utf8');
 
     let token: string;
     let parent: ProcessIdentity | null;
@@ -241,7 +249,7 @@ function readGeneration(
       }
     }
 
-    return { token, parent, keeper, root, starter };
+    return { token, requestMtimeMs, parent, keeper, root, starter };
   } catch {
     return null;
   }
@@ -310,10 +318,11 @@ export function staleVerifyJobProof(
   { jobDirectory, records, report, platform }: StaleVerifyJobInput,
   probes: StaleJobProbes,
 ): StaleJobProof | null {
+  const helperFailedWindows = platform === 'win32' && report.reason === 'helper-failed';
   if (
     report.state !== 'unconfirmed' ||
     report.reason === null ||
-    !STALE_ELIGIBLE_REASONS.has(report.reason) ||
+    (!STALE_ELIGIBLE_REASONS.has(report.reason) && !helperFailedWindows) ||
     report.generation === null ||
     !Number.isSafeInteger(report.generation) ||
     report.generation < 1
@@ -327,6 +336,30 @@ export function staleVerifyJobProof(
   if (parsed.keeper !== null && parsed.keeper !== 'retired') processes.push(parsed.keeper);
   if (parsed.root !== null) processes.push(parsed.root);
   if (parsed.starter !== null) processes.push(parsed.starter);
+
+  // Windows `helper-failed` with a known generation: allow only the strict read-only reboot proof
+  // (old request time, old process timestamps, all identities independently ended, and an empty or
+  // absent Windows Job Object). Never accept a same-boot shortcut here.
+  if (helperFailedWindows) {
+    const bootTimeMs = probes.windowsBootTimeMs();
+    if (bootTimeMs === null || !Number.isFinite(bootTimeMs)) return null;
+    const cutoff = bootTimeMs - WINDOWS_BOOT_MARGIN_MS;
+    if (!Number.isFinite(parsed.requestMtimeMs) || !(parsed.requestMtimeMs < cutoff)) return null;
+    if (report.since !== undefined && report.since !== null) {
+      const sinceMs = Date.parse(report.since);
+      if (!Number.isFinite(sinceMs) || !(sinceMs < cutoff)) return null;
+    }
+    if (
+      !processes.every((entry) => {
+        const ms = windowsFiletimeToMs(entry.created);
+        return ms !== null && ms < cutoff;
+      })
+    )
+      return null;
+    if (!processes.every((entry) => probes.identityState(entry) === 'ended')) return null;
+    if (probes.windowsJobObjectState(parsed.token) !== 'empty') return null;
+    return 'rebooted';
+  }
 
   // Proof 1: the computer restarted since the job ran.
   if (platform === 'linux' || platform === 'darwin') {
@@ -366,6 +399,57 @@ export function staleVerifyJobProof(
     return parsed.root === null ? 'process_ended' : null;
 
   return null;
+}
+
+/**
+ * Classifies an unconfirmed `jobs.verify` directory whose staleness was not proven:
+ * - `'unreadable'`: generation missing or records cannot be parsed (restarting cannot fix it).
+ * - `'restart'`: records are readable and every condition required for a reboot proof holds once
+ *   the computer restarts (reason eligible, boot identity available, required probes working).
+ * - `'blocked'`: records are readable, but restarting alone will not clear this directory today.
+ */
+export function verifyUnconfirmedAdvice(
+  { jobDirectory, records, report, platform }: StaleVerifyJobInput,
+  probes: StaleJobProbes,
+): VerifyUnconfirmedAdvice {
+  if (
+    report.generation === null ||
+    !Number.isSafeInteger(report.generation) ||
+    report.generation < 1 ||
+    report.reason === 'record-unreadable'
+  )
+    return 'unreadable';
+
+  const parsed = readGeneration(records, report.generation, jobDirectory, platform);
+  if (parsed === null) return 'unreadable';
+
+  if (!isRebootClearableVerifyReason(report.reason, platform)) return 'blocked';
+
+  if (platform === 'linux' || platform === 'darwin') {
+    const currentBoot = probes.currentBootId();
+    return currentBoot !== null && UUID.test(currentBoot) ? 'restart' : 'blocked';
+  }
+  if (platform === 'win32') {
+    const bootTimeMs = probes.windowsBootTimeMs();
+    if (bootTimeMs === null || !Number.isFinite(bootTimeMs)) return 'blocked';
+    const processes: ProcessIdentity[] = [parsed.parent];
+    if (parsed.keeper !== null && parsed.keeper !== 'retired') processes.push(parsed.keeper);
+    if (parsed.root !== null) processes.push(parsed.root);
+    if (parsed.starter !== null) processes.push(parsed.starter);
+    if (!processes.every((entry) => probes.identityState(entry) !== 'unknown')) return 'blocked';
+    if (report.reason === 'helper-failed') {
+      if (!Number.isFinite(parsed.requestMtimeMs)) return 'blocked';
+      if (
+        report.since !== undefined &&
+        report.since !== null &&
+        !Number.isFinite(Date.parse(report.since))
+      )
+        return 'blocked';
+      if (probes.windowsJobObjectState(parsed.token) === 'unknown') return 'blocked';
+    }
+    return 'restart';
+  }
+  return 'blocked';
 }
 
 /** Informational operator note for a provably-gone verify job directory. */

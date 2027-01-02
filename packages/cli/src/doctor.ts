@@ -12,7 +12,7 @@ import {
   rmSync,
 } from 'node:fs';
 import type { Dirent } from 'node:fs';
-import { join, posix } from 'node:path';
+import { basename, join, posix } from 'node:path';
 import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -128,8 +128,13 @@ import {
   isRebootClearableVerifyReason,
   staleVerifyJobProof,
   staleVerifyJobStep,
+  verifyUnconfirmedAdvice,
 } from './verify-stale-jobs.ts';
-import type { StaleJobProbes, StaleJobProof } from './verify-stale-jobs.ts';
+import type {
+  StaleJobProbes,
+  StaleJobProof,
+  VerifyUnconfirmedAdvice,
+} from './verify-stale-jobs.ts';
 
 // A successful doctor run must not imply a check of a client with no probe.
 const { '--agy': _unprobed, ...probeOptions } = CLIENT_OPTIONS;
@@ -1312,22 +1317,40 @@ async function wslJobReport(
   }
 }
 
+export interface EndUnconfirmedOptions {
+  readonly advice?: VerifyUnconfirmedAdvice;
+  readonly sharedSlot?: boolean;
+}
+
 export function endUnconfirmedStep(
   id: string,
   report: JobDirectoryReport,
   platform: NodeJS.Platform,
+  options?: EndUnconfirmedOptions,
 ): string {
   const since = report.since ? ` (since ${report.since})` : '';
   const generation =
     report.generation === null ? 'the latest job' : `generation ${report.generation}`;
   if (report.reason === 'artifact-unavailable')
     return `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its recorded helper is missing or unavailable (${report.reason}). If you know which Temrax version ran that job, install that version again and run temrax doctor. Otherwise restart the computer so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`;
-  if (report.generation === null || report.reason === 'record-unreadable')
+  if (
+    report.generation === null ||
+    report.reason === 'record-unreadable' ||
+    options?.advice === 'unreadable'
+  )
     return `Cannot read the job records in ${report.jobDirectory}${since} (${report.reason}). Check the folder's ownership and write access under the account that created it, then run temrax doctor again.`;
-  if (id === 'jobs.verify' && isRebootClearableVerifyReason(report.reason, platform))
+  const restartable =
+    options?.advice !== undefined
+      ? options.advice === 'restart'
+      : isRebootClearableVerifyReason(report.reason, platform);
+  if (id === 'jobs.verify' && restartable)
     return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is, restart the computer, then run temrax doctor again.`;
-  if (id === 'jobs.verify')
-    return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is; it only concerns its own checkout and does not stop deliveries in other checkouts.`;
+  if (id === 'jobs.verify') {
+    const sharedSlot = options?.sharedSlot ?? basename(report.jobDirectory).startsWith('step-');
+    if (sharedSlot)
+      return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is; it belongs to a shared verification slot, so deliveries in other checkouts using the same slot pool can time out with deadline_passed until its helper and folder permissions work again, then run temrax doctor.`;
+    return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is; it belongs only to its own checkout and does not hold a shared slot, so deliveries in other checkouts are not blocked by it.`;
+  }
   return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is and check that its helper and folder permissions work under this account, then run temrax doctor again.`;
 }
 
@@ -1336,6 +1359,7 @@ function jobsCheck(
   report: JobDirectoryReport,
   steps: string[],
   platform: NodeJS.Platform,
+  options?: EndUnconfirmedOptions,
 ): Check {
   const verdict = jobDirectoryVerdict(report);
   const detail = { ...report };
@@ -1350,8 +1374,71 @@ function jobsCheck(
     steps.push(
       `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its keeper was lost (keeper-lost). Temrax never releases or replaces it. ${platform === 'win32' ? 'Restart the computer' : 'Restart the computer (or for a WSL job directory run wsl --shutdown)'} so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`,
     );
-  if (verdict.reason === 'end_unconfirmed') steps.push(endUnconfirmedStep(id, report, platform));
+  if (verdict.reason === 'end_unconfirmed')
+    steps.push(endUnconfirmedStep(id, report, platform, options));
   return check(id, verdict.status, verdict.reason, detail);
+}
+
+export function evaluateVerifyJobReports(
+  reports: readonly { readonly report: JobDirectoryReport; readonly records: string }[],
+  platform: NodeJS.Platform,
+  steps: string[],
+  getProbes: () => StaleJobProbes = () => defaultStaleJobProbes(platform, identityProbe()),
+): Check {
+  const left = reports.filter(({ report }) => {
+    const { status, reason } = jobDirectoryVerdict(report);
+    // One that starts at this moment is at its work, too.
+    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
+    return status === 'blocked' && reason !== 'job_active' && !starting;
+  });
+  let probes: StaleJobProbes | undefined;
+  const blocking: { readonly report: JobDirectoryReport; readonly records: string }[] = [];
+  const stale: { readonly report: JobDirectoryReport; readonly proof: StaleJobProof }[] = [];
+  for (const { report, records } of left) {
+    probes ??= getProbes();
+    const proof = staleVerifyJobProof(
+      { jobDirectory: report.jobDirectory, records, report, platform },
+      probes,
+    );
+    if (proof !== null) stale.push({ report, proof });
+    else blocking.push({ report, records });
+  }
+  const staleDetail =
+    stale.length === 0
+      ? {}
+      : {
+          staleJobDirectories: stale.map(({ report, proof }) => ({
+            jobDirectory: report.jobDirectory,
+            generation: report.generation,
+            reason: report.reason,
+            since: report.since ?? null,
+            proof,
+          })),
+        };
+  for (const { report, proof } of stale) steps.push(staleVerifyJobStep(report, proof));
+  const [first] = blocking.map(({ report, records }) =>
+    jobsCheck('jobs.verify', report, steps, platform, {
+      advice: verifyUnconfirmedAdvice(
+        { jobDirectory: report.jobDirectory, records, report, platform },
+        probes!,
+      ),
+      sharedSlot:
+        records !== report.jobDirectory || basename(report.jobDirectory).startsWith('step-'),
+    }),
+  );
+  if (first !== undefined)
+    return {
+      ...first,
+      detail: {
+        ...first.detail,
+        jobDirectories: blocking.map(({ report: { jobDirectory } }) => jobDirectory),
+        ...staleDetail,
+      },
+    };
+  return check('jobs.verify', 'passed', null, {
+    jobDirectories: reports.length,
+    ...staleDetail,
+  });
 }
 
 // The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
@@ -1369,51 +1456,7 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
     }))
     // A verification that ended meanwhile removed its folder.
     .filter(({ report: { jobDirectory } }) => existsSync(jobDirectory));
-  const left = reports.filter(({ report }) => {
-    const { status, reason } = jobDirectoryVerdict(report);
-    // One that starts at this moment is at its work, too.
-    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
-    return status === 'blocked' && reason !== 'job_active' && !starting;
-  });
-  let probes: StaleJobProbes | undefined;
-  const blocking: JobDirectoryReport[] = [];
-  const stale: { readonly report: JobDirectoryReport; readonly proof: StaleJobProof }[] = [];
-  for (const { report, records } of left) {
-    probes ??= defaultStaleJobProbes(host.platform, identityProbe());
-    const proof = staleVerifyJobProof(
-      { jobDirectory: report.jobDirectory, records, report, platform: host.platform },
-      probes,
-    );
-    if (proof !== null) stale.push({ report, proof });
-    else blocking.push(report);
-  }
-  const staleDetail =
-    stale.length === 0
-      ? {}
-      : {
-          staleJobDirectories: stale.map(({ report, proof }) => ({
-            jobDirectory: report.jobDirectory,
-            generation: report.generation,
-            reason: report.reason,
-            since: report.since ?? null,
-            proof,
-          })),
-        };
-  for (const { report, proof } of stale) steps.push(staleVerifyJobStep(report, proof));
-  const [first] = blocking.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
-  if (first !== undefined)
-    return {
-      ...first,
-      detail: {
-        ...first.detail,
-        jobDirectories: blocking.map(({ jobDirectory }) => jobDirectory),
-        ...staleDetail,
-      },
-    };
-  return check('jobs.verify', 'passed', null, {
-    jobDirectories: reports.length,
-    ...staleDetail,
-  });
+  return evaluateVerifyJobReports(reports, host.platform, steps);
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.
