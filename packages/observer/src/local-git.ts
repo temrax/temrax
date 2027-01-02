@@ -104,6 +104,7 @@ function runBuffer(
   return new Promise<Buffer>((resolve, reject) => {
     const program = git ?? observerProgram(folder, 'git');
     if (!program) throw new GitReadFailure(form, null);
+    const inventory = args.includes('--batch-all-objects');
     const child = childProcess.execFile(
       program,
       [
@@ -121,12 +122,14 @@ function runBuffer(
         env: { ...environment(), ...places },
         windowsHide: true,
         encoding: 'buffer',
-        maxBuffer: 256 * 1024 * 1024,
+        maxBuffer: (inventory ? 16 : 256) * 1024 * 1024,
         timeout,
         killSignal: 'SIGKILL',
       },
-      (error, stdout) => {
-        if (error === null) resolve(stdout);
+      (error, stdout, stderr) => {
+        if (error === null && inventory && stderr.length > 0)
+          reject(new GitReadFailure(form, null));
+        else if (error === null) resolve(stdout);
         else
           reject(
             new GitReadFailure(
@@ -653,13 +656,45 @@ export async function isAncestor(
   }
 }
 
-/** Those of the commits that the repository holds, plus any commits whose presence could not be confirmed. */
-export async function checkKnownCommits(
-  repository: string,
-  commits: readonly string[],
-): Promise<{ readonly known: ReadonlySet<string>; readonly unchecked: ReadonlySet<string> }> {
+// Missing objects are particularly expensive on Windows. Asking only for names lets
+// Git enumerate loose and packed objects without opening each to discover its type.
+async function possibleCommits(repository: string, ids: string[]): Promise<string[]> {
+  if (process.platform !== 'win32' || ids.length < 256) return ids;
+  try {
+    const names = await run(
+      repository,
+      'known-commits',
+      ['cat-file', '--batch-all-objects', '--unordered', '--buffer', '--batch-check=%(objectname)'],
+      2000,
+    );
+    const width = names.indexOf('\n');
+    if (!names.endsWith('\n') || ids.some((id) => id.length !== width)) return ids;
+    const wanted = new Set(ids);
+    const found = new Set<string>();
+    for (let start = 0; start < names.length; start += width + 1) {
+      const name = names.slice(start, start + width);
+      if (!fullId.test(name) || names[start + width] !== '\n') return ids;
+      if (wanted.has(name)) found.add(name);
+    }
+    return ids.filter((id) => found.has(id));
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return ids;
+  }
+}
+
+/** Check shared result candidates, including those whose presence could not be confirmed. */
+export async function checkKnownCommits(repository: string, commits: readonly string[]) {
   const unique = [...new Set(commits)];
   checked(unique.every((commit) => fullId.test(commit)));
+  // The inventory is a prefilter only. Git must still resolve every possible match as a commit.
+  return readCommits(repository, await possibleCommits(repository, unique));
+}
+
+async function readCommits(
+  repository: string,
+  unique: readonly string[],
+): Promise<{ readonly known: ReadonlySet<string>; readonly unchecked: ReadonlySet<string> }> {
   const known = new Set<string>();
   const unchecked = new Set<string>();
   if (unique.length === 0) return { known, unchecked };
@@ -694,7 +729,9 @@ export async function knownCommits(
   repository: string,
   commits: readonly string[],
 ): Promise<ReadonlySet<string>> {
-  return (await checkKnownCommits(repository, commits)).known;
+  const unique = [...new Set(commits)];
+  checked(unique.every((commit) => fullId.test(commit)));
+  return (await readCommits(repository, unique)).known;
 }
 
 /** The heads of pull requests that somebody fetched from GitHub, by their number. */

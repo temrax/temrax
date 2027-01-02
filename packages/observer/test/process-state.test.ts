@@ -459,3 +459,46 @@ test('readReportHistory follows the landed line across fast-forward merges of ma
   };
   await assert.rejects(readReportHistory(repo.repository, injectedLine, groups), TypeError);
 });
+
+test('large foreign batches see new commits and never admit blobs or trees', async (t) => {
+  const repo = toy(t);
+  const other = toy(t);
+  const add = (target: typeof repo) => target.write('2026-01-02T00:00:00Z', 'new', 'text', 'next');
+  add(other);
+  const incoming = head(other.repository);
+  const base = head(repo.repository);
+  const tree = git(repo.repository, null, 'rev-parse', 'HEAD^{tree}').trim();
+  const missing = Array.from({ length: 1000 }, (_, i) =>
+    (i + 1).toString(16).padStart(base.length, '0'),
+  );
+  const ids = [base, tree, blob(repo.repository, 'README.md'), incoming, base, ...missing];
+  const exec = childProcess.execFile;
+  let inventories = 0;
+  let warn = false;
+  t.mock.method(childProcess, 'execFile', ((...call: Parameters<typeof exec>) => {
+    const [program, args, opts, cb] = call;
+    if (Array.isArray(args) && args.includes('--batch-all-objects')) {
+      inventories++;
+      if (warn)
+        return exec(
+          process.execPath,
+          ['-e', `console.error('incomplete');console.log('${tree}')`],
+          opts as never,
+          cb as never,
+        );
+    }
+    return exec(program, args as never, opts as never, cb as never);
+  }) as typeof exec);
+  const check = () => checkKnownCommits(repo.repository, ids);
+  assert.deepEqual(await check(), { known: new Set([base]), unchecked: new Set() });
+  assert.equal(inventories, process.platform === 'win32' ? 1 : 0);
+  add(repo);
+  assert.equal(head(repo.repository), incoming);
+  const expected = { known: new Set([base, incoming]), unchecked: new Set() };
+  assert.deepEqual(await check(), expected);
+  if (process.platform === 'win32') {
+    warn = true;
+    assert.deepEqual(await check(), expected);
+    assert.equal(inventories, 3);
+  }
+});
