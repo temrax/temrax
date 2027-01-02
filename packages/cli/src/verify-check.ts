@@ -28,6 +28,7 @@ import { commandStack } from './commands/adapter.ts';
 import { watchCommands, type CommandAnswer } from './commands/answer.ts';
 import { formatFailureReasons, lastLinesBounded, sanitizeLines } from './commands/failure-text.ts';
 import { reportReader } from './commands/formats/index.ts';
+import { isHumanAnswerTarget } from './human-answer.ts';
 import { indexPath } from './commands/judge.ts';
 import { below, moduleOf } from './commands/patterns.ts';
 import { resolveConfiguredCommand } from './commands/profile.ts';
@@ -896,6 +897,8 @@ export async function verifyCheck(
       commands,
     }),
   );
-  host.terminal?.()?.show([...commands.map(formatLine), message].join('\n'));
+  if (!isHumanAnswerTarget(host, 'verify', ['check'])) {
+    host.terminal?.()?.show([...commands.map(formatLine), message].join('\n'));
+  }
   return exit;
 }

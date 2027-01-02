@@ -74,6 +74,8 @@ export interface Host {
   // The terminal of an interactive command, or `null` when standard input or standard error is no
   // terminal. Absent: there is none.
   readonly terminal?: () => Terminal | null;
+  // Whether standard output itself is an interactive terminal (never true for pipes or redirects).
+  readonly stdoutTty?: boolean;
   // Lazily opened only for commands that explicitly read a record.
   readonly stdin?: () => Readable;
   // Starts another Temrax command that runs on alone. Its output, its exit and its failure reach
@@ -271,6 +273,7 @@ export function processHost(): Host {
     wslExecution: (options) => wslExecution(options),
     wslShell: runWslShell,
     terminal: processTerminal,
+    stdoutTty: process.stdout.isTTY === true,
     stdin: () => process.stdin,
     now: () => new Date(),
     inContainer,
