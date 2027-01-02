@@ -104,7 +104,12 @@ preset your CI runs.
 - **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
   `commands[].reports`, when available. When a CTest failure gives only a generic status, Temrax
-  can use the test's captured output to show a diagnostic or the end of the output. If a failing
+  can use the test's captured output to show a diagnostic or the end of the output. When a failing
+  Mocha `xunit` run writes `skipped="-1"` for a failed hook, Temrax still refuses that report as
+  evidence (and `temrax verify check` keeps its `not_run` status and counts), while showing the
+  failed hook message locally in `reasons`. When a failing `node --test` JUnit report marks a case
+  with `cancelledByParent`, Temrax keeps the report message and adds a hint that a `before` hook or
+  an enclosing suite may have failed and to run the test file directly. If a failing
   test cannot load a workspace package whose ignored entry file is missing in this folder, the hint
   names the package and entry file so you can run the project's build first and run Temrax again.
   If a failing test cannot find an ignored file that exists in the main checkout, the hint tells
