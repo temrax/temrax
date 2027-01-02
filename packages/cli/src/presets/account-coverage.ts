@@ -618,7 +618,7 @@ function classifyRunnerWords(words: readonly string[]): ResolvedJsRunner | null 
   return null;
 }
 
-function extractRunScript(
+export function extractRunScript(
   tool: string,
   args: readonly string[],
 ): { readonly scriptKey: string; readonly extraArgs: readonly string[] } | null {
@@ -2494,6 +2494,7 @@ export function jsCommandCoversFile(
   command: PresetCommand,
   filePath: string,
   ctx: AccountCoverageContext,
+  unknownRunner: 'assume-covered' | 'require-match' = 'assume-covered',
 ): boolean {
   const targetDir = jsCommandTargetDir(command, ctx);
   const fileDir = posix.dirname(filePath);
@@ -2512,7 +2513,7 @@ export function jsCommandCoversFile(
     if (!explicitDot) return false;
   }
 
-  if (runners === null) return true;
+  if (runners === null) return unknownRunner === 'assume-covered';
   return runners.some((runner) =>
     singleJsRunnerCoversFile(runner, targetDir, filePath, fileDir, relPath, ctx),
   );

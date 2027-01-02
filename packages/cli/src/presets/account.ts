@@ -820,6 +820,52 @@ function fileTechnology(
   return shebangTechnology(path, read);
 }
 
+export function coverageContext(
+  paths: readonly string[],
+  read: RepositoryTestAccountInput['read'],
+): CoverageContext {
+  const pathSet = new Set(paths);
+  const pkgJsonDirs = markerFolders(paths, 'package.json');
+  const pythonFilters = new Map<string, (file: string) => boolean>();
+  const rustWorkspaceCache = new Map<string, RustWorkspaceInfo | null>();
+  const jsWorkspaceCache = new Map<string, JsWorkspaceInfo>();
+  const phpUnitCache = new Map<string, PhpUnitConfigInfo | null>();
+  return {
+    paths,
+    pathSet,
+    read,
+    goModDirs: markerFolders(paths, 'go.mod'),
+    pomDirs: markerFolders(paths, 'pom.xml'),
+    cargoDirs: markerFolders(paths, 'Cargo.toml'),
+    pkgJsonDirs,
+    composerDirs: markerFolders(paths, 'composer.json'),
+    jsWorkspaces: (dir) => {
+      if (!jsWorkspaceCache.has(dir)) {
+        jsWorkspaceCache.set(dir, readJsWorkspaces(dir, pkgJsonDirs, read));
+      }
+      return jsWorkspaceCache.get(dir)!;
+    },
+    phpUnitConfig: (configPath) => {
+      if (!phpUnitCache.has(configPath)) {
+        phpUnitCache.set(configPath, parsePhpUnitConfig(configPath, read));
+      }
+      return phpUnitCache.get(configPath) ?? null;
+    },
+    pythonCovers: (cwd, file) => {
+      if (!pythonFilters.has(cwd)) {
+        pythonFilters.set(cwd, pytestPathFilter(pathSet, read, cwd));
+      }
+      return pythonFilters.get(cwd)!(file);
+    },
+    rustWorkspace: (cwd) => {
+      if (!rustWorkspaceCache.has(cwd)) {
+        rustWorkspaceCache.set(cwd, readRustWorkspace(cwd, read));
+      }
+      return rustWorkspaceCache.get(cwd) ?? null;
+    },
+  };
+}
+
 /**
  * Unified end-of-presets repository test account.
  * Returns additional `notRun` entries for every accountable test folder not already covered by a
@@ -1196,46 +1242,7 @@ export function accountForRepositoryTests({
 
   // --- Tier 2: Test folders (`test(s)`, `spec(s)`, `e2e`, `integration`, `it`, `acceptance`,
   //     `features`) and unmistakable test files anywhere outside ignored places ---
-  const pathSet = new Set(paths);
-  const pkgJsonDirs = markerFolders(paths, 'package.json');
-  const pythonFilters = new Map<string, (file: string) => boolean>();
-  const rustWorkspaceCache = new Map<string, RustWorkspaceInfo | null>();
-  const jsWorkspaceCache = new Map<string, JsWorkspaceInfo>();
-  const phpUnitCache = new Map<string, PhpUnitConfigInfo | null>();
-  const ctx: CoverageContext = {
-    paths,
-    pathSet,
-    read,
-    goModDirs: markerFolders(paths, 'go.mod'),
-    pomDirs: markerFolders(paths, 'pom.xml'),
-    cargoDirs: markerFolders(paths, 'Cargo.toml'),
-    pkgJsonDirs,
-    composerDirs: markerFolders(paths, 'composer.json'),
-    jsWorkspaces: (dir) => {
-      if (!jsWorkspaceCache.has(dir)) {
-        jsWorkspaceCache.set(dir, readJsWorkspaces(dir, pkgJsonDirs, read));
-      }
-      return jsWorkspaceCache.get(dir)!;
-    },
-    phpUnitConfig: (configPath) => {
-      if (!phpUnitCache.has(configPath)) {
-        phpUnitCache.set(configPath, parsePhpUnitConfig(configPath, read));
-      }
-      return phpUnitCache.get(configPath) ?? null;
-    },
-    pythonCovers: (cwd, file) => {
-      if (!pythonFilters.has(cwd)) {
-        pythonFilters.set(cwd, pytestPathFilter(pathSet, read, cwd));
-      }
-      return pythonFilters.get(cwd)!(file);
-    },
-    rustWorkspace: (cwd) => {
-      if (!rustWorkspaceCache.has(cwd)) {
-        rustWorkspaceCache.set(cwd, readRustWorkspace(cwd, read));
-      }
-      return rustWorkspaceCache.get(cwd) ?? null;
-    },
-  };
+  const ctx = coverageContext(paths, read);
 
   // 1g. PHPUnit `<groups><exclude>` and `defaultTestSuite` filters on planned PHP commands.
   for (const groupEntry of findExcludedPhpUnitGroups(observed, ctx)) {
