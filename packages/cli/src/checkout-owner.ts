@@ -42,6 +42,7 @@ import {
   jobProcesses,
   terminalStates,
   type HelperCause,
+  type HelperFailureRecord,
 } from '@temrax/supervisor/host';
 import { folderAdvice, ownershipDenied } from './adapter-diagnostic.ts';
 import type { RunningStep } from './commands/leftovers.ts';
@@ -82,6 +83,42 @@ function helperFolder(cause: HelperCause): string | null {
     return null;
   }
 }
+
+function windowsHelperMessage(helper: HelperFailureRecord): string {
+  if (helper.outcome === 'policy_blocked') return 'Windows policy blocked the verification helper.';
+  const { cause } = helper;
+  if (
+    cause.call === 'owner-check' &&
+    cause.code === null &&
+    cause.signal === null &&
+    cause.status === 1 &&
+    cause.detail?.startsWith(OWNER_CHECK_REFUSED)
+  ) {
+    const folder = cause.detail.slice(OWNER_CHECK_REFUSED.length);
+    if (folder !== '')
+      return `The Windows helper folder is not owned by this user alone or is writable by other accounts: ${folder}. Check the folder's ownership and access list before retrying.`;
+  }
+  // A port timeout in the storage reader has no system error code.
+  const timedOut =
+    cause.code === 'ETIMEDOUT' ||
+    (cause.call === 'storage-reader' && cause.detail === 'storage check timed out');
+  const folder = helperFolder(cause);
+  const where = folder ? ` for ${folder}` : '';
+  const advice =
+    'Run the command once more to rule out a one-off failure; if it ends the same way, run temrax doctor.';
+  return timedOut
+    ? `The Windows helper did not answer in time${where}. ${advice}`
+    : `The Windows helper did not return a usable answer${where}. ${advice}`;
+}
+
+const windowsHelperRefusal = (helper: HelperFailureRecord) =>
+  new CliRefusal(helper.outcome, windowsHelperMessage(helper));
+
+const unconfirmedHelper = (helper: HelperFailureRecord) =>
+  new CliRefusal(
+    'end_unconfirmed',
+    `An earlier Temrax verification left a job without a confirmed end. ${windowsHelperMessage(helper)}`,
+  );
 
 /** A checkout by its real path and by its folder's identity: either one alone names it. */
 interface Checkout {
@@ -198,39 +235,66 @@ function jobsIn(folder: string): readonly string[] {
     .map((name) => join(folder, name));
 }
 
+type LeftState =
+  | { readonly kind: 'nothing' | 'running' | 'owner-denied' }
+  | { readonly kind: 'unconfirmed'; readonly helper?: HelperFailureRecord };
+
 /** What the last job of a job directory left behind. Only a confirmed end is `nothing`. */
-function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' | 'owner-denied' {
+function leftIn(jobDirectory: string, platform: NodeJS.Platform): LeftState {
   const records = recordsOf(jobDirectory);
   let ticket: ReturnType<typeof hostSupervisor.recover>;
   try {
     ticket = hostSupervisor.recover(records);
   } catch (error) {
-    if (isGone(records)) return 'nothing';
-    return ownershipDenied(helperRecordOf(error)) ? 'owner-denied' : 'unconfirmed';
+    if (isGone(records)) return { kind: 'nothing' };
+    const helper = platform === 'win32' ? helperRecordOf(error) : null;
+    if (ownershipDenied(helper)) return { kind: 'owner-denied' };
+    return helper ? { kind: 'unconfirmed', helper } : { kind: 'unconfirmed' };
   }
-  if (ticket === undefined) return 'nothing';
+  if (ticket === undefined) return { kind: 'nothing' };
   try {
     const state = hostSupervisor.inspect(ticket);
-    if (terminalStates.includes(state.state)) return 'nothing';
-    if (live(state)) return 'running';
-  } catch {
-    // Unreadable records prove nothing.
+    if (terminalStates.includes(state.state)) return { kind: 'nothing' };
+    if (live(state)) return { kind: 'running' };
+    if (
+      platform === 'win32' &&
+      state.state === 'unconfirmed' &&
+      state.helper !== undefined &&
+      !isGone(records)
+    ) {
+      return ownershipDenied(state.helper)
+        ? { kind: 'owner-denied' }
+        : { kind: 'unconfirmed', helper: state.helper };
+    }
+  } catch (error) {
+    if (!isGone(records)) {
+      const helper = platform === 'win32' ? helperRecordOf(error) : null;
+      if (ownershipDenied(helper)) return { kind: 'owner-denied' };
+      if (helper) return { kind: 'unconfirmed', helper };
+    }
   }
   // A folder is moved away whole before it is removed, and a slot removes the one of a step once its
   // job has ended. So a missing one holds nothing any more.
-  return isGone(records) ? 'nothing' : 'unconfirmed';
+  return isGone(records) ? { kind: 'nothing' } : { kind: 'unconfirmed' };
 }
 
 /** As `leftIn`, but records that are changing at this moment get time to say what became of it. */
-async function settled(jobDirectory: string): Promise<'nothing' | 'running'> {
+async function settled(
+  jobDirectory: string,
+  platform: NodeJS.Platform,
+): Promise<'nothing' | 'running'> {
   for (let look = 1; ; look += 1) {
-    const left = leftIn(jobDirectory);
-    if (left === 'running' || left === 'nothing') return left;
-    if (look === LOOKS) throw unconfirmed(jobDirectory, left === 'owner-denied');
+    const left = leftIn(jobDirectory, platform);
+    if (left.kind === 'running' || left.kind === 'nothing') return left.kind;
+    // Never repeat a timed-out or failed Windows helper call (such as seal or cleanup) inside polling.
+    if (left.kind === 'unconfirmed' && left.helper !== undefined)
+      throw unconfirmedHelper(left.helper);
+    if (look === LOOKS) throw unconfirmed(jobDirectory, left.kind === 'owner-denied');
     await delay(AGAIN_MS);
   }
 }
-const isDone = (folder: string) => jobsIn(folder).every((job) => leftIn(job) === 'nothing');
+const isDone = (folder: string, platform: NodeJS.Platform) =>
+  jobsIn(folder).every((job) => leftIn(job, platform).kind === 'nothing');
 
 function discard(jobRoot: string, name: string): void {
   try {
@@ -294,22 +358,27 @@ const busy = async (sentence: string, jobDirectory: string | undefined) =>
   );
 
 /** The step of a verification's folder that is at its work, if any. */
-function runningStepIn(folder: string): string | undefined {
-  return jobsIn(folder).find((job) => STEP.test(basename(job)) && leftIn(job) === 'running');
+function runningStepIn(folder: string, platform: NodeJS.Platform): string | undefined {
+  return jobsIn(folder).find(
+    (job) => STEP.test(basename(job)) && leftIn(job, platform).kind === 'running',
+  );
 }
+
+type EndResult =
+  { readonly ended: true } | { readonly ended: false; readonly helper?: HelperFailureRecord };
 
 /**
  * Ends a job its starter left behind and waits for the confirmed end: a step through its slot,
  * which then lets the step go, any other job through the supervisor. False when the end stays
  * unconfirmed.
  */
-async function endLeftBehind(jobDirectory: string): Promise<boolean> {
+async function endLeftBehind(jobDirectory: string, platform: NodeJS.Platform): Promise<EndResult> {
   const [, acquisition, stateDir] = STEP.exec(basename(jobDirectory)) ?? [];
   if (acquisition !== undefined) {
     try {
       const slots = slotsOf(jobDirectory, stateDir!);
       const answer = await slots.cancel(acquisition);
-      if (answer.outcome === 'unconfirmed') return false;
+      if (answer.outcome === 'unconfirmed') return { ended: false };
       // The slot frees the hold of an ended holder; what it keeps for a lease is the slot's own.
       if (answer.outcome === 'ended') await slots.reap();
     } catch {
@@ -319,12 +388,17 @@ async function endLeftBehind(jobDirectory: string): Promise<boolean> {
   for (const until = Date.now() + END_WAIT_MS; ; await delay(AGAIN_MS)) {
     try {
       const ticket = hostSupervisor.recover(recordsOf(jobDirectory));
-      if (ticket === undefined) return true;
-      if (terminalStates.includes(hostSupervisor.cancel(ticket).state)) return true;
-    } catch {
-      if (isGone(recordsOf(jobDirectory))) return true;
+      if (ticket === undefined) return { ended: true };
+      const state = hostSupervisor.cancel(ticket);
+      if (terminalStates.includes(state.state)) return { ended: true };
+      if (platform === 'win32' && state.state === 'unconfirmed' && state.helper !== undefined)
+        return { ended: false, helper: state.helper };
+    } catch (error) {
+      if (isGone(recordsOf(jobDirectory))) return { ended: true };
+      const helper = platform === 'win32' ? helperRecordOf(error) : null;
+      if (helper !== null) return { ended: false, helper };
     }
-    if (Date.now() >= until) return false;
+    if (Date.now() >= until) return { ended: false };
   }
 }
 
@@ -338,6 +412,8 @@ async function checkEarlierJobs(
   own: Owner,
   identity: Identity,
   birth: bigint | undefined,
+  platform: NodeJS.Platform,
+  failedEarlier: Set<string>,
 ): Promise<boolean> {
   let ended = false;
   for (const name of readdirSync(jobRoot)) {
@@ -353,16 +429,23 @@ async function checkEarlierJobs(
         // Older versions have no such note. Keep the original path and inode checks.
       }
     }
-    for (const job of jobsIn(earlier)) {
-      const left = await settled(job);
-      if (left !== 'running') continue;
-      if (!starterEnded(join(jobRoot, name), identity)) throw await busy(BUSY_JOB, job);
-      if (!(await endLeftBehind(job))) throw unconfirmed(job);
-      ended = true;
+    try {
+      for (const job of jobsIn(earlier)) {
+        const left = await settled(job, platform);
+        if (left !== 'running') continue;
+        if (!starterEnded(join(jobRoot, name), identity)) throw await busy(BUSY_JOB, job);
+        const stopped = await endLeftBehind(job, platform);
+        if (!stopped.ended)
+          throw stopped.helper ? unconfirmedHelper(stopped.helper) : unconfirmed(job);
+        ended = true;
+      }
+    } catch (error) {
+      failedEarlier.add(name);
+      throw error;
     }
   }
   const refuse = async (jobDirectory: string, running: string) => {
-    const left = await settled(jobDirectory);
+    const left = await settled(jobDirectory, platform);
     if (left === 'running') throw new CliRefusal('checkout_busy', running);
   };
   // Up to 1.0 all checkouts shared these two. A job there may belong to this checkout.
@@ -417,12 +500,21 @@ export async function ownCheckout<T>(
     throw error;
   }
   /** Changes the record in one step, from the owners whose process is not proven ended. */
-  const change = async (next: (living: readonly Owner[]) => readonly Owner[]) => {
+  const change = async (next: (living: readonly Owner[]) => readonly Owner[], match?: Checkout) => {
     for (;;) {
       const text = await record.read().catch(recordError);
-      const living = ownersOf(text).filter(
-        (owner) => !over.has(owner.run) && identity.state(owner) !== 'ended',
-      );
+      const living: Owner[] = [];
+      for (const owner of ownersOf(text)) {
+        if (over.has(owner.run)) continue;
+        const before = host.platform === 'win32' ? (identity.lastFailure?.() ?? null) : null;
+        const state = identity.state(owner);
+        if (state === 'ended') continue;
+        if (match !== undefined && same(owner, match) && state === 'unknown') {
+          const after = host.platform === 'win32' ? (identity.lastFailure?.() ?? null) : null;
+          if (after !== null && after !== before) throw windowsHelperRefusal(after);
+        }
+        living.push(owner);
+      }
       if (await record.compareAndSet(text, recordOf(next(living))).catch(recordError))
         return living;
     }
@@ -441,46 +533,15 @@ export async function ownCheckout<T>(
       if (other !== undefined) return living;
       own = { ...me, ...identity.current() };
       return [...living, own];
-    });
+    }, me);
     // The other one lives, or nobody can judge it: it is told apart from nothing and never ended.
-    if (other !== undefined) throw await busy(BUSY, runningStepIn(join(jobRoot, nameOf(other))));
+    if (other !== undefined)
+      throw await busy(BUSY, runningStepIn(join(jobRoot, nameOf(other)), host.platform));
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
     // The first identity lookup is wrapped by the lock. The caller's own probe can throw directly.
     const helper = host.platform === 'win32' ? helperRecordOf(error) : null;
-    if (helper?.outcome === 'policy_blocked')
-      throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
-    if (helper) {
-      const { cause } = helper;
-      if (
-        cause.call === 'owner-check' &&
-        cause.code === null &&
-        cause.signal === null &&
-        cause.status === 1 &&
-        cause.detail?.startsWith(OWNER_CHECK_REFUSED)
-      ) {
-        const folder = cause.detail.slice(OWNER_CHECK_REFUSED.length);
-        if (folder !== '')
-          throw new CliRefusal(
-            helper.outcome,
-            `The Windows helper folder is not owned by this user alone or is writable by other accounts: ${folder}. Check the folder's ownership and access list before retrying.`,
-          );
-      }
-      // A port timeout in the storage reader has no system error code.
-      const timedOut =
-        cause.code === 'ETIMEDOUT' ||
-        (cause.call === 'storage-reader' && cause.detail === 'storage check timed out');
-      const folder = helperFolder(cause);
-      const where = folder ? ` for ${folder}` : '';
-      const advice =
-        'Run the command once more to rule out a one-off failure; if it ends the same way, run temrax doctor.';
-      throw new CliRefusal(
-        helper.outcome,
-        timedOut
-          ? `The Windows helper did not answer in time${where}. ${advice}`
-          : `The Windows helper did not return a usable answer${where}. ${advice}`,
-      );
-    }
+    if (helper) throw windowsHelperRefusal(helper);
     // A refusal of the record, or what the system says when its folder is none or is not ours.
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
     if (host.platform === 'darwin' && code === 'helper_start_failed')
@@ -495,6 +556,7 @@ export async function ownCheckout<T>(
     );
   }
 
+  const failedEarlier = new Set<string>();
   try {
     // Before the first job: whoever finds a job of this verification later can ask who started it.
     mkdirSync(join(jobRoot, nameOf(own!)), { recursive: true });
@@ -510,7 +572,7 @@ export async function ownCheckout<T>(
         // Without the extra evidence a later verification still checks every match.
       }
     }
-    if (await checkEarlierJobs(jobRoot, own!, identity, birth))
+    if (await checkEarlierJobs(jobRoot, own!, identity, birth, host.platform, failedEarlier))
       host.output('stderr', new TextEncoder().encode(ENDED_EARLIER + '\n'));
     return await run({
       ...places,
@@ -525,7 +587,7 @@ export async function ownCheckout<T>(
   async function leave(): Promise<void> {
     over.add(own.run);
     try {
-      if (isDone(join(jobRoot, nameOf(own)))) discard(jobRoot, nameOf(own));
+      if (isDone(join(jobRoot, nameOf(own)), host.platform)) discard(jobRoot, nameOf(own));
       // An owner enters the record before its folder exists. So a folder seen before the record is
       // read belongs to an owner in it, or to one that is gone.
       const names = readdirSync(jobRoot);
@@ -535,7 +597,12 @@ export async function ownCheckout<T>(
       for (const name of names) {
         const run = ownFolder.exec(name)?.[3];
         if (name.startsWith(REMOVED)) discard(jobRoot, name);
-        else if (run !== undefined && !owned.has(run) && isDone(join(jobRoot, name)))
+        else if (
+          run !== undefined &&
+          !owned.has(run) &&
+          !failedEarlier.has(name) &&
+          isDone(join(jobRoot, name), host.platform)
+        )
           discard(jobRoot, name);
       }
       // A test that outlives its Temrax still writes its report. Its folder of jobs is there then.

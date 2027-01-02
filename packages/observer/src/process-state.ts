@@ -100,7 +100,7 @@ export interface ProcessRevision extends ProcessState {
   readonly size: ChangeSize | null;
 }
 
-const HISTORY_MS = 5000;
+const HISTORY_MS = 15_000;
 
 interface CommitStep {
   readonly base: string;

@@ -46,7 +46,7 @@ export function gitAdvice(answer: string, git: string) {
 function answerOf(git: string): string {
   try {
     return execFileSync(git, ['--version'], {
-      ...{ encoding: 'utf8', timeout: 5000, windowsHide: true, env: gitEnvironment() },
+      ...{ encoding: 'utf8', timeout: 15_000, windowsHide: true, env: gitEnvironment() },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch {

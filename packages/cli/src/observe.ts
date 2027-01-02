@@ -2830,7 +2830,7 @@ function isFile(path: string): boolean {
 function isGit(program: string): boolean {
   try {
     const answer = execFileSync(program, ['--version'], {
-      ...{ encoding: 'utf8', timeout: 5000, windowsHide: true },
+      ...{ encoding: 'utf8', timeout: 15_000, windowsHide: true },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     return answer.startsWith('git version ');

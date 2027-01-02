@@ -112,7 +112,7 @@ async function remoteBranchTip(
             GIT_ALLOW_PROTOCOL: 'file',
             GIT_CEILING_DIRECTORIES: home,
           },
-          timeout: 5000,
+          timeout: 15_000,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'ignore'],
           encoding: 'utf8',
@@ -141,7 +141,7 @@ async function remoteBranchTip(
       ),
       cwd: room,
       env,
-      timeoutMs: 5000,
+      timeoutMs: 15_000,
     });
     if (result.exit !== 0) return { kind: 'unchecked' };
     const tip = parseExactRefTip(result.stdout, branch);

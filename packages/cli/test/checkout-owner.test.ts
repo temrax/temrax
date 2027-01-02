@@ -31,6 +31,7 @@ import { slotJobRoot, type Slots } from '@temrax/slots';
 import {
   HelperFailure,
   helperStore,
+  hostSupervisor,
   identityProbe,
   provisionCurrentHelper,
   withFolderChecks,
@@ -228,6 +229,124 @@ test('Windows checkout: the storage reader timed out', onlyWindows, async (t) =>
     },
   );
 });
+
+function failWindowsCall(t: TestContext, verb: string, failure?: HelperFailure) {
+  const original = childProcess.spawnSync;
+  let calls = 0;
+  childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) => {
+    if (basename(file) !== 'python.exe' || args?.[4] !== verb)
+      return original(file, args ?? [], options ?? {});
+    calls++;
+    if (failure) throw failure;
+    return {
+      status: null,
+      signal: 'SIGTERM',
+      error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }),
+    };
+  }) as typeof original;
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.spawnSync = original;
+    syncBuiltinESMExports();
+  });
+  return () => calls;
+}
+
+const storageTimeout = () =>
+  new HelperFailure({
+    outcome: 'helper_start_failed',
+    cause: {
+      call: 'storage-reader',
+      executable: 'python.exe',
+      code: null,
+      errno: null,
+      status: null,
+      signal: null,
+      detail: 'storage check timed out',
+    },
+    evidence: 'not_queried',
+    policy: null,
+  });
+
+test(
+  'Windows checkout: owner identity timeout does not report busy or block others',
+  onlyWindows,
+  async (t) => {
+    const { own, checkout, jobRoot } = world(t);
+    const path = checkout('owner');
+    await own(path, async () => {
+      const record = join(jobRoot, 'owners', 'state.json');
+      const before = readFileSync(record, 'utf8');
+      failWindowsCall(t, 'identity');
+      await assert.rejects(own(path, unexpectedVerification), {
+        code: 'helper_start_failed',
+        message: helperTimeout(),
+      });
+      assert.equal(readFileSync(record, 'utf8'), before);
+      assert.equal(await own(checkout('other'), () => 'other checkout'), 'other checkout');
+    });
+  },
+);
+
+for (const phase of ['inspect', 'cancel']) {
+  test(
+    'Windows recovery: a timeout before ' + phase + ' stops immediately',
+    onlyWindows,
+    async (t) => {
+      const { own, checkout, leave } = world(t);
+      const path = checkout('prior');
+      const folder = await leave(path);
+      const job = join(folder, 'adapter');
+      writeFileSync(
+        join(folder, 'starter'),
+        JSON.stringify({ pid: process.pid, created: '100000000000000000' }),
+      );
+      const recover = hostSupervisor.recover;
+      let attempts = 0;
+      t.mock.method(hostSupervisor, 'recover', (slot: string) => {
+        if (slot !== job) return recover(slot);
+        attempts++;
+        if (phase === 'cancel' && attempts === 1)
+          return { slot, generation: 1, token: randomUUID() };
+        throw storageTimeout();
+      });
+      t.mock.method(hostSupervisor, 'inspect', () => ({ state: 'running' }));
+      await assert.rejects(own(path, unexpectedVerification), {
+        code: 'end_unconfirmed',
+        message:
+          'An earlier Temrax verification left a job without a confirmed end. ' + helperTimeout(),
+      });
+      assert.equal(attempts, phase === 'cancel' ? 2 : 1);
+      assert.ok(existsSync(job));
+    },
+  );
+}
+
+for (const verb of ['seal', 'cleanup']) {
+  test('Windows checkout: a timed out ' + verb + ' is not repeated', onlyWindows, async (t) => {
+    const { own, checkout, leave } = world(t);
+    const path = checkout('earlier');
+    const generation = join(await leave(path), 'adapter', 'generation-1');
+    const token = randomUUID();
+    const ended = [process.pid, '100000000000000000'];
+    writeFileSync(
+      join(generation, 'request'),
+      [randomUUID(), token, 'command', ...ended].join('\n'),
+    );
+    if (verb === 'cleanup') {
+      writeFileSync(join(generation, 'keeper'), [token, ...ended].join('\n'));
+      writeFileSync(join(generation, 'intent'), token + '\nlaunch');
+    }
+    const attempts = failWindowsCall(t, verb);
+    await assert.rejects(own(path, unexpectedVerification), {
+      code: 'end_unconfirmed',
+      message:
+        'An earlier Temrax verification left a job without a confirmed end. ' + helperTimeout(),
+    });
+    assert.equal(attempts(), 1);
+    assert.ok(existsSync(generation));
+  });
+}
 
 test(
   'Windows checkout: weakened helper store rights name that folder, not owners',

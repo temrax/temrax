@@ -979,7 +979,7 @@ export async function lookupAntigravityModels(
         executable,
         args: ['--version'],
         cwd,
-        timeoutMs: Math.min(leftVersion, 2_000),
+        timeoutMs: Math.min(leftVersion, 5_000),
         environment: cleanEnv,
         ...(signal === undefined ? {} : { signal }),
       });

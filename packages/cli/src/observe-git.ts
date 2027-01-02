@@ -21,7 +21,7 @@ function olderGit(repository: string): string {
   try {
     const version = tooOldToRead(
       execFileSync(git, ['--version'], {
-        ...{ encoding: 'utf8', timeout: 5000, windowsHide: true },
+        ...{ encoding: 'utf8', timeout: 15_000, windowsHide: true },
         stdio: ['ignore', 'pipe', 'ignore'],
       }),
     );
