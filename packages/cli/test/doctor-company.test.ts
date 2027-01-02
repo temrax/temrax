@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HelperFailure } from '@temrax/supervisor/execution';
-import { createOwnedFolder } from '@temrax/supervisor/host';
+import { createOwnedFolder, disposableFolder } from '@temrax/supervisor/host';
 import { run } from '../src/cli.ts';
 import { helperDiagnosis } from '../src/doctor.ts';
 import { checkRepositoryRoot } from '../src/init-advice.ts';
@@ -166,6 +166,63 @@ test('a missing Git is named in both setup and doctor', async (t) => {
     syncBuiltinESMExports();
   }
 });
+
+for (const stage of ['create', 'permissions', 'disposable'] as const) {
+  test(
+    'a network drive is refused before Windows can deny ' + stage,
+    { skip: process.platform !== 'win32' },
+    (t) => {
+      const { home } = makeHost(t);
+      const root = join(home, '.temrax', 'state', 'tmp');
+      const folder = join(home, 'new');
+      if (stage === 'disposable') createOwnedFolder(root);
+      const { execFileSync } = childProcess;
+      const { mkdtempSync } = fs;
+      const attempted: string[] = [];
+      t.mock.method(fs, 'mkdtempSync', (prefix: string) => {
+        attempted.push('create');
+        if (stage !== 'permissions') throw Object.assign(new Error(), { code: 'EACCES' });
+        return mkdtempSync(prefix);
+      });
+      t.mock.method(
+        childProcess,
+        'execFileSync',
+        (file: string, args: string[], options: object) => {
+          if (args[1] === '//E:JScript')
+            throw Object.assign(new Error('remote'), {
+              status: 1,
+              stdout: 'network 1\r\n',
+              stderr: '',
+            });
+          if (args[1] === '/reset') {
+            attempted.push('permissions');
+            throw Object.assign(new Error(), { status: 5, stderr: 'denied' });
+          }
+          return execFileSync(file, args, options);
+        },
+      );
+      syncBuiltinESMExports();
+      t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+      assert.throws(
+        () =>
+          stage === 'disposable'
+            ? disposableFolder('temrax-doctor', home)
+            : createOwnedFolder(folder),
+        (error) => {
+          assert.ok(error instanceof HelperFailure);
+          const step = first(error.record);
+          assert.match(step, /network drive.*local disk/u);
+          assert.doesNotMatch(step, /permissions|ownership|\.temrax-/u);
+          return true;
+        },
+      );
+      assert.deepEqual(attempted, []);
+    },
+  );
+}
 
 for (const existing of [false, true]) {
   test(

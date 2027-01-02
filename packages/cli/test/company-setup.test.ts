@@ -17,45 +17,52 @@ const nodeProject = {
 };
 
 for (const command of [['init'], ['verify', 'check']]) {
-  test(
-    command.join(' ') + ' names only the held settings file and works again when released',
-    async (t) => {
-      const { host, root, lines } = makeHost(t);
-      const repository = makeRepository(root, nodeProject);
-      const args = ['--repository', repository];
-      assert.equal(await run(['init', ...args], host), EXIT.passed, lines.at(-1));
-      const file = join(repository, config);
-      const saved = readFileSync(file);
-      const read = fs.readFileSync;
-      const held = t.mock.method(
-        fs,
-        'readFileSync',
-        new Proxy(read, {
-          apply(fn, self, argv) {
-            if (argv[0] === file)
-              throw Object.assign(new Error('private'), { code: 'EBUSY', path: file });
-            return Reflect.apply(fn, self, argv);
-          },
-        }),
-      );
-      syncBuiltinESMExports();
-      try {
-        assert.equal(await run([...command, ...args], host), EXIT.refused, lines.at(-1));
-        const answer = JSON.parse(lines.at(-1)!);
-        assert.equal(answer.refusal, 'configuration_refused');
-        assert.match(answer.message, /another program.*temrax\.config\.json.*close.*try again/iu);
-        assert.ok(answer.message.includes(command.join(' ') + '" and the same options'));
-        assert.ok(!lines.at(-1)!.includes('private'));
-        assert.ok(!answer.message.includes(root));
-      } finally {
-        held.mock.restore();
+  for (const syscall of ['open', 'read'])
+    test(
+      command.join(' ') +
+        ' names only the held settings file and works again when released: ' +
+        syscall,
+      async (t) => {
+        const { host, root, lines } = makeHost(t);
+        const repository = makeRepository(root, nodeProject);
+        const args = ['--repository', repository];
+        assert.equal(await run(['init', ...args], host), EXIT.passed, lines.at(-1));
+        const file = join(repository, config);
+        const saved = readFileSync(file);
+        const read = fs.readFileSync;
+        const held = t.mock.method(
+          fs,
+          'readFileSync',
+          new Proxy(read, {
+            apply(fn, self, argv) {
+              if (argv[0] === file)
+                throw Object.assign(new Error('private'), {
+                  code: 'EBUSY',
+                  syscall,
+                  ...(syscall === 'open' ? { path: file } : {}),
+                });
+              return Reflect.apply(fn, self, argv);
+            },
+          }),
+        );
         syncBuiltinESMExports();
-      }
-      assert.deepEqual(readFileSync(file), saved);
-      assert.equal(await run([...command, ...args], host), EXIT.passed, lines.at(-1));
-      assert.doesNotMatch(lines.at(-1)!, /another program/iu);
-    },
-  );
+        try {
+          assert.equal(await run([...command, ...args], host), EXIT.refused, lines.at(-1));
+          const answer = JSON.parse(lines.at(-1)!);
+          assert.equal(answer.refusal, 'configuration_refused');
+          assert.match(answer.message, /another program.*temrax\.config\.json.*close.*try again/iu);
+          assert.ok(answer.message.includes(command.join(' ') + '" and the same options'));
+          assert.ok(!lines.at(-1)!.includes('private'));
+          assert.ok(!answer.message.includes(root));
+        } finally {
+          held.mock.restore();
+          syncBuiltinESMExports();
+        }
+        assert.deepEqual(readFileSync(file), saved);
+        assert.equal(await run([...command, ...args], host), EXIT.passed, lines.at(-1));
+        assert.doesNotMatch(lines.at(-1)!, /another program/iu);
+      },
+    );
 }
 
 for (const mapped of [false, true]) {
