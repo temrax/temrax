@@ -2,7 +2,7 @@
 // to an ordinary dependency says nothing about which checkout the tests import.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { GitRepository } from '@temrax/verify';
@@ -103,7 +103,7 @@ function checkGo(repository: string, cwd: string, paths: readonly string[]) {
     if (local)
       throw new CliRefusal(
         'workspace_outside_checkout',
-        `Go module ${JSON.stringify(name)} resolves to ${JSON.stringify(target)}. In ${JSON.stringify(posix.join(dir, 'go.work'))} select ${JSON.stringify(posix.dirname(local))} from this checkout and run "temrax verify check".`,
+        `Go module ${JSON.stringify(name)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. In ${JSON.stringify(posix.join(dir, 'go.work'))} select ${JSON.stringify(posix.dirname(local))} from this checkout and run "temrax verify check".`,
       );
   }
 }
@@ -132,7 +132,7 @@ function checkComposer(repository: string, folder: string) {
   if (!isInside(realpathSync.native(repository), vendor))
     throw new CliRefusal(
       'workspace_outside_checkout',
-      `Composer in ${JSON.stringify(folder)} uses ${JSON.stringify(vendor)} outside this checkout. Give this worktree its own vendor folder and run "composer install" in ${JSON.stringify(folder)}.`,
+      `Composer in ${JSON.stringify(folder)} uses vendor from folder ${JSON.stringify(basename(dirname(vendor)))} outside this checkout. Give this worktree its own vendor folder and run "composer install" in ${JSON.stringify(folder)}.`,
     );
 }
 
@@ -194,7 +194,7 @@ export async function checkWorkspaceSources(
       const tool = manager.pm.startsWith('yarn') ? 'yarn' : manager.pm;
       throw new CliRefusal(
         'workspace_outside_checkout',
-        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to ${JSON.stringify(target)} outside this checkout. Give this worktree its own node_modules and run "${tool} install" at its root.`,
+        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and run "${tool} install" at its root.`,
       );
     }
   }

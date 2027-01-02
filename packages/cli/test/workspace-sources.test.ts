@@ -38,7 +38,7 @@ test('a shared installation must resolve a workspace package inside this checkou
   const shared = join(root, 'other', 'node_modules');
   link(join(shared, pkg), other);
   link(join(repository, 'node_modules'), shared);
-  await assert.rejects(() => check(), /shop\/price.*other.*npm install/u);
+  await assert.rejects(() => check(), /shop\/price.*folder "price".*npm install/u);
   const exit = await run(['verify', 'check', '--repository', repository, '--git', gitPath()], host);
   assert.notEqual(exit, 0);
   assert.equal(JSON.parse(lines.at(-1)!).refusal, 'workspace_outside_checkout');
@@ -120,7 +120,7 @@ test('Composer resolves the application from the vendor folder of the PHP comman
   await checkWorkspaceSources(repo, [{ ...command, cwd: '.' }]);
   await assert.rejects(
     checkWorkspaceSources(repo, [command]),
-    /Composer.*app.*other.*composer install/u,
+    /Composer.*app.*folder "other".*composer install/u,
   );
 });
 
@@ -154,7 +154,10 @@ test('Go uses the nearest go.work and distinguishes another module from a second
     ]);
   await check();
   writeFileSync(other, 'module example.org/price\n');
-  await assert.rejects(check(), /example.org\/price.*other.*go.work.*price.*verify check/u);
+  await assert.rejects(
+    check(),
+    /example.org\/price.*folder "other".*go.work.*price.*verify check/u,
+  );
   writeFileSync(work, 'go 1.25\nuse ./cart\nreplace example.org/price => ../other\n');
   await assert.rejects(check(), /example.org\/price.*verify check/u);
   writeFileSync(join(repository, 'cart', 'go.work'), 'go 1.25\nuse .\nuse ../price\n');
