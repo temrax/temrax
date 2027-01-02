@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { checkWorkspaceSources } from '../src/workspace-sources.ts';
+import { git } from './support/gate-world.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
 const pkg = '@shop/price';
@@ -25,6 +26,7 @@ function shop(t: TestContext, files: Record<string, string> = {}) {
   const other = join(root, 'other', 'packages', 'price');
   mkdirSync(other, { recursive: true });
   writeFileSync(join(other, 'package.json'), JSON.stringify({ name: pkg }));
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   const link = (from: string, to: string) => {
     mkdirSync(dirname(from), { recursive: true });
     symlinkSync(to, from, 'junction');
@@ -166,7 +168,9 @@ test('Go uses the nearest go.work and distinguishes another module from a second
 });
 
 test('Node searches above a nested checkout only until it finds the package', async (t) => {
-  const { repository, root, other, link, check } = shop(t);
+  const { repository, root, other, link, check } = shop(t, {
+    'packages/price/index.js': 'module.exports = 4;',
+  });
   link(join(root, 'node_modules', pkg), other);
   await assert.rejects(check(), /shop\/price.*outside this checkout.*npm install/u);
   link(join(repository, 'node_modules', pkg), join(repository, 'packages/price'));
@@ -184,7 +188,6 @@ test('Node skips the old link after a member moves', async (t) => {
   link(installed, old);
   unlinkSync(join(old, 'package.json'));
   rmdirSync(old);
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   link(join(root, 'node_modules', pkg), other);
   const load = createRequire(join(repository, 'packages/cart/test.cjs'));
   assert.equal(load(pkg), 5);
@@ -220,7 +223,6 @@ test('a dead link still identifies a deleted member requested by version', async
   link(installed, old);
   unlinkSync(join(old, 'package.json'));
   rmdirSync(old);
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   link(join(root, 'node_modules', pkg), other);
   assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
   await assert.rejects(check(), /shop\/price.*in "\.\."/u);
@@ -234,7 +236,6 @@ test('a workspace: request identifies a missing member even without a link', asy
     'pnpm-workspace.yaml': "packages:\n  - 'packages/cart'\n",
   });
   link(join(root, 'node_modules', pkg), other);
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
   await assert.rejects(check(), /shop\/price.*in "\.\."/u);
 });
@@ -258,7 +259,6 @@ test('pnpm resolves a relative member link from the actual scope directory', asy
     'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
     'packages/price/index.js': 'module.exports = 4;',
   });
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   const scope = join(root, 'other/packages/cart/node_modules/@shop');
   mkdirSync(scope, { recursive: true });
   symlinkSync(join('..', '..', '..', 'price'), join(scope, 'price'), 'dir');
@@ -279,7 +279,6 @@ test('a partial pnpm install can leave another importer using the checkout above
   });
   const local = join(repository, 'packages/price');
   link(join(repository, 'packages/cart/node_modules', pkg), local);
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   link(join(root, 'node_modules', pkg), other);
   assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 4);
   assert.equal(createRequire(join(repository, 'packages/tax/test.cjs'))(pkg), 5);
@@ -288,11 +287,79 @@ test('a partial pnpm install can leave another importer using the checkout above
   await check();
 });
 
+function nestedShop(t: TestContext, files: Record<string, string> = {}) {
+  const { repository, check, link } = shop(t, files);
+  const nested = join(repository, 'nested');
+  git(repository, ['worktree', 'add', '--quiet', '--detach', nested, 'HEAD']);
+  const local = join(nested, 'packages/price');
+  const outer = join(repository, 'packages/price');
+  const installed = join(nested, 'node_modules', pkg);
+  link(installed, local);
+  link(join(repository, 'node_modules', pkg), outer);
+  const load = createRequire(join(nested, 'packages/cart/test.cjs'));
+  return { local, outer, installed, load, check: () => check(nested) };
+}
+
+test('require skips a local manifest when only the outer package has an index', async (t) => {
+  const { local, outer, load, check } = nestedShop(t);
+  writeFileSync(join(outer, 'index.js'), 'module.exports = 5;');
+  assert.equal(load(pkg), 5);
+  await assert.rejects(check(), (error: Error) => {
+    assert.match(error.message, /shop\/price.*outside this checkout.*index\.js.*[Bb]uild.*main/u);
+    assert.doesNotMatch(error.message, /install/u);
+    return true;
+  });
+  writeFileSync(join(local, 'index.js'), 'module.exports = 4;');
+  await check();
+});
+
+for (const kind of ['subpath', 'application', 'types'])
+  test('no root entry in either checkout for the ' + kind + ' package', async (t) => {
+    const { local, outer, installed, load, check } = nestedShop(t, {
+      'packages/price/package.json': JSON.stringify({
+        name: pkg,
+        ...(kind === 'types' && { types: './index.d.ts' }),
+        ...(kind === 'application' && { private: true, scripts: { start: 'node app.js' } }),
+      }),
+    });
+    for (const folder of [local, outer]) {
+      if (kind === 'subpath') {
+        mkdirSync(join(folder, 'lib'));
+        writeFileSync(join(folder, 'lib/a.js'), 'module.exports = ' + (folder === local ? 4 : 5));
+      } else if (kind === 'types')
+        writeFileSync(join(folder, 'index.d.ts'), 'export type Price = number;');
+      else writeFileSync(join(folder, 'app.js'), 'console.log(4)');
+    }
+    if (kind === 'subpath') assert.equal(load(pkg + '/lib/a'), 4);
+    assert.throws(() => load(pkg), { code: 'MODULE_NOT_FOUND' });
+    await check();
+    unlinkSync(installed);
+    await check();
+  });
+
+for (const field of ['main', 'exports'])
+  test('a missing file named by ' + field + ' stops Node at the local package', async (t) => {
+    const { outer, load, check } = nestedShop(t, {
+      'packages/price/package.json': JSON.stringify({ name: pkg, [field]: './index.js' }),
+    });
+    writeFileSync(join(outer, 'index.js'), 'module.exports = 5;');
+    assert.throws(() => load(pkg), { code: 'MODULE_NOT_FOUND' });
+    await check();
+  });
+
+for (const index of ['index.json', 'index.node'])
+  test('require resolves the local ' + index + ' before the outer copy', async (t) => {
+    const { local, outer, load, check } = nestedShop(t);
+    writeFileSync(join(local, index), '4');
+    writeFileSync(join(outer, 'index.js'), 'module.exports = 5;');
+    assert.equal(load.resolve(pkg), join(local, index));
+    await check();
+  });
+
 test('Node skips an empty package folder but stops at an index without a manifest', async (t) => {
   const { repository, root, other, link, check } = shop(t);
   const empty = join(repository, 'node_modules', pkg);
   mkdirSync(empty, { recursive: true });
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   link(join(root, 'node_modules', pkg), other);
   assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
   await assert.rejects(check(), /shop\/price.*in "\.\.".*npm install/u);
@@ -329,7 +396,6 @@ test('an npm root test can load an undeclared member above an uninstalled worktr
     'packages/price/index.js': 'module.exports = 4;',
     'price.test.cjs': 'require("node:assert/strict").equal(require("@shop/price"), 5);',
   });
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   link(join(root, 'node_modules', pkg), other);
   const load = createRequire(join(repository, 'price.test.cjs'));
   assert.equal(load('./packages/price'), 4);
@@ -345,7 +411,6 @@ test('Yarn 4 checks all members above the worktree until it has its own install'
     'packages/price/index.js': 'module.exports = 4;',
     'price.test.cjs': 'require("node:assert/strict").equal(require("@shop/price"), 5);',
   });
-  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
   link(join(root, 'node_modules', pkg), other);
   const load = createRequire(join(repository, 'price.test.cjs'));
   assert.equal(load('./packages/price'), 4);
@@ -365,6 +430,7 @@ test('pnpm rejects an injected copy in another worktree’s linked node_modules'
   const copy = join(shared, '.pnpm', 'price', 'node_modules', pkg);
   mkdirSync(copy, { recursive: true });
   writeFileSync(join(copy, 'package.json'), JSON.stringify({ name: pkg }));
+  writeFileSync(join(copy, 'index.js'), 'module.exports = 5;');
   link(join(shared, pkg), copy);
   link(join(repository, 'node_modules'), shared);
   await assert.rejects(check(), /shop\/price.*outside this checkout.*pnpm install/u);
@@ -416,6 +482,7 @@ test('pnpm accepts a registry version of a member in the global virtual store', 
   const installed = join(root, 'store', 'links', 'price', 'node_modules', pkg);
   mkdirSync(installed, { recursive: true });
   writeFileSync(join(installed, 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }));
+  writeFileSync(join(installed, 'index.js'), 'module.exports = 5;');
   link(join(repository, 'packages/cart/node_modules', pkg), installed);
   await check();
 });
@@ -450,6 +517,7 @@ test('pnpm follows a shared node_modules through to the other worktree source', 
 
 test('pnpm resolves a member at the importer before looking above the checkout', async (t) => {
   const { repository, root, other, link, check } = shop(t, {
+    'packages/price/index.js': 'module.exports = 4;',
     'package.json': '{}',
     'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
   });

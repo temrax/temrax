@@ -215,24 +215,33 @@ async function isFile(path: string) {
   return (await stat(path).catch(() => null))?.isFile();
 }
 
-// Only a dangling link (null) is evidence of a deleted member. An empty
-// folder (undefined) is neither a package nor evidence of a workspace link.
-async function packageTarget(path: string) {
+// Only a dangling link (null) is evidence of a deleted member. Remember a
+// manifest without an entry so we can explain why require searched further.
+type PackageTarget = string | null | { missingEntry: string };
+async function packageTarget(
+  path: string,
+  members: ReadonlyMap<string, Manifest>,
+): Promise<PackageTarget | undefined> {
   const target = await realpath(path).catch(() => null);
   if (!target) {
     const entry = await lstat(path).catch(() => null);
     if (entry?.isSymbolicLink()) return null;
     return;
   }
-  for (const file of ['package.json', 'index.js', 'index.json', 'index.node']) {
+  const manifest = members.get(target) ?? readManifest(reader(target), 'package.json');
+  const main = manifest?.['main'];
+  if ((typeof main === 'string' && main) || manifest?.['exports'] != null) return target;
+  for (const file of ['index.js', 'index.json', 'index.node']) {
     if (await isFile(join(target, file))) return target;
   }
+  if (manifest) return { missingEntry: target };
   if (await isFile(target)) return target;
 }
 
 function workspaceInstallations(
   checkout: string,
   candidates: ReadonlySet<string>,
+  members: ReadonlyMap<string, Manifest>,
   entries: ReturnType<typeof directoryReader>,
 ) {
   const scopes = new Set<string>();
@@ -241,7 +250,7 @@ function workspaceInstallations(
 
   async function readInstallation(dir: string) {
     const modules = join(dir, 'node_modules');
-    const packages = new Map<string, { target: string | null; local: boolean }>();
+    const packages = new Map<string, { target: PackageTarget; local: boolean }>();
     const installed = entries(modules).filter(
       (entry) => candidates.has(entry) || scopes.has(entry),
     );
@@ -266,7 +275,7 @@ function workspaceInstallations(
       }),
     );
     const links = groups.flat();
-    const targets = await Promise.all(links.map(({ path }) => packageTarget(path)));
+    const targets = await Promise.all(links.map(({ path }) => packageTarget(path, members)));
     for (const [i, target] of targets.entries()) {
       const { name, local } = links[i]!;
       if (target !== undefined) packages.set(name, { target, local });
@@ -284,13 +293,16 @@ function workspaceInstallations(
   }
 
   async function firstPackage(from: string, name: string, member: boolean) {
+    let missingEntry = false;
     for (let dir = from; ; dir = dirname(dir)) {
       const found = (await installedAt(dir)).get(name);
       if (found) {
-        if (found.target !== null)
-          return member ? { dir, target: found.target, local: found.local } : undefined;
+        const { target, local } = found;
+        if (typeof target === 'string')
+          return member ? { dir, target, local, missingEntry } : undefined;
         // Only a broken link on this importer's path in this checkout counts.
-        member = true;
+        if (target === null) member = true;
+        else if (isInside(checkout, target.missingEntry)) missingEntry = true;
       }
       if (dir === dirname(dir) || (!member && dir === checkout)) return;
     }
@@ -347,12 +359,19 @@ async function checkNode(
       }
     });
   const candidates = new Set(names);
+  const members = new Map<string, Manifest>();
   const importers = [...manifests].map(([folder, manifest]) => {
+    if (manifest) members.set(join(checkout, base, folder), manifest);
     const declared = declarations(manifest);
     for (const name of declared.keys()) candidates.add(name);
     return { folder, declared };
   });
-  const { installedAt, firstPackage } = workspaceInstallations(checkout, candidates, entries);
+  const { installedAt, firstPackage } = workspaceInstallations(
+    checkout,
+    candidates,
+    members,
+    entries,
+  );
   for (const { folder, declared } of importers) {
     const from = join(checkout, base, folder);
     const wanted = new Set(declared.keys());
@@ -370,12 +389,18 @@ async function checkNode(
       if (local && target.split(sep).includes('node_modules')) continue;
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const found = relative(checkout, dir).split(sep).join('/') || '.';
+      const problem = `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(found)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout.`;
+      if (first.missingEntry)
+        throw new CliRefusal(
+          'workspace_outside_checkout',
+          `${problem} The local package has no index.js, index.json or index.node. Build the package or set "main" in its package.json to the entry file.`,
+        );
       const restore = names.has(name)
         ? ''
         : 'Restore the missing member or correct its dependency declaration. ';
       throw new CliRefusal(
         'workspace_outside_checkout',
-        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(found)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. ${restore}Give this worktree its own node_modules and ${installAdvice(manager)} in ${JSON.stringify(base)}.`,
+        `${problem} ${restore}Give this worktree its own node_modules and ${installAdvice(manager)} in ${JSON.stringify(base)}.`,
       );
     }
   }
