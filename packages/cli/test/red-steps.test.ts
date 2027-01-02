@@ -21,6 +21,7 @@ import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/ve
 import { run } from '../src/cli.ts';
 import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
+import { lastLinesBounded } from '../src/commands/failure-text.ts';
 import { failedCases, redSteps, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
@@ -421,13 +422,13 @@ test('a failure beside them is red and named, and two names that differ in colou
   assert.match(readFileSync(details, 'utf8'), /real failure/u);
 });
 
-test('a colour sequence of another kind leaves no rest in the message', async (t) => {
+test('a colour code is removed, and a sequence of another kind stays as its pictures', async (t) => {
   const cases =
-    '<testcase name="x"><failure>a &#27;]10;rgb:ff/00/00&#7;b&#27;]11;?&#27;\\ c</failure></testcase>';
+    '<testcase name="x"><failure>&#27;[31mred&#27;[0m &#27;]10;rgb:ff/00/00&#7;</failure></testcase>';
   const { reasons } = await answered(t, 'node', junit(cases));
   assert.deepEqual(
     reasons?.map(({ reason }) => reason),
-    ['a b c'],
+    ['red ␛]10;rgb:ff/00/00␇'],
   );
 });
 
@@ -487,4 +488,27 @@ test('an ordinary message of several lines with tabs stays whole', async (t) => 
     reasons?.map(({ reason }) => reason),
     ['expected  actual\n  25.00  99.99\n    at sum (sum.js:3)'],
   );
+});
+
+const header = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
+
+for (const [label, brokenEnd] of [
+  ['a control', 'E&#0;ND'],
+  ['a colour sequence', 'E&#27;[0mND'],
+] as const) {
+  test(`${label} in an end header does not end the key block that is shown`, async (t) => {
+    const lines = ['sent', header('BEGIN'), header(brokenEnd), 'c2VjcmV0', header('END'), 'after'];
+    const cases = `<testcase name="x"><failure>${lines.join('\n')}</failure></testcase>`;
+    const { reasons } = await answered(t, 'node', junit(cases));
+    assert.deepEqual(
+      reasons?.map(({ reason }) => reason),
+      ['sent\n[withheld]\n[withheld]\n[withheld]\n[withheld]\nafter'],
+    );
+  });
+}
+
+test('a colour sequence in an end header does not end a key block that was cut off', () => {
+  const lines = [header('BEGIN'), header('E\u001b[0mND'), ...Array(5000).fill('c2VjcmV0')];
+  const tail = lastLinesBounded(Buffer.from(lines.join('\n')));
+  assert.ok(tail.includes('[withheld]') && !tail.includes('c2VjcmV0'), tail);
 });

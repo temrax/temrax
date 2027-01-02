@@ -35,8 +35,9 @@ const BEGIN_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 const END_PRIVATE_KEY = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 
 /**
- * A report reader shows a forbidden C0 control as its picture, U+2400 to U+241F. In a message that
- * is shown, each becomes the control again and is removed with its sequence.
+ * A report reader shows a forbidden C0 control as its picture, U+2400 to U+241F. Only for the search
+ * for secrets each becomes the control again, so that its sequence can be removed. What is shown
+ * keeps the pictures: removing them could make an end of a key block that was not there.
  * Tab, line feed and carriage return have their place in XML, so the reader never shows them as
  * pictures: such a picture is the program's own text and stays.
  */
@@ -94,14 +95,15 @@ export function sanitizeLines(
   let inPrivateKey = startsInPrivateKey;
   for (const raw of rawLines) {
     const clean = stripControlSequences(raw).trimEnd();
+    // A key block ends only where the line held the whole end header before anything was removed.
     if (inPrivateKey) {
       out.push('[withheld]');
-      if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) inPrivateKey = false;
+      if (END_PRIVATE_KEY.test(raw)) inPrivateKey = false;
       continue;
     }
     if (BEGIN_PRIVATE_KEY.test(clean) || BEGIN_PRIVATE_KEY.test(raw)) {
       out.push('[withheld]');
-      if (!END_PRIVATE_KEY.test(clean) && !END_PRIVATE_KEY.test(raw)) inPrivateKey = true;
+      if (!END_PRIVATE_KEY.test(raw)) inPrivateKey = true;
       continue;
     }
     if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) {
@@ -128,7 +130,7 @@ export function firstLinesBounded(
   maxChars: number = MAX_TEST_MESSAGE_CHARS,
 ): string {
   if (maxLines <= 0 || maxChars <= 0) return '';
-  const lines = hidesSecret(text) ? ['[withheld]'] : sanitizeLines(withControls(text));
+  const lines = hidesSecret(text) ? ['[withheld]'] : sanitizeLines(text);
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
@@ -175,10 +177,9 @@ export function lastLinesBounded(
       for (const raw of prefix.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')) {
         const clean = stripControlSequences(raw);
         if (startsInPrivateKey) {
-          if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) startsInPrivateKey = false;
+          if (END_PRIVATE_KEY.test(raw)) startsInPrivateKey = false;
         } else if (
           (BEGIN_PRIVATE_KEY.test(clean) || BEGIN_PRIVATE_KEY.test(raw)) &&
-          !END_PRIVATE_KEY.test(clean) &&
           !END_PRIVATE_KEY.test(raw)
         ) {
           startsInPrivateKey = true;
