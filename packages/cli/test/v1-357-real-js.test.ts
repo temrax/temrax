@@ -716,8 +716,9 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
   if (typeof dedupPlan === 'string') assert.fail(dedupPlan);
   assert.equal(dedupPlan.commands.length, 1);
   assert.equal(
-    dedupPlan.notRun?.some((entry) => entry.reason.includes('"test:cov"')) ?? false,
-    false,
+    // V1.484: the script that does not run keeps its name.
+    dedupPlan.notRun?.filter((entry) => entry.reason.includes('"test:cov"')).length,
+    1,
   );
 
   // 5. Vitest mergeConfig upgrade must require empty non-config selections (never overwrite

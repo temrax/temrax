@@ -1864,7 +1864,14 @@ test('V1.98: member Playwright runs only when reached by test or alone, else nam
   const floatCmds = floatingShape.stack().commands!;
   assert.equal(floatCmds.length, 2);
   assert.ok(floatCmds.every((cmd) => !cmd.name.includes('playwright')));
-  assert.equal(floatRes.answer.notRun?.length, 1, JSON.stringify(floatRes.answer.notRun));
+  assert.equal(floatRes.answer.notRun?.length, 2, JSON.stringify(floatRes.answer.notRun));
+  assert.deepEqual(floatRes.answer.notRun[1], {
+    technology: 'JavaScript',
+    folder: '.',
+    file: 'package.json',
+    reason:
+      'has a separate "playwright" script without a configured command. What a configured command already calls is not missing',
+  });
   assert.equal(floatRes.answer.notRun[0].technology, 'JavaScript');
   assert.equal(floatRes.answer.notRun[0].folder, 'packages/dom');
   assert.equal(floatRes.answer.notRun[0].file, 'packages/dom/package.json');
@@ -2071,6 +2078,13 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
       file: 'package.json',
       reason:
         'runs interactive or debug mode in its separate "test:watch" script, not in automated tests',
+    },
+    {
+      technology: 'JavaScript',
+      folder: '.',
+      file: 'package.json',
+      reason:
+        'has a separate "vitest" script without a configured command. What a configured command already calls is not missing',
     },
   ]);
 
