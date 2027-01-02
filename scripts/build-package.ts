@@ -81,6 +81,15 @@ export function compareDeclarations(primary: string, reference: string): string[
   });
 }
 
+/** Copy the notices and CLI assets that the TypeScript compilers leave out. */
+export function copyPackageFiles(directory: string, output: string): void {
+  for (const file of ['LICENSE', 'NOTICE']) cpSync(join(root, file), join(output, file));
+  if (basename(directory) !== 'cli') return;
+  const page = join('src', 'ui', 'page');
+  cpSync(join(directory, page), join(output, page), { recursive: true });
+  cpSync(join(directory, 'src', 'conda-owner.js'), join(output, 'src', 'conda-owner.js'));
+}
+
 export async function buildPackage(directory: string): Promise<BuildRecord> {
   if (dirname(directory) !== packages) throw new Error('Build a workspace package only');
   const primary = primaryCompiler();
@@ -94,13 +103,7 @@ export async function buildPackage(directory: string): Promise<BuildRecord> {
     const output = join(directory, 'dist');
     rmSync(output, { recursive: true, force: true });
     cpSync(differing.length === 0 ? built : checked, output, { recursive: true });
-    for (const file of ['LICENSE', 'NOTICE']) cpSync(join(root, file), join(output, file));
-    // The compiler leaves the page of `temrax ui` out: styles, scripts, fonts and logos.
-    const page = join('src', 'ui', 'page');
-    if (basename(directory) === 'cli') {
-      cpSync(join(directory, page), join(output, page), { recursive: true });
-      cpSync(join(directory, 'src', 'conda-owner.js'), join(output, 'src', 'conda-owner.js'));
-    }
+    copyPackageFiles(directory, output);
     if (basename(directory) === 'supervisor') {
       const { buildLinuxKeepers } = await import('./linux-keeper.ts');
       await buildLinuxKeepers(output, scratch);
