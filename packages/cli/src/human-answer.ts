@@ -8,6 +8,7 @@ const HUMAN_VERIFY_OPERATIONS = new Set(['run', 'check', 'plan', 'approve', 'rec
 const MAX_ITEMS = 5;
 const MAX_REPORTS = 3;
 const MAX_PROBLEMS = 2;
+const MAX_REASON_CHARS = 240;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -26,6 +27,16 @@ function clean(value: unknown): string {
 function stringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.map(clean).filter((item) => item.length > 0);
+}
+
+/** Removes references to unprinted JSON fields when rendering hints for a human terminal. */
+function humanHint(value: unknown): string {
+  return clean(value)
+    .replace(/\s*See "[^"]+" in the JSON output\./gu, '')
+    .replace(/\s*\(see "problems"\)/gu, '')
+    .replace(/;\s*its name stands under "failures"/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
 }
 
 /**
@@ -72,27 +83,108 @@ function headline(data: Record<string, unknown>): string {
   return detail ? `${subject}: ${outcome} (${detail}).` : `${subject}: ${outcome}.`;
 }
 
-function formatCommands(commands: unknown): string[] {
-  if (!Array.isArray(commands)) return [];
+function formatReasonLines(reasons: unknown, indent: string): string[] {
+  if (!Array.isArray(reasons)) return [];
   const lines: string[] = [];
+  for (const item of reasons.slice(0, MAX_ITEMS)) {
+    if (!isRecord(item)) continue;
+    const name = clean(item.name);
+    const rawReason = clean(item.reason);
+    if (!rawReason) continue;
+    const reason =
+      rawReason.length > MAX_REASON_CHARS
+        ? `${rawReason.slice(0, MAX_REASON_CHARS - 1)}…`
+        : rawReason;
+    lines.push(name ? `${indent}${name}: ${reason}` : `${indent}${reason}`);
+  }
+  return lines;
+}
+
+function formatCommands(commands: unknown): {
+  readonly lines: string[];
+  readonly reports: string[];
+} {
+  if (!Array.isArray(commands)) return { lines: [], reports: [] };
+  const lines: string[] = [];
+  const reports: string[] = [];
   for (const item of commands) {
     if (!isRecord(item)) continue;
     const name = clean(item.name);
     const status = clean(item.status);
     if (!name || !status) continue;
     const cases = isRecord(item.cases) ? item.cases : null;
-    const total = typeof cases?.total === 'number' ? cases.total : null;
     const passed = typeof cases?.passed === 'number' ? cases.passed : null;
-    const failed = typeof cases?.failed === 'number' ? cases.failed : null;
+    const failedCount = typeof cases?.failed === 'number' ? cases.failed : null;
+    const skipped = typeof cases?.skipped === 'number' ? cases.skipped : 0;
+    const total =
+      typeof cases?.total === 'number'
+        ? cases.total
+        : passed !== null && failedCount !== null
+          ? passed + failedCount + skipped
+          : null;
     const counts =
       total !== null && passed !== null
-        ? failed && failed > 0
-          ? ` (${passed}/${total} passed, ${failed} failed)`
+        ? failedCount && failedCount > 0
+          ? ` (${passed}/${total} passed, ${failedCount} failed)`
           : ` (${passed}/${total} passed)`
         : '';
+    const notRunReason = status !== 'passed' && !counts ? clean(item.reason) : '';
+    const detail = counts || (notRunReason ? ` (${notRunReason})` : '');
     const ms = typeof item.durationMs === 'number' ? `, ${Math.round(item.durationMs)} ms` : '';
-    lines.push(`  ${status.padEnd(7)} ${name}${counts}${ms}`);
+    lines.push(`  ${status.padEnd(7)} ${name}${detail}${ms}`);
+
+    const failed = stringArray(item.failed);
+    if (failed.length > 0) {
+      const shown = failed.slice(0, MAX_ITEMS).join(', ');
+      const more = failed.length > MAX_ITEMS ? ` (+${failed.length - MAX_ITEMS} more)` : '';
+      lines.push(`    Failed: ${shown}${more}`);
+    }
+    lines.push(...formatReasonLines(item.reasons, '    '));
+    for (const problem of stringArray(item.problems).slice(0, MAX_PROBLEMS)) {
+      lines.push(`    ${problem}`);
+    }
+    const hint = humanHint(item.hint);
+    if (hint) lines.push(`    Next: ${hint}`);
+    const output = clean(item.output);
+    if (output) reports.push(output);
+    for (const loc of stringArray(item.reports)) reports.push(loc);
   }
+  return { lines, reports };
+}
+
+function formatPlan(data: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  if (isRecord(data.plan)) {
+    const selection = clean(data.plan.selection);
+    const groups = Array.isArray(data.plan.groups)
+      ? data.plan.groups.flatMap((entry) => {
+          if (!isRecord(entry)) return [];
+          const group = clean(entry.group);
+          if (!group) return [];
+          const steps = typeof entry.steps === 'number' ? entry.steps : null;
+          const mandatory = clean(entry.mandatory);
+          const parts = [
+            steps !== null ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : '',
+            mandatory ? `mandatory: ${mandatory}` : '',
+          ].filter(Boolean);
+          return [parts.length > 0 ? `${group} (${parts.join(', ')})` : group];
+        })
+      : [];
+    const shown = groups.slice(0, MAX_ITEMS).join(', ');
+    const more = groups.length > MAX_ITEMS ? ` (+${groups.length - MAX_ITEMS} more)` : '';
+    const groupText = shown ? `${shown}${more}` : 'no groups';
+    lines.push(selection ? `Plan: ${selection} — ${groupText}` : `Plan: ${groupText}`);
+  }
+  if (isRecord(data.inventory) && typeof data.inventory.total === 'number') {
+    const total = data.inventory.total;
+    const notListable =
+      typeof data.inventory.notListable === 'number' && data.inventory.notListable > 0
+        ? `, ${data.inventory.notListable} not listable`
+        : '';
+    lines.push(`Tests: ${total} ${total === 1 ? 'case' : 'cases'} listed${notListable}`);
+  }
+  const scaffold = clean(data.scaffold);
+  if (scaffold) lines.push(`Scaffold: ${scaffold}`);
   return lines;
 }
 
@@ -114,6 +206,7 @@ function formatFailures(failures: unknown): {
     } else if (step) {
       lines.push(`Failed step: ${step}`);
     }
+    lines.push(...formatReasonLines(entry.reasons, '  '));
     for (const problem of stringArray(entry.problems).slice(0, MAX_PROBLEMS)) {
       lines.push(`  ${problem}`);
     }
@@ -152,8 +245,13 @@ export function formatHumanAnswer(rawLine: string): string {
   if (!isRecord(parsed)) return rawLine;
 
   const lines: string[] = [headline(parsed)];
+  const extraReports: string[] = [];
   if (parsed.command === 'verify' && parsed.operation === 'check') {
-    lines.push(...formatCommands(parsed.commands));
+    const formatted = formatCommands(parsed.commands);
+    lines.push(...formatted.lines);
+    extraReports.push(...formatted.reports);
+  } else if (parsed.command === 'verify' && parsed.plan !== undefined) {
+    lines.push(...formatPlan(parsed));
   }
 
   const { lines: failureLines, reports: failureReports } = formatFailures(parsed.failures);
@@ -162,16 +260,16 @@ export function formatHumanAnswer(rawLine: string): string {
   const openCriteria = formatOpenCriteria(parsed.proof);
   if (openCriteria) lines.push(openCriteria);
 
-  const hint = clean(parsed.hint);
+  const hint = humanHint(parsed.hint);
   if (hint && hint !== lines[0]) lines.push(`Next: ${hint}`);
 
   if (isRecord(parsed.next)) {
-    const note = clean(parsed.next.note);
-    const merge = clean(parsed.next.merge);
+    const note = humanHint(parsed.next.note);
+    const merge = humanHint(parsed.next.merge);
     if (note && note !== hint) lines.push(`Next: ${note}`);
     else if (merge && merge !== hint) lines.push(`Next: ${merge}`);
   } else {
-    const nextText = clean(parsed.next);
+    const nextText = humanHint(parsed.next);
     if (nextText && nextText !== hint) lines.push(`Next: ${nextText}`);
   }
 
@@ -179,7 +277,9 @@ export function formatHumanAnswer(rawLine: string): string {
   if (place && !lines[0]!.includes(place)) lines.push(`Place: ${place}`);
 
   const reportWhere = isRecord(parsed.report) ? clean(parsed.report.where) : '';
-  const uniqueReports = [...new Set([reportWhere, ...failureReports].filter(Boolean))];
+  const uniqueReports = [
+    ...new Set([reportWhere, ...extraReports, ...failureReports].filter(Boolean)),
+  ];
   for (const loc of uniqueReports.slice(0, MAX_REPORTS)) lines.push(`Report: ${loc}`);
   if (uniqueReports.length > MAX_REPORTS)
     lines.push(`Report: (+${uniqueReports.length - MAX_REPORTS} more)`);

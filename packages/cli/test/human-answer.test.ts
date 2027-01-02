@@ -98,7 +98,7 @@ test('V1.503: formatHumanAnswer turns deliver and verify JSON into readable line
     'deliver: blocked (red_evidence, execution).',
     'Failed (node): CLI splits bill evenly',
     '  Expected 99.99 EUR, received 25.00 EUR',
-    'Next: A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+    'Next: A test failed. Nothing was merged. Repair the cause, commit, push and run Temrax again.',
     'Report: /state/verify/evidence/b9/abcdef',
   ]);
   assert.ok(!red.includes('\u001b'), 'ANSI escape sequences must be stripped');
@@ -270,6 +270,110 @@ test('V1.503: interactive verify check prints readable lines once on stdout with
   assert.match(humanOut, /1 test ran and passed/u);
   assert.match(humanOut, /passed\s+node/u);
   assert.deepEqual(shown, []);
+});
+
+test('V1.503: interactive red verify check shows failed test name, reason, report path, and human hint without JSON pointers', async (t) => {
+  const world = makeHost(t);
+  const repo = join(world.root, 'red-demo');
+  mkdirSync(join(repo, 'scripts'), { recursive: true });
+  writeFileSync(
+    join(repo, 'scripts/run-tax.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      'const dest = process.argv[2];',
+      'writeFileSync(dest, \'<testsuite tests="1" failures="1"><testcase name="tax rounding"><failure message="expected 55, got 51">AssertionError: expected 55, got 51</failure></testcase></testsuite>\\n\');',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(repo, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'node',
+              tool: 'node',
+              args: ['scripts/run-tax.mjs', '{reports}/junit.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/junit.xml' }],
+            },
+          ],
+        },
+      },
+    }) + '\n',
+  );
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  git(repo, ['add', '--all']);
+  git(repo, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'init']);
+
+  // Piped JSON baseline keeps exact machine fields.
+  const pipeWorld = makeHost(t);
+  const pipeExit = await run(['verify', 'check', '--repository', repo], pipeWorld.host);
+  assert.equal(pipeExit, EXIT.domainBlocked);
+  const pipeJson = JSON.parse(pipeWorld.lines.at(-1)!);
+  assert.equal(pipeJson.commands[0].status, 'red');
+  assert.ok(pipeJson.commands[0].failed.includes('tax rounding'));
+
+  // Interactive human terminal surfaces test name, reason, hint (no JSON pointer), and report path.
+  const humanWorld = makeHost(t);
+  const { host: humanHost, shown } = interactiveHost(humanWorld.host);
+  const humanExit = await run(['verify', 'check', '--repository', repo], humanHost);
+  assert.equal(humanExit, EXIT.domainBlocked);
+  const humanOut = humanWorld.lines.at(-1)!;
+  assert.throws(() => JSON.parse(humanOut));
+  assert.match(humanOut, /red\s+node/u);
+  assert.match(humanOut, /Failed: tax rounding/u);
+  assert.match(humanOut, /expected 55, got 51/u);
+  assert.match(humanOut, /Next: Command "node" ran and reported failing tests/u);
+  assert.doesNotMatch(humanOut, /in the JSON output/u);
+  assert.match(humanOut, /^Report: .+report-node-1\.xml/mu);
+  assert.deepEqual(shown, []);
+});
+
+test('V1.503: interactive verify plan shows planned groups, test inventory, and scaffold', async (t) => {
+  const world = makeHost(t);
+  const repo = join(world.root, 'plan-demo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  writeFileSync(
+    join(repo, 'package.json'),
+    JSON.stringify({ name: 'plan-demo', scripts: { test: 'node --test' } }) + '\n',
+  );
+  writeFileSync(join(repo, 'src/a.mjs'), 'export const a = 1;\n');
+  writeFileSync(
+    join(repo, 'test/a.test.mjs'),
+    ["import test from 'node:test';", "test('one', () => {});", "test('two', () => {});", ''].join(
+      '\n',
+    ),
+  );
+  writeFileSync(
+    join(repo, 'temrax.config.json'),
+    JSON.stringify({ schemaVersion: 7, operation: { mode: 'single-user' } }) + '\n',
+  );
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  git(repo, ['add', '--all']);
+  git(repo, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'init']);
+  const base = git(repo, ['rev-parse', 'HEAD']).trim();
+
+  writeFileSync(join(repo, 'src/b.mjs'), 'export const b = 2;\n');
+  git(repo, ['add', 'src/b.mjs']);
+  git(repo, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'add b']);
+
+  const humanWorld = makeHost(t);
+  const { host: humanHost } = interactiveHost(humanWorld.host);
+  const exit = await run(['verify', 'plan', '--repository', repo, '--base', base], humanHost);
+  assert.equal(exit, EXIT.passed, humanWorld.lines.at(-1));
+  const out = humanWorld.lines.at(-1)!;
+  assert.throws(() => JSON.parse(out));
+  assert.match(out, /^verify plan: planned\./u);
+  assert.match(out, /^Plan: .+node \(1 step\)/mu);
+  assert.match(out, /^Tests: \d+ cases? listed/mu);
+  assert.match(out, /^Scaffold: [0-9a-f]{64}/mu);
 });
 
 test('V1.503: processHost.stdoutTty mirrors process.stdout.isTTY strictly', (t) => {
