@@ -8,7 +8,7 @@ import { helperStore } from '../artifact.ts';
 import { callCause, classifyHelper, type CallReport, type HelperFailure } from '../helper.ts';
 
 const timeoutMs = 15_000;
-const digest = '137ffdf39a24706cd15027a88dcc6dbbef3ec4ef3bd08d96a34a92cbc8c5d90d';
+const digest = '9dfbf17ce29f916713b26cf2752d0754ed12dd9f216cb930ddeee4f9e27e4e61';
 
 interface Scope {
   reader?: Reader;
@@ -68,7 +68,7 @@ export function awaitsStorageReader(): boolean {
 /** Undefined only when the one-shot bootstrap checker still owns the request. */
 export function storageCheck(
   folder: string,
-  verb: 'check' | 'owner',
+  verb: 'check' | 'owner' | 'drive',
   windows: string,
 ): boolean | undefined {
   const scope = commands.getStore();

@@ -40,7 +40,7 @@ import { refusedBy } from './git-version.ts';
 import { refuseUnownedCheckout } from './project-owner.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { CliRefusal, EXIT, readProjectSettings, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
@@ -160,7 +160,7 @@ function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
   try {
     config = resolveConfig({
       project: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        readFileSync(file),
+        readProjectSettings('verify check', () => readFileSync(file)),
       ),
     });
   } catch (e) {

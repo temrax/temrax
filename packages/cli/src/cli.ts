@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
-import { basename } from 'node:path';
 import { inCommand } from '@temrax/core';
 import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
@@ -17,7 +16,7 @@ import { hostCommand } from './host-mark.ts';
 import { init } from './init.ts';
 import { keys, KEYS_WORDS } from './keys-command.ts';
 import { observe } from './observe.ts';
-import { CliRefusal, EXIT, heldCode, lockedProjectFileAdvice } from './outcome.ts';
+import { CliRefusal, EXIT, heldCode } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
 import { agents } from './agents.ts';
@@ -349,21 +348,6 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     if (error instanceof CliRefusal) return refusal(host, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.
     const code = heldCode(error);
-    if (code === 'EBUSY' && (name === 'init' || (name === 'verify' && rest[0] === 'check'))) {
-      const file = (error as NodeJS.ErrnoException).path;
-      if (typeof file === 'string' && basename(file) === 'temrax.config.json')
-        return refusal(
-          host,
-          new CliRefusal(
-            'configuration_refused',
-            lockedProjectFileAdvice(
-              'temrax.config.json',
-              name === 'init' ? 'init' : 'verify check',
-            ),
-          ),
-          name,
-        );
-    }
     // Only Temrax's own folder in the user's home is named.
     const unmade = error instanceof HelperFailure ? folderRefusal(error.record) : null;
     host.write(

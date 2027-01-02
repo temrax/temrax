@@ -4,13 +4,19 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync 
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { checkPrivateFolder } from './posix/compiler.ts';
-import { checkCreatedFolder, checkOwnedFolders, createOwnedFolder } from './windows/folders.ts';
+import {
+  checkCreatedFolder,
+  checkDrive,
+  checkOwnedFolders,
+  createOwnedFolder,
+} from './windows/folders.ts';
 
 const windows = process.platform === 'win32';
 
 /** The folder of all work, and those down to it that Windows still has to ask about. */
 function workRoot(home: string): { readonly root: string; readonly unchecked: readonly string[] } {
   if (!isAbsolute(home)) throw new Error('invalid-work-home');
+  if (windows) checkDrive(home);
   let path = realpathSync.native(home);
   const unchecked: string[] = [];
   // Walk one level at a time so provisioning never follows a redirected parent.

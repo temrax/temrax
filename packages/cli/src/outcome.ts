@@ -41,6 +41,19 @@ export function lockedProjectFileAdvice(name: string, command: string): string {
   return `Another program is using ${name}. Close that program or try again later with "${temraxCommand(command)}" and the same options.`;
 }
 
+/** A byte-range lock can fail the read after a successful open, without naming the path. */
+export function readProjectSettings<T>(command: 'init' | 'verify check', read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (heldCode(error) !== 'EBUSY') throw error;
+    throw new CliRefusal(
+      'configuration_refused',
+      lockedProjectFileAdvice('temrax.config.json', command),
+    );
+  }
+}
+
 /** What Windows answers while another program holds a file or folder. */
 const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
 
