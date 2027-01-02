@@ -38,6 +38,7 @@ import {
   gitSettings,
   isAncestor,
   workingTreeDifference,
+  observeBusyFile,
   changedPaths,
   mergeBase,
   repositoryHead,
@@ -83,7 +84,7 @@ import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
-import { lockedFileCure, lockedFileMessage } from './locked-file.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
@@ -1054,7 +1055,9 @@ async function handleBranchAdvice(host: Host, repo: GitRepository, head: string,
 
 /** Refine an existing stop only. A failed lookup must leave the original refusal intact. */
 async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
-  const difference = await workingTreeDifference(repo, head).catch(() => null);
+  const { result: difference, busyFile } = await observeBusyFile(() =>
+    workingTreeDifference(repo, head).catch(() => null),
+  );
   if (difference === null) return false;
   let hint: string;
   if (difference === 'dirty_tree_line_endings') {
@@ -1063,21 +1066,13 @@ async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Pr
     const dirty = await safeDirtyTreeStatus(repo);
     const lockedHint = lockedFileCure(repo.repository, {
       git: repo.git,
+      busyFile,
       candidates: dirty?.trackedOrStaged,
     });
     const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
     const untrackedHint =
       lockedHint === null && onlyUntracked ? await untrackedCure(repo, head, host) : null;
-    const cleanLockedHint =
-      lockedHint === null &&
-      untrackedHint === null &&
-      dirty !== null &&
-      dirty.trackedOrStaged.length === 0 &&
-      dirty.untracked.length === 0 &&
-      host.platform === 'win32'
-        ? lockedFileMessage(null)
-        : null;
-    hint = lockedHint ?? untrackedHint ?? cleanLockedHint ?? treeDifferenceHint(difference, dirty);
+    hint = lockedHint ?? untrackedHint ?? treeDifferenceHint(difference, dirty);
   }
   host.write(
     JSON.stringify({

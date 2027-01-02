@@ -7,6 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
+import { commitAll } from './support/test-command.ts';
 import { gitCure } from '../src/git-version.ts';
 import { lockedFileCure, lockedFileMessage } from '../src/locked-file.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -116,6 +118,44 @@ test('lockedFileCure checks EBUSY cheaply, ignores ACL-only errors, and respects
   assert.equal(lockedFileCure(worktree, { platform: 'linux', probe: () => 'EBUSY' }), null);
 });
 
+for (const flag of ['assume-unchanged', 'skip-worktree'])
+  test(
+    'a hidden edit marked ' + flag + ' is not a Windows lock',
+    { skip: WINDOWS_ONLY },
+    async (t) => {
+      const { world, branch, invoke } = await gitHostSetup(t);
+      commitAll(world.work, { 'local.txt': 'original' });
+      git(world.work, ['update-index', '--' + flag, '--', 'local.txt']);
+      writeFileSync(join(world.work, 'local.txt'), 'changed');
+      const args = [
+        'verify',
+        'run',
+        '--repository',
+        world.work,
+        '--base',
+        world.base,
+        '--git',
+        gitPath(),
+      ];
+      const exit = await run(args, world.host);
+      const verification = JSON.parse(world.world.lines.at(-1)!);
+      const remote = makeFakeRemote({
+        defaultBranch: 'main',
+        targetTip: world.base,
+        branchName: branch,
+        branchTip: null,
+      });
+      const delivery = await invoke({ ...world.host, gitPush: () => remote.runner });
+      for (const result of [{ exit, answer: verification }, delivery]) {
+        assert.equal(result.exit, EXIT.domainBlocked, JSON.stringify(result.answer));
+        assert.equal(result.answer.reason, 'dirty_tree');
+        assert.doesNotMatch(result.answer.hint, /held by|holds a file/u);
+        assert.match(result.answer.hint, /git status/u);
+      }
+      assert.equal(readFileSync(join(world.work, 'local.txt'), 'utf8'), 'changed');
+    },
+  );
+
 test(
   'Windows FileShare.None on temrax.config.json and on item 204.txt in a clean 205-file repo never says commit or discard or git fsck',
   { skip: WINDOWS_ONLY },
@@ -159,10 +199,22 @@ test(
     }
 
     // 2. Clean 205-file repo with item 204.txt held -> never says commit or discard!
-    // With unchanged bytes and a racy/changed timestamp, Git may report item 204.txt and allow
-    // naming it directly; otherwise the generic locked-file message is returned.
     const releaseLate = await holdExclusively(latePath);
     try {
+      const args = [
+        'verify',
+        'run',
+        '--repository',
+        world.work,
+        '--base',
+        world.base,
+        '--git',
+        gitPath(),
+      ];
+      assert.equal(await run(args, world.host), EXIT.domainBlocked);
+      const verification = JSON.parse(world.world.lines.at(-1)!);
+      assert.equal(verification.reason, 'dirty_tree');
+      assert.equal(verification.hint, `"item 204.txt" is held by another program. ${RETRY}`);
       const blocked = await deliver();
       assert.equal(blocked.exit, EXIT.domainBlocked, JSON.stringify(blocked.answer));
       assert.equal(blocked.answer.reason, 'dirty_tree');

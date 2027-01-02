@@ -3,7 +3,7 @@
 // never scans the whole repository, never relaxes a refusal, and never leaks a host path.
 import { execFileSync } from 'node:child_process';
 import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { gitEnvironment, gitSettings } from '@temrax/verify';
 
 const GIT_FILES = ['index', 'HEAD', 'config', 'packed-refs', 'index.lock', 'HEAD.lock'] as const;
@@ -12,6 +12,7 @@ const RETRY =
 
 export interface LockedFileOptions {
   readonly git?: string;
+  readonly busyFile?: string;
   readonly candidates?: readonly string[];
   readonly platform?: NodeJS.Platform;
   readonly probe?: (fullPath: string) => string | null;
@@ -117,6 +118,11 @@ function changedOrDenied(
 export function lockedFileCure(repository: string, options: LockedFileOptions = {}): string | null {
   const platform = options.platform ?? process.platform;
   if (platform !== 'win32') return null;
+
+  if (options.busyFile) {
+    const name = sanitizeDisplayPath(relative(repository, options.busyFile));
+    if (name) return lockedFileMessage(name);
+  }
 
   const probe = options.probe ?? probeLockedCode;
   const seen = new Set<string>();

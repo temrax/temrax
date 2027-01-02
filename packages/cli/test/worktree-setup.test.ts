@@ -75,6 +75,12 @@ test('only one unambiguous missing name within the checkout qualifies', (t) => {
     worktreeSetup({ repository: linked, git: gitPath() }, 'build', [{ name: 'example', reason }]);
   const missing = "FileNotFoundError: [Errno 2] No such file or directory: 'password.txt'";
   assert.match(hint(missing) ?? '', /password\.txt/u);
+  writeFiles(repository, { 'build/cart': 'different' });
+  assert.equal(hint("ENOENT: no such file or directory, open 'cart's local.json'"), undefined);
+  assert.equal(
+    hint("FileNotFoundError: [Errno 2] No such file or directory: 'cart's local.json'"),
+    undefined,
+  );
   assert.equal(hint('open("password.txt")'), undefined);
   assert.equal(hint(missing + '\njava.nio.file.NoSuchFileException: other.txt'), undefined);
   assert.equal(

@@ -9,8 +9,10 @@ import { mainCheckoutFolder } from './observe-root.ts';
 // alone says nothing about the file or where the runner looked for it.
 function missingNames(message: string) {
   const errors =
-    /ENOENT: no such file or directory, open '([^'\n]+)'|FileNotFoundError: \[Errno 2\] No such file or directory: '([^'\n]+)'|java\.nio\.file\.NoSuchFileException: ([^\n]+)/gu;
-  return Array.from(message.matchAll(errors), (match) => match[1] ?? match[2] ?? match[3]);
+    /(?:ENOENT: no such file or directory, open |FileNotFoundError: \[Errno 2\] No such file or directory: )([^\r\n]*)|java\.nio\.file\.NoSuchFileException: ([^\r\n]+)/gu;
+  return Array.from(message.matchAll(errors), (match) =>
+    match[1] === undefined ? match[2] : /^'([^']+)'$/u.exec(match[1])?.[1],
+  );
 }
 
 // Stop before following a link, including a directory junction.

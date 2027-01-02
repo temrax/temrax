@@ -81,6 +81,7 @@ import {
   baseConfiguration,
   mergeTree,
   storedConfirmations,
+  observeBusyFile,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
@@ -116,7 +117,7 @@ import {
   usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
-import { lockedFileCure, lockedFileMessage } from './locked-file.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
@@ -801,17 +802,6 @@ async function causeView(
   const baseNotAncestor =
     verification.admission?.outcome === 'refused' &&
     verification.admission.reason === 'base_not_ancestor';
-  const untrackedOrCleanLocked = async (): Promise<string | null> => {
-    const untracked = await untrackedCure(planned.candidate, candidate);
-    if (untracked !== null) return untracked;
-    return reason === 'dirty_tree' &&
-      dirty !== null &&
-      dirty.trackedOrStaged.length === 0 &&
-      dirty.untracked.length === 0 &&
-      process.platform === 'win32'
-      ? lockedFileMessage(null)
-      : null;
-  };
   let cure = verification.gitFailed
     ? gitCure(planned.candidate.git, planned.candidate.repository)
     : baseNotAncestor
@@ -822,7 +812,7 @@ async function causeView(
           ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
           : // A command that leaves files behind makes its own plan stale.
             onlyUntrackedDirty || reason === 'stale_plan'
-            ? await untrackedOrCleanLocked()
+            ? await untrackedCure(planned.candidate, candidate)
             : runCure(
                 reason,
                 launchers
@@ -1804,14 +1794,16 @@ async function operateIn(
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
-    const verification = await verifyWithSlots({
-      ...input,
-      execution: {
-        ...input.execution,
-        adapter: commands.keeping(input.execution.adapter),
-        ...(check ? { knownFailing: check } : {}),
-      },
-    });
+    const { result: verification, busyFile } = await observeBusyFile(() =>
+      verifyWithSlots({
+        ...input,
+        execution: {
+          ...input.execution,
+          adapter: commands.keeping(input.execution.adapter),
+          ...(check ? { knownFailing: check } : {}),
+        },
+      }),
+    );
     const dirty =
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
@@ -1820,6 +1812,7 @@ async function operateIn(
       !verification.gitFailed && verification.result.reason === 'dirty_tree'
         ? lockedFileCure(request.repository, {
             git: request.git,
+            busyFile,
             candidates: dirty?.trackedOrStaged,
           })
         : null;
