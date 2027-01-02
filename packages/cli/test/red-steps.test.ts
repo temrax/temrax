@@ -2,7 +2,16 @@
 // without tests the step alone. Every package is invented, and nothing is installed or fetched.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -12,7 +21,7 @@ import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/ve
 import { run } from '../src/cli.ts';
 import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
-import { failedCases, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
+import { failedCases, redSteps, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
@@ -275,4 +284,112 @@ test('unmatchedPytestCase returns the first foreign test name without memory add
     '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="0" errors="0" failures="0" skipped="0" /></testsuites>',
   );
   assert.equal(await unmatchedPytestCase(emptyVerification, [step], evidence, reportRoot), null);
+});
+
+/** What a red answer says of one failed step of `runner` whose stored report is `report`. */
+async function answered(t: TestContext, runner: string, report: string, linked = false) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-red-steps-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const evidence = join(root, 'evidence');
+  const store = localEvidenceStore(evidence);
+  const record = canonicalJson({
+    schemaVersion: 1,
+    kind: 'step-record',
+    run: '0'.repeat(32),
+    step: 'b'.repeat(64),
+    class: 'test',
+    attempt: 1,
+    outcome: 'failed',
+    origin: 'fresh',
+    receipt: {
+      dispatch: 'a'.repeat(64),
+      endedAt: '2026-12-25T21:00:00.000Z',
+      exit: 1,
+      report: await store.put(Buffer.from(report)),
+      cases: null,
+      outputs: null,
+    },
+    original: null,
+  });
+  const attempts = [{ record: await store.put(Buffer.from(record)) }];
+  const verification = {
+    execution: {
+      outcome: 'executed',
+      obligations: [{ step: 'b'.repeat(64), outcome: 'failed', attempts }],
+    },
+  } as unknown as Verification;
+  const step = { id: 'b'.repeat(64), label: runner, runner, members: [] };
+  const folder = join(root, 'run');
+  const elsewhere = join(root, 'elsewhere');
+  mkdirSync(elsewhere);
+  if (linked) symlinkSync(elsewhere, folder, 'junction');
+  const { failures } = await redSteps(verification, [step as never], evidence, folder);
+  return { ...failures![0]!, elsewhere: readdirSync(elsewhere) };
+}
+
+const junit = (cases: string) =>
+  `<testsuites><testsuite name="all">${cases}</testsuite></testsuites>`;
+
+test('a failure written as an attribute of its case keeps its message', async (t) => {
+  const cases =
+    '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>';
+  const { reasons } = await answered(t, 'node', junit(cases));
+  assert.deepEqual(
+    reasons?.map(({ reason }) => reason),
+    ['wrong', 'late'],
+  );
+});
+
+test('a run folder that is a link gets no copy of the report', async (t) => {
+  const report = junit('<testcase name="x"><failure message="no"/></testcase>');
+  assert.match((await answered(t, 'node', report)).details ?? '', /report-node-1\.xml$/u);
+  const linked = await answered(t, 'node', report, true);
+  assert.deepEqual(linked.failed, ['all > x']);
+  assert.equal(linked.details, undefined);
+  assert.deepEqual(linked.elsewhere, []);
+});
+
+test('a red Jest and a red Playwright step show the message of each failed test', async (t) => {
+  const jest = JSON.stringify({
+    success: false,
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 0,
+    numFailedTestSuites: 1,
+    numPendingTestSuites: 0,
+    numTotalTests: 1,
+    numPassedTests: 0,
+    numFailedTests: 1,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    testResults: [
+      {
+        name: '/project/sum.test.js',
+        status: 'failed',
+        assertionResults: [
+          {
+            title: 'adds',
+            ancestorTitles: ['sum'],
+            status: 'failed',
+            failureMessages: ['Error: wrong sum'],
+          },
+        ],
+      },
+    ],
+  });
+  const results = [{ error: { message: 'Error: wrong page' } }];
+  const playwright = JSON.stringify({
+    suites: [
+      {
+        title: 'a.spec.ts',
+        specs: [{ title: 'opens', file: 'a.spec.ts', tests: [{ status: 'unexpected', results }] }],
+      },
+    ],
+  });
+  for (const [runner, report, name, message] of [
+    ['jest', jest, 'sum > adds', 'Error: wrong sum'],
+    ['playwright', playwright, 'a.spec.ts › opens', 'Error: wrong page'],
+  ] as const) {
+    const { reasons } = await answered(t, runner, report);
+    assert.deepEqual(reasons, [{ index: 0, name, reason: message }], runner);
+  }
 });

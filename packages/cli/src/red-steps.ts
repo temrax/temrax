@@ -350,6 +350,8 @@ function openable(folder: string, name: string, report: Uint8Array): string | un
   const json = report.find((byte) => byte > 32 && byte < 128) === '{'.charCodeAt(0);
   const safe = name.replaceAll(/[^A-Za-z0-9._-]+/gu, '-');
   try {
+    // The copy belongs into the run's own folder, never through a link that stands in its place.
+    if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === false) return undefined;
     return keep(folder, `report-${safe}.${json ? 'json' : 'xml'}`, report);
   } catch {
     return undefined;
