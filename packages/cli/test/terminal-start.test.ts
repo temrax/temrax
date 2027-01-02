@@ -64,6 +64,8 @@ test('only interactive project commands announce a step, never client or backgro
   assert.equal(start(['deliver']), 'Checking the branch for delivery.\n');
   assert.equal(start(['deliver'], {}, false), '');
   for (const args of [
+    ['deliver', '--target', 'x'],
+    ['deliver', 'extra'],
     ['doctor', '--help'],
     ['init', '--json'],
     ['observe', 'hook'],

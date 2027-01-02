@@ -443,8 +443,10 @@ Copy a message or number the user gave exactly as written. Never report the expe
     assert.equal(world.output.stderr, '');
   }
 
-  // Every other top-level command in the base command table (including `qa` and `review run`).
+  // Every other top-level command in the base command table (including `deliver` with bad options, `qa`, and `review run`).
   for (const [argv, expectedRefusal] of [
+    [['deliver', '--target', 'x'], 'invalid_option'],
+    [['deliver', 'extra'], 'invalid_option'],
     [['init', '--unknown'], 'invalid_option'],
     [['qa', '--unknown'], 'invalid_option'],
     [['agents', '--unknown'], 'invalid_option'],
@@ -552,11 +554,13 @@ Copy a message or number the user gave exactly as written. Never report the expe
     assert.equal(timers.active(), 0);
   }
   {
-    const beforeLines = world.lines.length;
-    assert.equal(await run(['deliver', '--unknown'], world.host), EXIT.refused);
-    assert.equal(world.lines.length, beforeLines + 1);
-    assert.equal(world.line().refusal, 'invalid_option');
-    assert.equal(world.output.stderr, V + D);
+    const { world: deliverWorld, row, hostFor } = sharedDeliver.session(t);
+    hideAllGh(t, deliverWorld.work);
+    const beforeLines = deliverWorld.world.lines.length;
+    assert.equal(await run(['deliver'], hostFor([row])), EXIT.refused);
+    assert.equal(deliverWorld.world.lines.length, beforeLines + 1);
+    assert.equal(deliverWorld.last().refusal, 'missing_gh');
+    assert.equal(deliverWorld.world.output.stderr, D);
     assert.equal(timers.created(), 2);
     assert.equal(timers.active(), 0);
   }
@@ -610,9 +614,9 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
     assert.equal(w.lines.length, beforeLines + 1);
     assert.equal(JSON.parse(w.lines.at(-1)!).refusal, 'invalid_option');
     assert.equal(timers.active(), 0);
-    assert.equal(w.output.stderr, D);
+    assert.equal(w.output.stderr, '');
     t.mock.timers.tick(110_000);
-    assert.equal(w.output.stderr, D);
+    assert.equal(w.output.stderr, '');
   }
   {
     const { world, service, row, hostFor } = sharedDeliver.session(t);
