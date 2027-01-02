@@ -21,6 +21,7 @@ import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/ve
 import { run } from '../src/cli.ts';
 import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
+import { readReport } from '../src/commands/formats/index.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import {
   failedCases,
@@ -455,4 +456,50 @@ test('the strict reader tells what the command reader tells, whatever marks a ca
       if ((strict[0] ?? '') !== expected) differing.push(own + inner);
     }
   assert.deepEqual([differing.length, differing.slice(0, 3)], [0, []], `of ${compared}`);
+});
+
+test('the error leads where a report writes the source of the test before it', async (t) => {
+  // pytest writes every line of the test up to the one that failed, then the error.
+  const source = Array.from({ length: 20 }, (_, n) => `    step_${n} = ${n}`).join('\n');
+  const long = (said: string) =>
+    `def test_x():\n${source}\n&gt;   step()\nE   ${said}\n\na.py:22: Error`;
+  const key = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
+  // Each with the message, the body and how the reason begins, for both readers.
+  for (const [message, body, begins] of [
+    ['ValueError: taken', long('ValueError: taken'), 'ValueError: taken\ndef test_x():'],
+    ['expected 3', 'Error: expected 3\n  at a.js:1', 'Error: expected 3\n  at a.js:1'],
+    // What the search withholds in the body is not shown by its message either.
+    [
+      'c2VjcmV0',
+      [key('BEGIN'), 'c2VjcmV0', key('END')].join('\n'),
+      '[withheld]\n[withheld]\n[withheld]',
+    ],
+  ] as const) {
+    const report = junit(
+      `<testcase classname="a" name="x"><failure message="${message}">${body}</failure></testcase>`,
+    );
+    const { reasons } = await answered(t, 'pytest', report);
+    const read = readReport(junitXml, Buffer.from(report));
+    assert.equal(read.outcome, 'read');
+    for (const reason of [reasons?.[0]?.reason, read.cases[0]?.message])
+      assert.equal(reason?.slice(0, begins.length), begins);
+  }
+});
+
+test('a Playwright error that says nothing does not hide the next one', () => {
+  for (const empty of [
+    { message: '' },
+    { message: '  ' },
+    { message: '\u001b[31m\u001b[39m' },
+    { value: ' ' },
+  ]) {
+    const errors = [empty, { message: 'why' }];
+    const specs = [
+      { title: 'opens', tests: [{ status: 'unexpected', results: [{ error: empty, errors }] }] },
+    ];
+    const messages: string[] = [];
+    const report = JSON.stringify({ suites: [{ title: 'a.spec.ts', specs }] });
+    reportedFailures('playwright', Buffer.from(report), messages);
+    assert.deepEqual(messages, ['why'], JSON.stringify(empty));
+  }
 });

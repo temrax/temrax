@@ -84,6 +84,20 @@ export function sanitizeLines(
   return out.slice(start, end);
 }
 
+/**
+ * What a failure says by its short message and its body, both trimmed. A body that has the message
+ * stands alone when it begins with it. pytest writes the source of the test first, so the shown
+ * beginning could lack the error: there the message leads, unless the search withholds it in the body.
+ */
+export function failureMessage(short: string, body: string): string {
+  if (!short || !body) return body || short;
+  if (!body.includes(short)) return `${short}\n${body}`;
+  const lead = sanitizeLines(short);
+  const lines = sanitizeLines(body);
+  const begins = lines[0]?.includes(lead[0] ?? '') ?? true;
+  return begins || !lines.join('\n').includes(lead.join('\n')) ? body : `${short}\n${body}`;
+}
+
 /** Keeps the first sanitized lines cut cleanly at a line boundary under `maxLines` and `maxChars`. */
 export function firstLinesBounded(
   text: string,
