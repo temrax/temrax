@@ -23,6 +23,7 @@ import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { readReport } from '../src/commands/formats/index.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { formatFailureReasons } from '../src/commands/failure-text.ts';
 import {
   failedCases,
   redSteps,
@@ -501,5 +502,42 @@ test('a Playwright error that says nothing does not hide the next one', () => {
     const report = JSON.stringify({ suites: [{ title: 'a.spec.ts', specs }] });
     reportedFailures('playwright', Buffer.from(report), messages);
     assert.deepEqual(messages, ['why'], JSON.stringify(empty));
+  }
+});
+
+test('the error is shown whatever a long line or many failed tests leave of a message', async (t) => {
+  const failure = (name: string, message: string, body: string) =>
+    `<testcase classname="a" name="${name}"><failure message="${message}">${body}</failure></testcase>`;
+  // As pytest 9 writes a test of one line: its source, a mark below the error, then the error.
+  const oneLine = (name: string, source: string, said: string) =>
+    failure(
+      name,
+      said,
+      `&gt;   def ${name}(): ${source}; ${said}\n${' '.repeat(source.length)}^^^^^\nE   ${said}\n\na.py:1: AssertionError`,
+    );
+  const list = (length: number) =>
+    `[${Array.from({ length }, (_, qty) => `{'qty':${qty},'price':10}`).join(',')}]`;
+  const orders = Array.from({ length: 20 }, (_, n) =>
+    oneLine(`test_order_${n}`, `order = ${list(12)}`, 'assert 7 == 8'),
+  );
+  for (const [cases, shown] of [
+    [[oneLine('test_item', `receipts='${'.'.repeat(1090)}'`, 'assert 1 == 2')], /assert 1 == 2/u],
+    [orders, /assert 7 == 8/u],
+    [
+      [failure('cart', 'failed', `Expected subtotal 25.50, got 0.00 for cart ${list(55)}\nfailed`)],
+      /^failed\nExpected subtotal 25\.50, got 0\.00 for cart .*…$/u,
+    ],
+  ] as const) {
+    const report = junit(cases.join(''));
+    const builtIn = (await answered(t, 'pytest', report)).reasons ?? [];
+    const read = readReport(junitXml, Buffer.from(report));
+    assert.equal(read.outcome, 'read');
+    const command = formatFailureReasons(
+      read.cases.map(({ id, message }, index) => ({ index, name: id, message: message! })),
+    );
+    for (const reasons of [builtIn, command]) {
+      assert.equal(reasons.length, cases.length);
+      for (const { name, reason } of reasons) assert.match(reason, shown, name);
+    }
   }
 });

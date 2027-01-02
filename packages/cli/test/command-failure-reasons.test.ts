@@ -85,7 +85,7 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
     assert.ok(!clean.join('\n').includes(secret), `leaked secret: ${secret}`);
   }
 
-  // 3. Per-test line cap and line-boundary char cut (never cuts mid-line when earlier lines fit).
+  // 3. Per-test line cap and char cut: the line that no longer fits is cut with a mark.
   const manyLines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}: detail text`).join('\n');
   const cappedByLines = firstLinesBounded(manyLines);
   assert.equal(cappedByLines.split('\n').length, MAX_TEST_MESSAGE_LINES);
@@ -95,11 +95,11 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   const boundaryLines = [
     'a'.repeat(400),
     'b'.repeat(400),
-    'c'.repeat(400), // 400 + 1 + 400 + 1 + 400 = 1202 > 1000 -> cut cleanly before line 3
+    'c'.repeat(400), // 400 + 1 + 400 + 1 + 198 = 1000 -> line 3 is cut
   ].join('\n');
   const cappedByChars = firstLinesBounded(boundaryLines);
-  assert.equal(cappedByChars, `${'a'.repeat(400)}\n${'b'.repeat(400)}`);
-  assert.ok(cappedByChars.length <= MAX_TEST_MESSAGE_CHARS);
+  assert.equal(cappedByChars, `${'a'.repeat(400)}\n${'b'.repeat(400)}\n${'c'.repeat(197)}…`);
+  assert.equal(cappedByChars.length, MAX_TEST_MESSAGE_CHARS);
 
   // Single oversized line truncates with ellipsis rather than returning empty.
   const singleHuge = 'x'.repeat(MAX_TEST_MESSAGE_CHARS + 100);
@@ -110,14 +110,14 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   // 4. Total budget across many failed tests caps aggregate length cleanly.
   const manyFailures = Array.from({ length: 20 }, (_, i) => ({
     name: `Test${i + 1}`,
-    message: `${'m'.repeat(350)}\nsecond line`,
+    message: `${'m'.repeat(450)}\nsecond line`,
   }));
   const reasons = formatFailureReasons(manyFailures);
   const totalChars = reasons.reduce((sum, entry) => sum + entry.reason.length, 0);
   assert.ok(totalChars <= MAX_TOTAL_MESSAGE_CHARS, `totalChars ${totalChars} exceeded limit`);
   assert.equal(reasons.length, 20, 'every shown failure keeps the beginning of its message');
   assert.ok(
-    reasons.some((entry) => entry.reason.length < 362),
+    reasons.some((entry) => entry.reason.length < 462),
     'the total budget cannot hold all 20 in full',
   );
 
@@ -885,7 +885,7 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
     assert.ok(!r4Reason.includes(leak) && !r4Tail.includes(leak));
   }
 
-  // R5: exact-fit 16 lines / 1000 chars twin, 12x100 char overflow, independent aggregate (6000) & tail (1600) bounds.
+  // R5: exact-fit 16 lines / 1000 chars twin, 12x100 char overflow, independent aggregate (8000) & tail (1600) bounds.
   const exact16 = [
     ...Array.from({ length: 15 }, (_, i) => String.fromCodePoint(97 + i).repeat(62)),
     'z'.repeat(55),
@@ -898,39 +898,27 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
   const twelve100 = Array.from({ length: 12 }, (_, i) => String(i % 10).repeat(100)).join('\n');
   const cutTwelve =
     formatFailureReasons([{ index: 0, name: 't', message: twelve100 }])[0]?.reason ?? '';
-  assert.equal(cutTwelve.split('\n').length, 9);
-  assert.ok(cutTwelve.length <= 1000);
-  // Independent aggregate cap check: six 1000-character messages fill 6000; a 7th still gets its own.
-  const six1000 = Array.from({ length: 6 }, (_, i) => ({
+  assert.equal(cutTwelve.split('\n').length, 10);
+  assert.ok(cutTwelve.endsWith('999…') && cutTwelve.length === 1000);
+  // Independent aggregate cap check: eight 1000-character messages fill 8000; a 9th still gets its own.
+  const eight1000 = Array.from({ length: 8 }, (_, i) => ({
     index: i,
     name: `T${i}`,
     message: String(i).repeat(1000),
   }));
-  const sixOut = formatFailureReasons(six1000);
-  assert.equal(sixOut.length, 6);
-  assert.equal(
-    sixOut.reduce((n, e) => n + e.reason.length, 0),
-    6000,
-  );
-  const short = { index: 6, name: 'T6', message: 'expected 12 got 3' };
-  const sevenPast = formatFailureReasons([...six1000, short]);
-  assert.deepEqual(
-    sevenPast.map((entry) => entry.reason.length),
-    [1000, 1000, 1000, 1000, 1000, 983, 17],
-  );
-  assert.equal(sevenPast[6]?.reason, 'expected 12 got 3');
-  // Twenty long ones, the most an answer shows: each begins, and the total still holds.
+  const lengths = (entries: Parameters<typeof formatFailureReasons>[0]) =>
+    formatFailureReasons(entries).map((entry) => entry.reason.length);
+  assert.deepEqual(lengths(eight1000), Array(8).fill(1000));
+  const short = { index: 8, name: 'T8', message: 'expected 12 got 3' };
+  assert.deepEqual(lengths([...eight1000, short]), [...Array(7).fill(1000), 983, 17]);
+  assert.equal(formatFailureReasons([...eight1000, short])[8]?.reason, 'expected 12 got 3');
+  // Twenty long ones, the most an answer shows: each keeps 400, and the total still holds.
   const twenty = Array.from({ length: 20 }, (_, i) => ({
     index: i,
     name: `T${i}`,
     message: 'y'.repeat(5000),
   }));
-  // The first six keep at least their earlier 400 characters, every later one 200; the rest goes
-  // to the front.
-  assert.deepEqual(
-    formatFailureReasons(twenty).map((entry) => entry.reason.length),
-    [1000, 600, 400, 400, 400, 400, ...Array.from({ length: 14 }, () => 200)],
-  );
+  assert.deepEqual(lengths(twenty), Array(20).fill(400));
 
   // R6: compile-tail exact-fit 20 lines, 30-line overflow, 15x150 char overflow, independent 1600/1601 char twin, empty/ANSI-only.
   const exact20 = Array.from({ length: 20 }, (_, i) => `row ${i + 1}`).join('\n');
