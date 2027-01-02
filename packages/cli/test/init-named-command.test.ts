@@ -31,6 +31,30 @@ const go: Files = {
   'math_test.go': 'package demo\nimport "testing"\nfunc TestAdd(t *testing.T) {}\n',
 };
 
+test('a wrapper for Bazel alone must not replace the planned web tests', async (t) => {
+  const mixed = project(t, { ...bazel('demo'), ...web });
+  const { exit, answer } = await mixed.init('--json');
+  assert.equal(exit, 0);
+  assert.deepEqual(
+    mixed.commands().map(({ cwd, tool }) => [cwd, tool]),
+    [['web', 'npm']],
+  );
+  const [left] = answer.notRun;
+  assert.equal(left.technology, 'Bazel');
+  assert.doesNotMatch(JSON.stringify(answer), /--test-command/u);
+  assert.match(left.reason, /every check/u);
+  const normal = project(t, { ...bazel('demo'), ...web });
+  assert.equal((await normal.init()).exit, 0);
+  const text = normal.shown();
+  assert.match(text, /Bazel tests.*do not run.*every check/u);
+  assert.doesNotMatch(text, /--test-command/u);
+
+  const alone = project(t, bazel('only-bazel'));
+  const refused = await alone.init();
+  assert.equal(refused.exit, 3);
+  assert.ok(refused.answer.message.includes('temrax init ' + wrapper));
+});
+
 const cases: readonly {
   readonly name: string;
   readonly files: Files;

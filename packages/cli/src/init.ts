@@ -1072,6 +1072,16 @@ class SetupRefusal extends CliRefusal {
   }
 }
 
+// A project wrapper for an omitted suite would replace the checks that setup just selected.
+function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
+  if (!item.reason.includes('--test-command "./')) return item;
+  return {
+    ...item,
+    reason:
+      'is not part of the automatic setup. Your own command replaces the automatic setup. Check that it runs these tests and every check already planned.',
+  };
+}
+
 function notRunLines(items: readonly TestsNotRun[], refused = false) {
   const locks = items.filter(isLockNotice);
   const lines = items
@@ -1851,7 +1861,11 @@ export async function init(
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
-  const rawNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const unplanned: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const rawNotRun =
+    commands.length > 0 || stack === 'node' || stack === 'python'
+      ? unplanned.map(keepPlannedChecks)
+      : unplanned;
   const defaultSuiteSlots = Math.max(0, 20 - Math.min(selected.notCovered.length, 20));
   const nonLockCount = rawNotRun.filter((item) => !isLockNotice(item)).length;
   const allNotRun = nonLockCount > defaultSuiteSlots ? prioritizeNotRun(rawNotRun) : rawNotRun;
