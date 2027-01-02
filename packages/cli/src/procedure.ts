@@ -347,8 +347,19 @@ Fix blockers and majors, then retry delivery. Limit follow-ups to fixes.`,
     '',
   );
 
+const acceptanceProcedure = packageProcedure
+  .replace(
+    'If blocked, request permission for this `temrax` command alone outside the sandbox.',
+    'Request permission per blocked `temrax` command outside sandbox.',
+  )
+  .replace(
+    "A QA plan's expected values are the oracle.",
+    "A QA plan's expected values are the oracle.\nAccept milestones independently with `/temrax-ship M2`.",
+  );
+
 export const previousProcedures = [
   ...earlierProcedures,
+  acceptanceProcedure,
   // Keep the published versions at the end for upgrade checks.
   packageProcedure,
   versionOneOne,
@@ -360,12 +371,23 @@ export const previousProcedures = [
   procedure164,
 ];
 
-export const procedure = packageProcedure
+export const procedure = acceptanceProcedure
   .replace(
-    'If blocked, request permission for this `temrax` command alone outside the sandbox.',
-    'Request permission per blocked `temrax` command outside sandbox.',
+    '`git worktree add ../<name> -b <branch>`.',
+    '`git fetch origin`, then `git worktree add --no-track ../<name> -b <branch> origin/<default>`.',
   )
   .replace(
-    "A QA plan's expected values are the oracle.",
-    "A QA plan's expected values are the oracle.\nAccept milestones independently with `/temrax-ship M2`.",
+    'Request permission per blocked `temrax` command outside sandbox.',
+    'Request unsandboxed permission per blocked `temrax` command.',
+  )
+  .replace(
+    'Omit credentials, private files and host paths from changes/messages.',
+    'Omit credentials, private files, host paths from changes/messages.',
+  )
+  .replace('Limit follow-ups to fixes.', 'Follow-ups: fixes only.')
+  .replace('From clean head:', 'Clean head:')
+  .replace('Broad requests: plan `docs/plan/PLAN.md`', 'Broad requests: `docs/plan/PLAN.md`')
+  .replace(
+    'List milestone packages in `docs/plan/<milestone>.md` at current code.',
+    'List packages in `docs/plan/<milestone>.md` at current code.',
   );

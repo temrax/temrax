@@ -40,7 +40,26 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   assert.match(skill, /Unless replaying, ship the first open package/u);
   assert.match(skill, /Replay only failed and unplayed cases in scope/u);
   assert.match(skill, /Failures and unplayed cases block acceptance/u);
-  assert.match(skill, /- \[x\] accepted: <provider>, <commit>, <n> of <m> played/u);
+  assert.match(
+    skill,
+    /- \[x\] accepted: <provider>, <commit>, <n> of <m> played` \(single provider: `same provider`\)/u,
+  );
+  assert.match(
+    skill,
+    /First `git fetch origin`; start new worktrees from `origin\/<default>` \(`git worktree add --no-track \.\.\/<name> -b <branch> origin\/<default>`\)\./u,
+  );
+  assert.match(
+    skill,
+    /From fetched `origin\/<default>`: inspect only `docs\/plan\/M2\.md` IDs, boxes, authors\./u,
+  );
+  assert.match(
+    skill,
+    /Read from `origin\/<default>` \(or the PR branch\):.*Tick only its box: `- \[x\] delivered: <provider>`\./u,
+  );
+  assert.match(skill, /Follow `deliver`'s `next` commands for the default branch and worktree/u);
+  assert.doesNotMatch(skill, /Main may lag\. Worktree remains\./u);
+  assert.match(skill, /`--pull-request <number>` once open/u);
+  assert.match(skill, /If it lacks DEFINE or QA, complete them first and continue\./u);
   assert.match(skill, /last package report M2 unfinished/u);
   assert.ok(skill.includes('lowercase name, e.g. `Criterion empty-order:'));
   assert.ok(skill.includes('temrax review run --request-file <file>'));
@@ -183,7 +202,7 @@ test('a delivery gets its worktree beside the project folder, by a command that 
   const ship = read('AGENTS.md').split('## SHIP ')[1]?.split('## ')[0] ?? '';
   assert.ok(
     ship.includes(
-      'Give one delivery its own branch and worktree beside the project folder: `git worktree add ../<name> -b <branch>`.',
+      'Give one delivery its own branch and worktree beside the project folder: `git fetch origin`, then `git worktree add --no-track ../<name> -b <branch> origin/<default>`.',
     ),
     ship,
   );

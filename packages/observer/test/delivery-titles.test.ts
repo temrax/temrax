@@ -141,12 +141,16 @@ test('only the first landing of a delivered package takes its heading', () => {
     [...titles.values()],
     ['M2.1 A member can enrol', 'M2.1 Fix crash on empty class'],
   );
+  const withProvider = '### M2.1 A member can enrol\n- [x] delivered: openai';
+  assert.equal(planTitles(subjects, [withProvider]).get('first'), 'M2.1 A member can enrol');
 });
 
 test('an open, dropped, ambiguous or missing delivery tick leaves the subject alone', () => {
   const subjects = new Map([['one', 'M2.1 Own words']]);
   for (const status of [
     '- [ ] delivered',
+    '- [ ] delivered: openai',
+    '- [x] delivered:',
     '- [x] dropped: replaced',
     '- [ ] delivered\n- [x] delivered',
     '### M2.2 Another package\n- [x] delivered',
