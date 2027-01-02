@@ -1,7 +1,7 @@
 // Only the installation of a named workspace member matters. A shared cache or a link
 // to an ordinary dependency says nothing about which checkout the tests import.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
@@ -39,12 +39,20 @@ function reader(repository: string) {
   };
 }
 
-function entries(folder: string): string[] {
-  try {
-    return readdirSync(folder);
-  } catch {
-    return [];
-  }
+function directoryReader() {
+  const cache = new Map<string, string[]>();
+  return (folder: string) => {
+    const cached = cache.get(folder);
+    if (cached) return cached;
+    let contents: string[];
+    try {
+      contents = readdirSync(folder);
+    } catch {
+      contents = [];
+    }
+    cache.set(folder, contents);
+    return contents;
+  };
 }
 
 const dependencyFields = [
@@ -168,13 +176,14 @@ export async function checkWorkspaceSources(
     return;
   }
   for (const { cwd } of go) checkGo(repository, cwd ?? '.', paths);
+  const entries = directoryReader();
   for (const base of node) {
     const prefix = base + '/';
     const local =
       base === '.'
         ? paths
         : paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
-    await checkNode(repository, base, local);
+    await checkNode(repository, base, local, entries);
   }
 }
 
@@ -190,7 +199,88 @@ function usesPlugAndPlay(repository: string, base: string) {
   }
 }
 
-async function checkNode(repository: string, base: string, paths: readonly string[]) {
+async function isFile(path: string) {
+  return (await stat(path).catch(() => null))?.isFile();
+}
+
+// Node continues past a dangling link or a directory left behind by an install.
+async function packageTarget(directory: string, name: string) {
+  const target = await realpath(join(directory, name)).catch(() => null);
+  if (!target) return;
+  for (const file of ['package.json', 'index.js', 'index.json', 'index.node']) {
+    if (await isFile(join(target, file))) return target;
+  }
+  if (await isFile(target)) return target;
+}
+
+function workspaceInstallations(
+  checkout: string,
+  names: ReadonlySet<string>,
+  scopes: ReadonlySet<string>,
+  entries: ReturnType<typeof directoryReader>,
+) {
+  const cache = new Map<string, ReturnType<typeof readInstallation>>();
+
+  async function readInstallation(dir: string) {
+    const modules = join(dir, 'node_modules');
+    const members = entries(modules)
+      .flatMap((entry) =>
+        scopes.has(entry)
+          ? entries(join(modules, entry)).map((child) => entry + '/' + child)
+          : [entry],
+      )
+      .filter((name) => names.has(name));
+    const packages = new Map<string, string>();
+    if (!members.length) return { packages, local: false };
+    // On Windows a relative package link behind a junction can resolve from
+    // the junction's spelling. Node imports it from the actual directory.
+    const directory = await realpath(modules).catch(() => null);
+    const targets = await Promise.all(
+      members.map((name) => packageTarget(directory ?? modules, name)),
+    );
+    for (const [index, target] of targets.entries()) {
+      if (target) packages.set(members[index]!, target);
+    }
+    return { packages, local: directory !== null && isInside(checkout, directory) };
+  }
+
+  function installedAt(dir: string) {
+    let installation = cache.get(dir);
+    if (!installation) {
+      installation = readInstallation(dir);
+      cache.set(dir, installation);
+    }
+    return installation;
+  }
+
+  async function firstPackage(from: string, name: string) {
+    for (let dir = from; ; dir = dirname(dir)) {
+      const { packages, local } = await installedAt(dir);
+      const target = packages.get(name);
+      if (target) return { dir, target, local };
+      if (dir === dirname(dir)) return;
+    }
+  }
+
+  return { installedAt, firstPackage };
+}
+
+function declaredMembers(manifest: Manifest | null, names: ReadonlySet<string>) {
+  const declared = new Set<string>();
+  for (const field of dependencyFields) {
+    const deps = manifest?.[field];
+    if (isRecord(deps))
+      for (const name of Object.keys(deps)) if (names.has(name)) declared.add(name);
+  }
+  return declared;
+}
+
+async function checkNode(
+  repository: string,
+  base: string,
+  paths: readonly string[],
+  entries: ReturnType<typeof directoryReader>,
+) {
   const read = reader(join(repository, base));
   const root = readManifest(read, 'package.json');
   const folders = workspaceFolders(paths, read, root);
@@ -210,12 +300,6 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     if (name.startsWith('@')) scopes.add(name.split('/')[0]!);
   }
   const checkout = realpathSync.native(repository);
-  const places = [...manifests].map(([folder, manifest]) => ({
-    folder: posix.join(base, folder),
-    modules: join(checkout, base, folder, 'node_modules'),
-    manifest,
-    above: false,
-  }));
   // npm and Yarn Classic link every member at the root. Other managers may
   // leave unrequested members unlinked even after a complete installation.
   const manager = classifyPackageManager(paths, read, root, folders);
@@ -234,57 +318,31 @@ async function checkNode(repository: string, base: string, paths: readonly strin
         return false;
       }
     });
-  const missing = new Set<string>(checkAll ? names : []);
-  if (!checkAll) {
-    for (const folder of importers) {
-      const manifest = manifests.get(folder);
-      for (const field of dependencyFields) {
-        const deps = manifest?.[field];
-        if (!isRecord(deps)) continue;
-        for (const name of Object.keys(deps)) if (names.has(name)) missing.add(name);
-      }
-    }
-  }
-  for (let dir = join(checkout, base); dir !== dirname(dir); dir = dirname(dir))
-    places.push({
-      folder: relative(checkout, dirname(dir)).split(sep).join('/') || '.',
-      modules: join(dirname(dir), 'node_modules'),
-      manifest: null,
-      above: true,
-    });
-  for (const { folder, modules, manifest, above } of places) {
-    if (above && !missing.size) break;
-    const installed = entries(modules).flatMap((entry) =>
-      scopes.has(entry)
-        ? entries(join(modules, entry)).map((child) => entry + '/' + child)
-        : [entry],
-    );
-    const wanted = above ? missing : names;
-    const members = installed.filter((name) => wanted.has(name) && !explicitPath(manifest, name));
-    for (const name of installed) missing.delete(name);
-    if (!members.length) continue;
-    // On Windows a relative package link behind a junction can resolve from
-    // the junction's spelling. Node imports it from the actual directory.
-    const directory = await realpath(modules).catch(() => null);
-    const links = await Promise.all(
-      members.map(async (name) => ({
-        name,
-        target: await realpath(join(directory ?? modules, name)).catch(() => null),
-      })),
-    );
-    const localInstallation = directory !== null && isInside(checkout, directory);
-    for (const { name, target } of links) {
-      if (!target || target === checkout || isInside(checkout, target)) continue;
+  const { installedAt, firstPackage } = workspaceInstallations(checkout, names, scopes, entries);
+  for (const [folder, manifest] of manifests) {
+    const from = join(checkout, base, folder);
+    // Every path to an ancestor goes through the root. Checking all names
+    // there once avoids a member-by-member cross product.
+    const wanted = folder === '.' && checkAll ? new Set(names) : declaredMembers(manifest, names);
+    const here = await installedAt(from);
+    for (const name of here.packages.keys()) wanted.add(name);
+    for (const name of wanted) {
+      if (explicitPath(manifest, name)) continue;
+      const first = await firstPackage(from, name);
+      if (!first) continue;
+      const { target, local, dir } = first;
+      if (target === checkout || isInside(checkout, target)) continue;
       // A shared store is fine only through this checkout's own installation.
-      if (localInstallation && target.split(sep).includes('node_modules')) continue;
+      if (local && target.split(sep).includes('node_modules')) continue;
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const install =
         typeof manager === 'string'
           ? "install dependencies with the project's package manager"
           : `run "${manager.pm.startsWith('yarn') ? 'yarn' : manager.pm} install"`;
+      const found = relative(checkout, dir).split(sep).join('/') || '.';
       throw new CliRefusal(
         'workspace_outside_checkout',
-        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and ${install} in ${JSON.stringify(base)}.`,
+        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(found)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and ${install} in ${JSON.stringify(base)}.`,
       );
     }
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -170,6 +170,60 @@ test('Node searches above a nested checkout only until it finds the package', as
   link(join(root, 'node_modules', pkg), other);
   await assert.rejects(check(), /shop\/price.*outside this checkout.*npm install/u);
   link(join(repository, 'node_modules', pkg), join(repository, 'packages/price'));
+  await check();
+});
+
+test('Node skips the old link after a member moves', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': JSON.stringify({ workspaces: ['packages/cart', 'libs/*'] }),
+    'libs/price/package.json': JSON.stringify({ name: pkg }),
+    'libs/price/index.js': 'module.exports = 4;',
+  });
+  const old = join(repository, 'packages/price');
+  const installed = join(repository, 'node_modules', pkg);
+  link(installed, old);
+  unlinkSync(join(old, 'package.json'));
+  rmdirSync(old);
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  link(join(root, 'node_modules', pkg), other);
+  const load = createRequire(join(repository, 'packages/cart/test.cjs'));
+  assert.equal(load(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*in "\.\.".*npm install/u);
+  unlinkSync(installed);
+  link(installed, join(repository, 'libs/price'));
+  await check();
+});
+
+test('a partial pnpm install can leave another importer using the checkout above', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'packages/price/index.js': 'module.exports = 4;',
+    'packages/tax/package.json': JSON.stringify({
+      name: 'tax',
+      dependencies: { [pkg]: 'workspace:*' },
+    }),
+  });
+  const local = join(repository, 'packages/price');
+  link(join(repository, 'packages/cart/node_modules', pkg), local);
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  link(join(root, 'node_modules', pkg), other);
+  assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 4);
+  assert.equal(createRequire(join(repository, 'packages/tax/test.cjs'))(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*in "\.\.".*pnpm install/u);
+  link(join(repository, 'packages/node_modules', pkg), local);
+  await check();
+});
+
+test('Node skips an empty package folder but stops at an index without a manifest', async (t) => {
+  const { repository, root, other, link, check } = shop(t);
+  const empty = join(repository, 'node_modules', pkg);
+  mkdirSync(empty, { recursive: true });
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  link(join(root, 'node_modules', pkg), other);
+  assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*in "\.\.".*npm install/u);
+  writeFileSync(join(empty, 'index.js'), 'module.exports = 4;');
   await check();
 });
 
