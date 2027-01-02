@@ -194,6 +194,79 @@ test('Node skips the old link after a member moves', async (t) => {
   await check();
 });
 
+test('Yarn Classic needs --check-files to replace an old link after a move', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': JSON.stringify({
+      private: true,
+      packageManager: 'yarn@1.22.22',
+      workspaces: ['packages/*'],
+    }),
+    'packages/cart/package.json': JSON.stringify({ name: 'cart', dependencies: { [pkg]: '*' } }),
+  });
+  const old = join(repository, 'old-price');
+  mkdirSync(old);
+  link(join(repository, 'node_modules', pkg), old);
+  rmdirSync(old);
+  link(join(root, 'node_modules', pkg), other);
+  await assert.rejects(check(), /shop\/price.*run "yarn install --check-files"/u);
+});
+
+test('a dead link still identifies a deleted member requested by version', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'packages/cart/package.json': JSON.stringify({ name: 'cart', dependencies: { [pkg]: '^1' } }),
+  });
+  const old = join(repository, 'packages/price');
+  const installed = join(repository, 'node_modules', pkg);
+  link(installed, old);
+  unlinkSync(join(old, 'package.json'));
+  rmdirSync(old);
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  link(join(root, 'node_modules', pkg), other);
+  assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*in "\.\."/u);
+  unlinkSync(installed);
+  await check();
+});
+
+test('a workspace: request identifies a missing member even without a link', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/cart'\n",
+  });
+  link(join(root, 'node_modules', pkg), other);
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*in "\.\."/u);
+});
+
+test('a registry dependency and an uninstalled optional dependency are not members', async (t) => {
+  const { root, other, link, check, repository } = shop(t, {
+    'packages/cart/package.json': JSON.stringify({
+      name: 'cart',
+      dependencies: { chalk: '^5' },
+      optionalDependencies: { extra: '*' },
+    }),
+  });
+  link(join(repository, 'node_modules/chalk'), other);
+  link(join(root, 'node_modules/extra'), other);
+  await check();
+});
+
+test('pnpm resolves a relative member link from the actual scope directory', async (t) => {
+  const { root, repository, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'packages/price/index.js': 'module.exports = 4;',
+  });
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  const scope = join(root, 'other/packages/cart/node_modules/@shop');
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(join('..', '..', '..', 'price'), join(scope, 'price'), 'dir');
+  link(join(repository, 'packages/cart/node_modules/@shop'), scope);
+  assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*packages\/cart.*pnpm install/u);
+});
+
 test('a partial pnpm install can leave another importer using the checkout above', async (t) => {
   const { repository, root, other, link, check } = shop(t, {
     'package.json': '{}',
