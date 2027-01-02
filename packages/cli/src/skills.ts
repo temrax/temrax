@@ -435,11 +435,11 @@ The default branch overrules the plan.`,
 const ship = `# SHIP: delivery
 
 Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
-First \`git fetch origin\`; start new worktrees from \`origin/<default>\` (\`git worktree add --no-track ../<name> -b <branch> origin/<default>\`).
+Fetch any remote (unreachable: refresh before delivery/acceptance). Start from newest \`<remote>/<default>\` or local default; update any existing worktree from it before work.
 
 ## M2
 
-From fetched \`origin/<default>\`: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
+From newest default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -461,11 +461,11 @@ Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
-Run \`temrax observe session --role implementer\` (with \`--pull-request <number>\` once open). Follow \`not_marked\` advice once. Continue.
+Run \`temrax observe session --role implementer\` (\`--pull-request <number>\` once open). Follow \`not_marked\` once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first and continue.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
-Read from \`origin/<default>\` (or the PR branch): package, milestone, shared rules, decisions, sources. Tick only its box: \`- [x] delivered: <provider>\`.
+Read from that branch (or PR): package, milestone, shared rules, decisions, sources. Tick only its box: \`- [x] delivered: <provider>\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).
@@ -476,13 +476,13 @@ Visual risks: \`temrax image check --image <file> --expect <claim>\`. QA: \`temr
 ${reviewOrder}
 Use \`temrax review run --request-file <file>\`.
 ${testOrder}
-It selects checks required for this change and can reuse matching results.
+It selects required checks and can reuse matching results.
 Give the command as long as the tests take.
-Confirm that the pull request has merged before reporting delivery.
+Confirm the pull request merged before reporting delivery.
 In Antigravity, or in any other sandbox, run this after the merge with the repository
 root as working directory: \`temrax observe\`. On GitHub run
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
-Follow \`deliver\`'s \`next\` commands for the default branch and worktree (unless client-owned). After the last package report M2 unfinished.
+Follow \`deliver\`'s \`next\` commands for default branch and worktree (unless client-owned). After the last package report M2 unfinished.
 Always say: \`/temrax-ship M2\` in another provider's fresh session.
 Single provider? Fresh session, record "same provider".`;
 

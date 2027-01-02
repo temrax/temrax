@@ -374,7 +374,16 @@ export const previousProcedures = [
 export const procedure = acceptanceProcedure
   .replace(
     '`git worktree add ../<name> -b <branch>`.',
-    '`git fetch origin`, then `git worktree add --no-track ../<name> -b <branch> origin/<default>`.',
+    'fetch any remote; `git worktree add --no-track ../<name> -b <branch> <base>` (`<remote>/<default>` or local).',
+  )
+  .replace(
+    'Stay in a worktree your client gave you.',
+    'Stay in a worktree your client gave you. Existing worktree: include `<base>` first.',
+  )
+  .replace("One user's PR is the order.", 'One user: PR is order.')
+  .replace(
+    'Check existing behavior.\nTest refusals and valid cases.',
+    'Check behavior; test refusals, valid cases.',
   )
   .replace(
     'Request permission per blocked `temrax` command outside sandbox.',
@@ -382,12 +391,14 @@ export const procedure = acceptanceProcedure
   )
   .replace(
     'Omit credentials, private files and host paths from changes/messages.',
-    'Omit credentials, private files, host paths from changes/messages.',
+    'Omit credentials, private files, host paths.',
   )
-  .replace('Limit follow-ups to fixes.', 'Follow-ups: fixes only.')
+  .replace('Limit follow-ups to fixes.', 'Follow-ups fix only.')
+  .replace('One user: include target branch.', 'One user: include target.')
   .replace('From clean head:', 'Clean head:')
+  .replace('Re-verify if base/head changes.', 'Re-verify on base/head change.')
   .replace('Broad requests: plan `docs/plan/PLAN.md`', 'Broad requests: `docs/plan/PLAN.md`')
   .replace(
     'List milestone packages in `docs/plan/<milestone>.md` at current code.',
-    'List packages in `docs/plan/<milestone>.md` at current code.',
+    'List packages in `docs/plan/<milestone>.md` at head.',
   );

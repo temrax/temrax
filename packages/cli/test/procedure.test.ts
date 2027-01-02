@@ -46,17 +46,17 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     skill,
-    /First `git fetch origin`; start new worktrees from `origin\/<default>` \(`git worktree add --no-track \.\.\/<name> -b <branch> origin\/<default>`\)\./u,
+    /Fetch any remote \(unreachable: refresh before delivery\/acceptance\)\. Start from newest `<remote>\/<default>` or local default; update any existing worktree from it before work\./u,
   );
   assert.match(
     skill,
-    /From fetched `origin\/<default>`: inspect only `docs\/plan\/M2\.md` IDs, boxes, authors\./u,
+    /From newest default branch: inspect only `docs\/plan\/M2\.md` IDs, boxes, authors\./u,
   );
   assert.match(
     skill,
-    /Read from `origin\/<default>` \(or the PR branch\):.*Tick only its box: `- \[x\] delivered: <provider>`\./u,
+    /Read from that branch \(or PR\):.*Tick only its box: `- \[x\] delivered: <provider>`\./u,
   );
-  assert.match(skill, /Follow `deliver`'s `next` commands for the default branch and worktree/u);
+  assert.match(skill, /Follow `deliver`'s `next` commands for default branch and worktree/u);
   assert.doesNotMatch(skill, /Main may lag\. Worktree remains\./u);
   assert.match(skill, /`--pull-request <number>` once open/u);
   assert.match(skill, /If it lacks DEFINE or QA, complete them first and continue\./u);
@@ -202,14 +202,18 @@ test('a delivery gets its worktree beside the project folder, by a command that 
   const ship = read('AGENTS.md').split('## SHIP ')[1]?.split('## ')[0] ?? '';
   assert.ok(
     ship.includes(
-      'Give one delivery its own branch and worktree beside the project folder: `git fetch origin`, then `git worktree add --no-track ../<name> -b <branch> origin/<default>`.',
+      'Give one delivery its own branch and worktree beside the project folder: fetch any remote; `git worktree add --no-track ../<name> -b <branch> <base>` (`<remote>/<default>` or local).',
     ),
     ship,
   );
   // Why not inside, what a client does that may write only in its folder, and one that has a place of its own.
   assert.ok(ship.includes('Inside it, test tools count its tests and Temrax stops.'));
   assert.ok(ship.includes('Without write access beside it, use a branch here.'));
-  assert.ok(ship.includes('Stay in a worktree your client gave you.'));
+  assert.ok(
+    ship.includes(
+      'Stay in a worktree your client gave you. Existing worktree: include `<base>` first.',
+    ),
+  );
   assert.ok(ship.includes('Keep the main checkout clean.'));
   assert.doesNotMatch(ship, /separate Git worktree/u);
   // The three files of a review are no part of the change either.
