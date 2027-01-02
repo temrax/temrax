@@ -54,6 +54,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'checked-out',
   'common-folder',
   'page-main',
+  'result-names',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -342,6 +343,23 @@ export function firstParentLog(repository: string, line: string, since?: string)
 export function mainLog(repository: string, main: string): Promise<string> {
   checked(refName.test(main) || fullId.test(main));
   return run(repository, 'main-log', ['log', ...COMMIT_LINE, main, '--']);
+}
+
+/** The names of the results that commits of the main line name, from its newest such commits. */
+export async function resultNamesOnMain(repository: string, main: string): Promise<Set<string>> {
+  checked(refName.test(main));
+  const messages = await run(
+    repository,
+    'result-names',
+    [
+      ...['log', '--max-count=200', '--format=%B', '--basic-regexp', '--regexp-ignore-case'],
+      ...['--grep=^[-* ]*criterion [a-z]', main, '--'],
+    ],
+    SETTINGS_MS,
+  );
+  // A line that asks for a result has its expected value behind `=>`; `Criterion none:` has none.
+  const line = /^\s*(?:[-*]\s+)?Criterion ([a-z][a-z0-9_-]{0,63})(?: in [^:\n]+)?:.* => /gmu;
+  return new Set(Array.from(messages.matchAll(line), (found) => found[1]!));
 }
 
 const LAST_SECOND = 253_402_300_799;
