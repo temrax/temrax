@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { processHost } from '../host.ts';
 import { failureOf, ui } from '../ui.ts';
-import { writer, positionOf, type ReadPosition } from './live-inputs.ts';
+import { writer, positionOf, sourceChanges, type ReadPosition } from './live-inputs.ts';
 
 const parent = parentPort;
 if (
@@ -16,8 +16,13 @@ const host = processHost();
 const control = writer(workerData.flag, () => parent.postMessage({ kind: 'released' }));
 let published = workerData.published === true;
 let collected = false;
+let sourcesChanged: (() => boolean) | undefined;
 let lastReport: (() => Promise<unknown>) | undefined;
 parent.on('message', async (command) => {
+  if (command === 'check') {
+    if (sourcesChanged?.()) parent.postMessage({ kind: 'sourcesChanged' });
+    return;
+  }
   if (command === 'finish') {
     try {
       await lastReport?.();
@@ -45,6 +50,9 @@ parent.on('message', async (command) => {
           ...control,
           ...(collected ? { deferReport } : {}),
           watchStream: (folder) => parent.postMessage({ kind: 'stream', folder }),
+          watchSources(files) {
+            sourcesChanged = sourceChanges(files);
+          },
           problem: (text) => {
             message = text;
           },
