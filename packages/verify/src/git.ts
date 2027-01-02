@@ -29,6 +29,7 @@ import {
   checkoutDifference,
   fileBlobDigest,
   gitBlobDigest,
+  retryWindowsBusy,
   type TreeDifference,
 } from './checkout.ts';
 import { indexBytes, isPlainIndex, stagedTree, untrackedBeside } from './checkout-index.ts';
@@ -852,7 +853,7 @@ async function treeDifference(
       async (entry) => {
         const path = join(target.repository, ...entry.path.split('/'));
         try {
-          if (!(await lstat(path)).isDirectory()) dirty = true;
+          if (!(await retryWindowsBusy(() => lstat(path))).isDirectory()) dirty = true;
         } catch {
           dirty = true;
         }
@@ -872,7 +873,7 @@ async function treeDifference(
       const path = join(target.repository, ...entry.path.split('/'));
       let status: Stats;
       try {
-        status = await lstat(path);
+        status = await retryWindowsBusy(() => lstat(path));
       } catch {
         dirty = true;
         return;
@@ -890,7 +891,7 @@ async function treeDifference(
         } else if (status.isFile() && (await allowsTextLinks())) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {
-            const bytes = await readFile(path).catch(() => null);
+            const bytes = await retryWindowsBusy(() => readFile(path)).catch(() => null);
             if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
               dirty = true;
           }
