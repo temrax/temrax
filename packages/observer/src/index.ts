@@ -229,3 +229,10 @@ export {
 } from './landing-proof.ts';
 
 export { outcomeProofs, type OutcomeProof, type Check } from './outcome-proof.ts';
+
+export {
+  sharedAnswers,
+  sharedState,
+  type SharedAnswer,
+  type SharedRecord,
+} from './shared-results.ts';

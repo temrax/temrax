@@ -75,12 +75,22 @@ test('counts that contradict each other, other lengths and other bytes are refus
     { criteria: { ...criteria, none: true } },
     { criteria: { ...criteria, changed: 6 } },
     { criteria: { ...criteria, open: -1 } },
-    { criteria: { ...criteria, test: 1.5 } },
-    { criteria: { ...criteria, test: undefined } },
   ])
     refused({ ...example, ...changes });
   const text = canonicalSharedResultText(example);
-  for (const other of [text + '\n', ' ' + text, JSON.stringify(example), text.slice(1), '', '{}'])
+  const fraction = text.replace('"test":4', '"test":4.5');
+  assert.notEqual(fraction, text);
+  for (const other of [
+    fraction,
+    text.replace('"test":4,', ''),
+    text.replace('"test":4,', '').replace('"open":0', '"open":0,"test":4'),
+    text + '\n',
+    ' ' + text,
+    JSON.stringify(example),
+    text.slice(1),
+    '',
+    '{}',
+  ])
     assert.throws(() => parseSharedResult(other), GovernanceRecordRefusal, other);
   assert.throws(() => parseSharedResult(text.padEnd(5000)), GovernanceRecordRefusal);
 });

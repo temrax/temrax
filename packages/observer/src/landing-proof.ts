@@ -48,12 +48,30 @@ export interface ProofFacts<P extends ProofRecord = ProofRecord> {
   readonly rewrites?: ReadonlyMap<string, { parent: string; base: string }>;
 }
 
-function missing(record: ProofRecord): OpenLanding | null {
-  if (record.unreadable > 0 || record.criteria.some((item) => item.state === 'open'))
-    return 'criteria_open';
-  if (!record.criteria.some((item) => item.state === 'proven')) return 'no_criteria';
-  if (record.review?.request === false) return 'review_without_request';
+export interface ProofCounts {
+  readonly proven: number;
+  readonly open: number;
+  readonly unreadable: number;
+  readonly request: boolean | null;
+}
+
+/** What is missing for Verified. The one rule, for a proof of this computer and for a shared result. */
+export function openBecause({ proven, open, unreadable, request }: ProofCounts) {
+  if (unreadable > 0 || open > 0) return 'criteria_open';
+  if (proven === 0) return 'no_criteria';
+  if (request === false) return 'review_without_request';
   return null;
+}
+
+function missing({ criteria, unreadable, review }: ProofRecord): OpenLanding | null {
+  const count = (state: ProofRecord['criteria'][number]['state']) =>
+    criteria.filter((item) => item.state === state).length;
+  return openBecause({
+    proven: count('proven'),
+    open: count('open'),
+    unreadable,
+    request: review?.request ?? null,
+  });
 }
 
 /** A missing proof says nothing about changes that predate the local store. */
