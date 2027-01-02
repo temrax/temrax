@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
@@ -114,10 +115,28 @@ export function runtimeProblems(folder: string, files: readonly PinnedFile[]): s
 /** Fetches a URL's bytes; replaced in tests, which never use the network. */
 export type Fetcher = (url: string) => Promise<Buffer>;
 
-export async function download(url: string, timeoutMs = 300_000): Promise<Buffer> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) throw new Error('download failed: HTTP ' + response.status);
-  return Buffer.from(await response.arrayBuffer());
+const DOWNLOAD_RETRIES = 2;
+const DOWNLOAD_RETRY_MS = 1_000;
+
+export async function download(
+  url: string,
+  timeoutMs = 300_000,
+  retryDelayMs = DOWNLOAD_RETRY_MS,
+): Promise<Buffer> {
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt >= DOWNLOAD_RETRIES) throw error;
+      if (retryDelayMs > 0) await delay(retryDelayMs * (attempt + 1));
+      continue;
+    }
+    if (response.status < 500 || response.status >= 600 || attempt >= DOWNLOAD_RETRIES)
+      throw new Error('download failed: HTTP ' + response.status);
+    if (retryDelayMs > 0) await delay(retryDelayMs * (attempt + 1));
+  }
 }
 
 // Writes `bytes` to `path` through a temporary sibling, so a reader never sees a partial file.

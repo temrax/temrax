@@ -3,6 +3,8 @@
 // are built by the test's own writer; no test downloads anything.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
   existsSync,
   mkdirSync,
@@ -17,7 +19,14 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { install, parseArguments, readZip, runtimeProblems } from '../keeper-runtime.ts';
+import {
+  download,
+  install,
+  parseArguments,
+  pinnedArchive,
+  readZip,
+  runtimeProblems,
+} from '../keeper-runtime.ts';
 import type { Fetcher } from '../keeper-runtime.ts';
 import {
   KEEPER_RUNTIME,
@@ -369,4 +378,78 @@ test('the command takes install with an optional absolute cache folder, nothing 
     ['install', '--cache', absolute, 'more'],
   ])
     assert.throws(() => parseArguments(args), /usage/u, args.join(' '));
+});
+
+test('download retries twice on broken connections and 5xx, never on 4xx, and keeps digest refusal', async (t) => {
+  let mode: 'drop-then-ok' | '503-then-ok' | 'always-502' | '404' | 'wrong-digest' = 'drop-then-ok';
+  let hits = 0;
+  const server = createServer((_req, res) => {
+    hits++;
+    if (mode === 'drop-then-ok') {
+      if (hits <= 2) {
+        res.socket?.destroy();
+        return;
+      }
+      res.writeHead(200);
+      res.end(archive);
+      return;
+    }
+    if (mode === '503-then-ok') {
+      if (hits <= 2) {
+        res.writeHead(503);
+        res.end('busy');
+        return;
+      }
+      res.writeHead(200);
+      res.end(archive);
+      return;
+    }
+    if (mode === 'always-502') {
+      res.writeHead(502);
+      res.end('bad gateway');
+      return;
+    }
+    if (mode === '404') {
+      res.writeHead(404);
+      res.end('missing');
+      return;
+    }
+    res.writeHead(200);
+    res.end(Buffer.from('wrong bytes'));
+  });
+  await new Promise<void>((resolveReady) => server.listen(0, '127.0.0.1', () => resolveReady()));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/embed.zip`;
+
+  mode = 'drop-then-ok';
+  hits = 0;
+  assert.deepEqual(await download(url, 5_000, 0), archive);
+  assert.equal(hits, 3);
+
+  mode = '503-then-ok';
+  hits = 0;
+  assert.deepEqual(await download(url, 5_000, 0), archive);
+  assert.equal(hits, 3);
+
+  mode = 'always-502';
+  hits = 0;
+  await assert.rejects(() => download(url, 5_000, 0), /download failed: HTTP 502/u);
+  assert.equal(hits, 3);
+
+  mode = '404';
+  hits = 0;
+  await assert.rejects(() => download(url, 5_000, 0), /download failed: HTTP 404/u);
+  assert.equal(hits, 1);
+
+  mode = 'wrong-digest';
+  hits = 0;
+  const folder = scratch(t);
+  await assert.rejects(
+    () =>
+      pinnedArchive({ archive: { ...pin.archive, url } }, folder, (targetUrl) =>
+        download(targetUrl, 5_000, 0),
+      ),
+    /downloaded archive has digest /u,
+  );
+  assert.equal(hits, 1);
 });

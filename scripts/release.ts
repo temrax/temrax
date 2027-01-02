@@ -414,6 +414,7 @@ function walk(directory: string, prefix = ''): string[] {
  */
 export function expectedFiles(directory: string, manifest: Manifest): string[] {
   const files = new Set<string>(['package.json', 'dist/LICENSE', 'dist/NOTICE']);
+  if (manifest.name === CLI.package) files.add('dist/src/conda-owner.js');
   if (manifest.name === '@temrax/supervisor') for (const file of linuxFiles) files.add(file);
   for (const name of readdirSync(directory))
     if (/^readme(\.|$)/i.test(name) && statSync(join(directory, name)).isFile()) files.add(name);
