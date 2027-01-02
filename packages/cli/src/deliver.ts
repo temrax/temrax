@@ -57,6 +57,7 @@ import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import {
   advanceOriginTrackingRef,
   inspectRemoteBranches,
+  githubSshName,
   parsePushOrigin,
   pushConditionally,
   resolveSshConfigHost,
@@ -262,7 +263,11 @@ function notCheckoutMessage(repo: GitRepository): string {
     : `This folder is not a Git repository. Clone your repository first, then run "${deliver}" in its root folder.`;
 }
 
-async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false): Promise<string> {
+async function checkoutRefusalMessage(
+  repo: GitRepository,
+  matchedOrigin = false,
+  home = '',
+): Promise<string> {
   const deliver = temraxCommand('deliver');
   const verifyRun = temraxCommand('verify run');
   const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
@@ -293,8 +298,11 @@ async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false
   if (
     !matchedOrigin &&
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!)
-  )
+  ) {
+    const named = githubSshName(home, urls[0]!);
+    if (named) return cures.sshName(named);
     return `The "origin" remote is not a GitHub repository. Check the origin and configured host, or run "${verifyRun}" locally.`;
+  }
   if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
     return `This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "${deliver}" again.`;
   if (readCheckedGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) === null)
@@ -357,6 +365,12 @@ export async function project(host: Host, root: string, providedGh?: string, ini
       if (checkout) return { ...checkout, repo, gh: gh ?? resolveGh(), githubHost, hostBranch };
     }
   } catch (error) {
+    // A name with a dot reads as another host: the same command helps.
+    const named =
+      error instanceof CliRefusal && error.code === 'github_host_mismatch'
+        ? githubSshName(host.home, readSingleOriginUrl(repo) ?? '')
+        : null;
+    if (named) throw new CliRefusal('checkout_refused', cures.sshName(named));
     if (
       error instanceof CliRefusal &&
       error.code === 'github_host_unavailable' &&
@@ -370,7 +384,10 @@ export async function project(host: Host, root: string, providedGh?: string, ini
   // The name of the server is the only part of the address that is shown.
   const other = matchedOrigin ? null : await otherOrigin(root, git);
   if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
-  throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo, matchedOrigin));
+  throw new CliRefusal(
+    'checkout_refused',
+    await checkoutRefusalMessage(repo, matchedOrigin, host.home),
+  );
 }
 
 type Project = Awaited<ReturnType<typeof project>>;
