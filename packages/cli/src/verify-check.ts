@@ -36,6 +36,7 @@ import { cleanupPatternsOf, indexedEntries, nestedRepositoryOf } from './command
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
+import { refuseUnownedCheckout } from './project-owner.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
@@ -818,9 +819,11 @@ export async function verifyCheck(
     if (keys.length) refuse('unsafe_git_configuration', cures.gitSettings(keys));
     head = await vc.resolveCommit(repo, 'HEAD');
   } catch (e) {
+    if (e instanceof vc.VerifyRefusal && e.code === 'git_failed') refuseUnownedCheckout(repo);
     if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused');
     throw e;
   }
+  if (head === null) refuseUnownedCheckout(repo);
   const cfg = readWorkingConfig(repository);
   const env = vp.stepEnvironment(host.platform, host.environment, cfg.settings.stack.environment);
   if (!env) refuse('environment_ambiguous', 'step environment variable given twice');

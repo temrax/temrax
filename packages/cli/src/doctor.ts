@@ -309,7 +309,8 @@ function helperStep(failure: HelperFailureRecord, host?: ClientHost): string {
     const detail = cause.detail ?? '';
     if (/Windows Script Host access is disabled/iu.test(detail))
       return 'Windows Script Host is turned off on this computer. Temrax needs cscript.exe to run check-storage.js during setup. Ask your administrator whether this check is allowed. No process was started.';
-    const shared = /: (\\\\[^\\?:]+\\.+)$/u.exec(detail)?.[1];
+    const shared =
+      /^network drive: (.+)$/u.exec(detail)?.[1] ?? /: (\\\\[^\\?:]+\\.+)$/u.exec(detail)?.[1];
     if (shared)
       return (
         shared +

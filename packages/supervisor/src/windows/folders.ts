@@ -10,7 +10,7 @@ import { callCause, classifyHelper, HelperFailure, type HelperFailureRecord } fr
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
-const DIRECTORY_CHECK_DIGEST = '6c630a3729f10d399f6b2cc6a5c669b158f9f371aa6af804659e6a57c481c9e3';
+const DIRECTORY_CHECK_DIGEST = 'b046d3fd5e0b336514e1e04b7dcd48093aea44e751b2f80b1f3777e57b4f9cee';
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children. What
 // they print on their error output belongs into the failure record, not on the user's terminal.
 const quiet = (windows: string) =>
@@ -131,6 +131,7 @@ function publishFolder(staged: string, folder: string, windows: string): boolean
       basename(folder),
     ],
     quiet(windows),
+    (output) => folderDiagnosis(output, [folder]),
   );
   if (answer === 'published\r\n') return true;
   if (answer === 'competing\r\n') return false;
@@ -249,6 +250,14 @@ function verifyDirectoryCheck(since: number): void {
 const refusedFolder = (folder: string) =>
   'not owned by the user alone, or writable by others: ' + folder;
 
+function folderDiagnosis(output: string, paths: readonly string[]): string | null {
+  const match = /^(refused|network) ([1-9][0-9]*)\r\n$/.exec(output);
+  if (!match) return null;
+  const path = paths[Number(match[2]) - 1];
+  if (path === undefined) return null;
+  return match[1] === 'network' ? 'network drive: ' + path : refusedFolder(path);
+}
+
 /**
  * Refuses unless every one of the existing `folders` passes `checkOwnedFolder`. For questions of
  * one moment only: the bootstrap script answers them all in one process, and nothing is kept. The
@@ -272,10 +281,7 @@ export function checkOwnedFolders(folders: readonly string[]): void {
       join(windows, 'System32', 'cscript.exe'),
       ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows), ...paths.slice(1)],
       quiet(windows),
-      (output) => {
-        const refused = paths[Number(/^refused ([1-9][0-9]*)\r\n$/.exec(output)?.[1]) - 1];
-        return refused !== undefined ? refusedFolder(refused) : output === '' ? detail : null;
-      },
+      (output) => (output === '' ? detail : folderDiagnosis(output, paths)),
     );
     if (answer !== `checked ${folders.length}\r\n`)
       throw classifyHelper(
