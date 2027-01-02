@@ -254,13 +254,17 @@ export function resolveSshConfigHost(home: string, alias: string): string | null
  * for advice alone: nothing is asked of SSH, and nothing is pushed because of it.
  */
 export function githubSshName(home: string, address: string) {
+  // What is a GitHub address is said by the same recognition as for the delivery itself.
+  const resolve = (alias: string) => resolveSshConfigHost(home, alias);
+  if (parsePushOrigin(address, resolve).kind !== 'github') return null;
+  // The name and the repository, in each form that it takes: with a user, a port or a leading slash.
   const match =
-    /^(?:ssh:\/\/(?:git@)?([^/@:]+)\/|(?:git@)?([^/@:]+):)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u.exec(
+    /^(?:ssh:\/\/(?:[^/@:]+@)?([\w.-]+)(?::\d+)?\/|(?:[^/@:]+@)?([\w.-]+):\/?)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/iu.exec(
       address,
     );
   const name = match?.[1] ?? match?.[2];
-  if (!name || !SCP_HOST.test(name) || isGithubHost(name, false)) return null;
-  const leadsTo = resolveSshConfigHost(home, name);
+  if (!name || isGithubHost(name, false)) return null;
+  const leadsTo = resolve(name);
   return leadsTo && isGithubHost(leadsTo, false) ? { name, repository: match![3]! } : null;
 }
 

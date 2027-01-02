@@ -11,7 +11,7 @@ import { gitPath } from './support/world.ts';
 
 const SETTINGS = `Host github-work github.com-work
   HostName github.com
-Host work-hub
+Host work-hub billing-uk b
   HostName ssh.github.com
 Host github-old
   HostName gitlab.example.org
@@ -38,6 +38,9 @@ test('an SSH name for GitHub is refused with a command, and the command leads to
     [`github-work:${NAME}`, 'github-work'],
     [`git@github.com-work:${NAME}.git`, 'github.com-work'],
     [`ssh://git@work-hub/${NAME}.git`, 'work-hub'],
+    // With a port, and a name of one letter.
+    [`ssh://git@billing-uk:443/${NAME}.git`, 'billing-uk'],
+    [`git@b:${NAME}.git`, 'b'],
   ] as const) {
     const { message } = await answerFor(address);
     assert.ok(message.includes(`SSH name "${name}"`), `${address}: ${message}`);
