@@ -19,6 +19,7 @@ import {
   PERIOD_MS,
   trackProgressTimers,
   V,
+  waitForEntry,
 } from './support/progress.ts';
 import {
   command,
@@ -64,7 +65,12 @@ test('P8a: a throwing stderr progress sink stops verify run reporting without br
         };
       },
     });
-    await entered.promise;
+    await waitForEntry(
+      entered.promise,
+      pending,
+      'verify execution',
+      () => world.lines.at(-1) ?? world.output.stderr.trim(),
+    );
     if (failOnWrite === 1) {
       assert.equal(attempts, 1);
       assert.equal(timers.active(), 0);
@@ -114,7 +120,12 @@ test('P8b: a throwing stderr progress sink stops deliver reporting and keeps ret
         };
       },
     });
-    await entered.promise;
+    await waitForEntry(
+      entered.promise,
+      pending,
+      'deliver execution',
+      () => world.world.lines.at(-1) ?? world.world.output.stderr.trim(),
+    );
     if (failOnWrite === 1) {
       assert.equal(writes, 1);
       assert.equal(timers.active(), 0);
@@ -217,7 +228,12 @@ test('P8c: asynchronous stderr EPIPE on guardedStderr stops progress timer and p
         };
       },
     });
-    await entered.promise;
+    await waitForEntry(
+      entered.promise,
+      pending,
+      'verify execution',
+      () => world.lines.at(-1) ?? world.output.stderr.trim(),
+    );
     await Promise.resolve();
     if (failOnWrite === 1) {
       assert.equal(writes(), 1);
@@ -264,7 +280,12 @@ test('P8c: asynchronous stderr EPIPE on guardedStderr stops progress timer and p
         };
       },
     });
-    await entered.promise;
+    await waitForEntry(
+      entered.promise,
+      pending,
+      'deliver execution',
+      () => world.world.lines.at(-1) ?? world.world.output.stderr.trim(),
+    );
     await Promise.resolve();
     if (failOnWrite === 1) {
       assert.equal(writes(), 1);
