@@ -442,7 +442,7 @@ test('a changed Git configuration keeps the full file and a later success refres
     git(repo, null, 'add', '--', 'temrax.config.json');
     git(repo, '2030-02-03T00:00:00Z', 'commit', '-m', title);
   };
-  commit('{"schemaVersion":12}\n', 'Unreadable configuration');
+  commit('{"schemaVersion":13}\n', 'Unreadable configuration');
   assert.equal(await run(files, world.host), EXIT.passed);
   assert.equal(last().code, 'config_refused');
   const status = last().page;
@@ -587,7 +587,7 @@ test('an unreadable project cannot erase the complete file on a file-only call',
   const files = [...args, '--no-open'];
   assert.equal(await run(files, world.host), EXIT.passed);
   const original = html();
-  writeFileSync(join(project.repository, 'temrax.config.json'), '{"schemaVersion":12}\n');
+  writeFileSync(join(project.repository, 'temrax.config.json'), '{"schemaVersion":13}\n');
   git(project.repository, null, 'add', '--', 'temrax.config.json');
   git(project.repository, '2030-02-03T00:00:00Z', 'commit', '-m', 'Unreadable configuration');
   assert.equal(await run(files, world.host), EXIT.passed);
@@ -689,7 +689,7 @@ test('a refused team configuration still shows the actual cause over the matchin
   assert.equal(await run([...args, '--no-open'], world.host), EXIT.passed);
   const old = page();
   assert.ok(old.cost);
-  writeFileSync(join(repo, 'temrax.config.json'), '{"schemaVersion":12}\n');
+  writeFileSync(join(repo, 'temrax.config.json'), '{"schemaVersion":13}\n');
   git(repo, null, 'add', '--', 'temrax.config.json');
   git(repo, '2030-02-03T00:00:00Z', 'commit', '-m', 'Unreadable configuration');
   for (const flags of [[], ['--no-open']]) {

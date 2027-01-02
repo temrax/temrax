@@ -59,7 +59,7 @@ function uiData(htmlPath: string): {
 test('verify run tells colleagues to upgrade Temrax when base temrax.config.json has a newer schemaVersion', async (t) => {
   const world = repoWithFiles(t, 'v12-verify', {
     'package.json': JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }) + '\n',
-    'temrax.config.json': JSON.stringify({ schemaVersion: 12 }) + '\n',
+    'temrax.config.json': JSON.stringify({ schemaVersion: 13 }) + '\n',
   });
   const base = git(world.folder, ['rev-parse', 'HEAD']);
   commitAll(world.folder, { 'src/a.js': 'export const a = 1;\n' });
@@ -76,10 +76,10 @@ test('verify run tells colleagues to upgrade Temrax when base temrax.config.json
 });
 
 test('observe and ui explain unsupported_version for both project and --config-dir configs without misleading invalid_document', async (t) => {
-  // 1. Project config on main with schemaVersion 12 -> both observe and ui tell user to upgrade.
+  // 1. Project config on main with schemaVersion 13 -> both observe and ui tell user to upgrade.
   const projectV12 = repoWithFiles(t, 'v12-observe', {
     'package.json': '{"name":"app"}\n',
-    'temrax.config.json': JSON.stringify({ schemaVersion: 12 }) + '\n',
+    'temrax.config.json': JSON.stringify({ schemaVersion: 13 }) + '\n',
   });
   const emptyClaude = join(projectV12.root, 'claude-empty');
   const emptyCodex = join(projectV12.root, 'codex-empty');
@@ -115,12 +115,12 @@ test('observe and ui explain unsupported_version for both project and --config-d
   assert.match(pageData.journal.message ?? '', /unsupported_version \(project\)/u);
   assert.match(pageData.journal.message ?? '', /Upgrade Temrax/u);
 
-  // 2. Installation config (--config-dir) with schemaVersion 12 -> names --config-dir, not default branch.
+  // 2. Installation config (--config-dir) with schemaVersion 13 -> names --config-dir, not default branch.
   const installDir = join(projectV12.root, 'install-cfg');
   mkdirSync(installDir, { recursive: true });
   writeFileSync(
     join(installDir, 'temrax.config.json'),
-    JSON.stringify({ schemaVersion: 12 }) + '\n',
+    JSON.stringify({ schemaVersion: 13 }) + '\n',
   );
   assert.equal(
     await run(
@@ -153,32 +153,32 @@ test('observe and ui explain unsupported_version for both project and --config-d
 });
 
 test('init refuses unsupported schemaVersion with upgrade advice across recognized, unknown, and --test-command repos', async (t) => {
-  const v12Text =
-    JSON.stringify({ schemaVersion: 12, operation: { mode: 'single-user' } }, null, 2) + '\n';
+  const v13Text =
+    JSON.stringify({ schemaVersion: 13, operation: { mode: 'single-user' } }, null, 2) + '\n';
 
-  // 1. Recognized Node repo with schemaVersion 12.
+  // 1. Recognized Node repo with schemaVersion 13.
   const nodeV12 = repoWithFiles(t, 'init-node-v12', {
     'package.json': JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }) + '\n',
-    'temrax.config.json': v12Text,
+    'temrax.config.json': v13Text,
   });
   assert.equal(await run(['init', '--repository', nodeV12.folder], nodeV12.host), EXIT.refused);
   assert.equal(nodeV12.answer().refusal, 'init_conflict');
   assert.match(nodeV12.answer().message, /schemaVersion/u);
   assert.match(nodeV12.answer().message, /upgrade Temrax/iu);
   assert.doesNotMatch(nodeV12.answer().message, /delete the file and run temrax init/u);
-  assert.equal(readFileSync(join(nodeV12.folder, 'temrax.config.json'), 'utf8'), v12Text);
+  assert.equal(readFileSync(join(nodeV12.folder, 'temrax.config.json'), 'utf8'), v13Text);
 
-  // 2. Unknown future stack (e.g., Zig) with schemaVersion 12 -> init_conflict (NOT false stack_unknown).
+  // 2. Unknown future stack (e.g., Zig) with schemaVersion 13 -> init_conflict (NOT false stack_unknown).
   const zigV12 = repoWithFiles(t, 'init-zig-v12', {
     'build.zig': 'pub fn build() void {}\n',
-    'temrax.config.json': v12Text,
+    'temrax.config.json': v13Text,
   });
   assert.equal(await run(['init', '--repository', zigV12.folder], zigV12.host), EXIT.refused);
   assert.equal(zigV12.answer().refusal, 'init_conflict');
   assert.match(zigV12.answer().message, /upgrade Temrax/iu);
-  assert.equal(readFileSync(join(zigV12.folder, 'temrax.config.json'), 'utf8'), v12Text);
+  assert.equal(readFileSync(join(zigV12.folder, 'temrax.config.json'), 'utf8'), v13Text);
 
-  // 3. Explicit --test-command on schemaVersion 12 -> still warns to upgrade instead of deleting.
+  // 3. Explicit --test-command on schemaVersion 13 -> still warns to upgrade instead of deleting.
   assert.equal(
     await run(
       [

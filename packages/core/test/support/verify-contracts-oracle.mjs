@@ -471,10 +471,12 @@ for (const [tok, exp] of [
   ['11', 'accept'],
   ['11.0', 'accept'],
   ['110e-1', 'accept'],
-  ['12', UNS],
-  ['12.0', UNS],
-  ['120e-1', UNS],
-  ['13', UNS],
+  ['12', 'accept'],
+  ['12.0', 'accept'],
+  ['120e-1', 'accept'],
+  ['13.0', UNS],
+  ['130e-1', UNS],
+  ['14', UNS],
   ['1e400', UNS],
   ['0', INV],
   ['-0', INV],
@@ -497,17 +499,17 @@ cfg(
   INV,
 );
 cfg(
-  'version 12 decides before an unknown section',
+  'version 13 decides before an unknown section',
   v4((d) => {
-    d.schemaVersion = 12;
+    d.schemaVersion = 13;
     d.toyExtra = {};
   }),
   UNS,
 );
 cfg(
-  'version 12 decides before an invalid evidence value',
+  'version 13 decides before an invalid evidence value',
   v4((d) => {
-    d.schemaVersion = 12;
+    d.schemaVersion = 13;
     d.evidence.verify.unknown = 'none';
   }),
   UNS,
@@ -1151,17 +1153,17 @@ cfg(
   INV,
 );
 cfg(
-  'duplicate key decides before version 12',
+  'duplicate key decides before version 13',
   v4((d) => {
-    d.schemaVersion = 12;
+    d.schemaVersion = 13;
     d.evidence.store[key(1, 'destination')] = 'local';
   }),
   INV,
 );
 cfg(
-  '__proto__ key decides before version 12',
+  '__proto__ key decides before version 13',
   v4((d) => {
-    d.schemaVersion = 12;
+    d.schemaVersion = 13;
     d[key(1, '__proto__')] = {};
   }),
   INV,
@@ -1192,9 +1194,9 @@ cfg(
   SEC,
 );
 cfg(
-  'secret token decides before version 12',
+  'secret token decides before version 13',
   v4((d) => {
-    d.schemaVersion = 12;
+    d.schemaVersion = 13;
     d.evidence.stack.adapter = TOKEN;
   }),
   SEC,
@@ -1611,7 +1613,8 @@ layer(
   LO(INV),
 );
 layer('override version 11', v4Doc, routerOverride(11), 'accept', evFixture);
-layer('override version 12', v4Doc, routerOverride(12), LO(UNS));
+layer('override version 12', v4Doc, routerOverride(12), 'accept', evFixture);
+layer('override version 13', v4Doc, routerOverride(13), LO(UNS));
 layer('override invalid JSON', v4Doc, '{"schemaVersion":1,', LO(JSN));
 layer('override secret token', v4Doc, { schemaVersion: 1, router: { route: TOKEN } }, LO(SEC));
 layer(
@@ -1743,7 +1746,11 @@ layer('project layer: version 11', { ...v4Doc, schemaVersion: 11 }, null, 'accep
   ...evFixture,
   git: { ...evFixture.git, contractRef: 'refs/temrax/contracts' },
 });
-layer('project layer: version 12', { ...v4Doc, schemaVersion: 12 }, null, LP(UNS));
+layer('project layer: version 12', { ...v4Doc, schemaVersion: 12 }, null, 'accept', {
+  ...evFixture,
+  git: { ...evFixture.git, contractRef: 'refs/temrax/contracts' },
+});
+layer('project layer: version 13', { ...v4Doc, schemaVersion: 13 }, null, LP(UNS));
 layer('project layer: version 3 with evidence', { ...v3Doc, evidence: {} }, null, LP(INV));
 layer(
   'project layer: invalid evidence value with a valid override',

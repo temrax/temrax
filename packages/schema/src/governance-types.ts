@@ -298,3 +298,37 @@ export interface DeliveryProof {
   readonly none: string | null;
   readonly unreadable: number;
 }
+
+/**
+ * What the computer that delivered a change reported about its landing, for everyone who can read the
+ * repository. Only object IDs, counts and fixed words, so no name, path, value or text can be in it.
+ * It is no proof and grants nothing: a gate never reads it.
+ */
+export interface SharedResult {
+  readonly schemaVersion: 1;
+  readonly kind: 'shared-result';
+  /** The commit on main. A squash makes it another one than the tested `head`. */
+  readonly landed: string;
+  readonly base: string;
+  readonly head: string;
+  readonly tree: string;
+  readonly verify: string;
+  readonly check: 'tests' | 'tests + review';
+  /** Whether the required review read the request. Null when no review was required. */
+  readonly request: boolean | null;
+  readonly criteria: {
+    /** Proven by a value that a test reported, by a check command, by a line in a file. */
+    readonly test: number;
+    readonly check: number;
+    readonly file: number;
+    readonly open: number;
+    readonly dropped: number;
+    /** Expected values that were changed after the first commit. */
+    readonly changed: number;
+    readonly unreadable: number;
+    /** The change says itself that it has no criterion. */
+    readonly none: boolean;
+  };
+  /** The version of Temrax that shared it. */
+  readonly temrax: string;
+}

@@ -5,6 +5,7 @@ import type {
   EffectiveConfigV9,
   EffectiveConfigV10,
   EffectiveConfigV11,
+  EffectiveConfigV12,
 } from '@temrax/schema/config';
 import { RouterRefusal } from '../refusal.ts';
 import { workResult } from '../result.ts';
@@ -23,7 +24,8 @@ export interface WorkCommand extends Omit<
     | EffectiveConfigV8
     | EffectiveConfigV9
     | EffectiveConfigV10
-    | EffectiveConfigV11;
+    | EffectiveConfigV11
+    | EffectiveConfigV12;
   readonly role: string;
   readonly executable: string;
   readonly home: string;

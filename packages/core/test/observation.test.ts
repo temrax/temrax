@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseConfig } from '@temrax/schema/config';
-import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
+import { ConfigRefusal, ownerMerges, resolveConfig } from '@temrax/core/config';
 import {
   collectsAfterDelivery,
   observationDefaults,
   observationNamespace,
   observationSettings,
+  sharesResults,
 } from '@temrax/core/observation';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -120,8 +121,8 @@ test("the CLI's version-1 run override keeps working beside a version-2 project"
 
 test('claim 8: layers refuse an unknown version and an invalid observation beside valid twins', () => {
   for (const [layers, code, layer] of [
-    [{ project: '{"schemaVersion":12}' }, 'unsupported_version', 'project'],
-    [{ project: versionOne, override: '{"schemaVersion":12}' }, 'unsupported_version', 'override'],
+    [{ project: '{"schemaVersion":13}' }, 'unsupported_version', 'project'],
+    [{ project: versionOne, override: '{"schemaVersion":13}' }, 'unsupported_version', 'override'],
     [
       { project: '{"schemaVersion":2,"observation":{"destination":"http"}}' },
       'invalid_document',
@@ -187,4 +188,23 @@ test('T6: the observation seams in core import only the schema package', () => {
     '@temrax/schema/config',
     '@temrax/schema/observer-event',
   ]);
+});
+
+test('sharing results is off until the owner switches it on, and version 12 keeps the reserved merge', () => {
+  const resolved = (document: object) => resolveConfig({ project: JSON.stringify(document) });
+  const single = { schemaVersion: 12, operation: { mode: 'single-user', merge: 'owner' } };
+  for (const document of [
+    { schemaVersion: 1 },
+    { schemaVersion: 11 },
+    { schemaVersion: 12 },
+    { schemaVersion: 12, observation: { shareResults: false } },
+    { schemaVersion: 12, observation: { collectAfterDelivery: true } },
+  ])
+    assert.equal(sharesResults(resolved(document)), false, JSON.stringify(document));
+  const on = resolved({ ...single, observation: { shareResults: true } });
+  assert.equal(sharesResults(on), true);
+  // A check for exactly version 11 would merge what the owner reserved.
+  assert.equal(ownerMerges(on), true);
+  assert.equal(ownerMerges(resolved({ ...single, schemaVersion: 11 })), true);
+  assert.equal(ownerMerges(resolved({ schemaVersion: 12 })), false);
 });

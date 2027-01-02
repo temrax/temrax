@@ -377,6 +377,11 @@ export interface ConfigLayerV11 extends Omit<ConfigLayerV10, 'schemaVersion' | '
   readonly schemaVersion: 11;
   readonly operation?: OperationConfig & { readonly merge?: 'default' | 'owner' };
 }
+/** Version 12 lets a project share the results of its landed changes with everyone who can read it. */
+export interface ConfigLayerV12 extends Omit<ConfigLayerV11, 'schemaVersion' | 'observation'> {
+  readonly schemaVersion: 12;
+  readonly observation?: ObservationConfigV10 & { readonly shareResults?: boolean };
+}
 export type ConfigLayer =
   | ConfigLayerV1
   | ConfigLayerV2
@@ -388,7 +393,8 @@ export type ConfigLayer =
   | ConfigLayerV8
   | ConfigLayerV9
   | ConfigLayerV10
-  | ConfigLayerV11;
+  | ConfigLayerV11
+  | ConfigLayerV12;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -437,6 +443,7 @@ export type EffectiveConfigV8 = ConfigLayerV8 & Omit<EffectiveConfigV7, 'schemaV
 export type EffectiveConfigV9 = ConfigLayerV9 & Omit<EffectiveConfigV8, 'schemaVersion'>;
 export type EffectiveConfigV10 = ConfigLayerV10 & Omit<EffectiveConfigV9, 'schemaVersion'>;
 export type EffectiveConfigV11 = ConfigLayerV11 & Omit<EffectiveConfigV10, 'schemaVersion'>;
+export type EffectiveConfigV12 = ConfigLayerV12 & Omit<EffectiveConfigV11, 'schemaVersion'>;
 export type EffectiveConfig =
   | EffectiveConfigV1
   | EffectiveConfigV2
@@ -448,7 +455,8 @@ export type EffectiveConfig =
   | EffectiveConfigV8
   | EffectiveConfigV9
   | EffectiveConfigV10
-  | EffectiveConfigV11;
+  | EffectiveConfigV11
+  | EffectiveConfigV12;
 /** A configuration of version 5 or later: every section of version 5. */
 export type EffectiveConfigFromV5 = Exclude<EffectiveConfig, { schemaVersion: 1 | 2 | 3 | 4 }>;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';

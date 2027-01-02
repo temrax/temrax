@@ -1407,22 +1407,22 @@ test('init --team validates retained command configs before any write and preser
       ...overrides,
     }) + '\n';
 
-  // Finding B: unsupported schemaVersion 12 with saved commands must refuse with zero writes,
+  // Finding B: unsupported schemaVersion 13 with saved commands must refuse with zero writes,
   // zero exported rulesets, and zero GitHub calls.
-  const v12Text = commandConfig({ schemaVersion: 12 });
-  const v12Repo = makeTeamRepo(
+  const v13Text = commandConfig({ schemaVersion: 13 });
+  const v13Repo = makeTeamRepo(
     t,
-    { 'temrax.config.json': v12Text },
+    { 'temrax.config.json': v13Text },
     { id: 9201, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
   );
-  assert.equal(await v12Repo.initTeam('--owner', '@acme/core'), EXIT.refused);
-  assert.equal(v12Repo.answer().refusal, 'init_conflict');
-  assert.match(String(v12Repo.answer().message), /schemaVersion/u);
-  assert.equal(v12Repo.read('temrax.config.json'), v12Text);
-  assert.equal(existsSync(join(v12Repo.dir, TEAM_WORKFLOW_PATH)), false);
-  assert.equal(existsSync(join(v12Repo.dir, CODEOWNERS_PATH)), false);
-  assert.equal(existsSync(join(v12Repo.host.home, '.temrax', 'state', 'team-rulesets')), false);
-  assert.equal(v12Repo.ghCalls.length, 0);
+  assert.equal(await v13Repo.initTeam('--owner', '@acme/core'), EXIT.refused);
+  assert.equal(v13Repo.answer().refusal, 'init_conflict');
+  assert.match(String(v13Repo.answer().message), /schemaVersion/u);
+  assert.equal(v13Repo.read('temrax.config.json'), v13Text);
+  assert.equal(existsSync(join(v13Repo.dir, TEAM_WORKFLOW_PATH)), false);
+  assert.equal(existsSync(join(v13Repo.dir, CODEOWNERS_PATH)), false);
+  assert.equal(existsSync(join(v13Repo.host.home, '.temrax', 'state', 'team-rulesets')), false);
+  assert.equal(v13Repo.ghCalls.length, 0);
 
   // Whole-class refusal twin: invalid retained format with saved commands refuses before any write.
   const badFormatText = commandConfig({

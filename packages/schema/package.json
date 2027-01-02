@@ -38,6 +38,7 @@
     "./config-v9.schema.json": "./config-v9.schema.json",
     "./config-v10.schema.json": "./config-v10.schema.json",
     "./config-v11.schema.json": "./config-v11.schema.json",
+    "./config-v12.schema.json": "./config-v12.schema.json",
     "./observer-event": "./src/observer-event.ts",
     "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
     "./observer-event-v2.schema.json": "./observer-event-v2.schema.json",
@@ -90,6 +91,7 @@
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
     "./review-verdict-v2.schema.json": "./review-verdict-v2.schema.json",
     "./delivery-proof-v1.schema.json": "./delivery-proof-v1.schema.json",
+    "./shared-result-v1.schema.json": "./shared-result-v1.schema.json",
     "./review-round-grant-v1.schema.json": "./review-round-grant-v1.schema.json",
     "./review-verdict-v3.schema.json": "./review-verdict-v3.schema.json",
     "./review-verdict-v4.schema.json": "./review-verdict-v4.schema.json",
@@ -142,6 +144,7 @@
       "./config-v9.schema.json": "./dist/config-v9.schema.json",
       "./config-v10.schema.json": "./dist/config-v10.schema.json",
       "./config-v11.schema.json": "./dist/config-v11.schema.json",
+      "./config-v12.schema.json": "./dist/config-v12.schema.json",
       "./observer-event": {
         "types": "./dist/src/observer-event.d.ts",
         "default": "./dist/src/observer-event.js"
@@ -224,6 +227,7 @@
       "./review-verdict-v1.schema.json": "./dist/review-verdict-v1.schema.json",
       "./review-verdict-v2.schema.json": "./dist/review-verdict-v2.schema.json",
       "./delivery-proof-v1.schema.json": "./dist/delivery-proof-v1.schema.json",
+      "./shared-result-v1.schema.json": "./dist/shared-result-v1.schema.json",
       "./review-round-grant-v1.schema.json": "./dist/review-round-grant-v1.schema.json",
       "./review-verdict-v3.schema.json": "./dist/review-verdict-v3.schema.json",
       "./review-verdict-v4.schema.json": "./dist/review-verdict-v4.schema.json",

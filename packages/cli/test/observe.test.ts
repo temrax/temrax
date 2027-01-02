@@ -467,7 +467,7 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
       'config_refused',
       'observation.tracking is an unknown key.',
     ],
-    [{ schemaVersion: 12 }, 'config_refused'],
+    [{ schemaVersion: 13 }, 'config_refused'],
     [{ schemaVersion: 2, observation: { predicate: 'invented-predicate' } }, 'predicate_unknown'],
   ];
   for (const [index, [config, code, explanation]] of configs.entries()) {

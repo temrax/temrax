@@ -3,6 +3,7 @@ import {
   fromVersion5,
   fromVersion7,
   fromVersion10,
+  fromVersion11,
   parseConfig,
   compileSecretPatterns,
   checkConfiguredSecrets,
@@ -11,6 +12,7 @@ import {
   type ConfigLayerName,
   type ConfigLayerV10,
   type ConfigLayerV11,
+  type ConfigLayerV12,
   type EffectiveConfig,
   type MergeGovernanceSettings,
   type OperationSettings,
@@ -41,6 +43,8 @@ export {
   fromVersion8,
   fromVersion9,
   fromVersion10,
+  fromVersion11,
+  fromVersion12,
   evidenceDefaults,
   executionDefaults,
   mergeGovernanceDefaults,
@@ -67,6 +71,7 @@ export type {
   EffectiveConfigV9,
   EffectiveConfigV10,
   EffectiveConfigV11,
+  EffectiveConfigV12,
   EffectiveConfigFromV5,
   EvidenceSettings,
   ExecutionSettings,
@@ -186,7 +191,12 @@ function checkReferences(config: ConfigLayer): void {
  * nothing, or nobody known is the author it names. The jobs of a role that writes or plans tests do
  * not ask who wrote.
  */
-function checkWrittenBy({ models = [], review, work, qa }: ConfigLayerV10 | ConfigLayerV11): void {
+function checkWrittenBy({
+  models = [],
+  review,
+  work,
+  qa,
+}: ConfigLayerV10 | ConfigLayerV11 | ConfigLayerV12): void {
   const named = (list: readonly { readonly role: string }[] = []) => list.map(({ role }) => role);
   const governed = named(review?.familyPolicy);
   const reviewing = [...named(review?.required), review?.second?.role];
@@ -229,7 +239,7 @@ export function operationSettings(config: EffectiveConfig): OperationSettings {
 
 /** Only the target configuration can reserve the merge for the owner. */
 export function ownerMerges(config: EffectiveConfig): boolean {
-  return config.schemaVersion === 11 && config.operation.merge === 'owner';
+  return fromVersion11(config) && config.operation.merge === 'owner';
 }
 
 /** The review section of version 5; versions 1 to 4 get the defaults. */

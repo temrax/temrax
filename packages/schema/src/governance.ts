@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import deliveryProofV1 from '../delivery-proof-v1.schema.json' with { type: 'json' };
+import sharedResultV1 from '../shared-result-v1.schema.json' with { type: 'json' };
 import roundGrantV1 from '../review-round-grant-v1.schema.json' with { type: 'json' };
 import verdictV5 from '../review-verdict-v5.schema.json' with { type: 'json' };
 import verdictV4 from '../review-verdict-v4.schema.json' with { type: 'json' };
@@ -24,6 +25,7 @@ import {
   type ContractChoice,
   type DirectGateDecision,
   type DeliveryProof,
+  type SharedResult,
   type GateDecision,
   type GovernanceRecord,
   type GovernanceRecordKind,
@@ -483,4 +485,31 @@ export function parseDeliveryProof(text: string): DeliveryProof {
   for (const item of proof.criteria) checkCriterion(item);
   invalidUnless(canonicalValue(proof) === text);
   return proof;
+}
+
+const sharedResultSchema = compileResultSchema(sharedResultV1);
+/** A record has a fixed set of short fields. */
+const maximumSharedBytes = 4096;
+
+/** Somebody else wrote it, and anybody who may push can. Only the exact canonical record is read. */
+export function parseSharedResult(text: string): SharedResult {
+  if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumSharedBytes)
+    throw new GovernanceRecordRefusal('invalid_document');
+  const document = decodeJsonText(text, maximumSharedBytes, refuse);
+  readSchemaVersion(document, [1], refuse);
+  invalidUnless(sharedResultSchema(document));
+  const shared: SharedResult = JSON.parse(text);
+  const { landed, base, head, tree, check, request, criteria } = shared;
+  invalidUnless([base, head, tree].every((id) => id.length === landed.length) && base !== landed);
+  invalidUnless((check === 'tests') === (request === null));
+  const active = criteria.test + criteria.check + criteria.file + criteria.open;
+  invalidUnless(!criteria.none || active === 0);
+  invalidUnless(criteria.changed <= active + criteria.dropped);
+  invalidUnless(canonicalValue(shared) === text);
+  return shared;
+}
+
+/** The one byte form of a shared result. */
+export function canonicalSharedResultText(shared: SharedResult): string {
+  return canonicalValue(shared);
 }

@@ -214,7 +214,7 @@ test('a change without a demanded review needs none, and only the base says what
     assert.deepEqual(kept, 'qa' in config ? qa : undefined);
   }
   // A file that Temrax cannot read, and a word that it does not know.
-  const newer = await reviewCheckout(t, { schemaVersion: 12 }).review(null);
+  const newer = await reviewCheckout(t, { schemaVersion: 13 }).review(null);
   assert.deepEqual([newer.exit, newer.line.refusal], [EXIT.refused, 'config_refused']);
   assert.match(
     newer.line.message,

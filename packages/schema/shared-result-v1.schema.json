@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shared result of a landed change, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "shared-result"
+    },
+    "landed": {
+      "$ref": "#/$defs/object"
+    },
+    "base": {
+      "$ref": "#/$defs/object"
+    },
+    "head": {
+      "$ref": "#/$defs/object"
+    },
+    "tree": {
+      "$ref": "#/$defs/object"
+    },
+    "verify": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "check": {
+      "enum": ["tests", "tests + review"]
+    },
+    "request": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "criteria": {
+      "type": "object",
+      "properties": {
+        "test": {
+          "$ref": "#/$defs/count"
+        },
+        "check": {
+          "$ref": "#/$defs/count"
+        },
+        "file": {
+          "$ref": "#/$defs/count"
+        },
+        "open": {
+          "$ref": "#/$defs/count"
+        },
+        "dropped": {
+          "$ref": "#/$defs/count"
+        },
+        "changed": {
+          "$ref": "#/$defs/count"
+        },
+        "unreadable": {
+          "$ref": "#/$defs/count"
+        },
+        "none": {
+          "type": "boolean"
+        }
+      },
+      "required": ["test", "check", "file", "open", "dropped", "changed", "unreadable", "none"],
+      "additionalProperties": false
+    },
+    "temrax": {
+      "type": "string",
+      "pattern": "^[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}(?:-[0-9a-z.]{1,32})?$"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "landed",
+    "base",
+    "head",
+    "tree",
+    "verify",
+    "check",
+    "request",
+    "criteria",
+    "temrax"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "object": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000
+    }
+  }
+}

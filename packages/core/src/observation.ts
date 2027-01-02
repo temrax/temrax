@@ -5,6 +5,7 @@ import {
   fromVersion2,
   fromVersion7,
   fromVersion10,
+  fromVersion12,
   observationDefaults,
   observationVariablePrefix,
   type EffectiveConfig,
@@ -125,6 +126,10 @@ export function observationSettings(config: EffectiveConfig): ObservationSetting
 /** Whether `temrax deliver` starts a collection. Version 10 can switch it off. */
 export const collectsAfterDelivery = (config: EffectiveConfig): boolean =>
   !fromVersion10(config) || config.observation.collectAfterDelivery !== false;
+
+/** Whether the owner lets this project share the results of its landed changes. */
+export const sharesResults = (config: EffectiveConfig): boolean =>
+  fromVersion12(config) && config.observation.shareResults === true;
 
 /** Older projects allow local requests and opt in to posting through their own namespace. */
 export function measurementLineEnabled(

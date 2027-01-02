@@ -9,6 +9,7 @@ import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
 import schemaV9 from '../config-v9.schema.json' with { type: 'json' };
 import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import schemaV11 from '../config-v11.schema.json' with { type: 'json' };
+import schemaV12 from '../config-v12.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord, type SchemaTrace } from './schema.ts';
 import {
   ConfigRefusal,
@@ -60,6 +61,7 @@ const schemas = new Map<ConfigVersion, ReturnType<typeof compileResultSchema>>([
   [9, compileResultSchema(schemaV9)],
   [10, compileResultSchema(schemaV10)],
   [11, compileResultSchema(schemaV11)],
+  [12, compileResultSchema(schemaV12)],
 ]);
 const supportedVersions = [...schemas.keys()];
 const maximumConfigLength = 1024 * 1024;
@@ -110,6 +112,16 @@ export const fromVersion10 = <T extends Versioned>(
   config: T,
 ): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 }> =>
   config.schemaVersion >= 10;
+/** Versions 11 and later can reserve the merge for the owner. */
+export const fromVersion11 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 }> =>
+  config.schemaVersion >= 11;
+/** Versions 12 and later can share the results of landed changes. */
+export const fromVersion12 = <T extends Versioned>(
+  config: T,
+): config is Exclude<T, { readonly schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 }> =>
+  config.schemaVersion >= 12;
 
 /** Variable names with this prefix belong to observation. Credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';
@@ -481,7 +493,10 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
   if (fromVersion10(layer) && layer.teamCheck !== undefined && layer.githubHost !== undefined)
     throw new ConfigRefusal('team_check_host');
   if (layer.operation?.mode !== 'team') return;
-  if (layer.schemaVersion === 11 && layer.operation.merge !== undefined)
+  if (fromVersion11(layer) && layer.operation?.merge !== undefined)
+    throw new ConfigRefusal('invalid_document');
+  // The queue of a team publishes its own records.
+  if (fromVersion12(layer) && layer.observation?.shareResults)
     throw new ConfigRefusal('invalid_document');
   if (fromVersion10(layer) && layer.teamCheck !== undefined)
     throw new ConfigRefusal('team_check_mode_conflict');
@@ -519,11 +534,7 @@ export function parseConfig(text: string): ConfigLayer {
       'team_check_unknown',
       undefined,
       tryIssue(() =>
-        allowedIssue(
-          'teamCheck',
-          (version === 10 ? schemaV10 : schemaV11).properties.teamCheck.enum,
-          document.teamCheck,
-        ),
+        allowedIssue('teamCheck', schemaV10.properties.teamCheck.enum, document.teamCheck),
       ),
     );
   const trace: SchemaTrace = {};

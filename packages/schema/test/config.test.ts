@@ -18,7 +18,7 @@ function refused(text: string, code: string): void {
 
 test('claim 8: the frozen router-only example remains readable and future versions refuse', () => {
   assert.deepEqual(parseConfig(example), JSON.parse(example));
-  refused(example.replace('"schemaVersion": 1', '"schemaVersion": 12'), 'unsupported_version');
+  refused(example.replace('"schemaVersion": 1', '"schemaVersion": 13'), 'unsupported_version');
 });
 
 test('only a single-user project from version 11 can choose who merges', () => {
@@ -33,6 +33,21 @@ test('only a single-user project from version 11 can choose who merges', () => {
   refused(text(11, 'single-user', 'auto'), 'invalid_document');
   for (const valid of [text(10, 'single-user'), text(11, 'single-user'), text(11, 'team')])
     assert.deepEqual(parseConfig(valid), JSON.parse(valid));
+});
+
+test('only a single-user project from version 12 can share its results', () => {
+  const text = (schemaVersion: number, shareResults?: unknown, mode = 'single-user') =>
+    JSON.stringify({ schemaVersion, operation: { mode }, observation: { shareResults } });
+  for (const valid of [text(12, true), text(12, false), text(12), text(12, false, 'team')])
+    assert.deepEqual(parseConfig(valid), JSON.parse(valid));
+  refused(text(11, true), 'invalid_document');
+  refused(text(12, 'yes'), 'invalid_document');
+  refused(text(12, true, 'team'), 'invalid_document');
+  // What version 11 added holds in version 12 as well.
+  const merge = (mode: string) =>
+    JSON.stringify({ schemaVersion: 12, operation: { mode, merge: 'owner' } });
+  assert.deepEqual(parseConfig(merge('single-user')), JSON.parse(merge('single-user')));
+  refused(merge('team'), 'invalid_document');
 });
 
 test('claim 8: a unique key is accepted and every decoded duplicate is refused', () => {
