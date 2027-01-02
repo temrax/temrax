@@ -50,7 +50,7 @@ type CommandName = keyof typeof COMMANDS;
 
 const HELP = {
   team: 'temrax team <checkout|check>\nFetch or verify the commit of a GitHub Actions run.',
-  init: 'temrax init [--repository <dir>] [--github-host <hostname>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nConfirm the exact GitHub Enterprise host after checking the name shown by init.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
+  init: 'temrax init [--repository <dir>] [--github-host <hostname>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>] [--add]\nSet up the project in the current or named directory without replacing existing files.\nConfirm the exact GitHub Enterprise host after checking the name shown by init.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.\nWith --add the named commands join the saved or automatic ones. Without it they replace the automatic setup.',
   deliver: `temrax deliver
 Verify the pushed branch of this checkout and land it: the ready pull request on GitHub, the default branch on other hosts.
 

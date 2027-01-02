@@ -32,6 +32,7 @@ import { checkSteps, projectLockfile, projectTools, projectWorkspaces } from '@t
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
+import { shellWord } from './shell-word.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import {
   type ClientHost,
@@ -101,6 +102,7 @@ import {
   reportsInCheckout,
   type CommandSetup,
   type NotCovered,
+  unused,
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
@@ -482,9 +484,14 @@ function prepareConfiguration(
   stack: string,
   eol: LineEnding = '\n',
   teamMode: TeamCheckMode | null = null,
+  extendsSaved = false,
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
   if (previous !== undefined && !sameConfiguration(previous, settings)) {
+    if (extendsSaved) {
+      const write = applyLineEnding(settings, existingLineEnding(previous, eol));
+      return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+    }
     const untouchedDefault =
       sameConfiguration(previous, nodeDefaultSettings) ||
       sameConfiguration(previous, pythonDefaultSettings);
@@ -1512,6 +1519,36 @@ function replacedSetup(
   };
 }
 
+/** The planned commands and behind them the named ones that are not among them yet. */
+function withAdded(planned: CommandSetup, named: CommandSetup): CommandSetup {
+  const call = ({ tool, cwd = '.', args = [] }: TestCommandConfig) =>
+    JSON.stringify([cwd, tool, args]);
+  const commands = [...planned.commands];
+  for (const command of named.commands)
+    if (!commands.some((other) => call(other) === call(command)))
+      commands.push({ ...command, name: unused(command.name, commands) });
+  return {
+    ...planned,
+    commands,
+    environment: [...new Set([...planned.environment, ...named.environment])],
+  };
+}
+
+/** The saved configuration with another command list. Every other setting stays as it is. */
+function extended(saved: string, { commands, environment }: CommandSetup): string {
+  const config = JSON.parse(saved);
+  const stack = {
+    ...config.evidence.stack,
+    commands,
+    ...(environment.length > 0 ? { environment } : {}),
+  };
+  return json({
+    ...config,
+    schemaVersion: Math.max(config.schemaVersion, 10),
+    evidence: { ...config.evidence, stack },
+  });
+}
+
 /**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
@@ -1570,6 +1607,57 @@ async function stackSettings(
   };
 
   const named = namedCommands(options, files);
+  if (options.flag('--add')) {
+    if (!named) throw new CliRefusal('missing_option', 'option --add needs --test-command');
+    const kept = ownCommands(root);
+    if (kept === null && textIn(root)(CONFIGURATION) !== null)
+      conflict(
+        CONFIGURATION,
+        'it has no list of test commands that --add can extend. Nothing was changed.',
+      );
+    const before = kept === null ? null : evidenceSettings(resolveConfig({ project: kept })).stack;
+    let found: ReturnType<typeof recognized> | null = null;
+    try {
+      found = recognize(root, paths, adapter, host);
+    } catch (error) {
+      // The saved commands stand for themselves, also where the automatic setup would stop.
+      if (before === null || !(error instanceof CliRefusal)) throw error;
+    }
+    const planned = before
+      ? { commands: commandsOf(before), environment: before.environment ?? [] }
+      : found?.setup;
+    if (!planned)
+      throw new CliRefusal(
+        'init_conflict',
+        `Temrax sets this project up without a list of test commands, so --add has nothing to extend. Nothing was changed. Name every suite of the project in one setup, each with --test-command, --test-reports and --test-folder.`,
+      );
+    const setup = withAdded(planned, named);
+    const added = withCommands(setup, [], { fromCaller: true });
+    // A notice goes when its own line, or another command for its folder, has been added.
+    const lines = options.values('--test-command');
+    const isCovered = ({ folder, reason }: TestsNotRun) =>
+      reason.includes('--test-command') &&
+      named.commands.some(
+        ({ cwd = '.' }, index) =>
+          cwd === folder ||
+          (reason.includes(lines[index]!) && reason.includes(`--test-folder ${shellWord(cwd)}`)),
+      );
+    return {
+      ...added,
+      ...(kept === null
+        ? {
+            profiles: [
+              ...nextestProfiles(setup.commands, paths),
+              ...cmakeScripts(setup.commands),
+              ...unittestScripts(setup.commands),
+            ],
+          }
+        : { settings: extended(kept, setup) }),
+      notRun: (found?.notRun ?? []).filter((item) => !isCovered(item)),
+      extendsSaved: kept !== null,
+      files,
+    };
+  }
   if (named)
     return {
       ...withCommands(named, [], { fromCaller: true }),
@@ -1794,11 +1882,14 @@ export async function init(
   const options = parseOptions(argv, {
     '--repository': 'value',
     '--json': 'flag',
+    '--add': 'flag',
     '--github-host': 'value',
     ...COMMAND_OPTIONS,
     ...TEAM_OPTIONS,
   });
   const team = parseTeamOptions(options);
+  if (team && options.flag('--add'))
+    throw new CliRefusal('invalid_option', '--add does not go together with --team');
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
@@ -1842,6 +1933,7 @@ export async function init(
   }
   const { stack, presetNotes, files } = selected;
   const planningOnly = 'planningOnly' in selected;
+  const extendsSaved = 'extendsSaved' in selected && selected.extendsSaved;
   if (planningOnly && team) throw unknownProject(files.paths);
   let settings = team ? withTeamSwitch(selected.settings, team.mode) : selected.settings;
   const commands =
@@ -1981,7 +2073,16 @@ export async function init(
   const wanted: PreparedChange[] = [
     ...(planningOnly
       ? []
-      : [prepareConfiguration(root, formattedSettings, stack, style.eol, team ? team.mode : null)]),
+      : [
+          prepareConfiguration(
+            root,
+            formattedSettings,
+            stack,
+            style.eol,
+            team ? team.mode : null,
+            extendsSaved,
+          ),
+        ]),
     agents,
     ...instructions.imports.map(({ name, text }) =>
       prepare(root, name, text, true, style.eol, style.licenceHeader),
@@ -2023,7 +2124,8 @@ export async function init(
     const dirtyTargets = changes
       .filter(({ name, previous }) => {
         // A file that is not there has nothing uncommitted to lose, also when it was deleted.
-        if (previous === undefined) return false;
+        // The saved commands stay when others are added, whether they are committed or not.
+        if (previous === undefined || (extendsSaved && name === CONFIGURATION)) return false;
         const key = norm(name);
         if (dirty.files.has(key)) return true;
         for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
