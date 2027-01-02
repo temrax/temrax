@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readProjectManifest } from '@temrax/core/project-files';
 import { readWorkspaces } from '@temrax/core/workspaces';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
@@ -29,14 +29,19 @@ function fileState(root: string, path: string) {
   return 'other';
 }
 
-/** Returns when Git ignores `path` in the checkout at `cwd`, and throws otherwise. */
-function checkIgnored(cwd: string, path: string, git: string): void {
-  // check-ignore rejects literal pathspec magic. The paths given here cannot start with ':'.
+// check-ignore rejects literal pathspec magic, and a pattern needs Git to read it as one.
+function pathspecEnvironment() {
   const env = gitEnvironment();
   delete env['GIT_LITERAL_PATHSPECS'];
+  return env;
+}
+
+/** Returns when Git ignores `path` in the checkout at `cwd`, and throws otherwise. */
+function checkIgnored(cwd: string, path: string, git: string): void {
+  // The paths given here cannot start with ':'.
   execFileSync(git, [...gitSettings, 'check-ignore', '--quiet', '--', path], {
     cwd,
-    env,
+    env: pathspecEnvironment(),
     stdio: 'ignore',
     timeout: 5000,
     windowsHide: true,
@@ -97,6 +102,44 @@ function membersOf(repository: string): Member[] {
   });
 }
 
+/**
+ * Whether every installation of the member's name in the packages of this checkout is a link to the
+ * member. Another version can be installed under the same name, and a build does not change that one.
+ */
+function isOnlyInstallation(repository: string, git: string, { folder, name }: Member): boolean {
+  const own = realpathSync.native(join(repository, ...folder.split('/')));
+  let found = false;
+  const allOwn = (modules: string): boolean => {
+    if (!lstatSync(modules, { throwIfNoEntry: false })) return true;
+    const installed = join(modules, ...name.split('/'));
+    if (lstatSync(installed, { throwIfNoEntry: false })) {
+      if (realpathSync.native(installed) !== own) return false;
+      found = true;
+    }
+    // What a link leads to is no installation of this folder. Scopes and the pnpm store hold packages.
+    const foldersIn = (path: string) =>
+      readdirSync(path, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? [join(path, entry.name)] : [],
+      );
+    return foldersIn(modules)
+      .flatMap((path) => (/^(?:@.*|\.pnpm)$/u.test(basename(path)) ? foldersIn(path) : [path]))
+      .every((path) => allOwn(join(path, 'node_modules')));
+  };
+  const manifests = execFileSync(
+    git,
+    [...gitSettings, 'ls-files', '-z', '--', 'package.json', '**/package.json'],
+    {
+      cwd: repository,
+      env: pathspecEnvironment(),
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    },
+  );
+  const packages = manifests.split('\0').filter(Boolean);
+  return packages.every((path) => allOwn(join(repository, dirname(path), 'node_modules'))) && found;
+}
+
 /** The member and its declared entry file that a missing file with this whole path stands for. */
 function namedFile(repository: string, members: readonly Member[], file: string) {
   if (!isAbsolute(file)) return;
@@ -149,11 +192,14 @@ export function unbuiltPackage(
         const named = namedFile(repository, members, file);
         return named && absent(named.member, named.entry) ? [named] : [];
       }),
-      // A name alone counts only when no entry of the root is there, whichever one was tried.
+      // A name alone counts only when no entry of the root is there, whichever one was tried, and
+      // when no other installation has this name.
       ...members.flatMap((member) => {
         if (!packages.includes(member.name)) return [];
         const entries = entryFiles(member.manifest, false);
-        return entries.length > 0 && entries.every((entry) => absent(member, entry))
+        return entries.length > 0 &&
+          entries.every((entry) => absent(member, entry)) &&
+          isOnlyInstallation(repository, git, member)
           ? [{ member, entry: entries[0]! }]
           : [];
       }),
