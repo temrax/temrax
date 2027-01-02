@@ -113,6 +113,27 @@ function refuse(code: JUnitRefusalCode): never {
   throw new JUnitRefusal(code);
 }
 
+/** A reference to a picture of Unicode for a C0 control, U+2400 to U+241F, or the picture itself. */
+const ownPicture = /[\u2400-\u241f]|&#(?:x0*24[01][0-9a-fA-F]|0*92(?:1[6-9]|[23][0-9]|4[0-7]));/u;
+
+/**
+ * Runners write colour codes and other output of a test into their reports as it is, and XML has no
+ * place for a C0 control other than tab, line feed and carriage return. For such a report this gives
+ * what turns each one, written raw or as a reference, into its picture (ESC as U+241B): different
+ * names stay different, and a picture is neither markup nor white space, so nothing broken becomes
+ * readable by it. A report with such a picture of its own could make two names one: nothing in it
+ * is replaced, so a control there is refused as before.
+ */
+export function controlStandIns(report: string): (text: string) => string {
+  if (ownPicture.test(report)) return (text) => text;
+  return (text) =>
+    text.replaceAll(/[\x00-\x08\x0b\x0c\x0e-\x1f]/gu, (found) =>
+      String.fromCharCode(0x2400 + found.charCodeAt(0)),
+    );
+}
+
+type StandIns = ReturnType<typeof controlStandIns>;
+
 /** XML 1.0 characters; a C0 control other than tab, line feed and carriage return is not one. */
 function isXmlCharacter(point: number): boolean {
   return (
@@ -125,7 +146,7 @@ function isXmlCharacter(point: number): boolean {
   );
 }
 
-function decodeReferences(raw: string): string {
+function decodeReferences(raw: string, standIns: StandIns): string {
   if (raw.includes('<')) refuse('invalid_xml');
   return raw.replace(/&([^;&]*);?/gu, (match, reference: string) => {
     if (!match.endsWith(';')) refuse('invalid_xml');
@@ -134,16 +155,20 @@ function decodeReferences(raw: string): string {
     const numeric = characterReference.exec(reference);
     if (!numeric) refuse('invalid_xml');
     const point = numeric[1] !== undefined ? parseInt(numeric[1], 16) : Number(numeric[2]);
-    if (!isXmlCharacter(point)) refuse('invalid_xml');
-    return String.fromCodePoint(point);
+    if (point > 0x10ffff) refuse('invalid_xml');
+    const character = standIns(String.fromCodePoint(point));
+    if (!isXmlCharacter(character.codePointAt(0)!)) refuse('invalid_xml');
+    return character;
   });
 }
 
 class Cursor {
   readonly text: string;
+  readonly standIns: StandIns;
   position = 0;
-  constructor(text: string) {
+  constructor({ text, standIns }: { readonly text: string; readonly standIns: StandIns }) {
     this.text = text;
+    this.standIns = standIns;
   }
   startsWith(token: string): boolean {
     return this.text.startsWith(token, this.position);
@@ -219,7 +244,7 @@ function readStartTag(cursor: Cursor): { element: Element; empty: boolean } {
         ? "'"
         : refuse('invalid_xml');
     cursor.expect(quote);
-    const value = decodeReferences(cursor.until(quote));
+    const value = decodeReferences(cursor.until(quote), cursor.standIns);
     if (attributes.has(attribute)) refuse('invalid_xml');
     // A namespace declaration would make the elements another vocabulary's: no namespaces at all.
     if (attribute === 'xmlns') refuse('invalid_xml');
@@ -267,14 +292,14 @@ function readContent(cursor: Cursor, parent: Element, depth: number): void {
     const raw = cursor.text.slice(cursor.position, next < 0 ? undefined : next);
     cursor.position += raw.length;
     if (raw.includes(']]>')) refuse('invalid_xml');
-    const decoded = decodeReferences(raw);
+    const decoded = decodeReferences(raw, cursor.standIns);
     if (allowed !== null) {
       if (decoded.trim() !== '') refuse('invalid_report');
     } else parent.text += decoded;
   }
 }
 
-function decodeUtf8(bytes: Uint8Array): string {
+function decodeUtf8(bytes: Uint8Array): { text: string; standIns: StandIns } {
   if (bytes.byteLength > maximumJUnitBytes) refuse('invalid_report');
   let text: string;
   try {
@@ -282,9 +307,11 @@ function decodeUtf8(bytes: Uint8Array): string {
   } catch {
     return refuse('invalid_xml');
   }
+  const standIns = controlStandIns(text);
+  text = standIns(text);
   for (const character of text)
     if (!isXmlCharacter(character.codePointAt(0)!)) refuse('invalid_xml');
-  return text;
+  return { text, standIns };
 }
 
 /**

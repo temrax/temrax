@@ -13,7 +13,12 @@ import {
 } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { StackAdapter } from '@temrax/core/evidence';
-import { formatFailureReasons, lastLinesBounded, type FailedReason } from './failure-text.ts';
+import {
+  formatFailureReasons,
+  lastLinesBounded,
+  shownText,
+  type FailedReason,
+} from './failure-text.ts';
 import { reportReader } from './formats/index.ts';
 import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
@@ -170,7 +175,10 @@ function keepReports(
 }
 
 export const shown = (values: readonly string[]) =>
-  values.slice(0, SHOWN).map((value) => (value.length > 500 ? `${value.slice(0, 500)}…` : value));
+  values
+    .slice(0, SHOWN)
+    .map(shownText)
+    .map((value) => (value.length > 500 ? `${value.slice(0, 500)}…` : value));
 
 /** Keeps at most `SHOWN` problems while preserving a Gradle missing-report diagnosis beyond the cap. */
 function shownProblemsOf(problems: readonly string[]): string[] {

@@ -967,7 +967,7 @@ test('trial QA R7-R11: XML capture cap + well-formedness past 8192 and all 4 rea
   assert.equal(bigXml.children[1]?.text, 'ok');
   for (const bad of [
     `<root>${'x'.repeat(9000)}&undefined;</root>`,
-    `<root>${'x'.repeat(9000)}&#27;</root>`,
+    `<root>${'x'.repeat(9000)}&#xFFFE;</root>`,
     `<root>${'x'.repeat(9000)}]]></root>`,
   ]) {
     assert.throws(() => readXml(Buffer.from(bad)), UnreadableReport);

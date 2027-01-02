@@ -16,6 +16,7 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
+import { shownText } from './commands/failure-text.ts';
 import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
 import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/judge.ts';
@@ -299,7 +300,7 @@ export const cures = {
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
   foreignCase: (name: string) =>
-    `Tests ran, but their names were not in the listing, starting with ${JSON.stringify(name)}.`.replaceAll(
+    `Tests ran, but their names were not in the listing, starting with ${JSON.stringify(shownText(name))}.`.replaceAll(
       /\p{Cc}/gu,
       '?',
     ),

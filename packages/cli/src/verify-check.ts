@@ -26,7 +26,12 @@ import { temraxCommand } from './cli-name.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { commandStack } from './commands/adapter.ts';
 import { watchCommands, type CommandAnswer } from './commands/answer.ts';
-import { formatFailureReasons, lastLinesBounded, sanitizeLines } from './commands/failure-text.ts';
+import {
+  formatFailureReasons,
+  lastLinesBounded,
+  sanitizeLines,
+  shownText,
+} from './commands/failure-text.ts';
 import { reportReader } from './commands/formats/index.ts';
 import { indexPath } from './commands/judge.ts';
 import { below, moduleOf } from './commands/patterns.ts';
@@ -643,7 +648,7 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
           for (let i = 0; i < read.length; i += 1) {
             if (read[i]!.outcome !== 'failed') continue;
             const pos = failed.length;
-            if (pos < 20) failed.push(read[i]!.id);
+            if (pos < 20) failed.push(shownText(read[i]!.id));
             const msg = rawMessages.get(i);
             if (msg && pos < 20) entries.push({ index: pos, name: read[i]!.id, message: msg });
           }

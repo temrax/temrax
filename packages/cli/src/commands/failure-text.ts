@@ -11,6 +11,13 @@ export interface FailedReason {
   readonly reason: string;
 }
 
+// A report's reader shows a forbidden control character as its picture, U+2400 to U+241F. A
+// message or a name with even one such picture is not shown: the search for secrets could not read
+// it. So what is shown is always exactly what was searched.
+const CONTROL_PICTURE = /[\u2400-\u241f]/u;
+export const NOT_SHOWN = '[not shown: it holds control characters, read the report]';
+export const shownText = (text: string): string => (CONTROL_PICTURE.test(text) ? NOT_SHOWN : text);
+
 export const MAX_TEST_NAME_CHARS = 500;
 export const MAX_TEST_MESSAGE_LINES = 16;
 export const MAX_TEST_MESSAGE_CHARS = 1000;
@@ -91,7 +98,7 @@ export function firstLinesBounded(
   maxChars: number = MAX_TEST_MESSAGE_CHARS,
 ): string {
   if (maxLines <= 0 || maxChars <= 0) return '';
-  const lines = sanitizeLines(text);
+  const lines = sanitizeLines(shownText(text));
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
@@ -172,7 +179,7 @@ export function lastLinesBounded(
 }
 
 export function cleanName(name: string): string {
-  const stripped = stripControlSequences(name).replaceAll('\n', ' ').trim();
+  const stripped = stripControlSequences(shownText(name)).replaceAll('\n', ' ').trim();
   const safe = hasFixedSecret([stripped]) || hasFixedSecret([name]) ? '[withheld]' : stripped;
   return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;
 }
