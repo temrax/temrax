@@ -21,7 +21,7 @@ import {
 
 // Only Git paths and fixed filenames from the preset. Walk each parent without following
 // links. On Windows canonicalising the root and each manifest costs more than reading them.
-function reader(repository: string) {
+export function reader(repository: string) {
   return (path: string): string | null => {
     try {
       let folder = repository;
@@ -86,7 +86,7 @@ function declarations(manifest: Manifest | null) {
 
 // A linked worktree has a commondir file in its Git directory, even when
 // the worktree belongs to a submodule. The pinned submodule itself has none.
-function inCheckout(root: string, target: string, cache = new Map<string, boolean>()) {
+export function inCheckout(root: string, target: string, cache = new Map<string, boolean>()) {
   if (!isInside(root, target)) return false;
   for (let folder = target; relative(root, folder) !== ''; folder = dirname(folder)) {
     let linked = cache.get(folder);

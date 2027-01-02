@@ -6,6 +6,11 @@ Run `npx temrax init` on your default branch, commit and land the setup files, t
 
 ## Setup
 
+Install dependencies in each worktree with `composer install`. For applications that autoload their
+own classes, keep the Composer vendor folder in that checkout. A linked package that the project
+itself tracks must also resolve to this checkout. If Composer copied a local path package and its
+PHP files changed, run `composer reinstall vendor/package` with the package name to refresh the copy.
+
 Temrax runs PHP projects managed with Composer that test with PHPUnit or Pest. Both write standard
 JUnit XML with `--log-junit`, so no extra packages or report plugins are required.
 

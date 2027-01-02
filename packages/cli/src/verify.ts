@@ -84,6 +84,7 @@ import {
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { checkWorkspaceSources } from './workspace-sources.ts';
+import { checkLocalModules } from './workspace-modules.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
@@ -1355,6 +1356,11 @@ async function profileOf(
     tools: given.profile.tools,
     state: places.root,
   });
+  checkLocalModules(
+    candidate,
+    commandResult.commandChange?.change.commands.run ?? [],
+    commandResult.environment,
+  );
   const profile: Profile = {
     environment: commandResult.environment,
     tools: commandResult.tools,
