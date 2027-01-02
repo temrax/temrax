@@ -135,3 +135,82 @@ test('the line of a notice, typed as printed, adds its suite and keeps the other
   assert.match(root.answer.notRun[0].reason, /for every suite in one setup/u);
   assert.doesNotMatch(root.answer.notRun[0].reason, /--add/u);
 });
+
+test('another report of a command that is there is refused, and only a true repeat changes nothing', async (t) => {
+  const one = project(t, { 'pair.cjs': '// writes two reports\n' });
+  const named = (report: string, ...more: string[]) => [
+    ...['--test-command', 'node pair.cjs', '--test-reports', report],
+    ...more,
+  ];
+  assert.equal((await one.init(...named('unit.xml'))).exit, EXIT.passed);
+  const before = one.commands();
+  for (const other of [
+    named('integration.xml'),
+    named('unit.xml', '--test-format', 'jest-json'),
+    named('stdout', '--test-format', 'exit-code'),
+  ]) {
+    const { exit, answer } = await one.init('--add', ...other);
+    assert.equal(exit, EXIT.refused, JSON.stringify(answer));
+    assert.match(answer.message, /already runs this command as "node".*another report or format/u);
+    assert.deepEqual(one.commands(), before);
+  }
+  const repeat = await one.init('--add', ...named('unit.xml'));
+  assert.equal(repeat.exit, EXIT.passed);
+  assert.deepEqual(repeat.answer.changed, []);
+});
+
+test('the notices fit the finished plan, also for two technologies in one folder', async (t) => {
+  const web: Files = {
+    'web/package.json': '{"name":"web","scripts":{"test":"node --test"}}',
+    'web/package-lock.json': '{"lockfileVersion":3}',
+    'web/sum.test.js': "test('sum', () => {});\n",
+  };
+  const at = (folder: string, files: Files): Files =>
+    Object.fromEntries(
+      Object.entries(files).map(([name, text]) => [
+        folder === '.' ? name : `${folder}/${name}`,
+        text,
+      ]),
+    );
+  const elixir: Files = {
+    'mix.exs': 'defmodule A.MixProject do\nend\n',
+    'test/a_test.exs': 'defmodule ATest do\nend\n',
+  };
+  const dart: Files = { 'pubspec.yaml': 'name: app\n', 'test/sum_test.dart': 'void main() {}\n' };
+  for (const [first, second] of [
+    ['.', '.'],
+    ['my api', 'app'],
+  ] as const) {
+    const files = { ...web, ...at(first, elixir), ...at(second, dart) };
+    const lines = Object.fromEntries(
+      (await project(t, files).init()).answer.notRun.map(
+        (left: { technology: string; reason: string }) => [
+          left.technology,
+          commandWords(/temrax init (--add [^`]+)/u.exec(left.reason)![1]!)!,
+        ],
+      ),
+    );
+    const one = project(t, files);
+    const names = (answer: { notRun?: { technology: string }[] }) =>
+      (answer.notRun ?? []).map(({ technology }) => technology);
+    for (const [technology, left] of [
+      ['Elixir', ['Dart or Flutter']],
+      ['Dart or Flutter', []],
+      ['Elixir', []],
+      ['Dart or Flutter', []],
+    ] as [string, string[]][]) {
+      const { exit, answer } = await one.init(...lines[technology]!);
+      assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+      assert.deepEqual(names(answer), left, technology);
+    }
+    assert.deepEqual(
+      one.commands().map(({ tool }) => tool),
+      ['npm', 'mix', 'dart'],
+    );
+    // The owner's own options for the same program count as well.
+    const edited = lines['Elixir']!.map((word: string) =>
+      word === 'mix test' ? 'mix test --cover' : word,
+    );
+    assert.deepEqual(names((await project(t, files).init(...edited)).answer), ['Dart or Flutter']);
+  }
+});

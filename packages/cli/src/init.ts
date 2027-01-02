@@ -106,14 +106,21 @@ import {
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
-import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import {
+  asAddition,
+  examplesIn,
+  findProjects,
+  inFolder,
+  keepPlannedChecks,
+  notingNotRun,
+  type TestsNotRun,
+} from './presets/index.ts';
 import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
 import {
-  EVERY_SUITE,
   NO_COMMAND_OF_ITS_OWN,
   onlyNames,
   readManifest,
@@ -1080,21 +1087,6 @@ class SetupRefusal extends CliRefusal {
   }
 }
 
-/** Beside a list of planned commands the line of a notice adds its command and replaces nothing. */
-function asAddition(item: TestsNotRun): TestsNotRun {
-  const reason = item.reason
-    .replace(`pass ${EVERY_SUITE} An example for this folder is `, 'run ')
-    // The line starts with the program, with another option of a command or with the command itself.
-    .replace(
-      /temrax init (?=--test-)|--test-command(?= ["'])/u,
-      (start) => `${temraxCommand('init')} --add ${start.startsWith('--') ? start : ''}`,
-    );
-  if (reason === item.reason) return item;
-  const next = { ...item, reason };
-  if (onlyNames.has(item)) onlyNames.add(next);
-  return next;
-}
-
 function notRunLines(items: readonly TestsNotRun[], refused = false) {
   const locks = items.filter(isLockNotice);
   const lines = items
@@ -1526,23 +1518,35 @@ function replacedSetup(
             ...(found.length > 0 ? [`Temrax also found tests of ${listed(found)}.`] : []),
             'Check that it also runs these tests.',
           ].join(' '),
-    // A reason with a command to copy would offer a second replacement.
-    notRun: left.map((item) =>
-      item.reason.includes('--test-command')
-        ? { ...item, reason: 'is not part of the automatic setup' }
-        : item,
-    ),
+    notRun: left,
   };
 }
 
+const sameCall = (one: TestCommandConfig, other: TestCommandConfig) =>
+  one.tool === other.tool &&
+  (one.cwd ?? '.') === (other.cwd ?? '.') &&
+  isDeepStrictEqual(one.args ?? [], other.args ?? []);
+
+/** The folder, the program and its first word, such as "mix test" in "api", whatever the options. */
+const programOf = ({ tool, cwd = '.', args = [] }: TestCommandConfig) =>
+  JSON.stringify([cwd, tool, args.find((word) => !word.startsWith('-'))]);
+
+const sameReports = (one: TestCommandConfig, other: TestCommandConfig) =>
+  one.format === other.format && isDeepStrictEqual(one.reports, other.reports);
+
 /** The planned commands and behind them the named ones that are not among them yet. */
 function withAdded(planned: CommandSetup, named: CommandSetup): CommandSetup {
-  const call = ({ tool, cwd = '.', args = [] }: TestCommandConfig) =>
-    JSON.stringify([cwd, tool, args]);
   const commands = [...planned.commands];
-  for (const command of named.commands)
-    if (!commands.some((other) => call(other) === call(command)))
-      commands.push({ ...command, name: unused(command.name, commands) });
+  for (const command of named.commands) {
+    const known = commands.find((other) => sameCall(other, command));
+    if (!known) commands.push({ ...command, name: unused(command.name, commands) });
+    // A second report of the same call must not be dropped as if it were read already.
+    else if (!sameReports(known, command))
+      throw new CliRefusal(
+        'init_conflict',
+        `The setup already runs this command as "${known.name}" and reads another report or format from it. Nothing was changed. Give all reports of one command in its entry "${known.name}" under "evidence.stack.commands" in temrax.config.json.`,
+      );
+  }
   return {
     ...planned,
     commands,
@@ -1649,15 +1653,22 @@ async function stackSettings(
       );
     const setup = withAdded(planned, named);
     const added = withCommands(setup, [], { fromCaller: true });
-    // A notice goes when its own line, or another command for its folder, has been added.
-    const lines = options.values('--test-command');
-    const isCovered = ({ folder, reason }: TestsNotRun) =>
-      reason.includes('--test-command') &&
-      named.commands.some(
-        ({ cwd = '.' }, index) =>
-          cwd === folder ||
-          (reason.includes(lines[index]!) && reason.includes(`--test-folder ${shellWord(cwd)}`)),
-      );
+    // A notice goes when the finished plan holds its command, or one of the owner for the same program.
+    const automatic = found?.setup?.commands ?? [];
+    const own = setup.commands.filter((one) => !automatic.some((other) => sameCall(one, other)));
+    const runs = (command: TestCommandConfig) =>
+      setup.commands.some((other) => sameCall(other, command)) ||
+      own.some((other) => programOf(other) === programOf(command));
+    const isCovered = ({ reason }: TestsNotRun) =>
+      examplesIn(reason).some(({ words }) => {
+        try {
+          const example = namedCommands(parseOptions(words, COMMAND_OPTIONS), files);
+          return example?.commands.every(runs);
+        } catch (error) {
+          if (error instanceof CliRefusal) return false;
+          throw error;
+        }
+      });
     return {
       ...added,
       ...(kept === null
@@ -1960,7 +1971,12 @@ export async function init(
   const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
   const unplanned: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
-  const rawNotRun = stack === COMMAND_STACK && !team ? unplanned.map(asAddition) : unplanned;
+  const rawNotRun =
+    commands.length > 0 && !team
+      ? unplanned.map((item) => asAddition(item, `${temraxCommand('init')} --add`))
+      : stack === 'node' || stack === 'python' || commands.length > 0
+        ? unplanned.map(keepPlannedChecks)
+        : unplanned;
   const defaultSuiteSlots = Math.max(0, 20 - Math.min(selected.notCovered.length, 20));
   const nonLockCount = rawNotRun.filter((item) => !isLockNotice(item)).length;
   const allNotRun = nonLockCount > defaultSuiteSlots ? prioritizeNotRun(rawNotRun) : rawNotRun;

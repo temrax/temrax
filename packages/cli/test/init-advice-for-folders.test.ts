@@ -76,13 +76,13 @@ test('an example for a project in a folder works as it is printed, typed in the 
   assert.match(JSON.stringify(left.answer.notRun), /--test-reports stdout --test-folder svc/u);
   const printed = left.answer.notRun[0].reason.split('`')[1];
   const fresh = project(t, goFiles);
-  const configured = await fresh.init(...commandWords(printed.replace(/^temrax init /u, ''))!);
+  const configured = await fresh.init(...commandWords(printed)!);
   assert.equal(configured.exit, EXIT.passed, JSON.stringify(configured.answer));
   assert.deepEqual(
     fresh.commands().map(({ cwd, args }) => [cwd, args?.at(-1)]),
     [
-      ['svc', '.'],
       ['svc', './test/e2e/...'],
+      ['svc', '.'],
     ],
   );
   const saved = JSON.parse(readFileSync(join(fresh.folder, 'temrax.config.json'), 'utf8'));
@@ -140,10 +140,6 @@ test('a folder that an example names already counts from the project, whatever i
 });
 
 test('an example for a project inside another one names the whole way to it', async (t) => {
-  const go: Files = {
-    'svc/go.mod': 'module example.org/x\n',
-    'svc/x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
-  };
   const mix = 'defmodule A.MixProject do\nend\n';
   const manifest = (name: string) =>
     JSON.stringify({ name, scripts: { test: 'jest' }, devDependencies: { jest: '1.0.0' } });
@@ -176,21 +172,33 @@ test('an example for a project inside another one names the whole way to it', as
       },
     ],
   ] as [string, Files][]) {
-    const one = project(t, { ...go, ...files });
-    const { answer } = await one.init();
-    const { reason } =
-      answer.notRun.find((left: { folder: string }) => left.folder === folder) ?? {};
-    const example = /(?:--add )?(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(
-      reason ?? '',
-    )?.[0];
+    const { exit, answer } = await project(t, files).init();
+    // The JavaScript example explicitly asks for every suite in one setup.
+    const workspace = folder === 'web/my tools';
+    assert.equal(exit, workspace ? EXIT.passed : EXIT.refused);
+    if (!workspace) {
+      const mixed = await project(t, {
+        ...files,
+        'svc/go.mod': 'module example.org/x\n',
+        'svc/x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
+      }).init();
+      assert.equal(mixed.exit, EXIT.passed);
+      const left = mixed.answer.notRun.find((item: { folder: string }) => item.folder === folder);
+      assert.match(left.reason, /every check/u);
+      assert.doesNotMatch(left.reason, /--test-command|--test-folder/u);
+    }
+    const reason = workspace
+      ? answer.notRun.find((left: { folder: string }) => left.folder === folder)?.reason
+      : answer.message;
+    if (workspace) assert.match(reason, /every suite in one setup/u);
+    const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(reason ?? '')?.[0];
     assert.ok(example, `${folder}: ${JSON.stringify(answer)}`);
-    const fresh = project(t, { ...go, ...files });
+    const fresh = project(t, files);
     const typed = await fresh.init(...commandWords(example)!);
     assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);
-    // Typed first, the line keeps the suites of the automatic setup and adds this one.
     assert.deepEqual(
       fresh.commands().map(({ cwd }) => cwd),
-      [...one.commands().map(({ cwd }) => cwd), folder],
+      [folder],
     );
   }
 });

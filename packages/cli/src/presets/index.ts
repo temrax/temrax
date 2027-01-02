@@ -15,7 +15,7 @@ import * as elixir from './elixir.ts';
 import * as go from './go.ts';
 import * as java from './java.ts';
 import * as javascript from './javascript.ts';
-import { onlyNames } from './javascript-project.ts';
+import { EVERY_SUITE, onlyNames } from './javascript-project.ts';
 import * as php from './php.ts';
 import * as python from './python.ts';
 import * as ruby from './ruby.ts';
@@ -26,6 +26,7 @@ import {
   secondLanguageJsNoteForPythonAdapter,
 } from './second-language-js.ts';
 import * as swift from './swift.ts';
+import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
 import type { NotRun, Preset, PresetCommand } from './types.ts';
 
@@ -168,6 +169,67 @@ export function inFolder(text: string, folder: string): string {
     at = end;
   }
   return said + text.slice(from);
+}
+
+/** Setup assembled these examples from the covered commands and the missing suite. */
+export const combinedExamples = new WeakSet<TestsNotRun>();
+
+/** The examples of a text: where each begins, with the program or without it, and its options. */
+export function examplesIn(reason: string) {
+  const examples = [];
+  let after = 0;
+  for (const match of reason.matchAll(/(?:\btemrax init )?(?=--test-[a-z]+ )/gu)) {
+    if (match.index < after) continue;
+    const start = match.index + match[0].length;
+    const { options, end } = printedOptions(reason, start);
+    // Without a command in quotes the sentence speaks about the options.
+    if (!options.some(({ name, value }) => name === '--test-command' && /^["']/u.test(value)))
+      continue;
+    const words = options.flatMap(({ name, value }) => [name, commandWords(`x ${value}`)![1]!]);
+    examples.push({ from: match.index, start, end, options, words });
+    after = end;
+  }
+  return examples;
+}
+
+function changed(item: TestsNotRun, reason: string): TestsNotRun {
+  if (reason === item.reason) return item;
+  const next = { ...item, reason };
+  if (onlyNames.has(item)) onlyNames.add(next);
+  return next;
+}
+
+/** A complete init command for one omitted suite would replace the planned checks.
+ * Keep the preparation steps and option lists that explain how to combine suites. */
+export function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
+  const { reason } = item;
+  if (combinedExamples.has(item)) return item;
+  if (/every suite in one setup|keep all other project commands/u.test(reason)) return item;
+  let from = 0;
+  let kept = '';
+  for (const example of examplesIn(reason)) {
+    const quoted = reason[example.from - 1] === '`' && reason[example.end] === '`';
+    kept += reason.slice(from, quoted ? example.from - 1 : example.from);
+    kept +=
+      'one setup that includes these tests and every check already planned in temrax.config.json';
+    const variables = example.options.filter(({ name }) => name === '--test-environment');
+    if (variables.length)
+      kept += ' (include ' + variables.map(({ value }) => value).join(', ') + ')';
+    from = quoted ? example.end + 1 : example.end;
+  }
+  return changed(item, kept + reason.slice(from));
+}
+
+/** Beside a list of planned commands each example adds its own with `adding` and replaces nothing. */
+export function asAddition(item: TestsNotRun, adding: string): TestsNotRun {
+  const reason = item.reason.replace(`pass ${EVERY_SUITE} An example for this folder is `, 'run ');
+  let from = 0;
+  let said = '';
+  for (const example of examplesIn(reason)) {
+    said += `${reason.slice(from, example.from)}${adding} ${reason.slice(example.start, example.end)}`;
+    from = example.end;
+  }
+  return changed(item, said + reason.slice(from));
 }
 
 /** A refusal that prints no example still has to say where the command runs. */
