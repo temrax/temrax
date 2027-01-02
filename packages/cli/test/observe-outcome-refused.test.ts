@@ -258,3 +258,59 @@ test('a change keeps the work after the refusal of the one that stands on it', a
   );
   assert.equal(costsOf(lastReport()).none, 0);
 });
+
+test('a refused change merged by hand onto moved main is no longer refused, while an unmerged one stays refused', async (t) => {
+  const { repository, at, main, session, says, change, mark, landed, decided, lastReport, rows } =
+    delivering(t);
+  const merged = change('merged-by-hand', at('10:00'), main());
+  await mark(merged, '10:01', session(1));
+  decided(30, merged, '10:02', 'red');
+  const open = change('still-open', at('10:03'), main());
+  await mark(open, '10:04', session(2));
+  decided(31, open, '10:05', 'red');
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:03': 2 });
+
+  // Main moves with an unrelated change before the refused branch is merged by hand.
+  const other = change('unrelated', at('10:06'), main());
+  landed('Unrelated (#39)', '10:07', 'unrelated');
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state }) => [pullRequest, state]),
+    [
+      [30, 'refused'],
+      [31, 'refused'],
+    ],
+  );
+
+  // Person merges the refused branch onto moved main under a custom title (different tree than branch tip).
+  landed('Manual rebase merge', '10:08', 'merged-by-hand');
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state, usd }) => [pullRequest, state, usd]),
+    [[31, 'refused', priceOf(2)]],
+  );
+  // No amount disappears: the manually merged change's cost remains accounted for in none.
+  assert.equal(costsOf(lastReport()).none, priceOf(1));
+  assert.ok(other);
+});
+
+test('a gate-refused change fast-forwarded onto main by hand shows as not_verified with its cost', async (t) => {
+  const { repository, at, main, session, says, change, mark, decided, lastReport, rows } =
+    delivering(t);
+  const fast = change('ff-refused', at('10:00'), main());
+  await mark(fast, '10:01', session(1));
+  decided(40, fast, '10:02', 'red');
+  says(session(1), { '10:00': 1 });
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state, usd }) => [pullRequest, state, usd]),
+    [[40, 'refused', priceOf(1)]],
+  );
+
+  // Person fast-forwards main directly to the refused head without any PR number in the subject.
+  const head = git(fast, null, 'rev-parse', 'HEAD');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  assert.deepEqual(
+    (await rows()).map(({ pullRequest, state, usd }) => [pullRequest, state, usd]),
+    [[40, 'not_verified', priceOf(1)]],
+  );
+  assert.equal(costsOf(lastReport()).none, 0);
+});
