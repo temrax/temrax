@@ -204,7 +204,9 @@ then the API, then run the cart tests. Use the project's build that follows this
 The built-in Node adapter reads a plain `node --test` script. Keep that script intact. To run a
 build and tests together, use a separate script with the
 [command adapter](../design/test-commands.md#configuration) and preserve your existing review rules.
-The note itself changes no settings.
+The note itself changes no settings. Before running or reusing tests, Temrax also checks that
+workspace packages resolve inside the current checkout and stops with `workspace_outside_checkout`
+when a worktree resolves a package or parent `node_modules` outside the checkout.
 
 ## Excluded setups (refused at `temrax init`)
 

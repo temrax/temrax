@@ -123,6 +123,12 @@ preset your CI runs.
   `.venv/` must hold no Git-tracked files, be ignored by a **committed** `.gitignore`, point
   `pyvenv.cfg` `home` and interpreter links outside the checkout, and be unambiguous (activate one
   via `VIRTUAL_ENV`). Accepted environments appear in `pythonEnvironment`.
+- **`python_checkout_mismatch` or `workspace_outside_checkout`:** Temrax stops before running or
+  reusing tests when Python would import the project from another editable checkout or a stale
+  installed copy, a Node workspace package resolves outside this checkout (including through a
+  parent checkout's `node_modules` from a nested worktree), Composer's `vendor/` points outside
+  this checkout, or an active `go.work` selects a local module copy outside this checkout. Follow
+  the printed install or workspace command in this worktree and retry.
 - **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
   or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
   committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).

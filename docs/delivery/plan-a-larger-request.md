@@ -78,7 +78,8 @@ It must work on the desk's tablet. Sign-in is through the school account.
 
 Give `/temrax-spec` the text or path. It writes `docs/plan/PLAN.md` and commits with
 `Criterion none: only the plan`. It opens the `PLAN` pull request on GitHub or pushes the branch
-elsewhere. It reports how many numbered points have a place and waits for your yes before `temrax deliver`.
+elsewhere. It reports how many numbered points have a place, waits for your yes before `temrax deliver`,
+and after landing tells you the next step in a fresh conversation is `/temrax-define M1`.
 
 ```markdown
 # Plan: The gear desk lends and takes back equipment without the paper book
@@ -178,12 +179,14 @@ session with a provider that built none of the packages and run `/temrax-ship M1
 only have one provider, say so there in a fresh session, and the record says “same provider”. If the
 builders are unknown, the agent asks you once.
 
-The agent reads the original request, later changes and startup instructions first. It finishes
-its list before opening the plan, code, tests or reports. It records the commit, provider, date,
-number played, steps, expected and observed values and verdicts in `docs/plan/M1-ACCEPTANCE.md`.
-Each failed case becomes a new package in `docs/plan/M1.md` with that case as its `Check`.
-The agent records deliberate exclusions. Dropping a requirement needs your approval. An unplayed
-requirement stays open. Land the plan changes with `Criterion none: only the plan`.
+The agent checks open boxes and builders with `git grep` without opening `docs/plan/M1.md`, reads
+the original request, later changes and startup instructions first, and finishes its list before
+opening the plan, code, tests or reports. It records the commit, provider, date, number played,
+steps, expected and observed values and verdicts in `docs/plan/M1-ACCEPTANCE.md`. Each failed case
+becomes a new package in `docs/plan/M1.md` with that case as its `Check`. The agent records
+deliberate exclusions. Dropping a requirement needs your approval. An unplayed requirement stays
+open. When acceptance stops on a failure or a user-only check, it ends with the next command. Land
+the plan changes with `Criterion none: only the plan`.
 
 Once all packages have landed, run `/temrax-ship M1` in a fresh independent session. It replays
 only failed and unplayed cases and adds the new observations to the record. Both block acceptance

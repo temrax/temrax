@@ -45,7 +45,9 @@ out as a whole and listed under `notRun` as needing a built server image. When a
 in `go.work` and lists other tested `go.mod` folders
 under `notRun` in `temrax init`'s JSON output (tests setup left out). Go selects the workspace and
 the [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep workspace members
-inside the checkout; a module outside the checkout has no test command. Setup lists modules without
+inside the checkout; a module outside the checkout has no test command, and before running or
+reusing tests Temrax stops with `workspace_outside_checkout` if an active `go.work` selects a local
+module copy outside the current checkout. Setup lists modules without
 tracked tests in `notCovered` and continues with the other modules. Check the configured commands
 when adding or moving modules. If a configured module loses all its tests, verification blocks until
 the tests or `temrax.config.json` change. To select modules yourself, repeat these options for each
