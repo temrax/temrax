@@ -364,8 +364,9 @@ When verification stops delivery, the answer says where, why and what to do next
 
 - `stage` and `reason`, with `detail` for a stop before the tests ran
 - `failures`: each red step, for a step with tests also the first failed ones by name, cleaned
-  `reasons` (with ANSI colour codes stripped) when available, and in `details` an openable copy of
-  the report with their messages. A type check, a build, a format check and a lint have none of these.
+  `reasons` when available, and in `details` an openable copy of the report with their messages. A
+  type check, a build, a format check and a lint have none of these. XML reports with raw terminal
+  colour codes are refused; run tests without colours if a runner writes them.
 - `commands`: for project commands, `failed` lists tests, `reasons` gives available messages and
   `reports` names report files. `output` names the log of a failed or blocked command.
 - `hint` or `detail.hint` tells you what to do next.

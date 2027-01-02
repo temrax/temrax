@@ -124,14 +124,17 @@ preset your CI runs.
   `pyvenv.cfg` `home` and interpreter links outside the checkout, and be unambiguous (activate one
   via `VIRTUAL_ENV`). Accepted environments appear in `pythonEnvironment`. When an editable
   installation in the chosen Python environment points to another worktree or clone of the same
-  project whose tracked code differs, Temrax places this checkout's source folder on `PYTHONPATH`
-  instead of stopping (except under `-I`/`-E` or compiled editable builds; see
+  project whose tracked code differs, Temrax places this checkout's matching source subfolder (such
+  as `src/`, never the project root) after any project entries on `PYTHONPATH` instead of stopping
+  — when mapped via `.pth` or proven under `src/` by `top_level.txt` (flat project roots, `-I`/`-E`,
+  `conftest.py` path overrides and compiled editable builds stay unchanged; see
   [Python](../technologies/python.md)).
-- **`workspace_outside_checkout`:** Temrax stops before running or reusing tests when a Node
-  workspace package resolves outside this checkout (including through a parent checkout's
-  `node_modules` from a nested worktree), Composer's `vendor/` points outside this checkout, or an
-  active `go.work` selects a local module copy outside this checkout. Follow the printed install or
-  workspace command in this worktree and retry.
+- **`workspace_outside_checkout`:** Temrax stops before running or reusing tests when an importer's
+  Node workspace package resolves outside this checkout (following Node's `node_modules` lookup,
+  including from a nested worktree), Composer's default `vendor/` (for projects that autoload their
+  own classes) points outside this checkout, or the nearest `go.work` selects a local module copy
+  outside this checkout. Follow the printed install or workspace command in this worktree (for
+  example `yarn install --check-files` for Yarn 1) and retry.
 - **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
   or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
   committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
