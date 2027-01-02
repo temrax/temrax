@@ -87,25 +87,44 @@ test('setup examples are for projects with no planned checks', async (t) => {
       'Django',
       'python -m pytest',
     ],
+    [
+      'JavaScript',
+      {
+        'app/package.json': JSON.stringify({
+          name: 'app',
+          scripts: { test: 'FOO=$BAR jest' },
+          devDependencies: { jest: '29.0.0' },
+        }),
+        'app/package-lock.json': '{"lockfileVersion":3}',
+        'app/test/app.test.js': "test('ok', () => {});\n",
+      },
+      'shell syntax',
+      'npx --no-install jest',
+    ],
   ];
+  const service = Object.fromEntries(
+    Object.entries(go).map(([file, text]) => ['svc/' + file, text]),
+  );
   for (const [technology, files, step, command] of omitted) {
-    const mixed = project(t, { ...files, ...web });
+    const javascript = technology === 'JavaScript';
+    const folder = javascript ? 'app' : '.';
+    const mixed = project(t, { ...files, ...(javascript ? service : web) });
     const { exit, answer } = await mixed.init('--json');
     assert.equal(exit, 0, technology);
     assert.deepEqual(
       mixed.commands().map(({ cwd, tool }) => [cwd, tool]),
-      [['web', 'npm']],
+      [javascript ? ['svc', 'go'] : ['web', 'npm']],
     );
     const [left] = answer.notRun;
     assert.equal(left.technology, technology);
-    assert.equal(left.folder, '.');
+    assert.equal(left.folder, folder);
     assert.ok(left.reason.includes(step), left.reason);
     assert.match(left.reason, /every check/u);
     assert.doesNotMatch(JSON.stringify(answer), /--test-command "/u);
     mixed.shown();
     assert.equal((await mixed.init()).exit, 0, technology);
     const text = mixed.shown();
-    assert.ok(text.includes(technology + ' tests in "." do not run'), text);
+    assert.ok(text.includes(`${technology} tests in "${folder}" do not run`), text);
     assert.ok(text.includes(step), text);
     assert.match(text, /every check/u);
     assert.doesNotMatch(text, /--test-command "/u);
@@ -113,7 +132,9 @@ test('setup examples are for projects with no planned checks', async (t) => {
     const refused = await project(t, files).init();
     assert.equal(refused.exit, 3, technology);
     assert.ok(
-      refused.answer.message.includes('temrax init --test-command "' + command),
+      refused.answer.message.includes(
+        (javascript ? '' : 'temrax init ') + '--test-command "' + command,
+      ),
       refused.answer.message,
     );
     if (technology === 'Bazel')
