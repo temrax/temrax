@@ -1488,3 +1488,23 @@ test('a red answer leads to the failure: the message up to its error, and the wh
     assert.match(line.hint, /may still be running; Temrax does not end them\./u);
   }
 });
+
+test('a message with a picture of a control anywhere is not shown, and the sentence names the report copy', async (t) => {
+  const xml = suite(
+    `<testcase classname="c" name="late"><failure>${'x'.repeat(2000)}&#0;</failure></testcase>`,
+  );
+  const world = commandWorld(
+    t,
+    plan({ exit: 1, write: { 'target/a.xml': xml } }),
+    configuration([command()]),
+  );
+  const { line } = await world.verify();
+  const [answer] = line.commands;
+  assert.deepEqual(answer.reasons, [
+    {
+      index: 0,
+      name: 'c late',
+      reason: `[not shown: it holds control characters; report: ${answer.reports[0]}]`,
+    },
+  ]);
+});

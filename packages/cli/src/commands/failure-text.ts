@@ -12,11 +12,15 @@ export interface FailedReason {
 }
 
 // A report's reader shows a forbidden control character as its picture, U+2400 to U+241F. A
-// message or a name with even one such picture is not shown: the search for secrets could not read
-// it. So what is shown is always exactly what was searched.
+// message or a name with even one such picture is not shown, whatever the picture stands for: the
+// search for secrets cannot read it. So what is shown is always exactly what was searched.
 const CONTROL_PICTURE = /[\u2400-\u241f]/u;
-export const NOT_SHOWN = '[not shown: it holds control characters, read the report]';
-export const shownText = (text: string): string => (CONTROL_PICTURE.test(text) ? NOT_SHOWN : text);
+export const holdsControls = (text: string): boolean => CONTROL_PICTURE.test(text);
+/** The text itself, or for one with a control picture a sentence that names the report. */
+export const shownText = (text: string, report?: string): string =>
+  holdsControls(text)
+    ? `[not shown: it holds control characters${report === undefined ? '' : `; report: ${report}`}]`
+    : text;
 
 export const MAX_TEST_NAME_CHARS = 500;
 export const MAX_TEST_MESSAGE_LINES = 16;
@@ -96,9 +100,10 @@ export function firstLinesBounded(
   text: string,
   maxLines: number = MAX_TEST_MESSAGE_LINES,
   maxChars: number = MAX_TEST_MESSAGE_CHARS,
+  report?: string,
 ): string {
   if (maxLines <= 0 || maxChars <= 0) return '';
-  const lines = sanitizeLines(shownText(text));
+  const lines = sanitizeLines(shownText(text, report));
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
@@ -178,8 +183,8 @@ export function lastLinesBounded(
   return reversed.reverse().join('\n');
 }
 
-export function cleanName(name: string): string {
-  const stripped = stripControlSequences(shownText(name)).replaceAll('\n', ' ').trim();
+export function cleanName(name: string, report?: string): string {
+  const stripped = stripControlSequences(shownText(name, report)).replaceAll('\n', ' ').trim();
   const safe = hasFixedSecret([stripped]) || hasFixedSecret([name]) ? '[withheld]' : stripped;
   return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;
 }
@@ -190,7 +195,12 @@ export function cleanName(name: string): string {
  * cutoff, are omitted so `reasons` never describes cases excluded from `failed`.
  */
 export function formatFailureReasons(
-  entries: readonly { readonly index?: number; readonly name: string; readonly message: string }[],
+  entries: readonly {
+    readonly index?: number;
+    readonly name: string;
+    readonly message: string;
+    readonly report?: string;
+  }[],
   options: {
     readonly maxEntries?: number;
     readonly maxLinesPerTest?: number;
@@ -210,28 +220,31 @@ export function formatFailureReasons(
     )
     .slice(0, maxEntries);
   let early = KEPT_EARLY_CHARS;
-  const kept = told.map(({ message }) => {
+  const kept = told.map(({ message, report }) => {
     const first = firstLinesBounded(
       message,
       Math.min(maxLines, KEPT_LINES),
       Math.min(maxPerTest, KEPT_CHARS, early, free),
+      report,
     );
     early -= first.length;
     const later = firstLinesBounded(
       message,
       maxLines,
       Math.min(maxPerTest, KEPT_LATER_CHARS, free),
+      report,
     );
     const length = Math.max(first.length, later.length);
     free -= length;
     return length;
   });
   const out: FailedReason[] = [];
-  for (const [at, { index, name, message }] of told.entries()) {
-    const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, kept[at]! + free));
+  for (const [at, { index, name, message, report }] of told.entries()) {
+    const limit = Math.min(maxPerTest, kept[at]! + free);
+    const reason = firstLinesBounded(message, maxLines, limit, report);
     if (reason.length === 0) continue;
     free -= reason.length - kept[at]!;
-    out.push({ ...(index === undefined ? {} : { index }), name: cleanName(name), reason });
+    out.push({ ...(index === undefined ? {} : { index }), name: cleanName(name, report), reason });
   }
   return out;
 }

@@ -174,10 +174,10 @@ function keepReports(
   return kept;
 }
 
-export const shown = (values: readonly string[]) =>
+export const shown = (values: readonly string[], report?: string) =>
   values
     .slice(0, SHOWN)
-    .map(shownText)
+    .map((value) => shownText(value, report))
     .map((value) => (value.length > 500 ? `${value.slice(0, 500)}…` : value));
 
 /** Keeps at most `SHOWN` problems while preserving a Gradle missing-report diagnosis beyond the cap. */
@@ -324,21 +324,26 @@ export function watchCommands(
         const { failed, flaky, problems } = judged;
         if (index !== null)
           team?.counts.set(name, { passed: judged.passed, skipped: judged.skipped });
-        const reasons = formatFailureReasons(failures, { maxEntries: SHOWN });
+        const reports =
+          team || index === null || failedReports.length === 0
+            ? []
+            : keepReports(name, index, failedReports, folder);
+        // Where a text is not shown, the sentence names the one copy, or the folder that has them.
+        const report = reports.length > 1 ? folder : reports[0];
+        const reasons = formatFailureReasons(
+          failures.map((failure) => ({ ...failure, report })),
+          { maxEntries: SHOWN },
+        );
         const shownProblems = shownProblemsOf(problems);
         if (!team && index !== null && endedWithoutReport(index)) {
           const tail = lastLinesBounded(readOutputStreams(root, name, index).printed);
           if (tail.length > 0) shownProblems.push(tail);
         }
-        const reports =
-          team || index === null || failedReports.length === 0
-            ? []
-            : keepReports(name, index, failedReports, folder);
         return [
           {
             name,
             exit: index?.exit ?? null,
-            failed: shown(failed),
+            failed: shown(failed, report),
             ...(reasons.length === 0 ? {} : { reasons }),
             flaky: shown(flaky),
             problems: shownProblems,

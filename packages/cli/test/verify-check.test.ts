@@ -964,6 +964,30 @@ test('verify check handles built-in python adapter (missing tool refusal and pas
   }
 });
 
+test('verify check shows no text with a control character and keeps a copy of the report it names', async (t) => {
+  const { host, repository, lastJson } = setupRepo(t, {
+    'package.json': JSON.stringify({
+      name: 'red',
+      type: 'module',
+      scripts: { test: 'node --test' },
+    }),
+    'test/a.test.js': [
+      "import test from 'node:test';",
+      "test('coloured', () => { throw new Error('\\u001b[31mreal failure'); });",
+    ].join('\n'),
+  });
+  assert.equal(await run(['init', '--repository', repository], host), EXIT.passed);
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository], host),
+    EXIT.domainBlocked,
+  );
+  const [cmd] = lastJson().commands as { reasons: { reason: string }[] }[];
+  const path = /^\[not shown: it holds control characters; report: (.+)\]$/u.exec(
+    cmd!.reasons[0]!.reason,
+  )?.[1];
+  assert.match(readFileSync(path!, 'utf8'), /real failure/u);
+});
+
 test('verify check surfaces failing reasons on built-in node, fatal crashes, and working-tree .gitignore venvs', async (t) => {
   // 1. Built-in node red run must expose failing test name, error reason, saved output, and terminal detail.
   {

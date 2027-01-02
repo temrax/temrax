@@ -55,7 +55,7 @@ export async function rememberChecks(
     const names = (passed ? [] : [...failures, ...commands])
       .flatMap(({ failed = [] }) => failed)
       .filter((name) => typeof name === 'string')
-      .map(cleanName)
+      .map((name) => cleanName(name))
       .filter(Boolean);
     const ended = (host.now?.() ?? new Date()).toISOString();
     const first = names.slice(0, 1);
