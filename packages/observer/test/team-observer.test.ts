@@ -42,17 +42,18 @@ const event = {
   },
 } as const;
 const envelope = { schemaVersion: 1, sequence: 0, recordedAt: at, previous: null, event };
-const scope = {
-  observedAt: at,
-  stream,
-  predicate: defaultPredicate,
-  deliveries: ['one', 'two'].map((delivery) => ({
-    delivery,
-    merges: [
-      { delivery, commit: 'a'.repeat(40), tree: 'b'.repeat(40), mergedAt: at, pullRequest: 1 },
-    ],
-  })),
-} as const;
+const scopeAt = (mergedAt: string) =>
+  ({
+    observedAt: at,
+    stream,
+    predicate: defaultPredicate,
+    deliveries: ['one', 'two'].map((delivery) => ({
+      delivery,
+      merges: [
+        { delivery, commit: 'a'.repeat(40), tree: 'b'.repeat(40), mergedAt, pullRequest: 1 },
+      ],
+    })),
+  }) as const;
 
 test('the private envelope binds the exact older reading and never substitutes a missing account', () => {
   const observation = intervention({ note: 'private note' });
@@ -148,6 +149,7 @@ const exact = (total: string, deliveries: number, perDelivery: string) => ({
 test('two journal refs share the predicate and one denominator per delivery, with a missing-person twin', async (t) => {
   const root = world(t);
   const layout = streamLayout(root, settings(), stream);
+  const verifiedAt = '2029-12-31T23:59:59.999Z';
   const facts = ['one', 'two'].flatMap((delivery) => {
     const base = {
       context: { ...context, delivery: deliveryId(delivery) },
@@ -169,6 +171,7 @@ test('two journal refs share the predicate and one denominator per delivery, wit
       },
       {
         ...base,
+        occurredAt: verifiedAt,
         kind: 'verification_outcome',
         eventId: hash(delivery + '-run'),
         payload: { status: 'passed', complete: true, gateValid: true },
@@ -190,6 +193,14 @@ test('two journal refs share the predicate and one denominator per delivery, wit
   const first = [event, other, ...facts].map((item) => JSON.stringify(item));
   await teamJournal(layout, at, 'First', [], first);
   const journal = await teamJournal(layout, at, 'Second', [], [JSON.stringify(second)]);
+  // Shared outcomes carry no decision. Only an earlier second establishes the order.
+  assert.deepEqual(teamReport(journal, scopeAt(verifiedAt)).team, {
+    state: 'unknown',
+    deliveries: 0,
+    total: null,
+    perDelivery: null,
+  });
+  const scope = scopeAt(at);
   const report = teamReport(journal, scope);
   assert.deepEqual(report.team, exact('11.000000000', 2, '5.500000000'));
   assert.deepEqual(

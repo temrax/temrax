@@ -4,6 +4,7 @@ import { readObserverEvent } from '@temrax/schema/observer-event';
 import type { DeliveryProof } from '@temrax/schema/governance';
 import * as observer from '../src/index.ts';
 import { git, MAIN, toy } from './support/deliveries.ts';
+import { reviewRound, sha256 } from './support/events.ts';
 
 const at = (minute: number) => '2026-01-02T10:' + String(minute).padStart(2, '0') + ':00.000Z';
 const verify = '2'.repeat(64);
@@ -55,6 +56,83 @@ function handoff(t: TestContext, extra: boolean, count = 1, criteriaFirst = fals
   const read = () => observer.readMainLine(repository, { main: MAIN, idPattern: null }, [decision]);
   return { repo, read, record, rev, head };
 }
+
+test('only the decision identifies the green run in the second of a squash', async (t) => {
+  const { repo, record, read, rev, head } = handoff(t, false);
+  const { base } = record.subject;
+  const landed = repo.squash('feature', at(5), 'Update stock (#7)');
+  const landing = (await read()).merges[0]!;
+  const plain = (await observer.readMainLine(repo.repository, { main: MAIN, idPattern: null }))
+    .merges[0]!;
+  assert.equal(plain.decision, undefined);
+  git(repo.repository, at(5), 'commit', '--allow-empty', '-qm', 'Later work');
+  const empty = rev('HEAD');
+  repo.write(at(5), 'stock', '3\n', 'Change after landing');
+  const changed = rev('HEAD');
+  repo.write(at(5), 'stock', '2\n', 'Restore the same files');
+  const restored = rev('HEAD');
+  const facts = { delivery: '7', merges: [plain] };
+  const reviews = reviewRound(3, '7', at(4), base, head);
+  const run = (candidate: string, occurredAt: string, status = 'passed') =>
+    readObserverEvent(
+      JSON.stringify({
+        schemaVersion: 2,
+        kind: 'verification_outcome',
+        stream: 'operational',
+        occurredAt,
+        observedAt: at(6),
+        eventId: sha256(candidate + occurredAt + status),
+        source: {
+          adapter: 'verify-result',
+          adapterVersion: 1,
+          formatVersion: '1',
+          clientVersion: null,
+        },
+        context: { delivery: '7', client: 'verify' },
+        payload: {
+          candidate,
+          tree: rev(candidate + '^{tree}'),
+          base,
+          run: sha256(occurredAt + candidate),
+          mode: 'required',
+          complete: true,
+          gateValid: true,
+          status,
+        },
+      }),
+    );
+  const red = run(head, at(4), 'failed');
+  for (const candidate of [head, landed, empty, changed, restored]) {
+    for (const time of [at(5), '2026-01-02T10:05:00.731Z']) {
+      const tied = run(candidate, time);
+      assert.deepEqual(
+        observer.defaultPredicate.judge(facts, [red, tied, ...reviews]).reasons,
+        ['verification_not_green'],
+        candidate,
+      );
+    }
+  }
+  const tied = run(head, at(5));
+  assert.deepEqual(observer.defaultPredicate.judge(facts, [tied, ...reviews]).reasons, [
+    'verification_missing',
+    'review_missing',
+  ]);
+  assert.equal(
+    observer.defaultPredicate.judge({ delivery: '7', merges: [landing] }, [tied, ...reviews])
+      .checked,
+    true,
+  );
+  const rerun = { ...record, verify: '8'.repeat(64) };
+  const proofFor = (...proofs: (typeof record)[]) =>
+    observer.landingProof(landing, {
+      proofs,
+      heads: new Map([[landed, head]]),
+      since: at(2),
+      unreadable: false,
+    });
+  assert.equal(proofFor(rerun)?.state, 'open');
+  assert.deepEqual(proofFor(rerun, record), { state: 'verified', record });
+});
 
 for (const extra of [false, true]) {
   const name = extra ? 'after one more criterion in an empty commit' : 'as handed over';

@@ -91,21 +91,28 @@ const green = (run: Verification) =>
   run.payload.complete === true &&
   run.payload.gateValid === true;
 
-// The last verification before the merge must be green. One without time cannot be placed before
-// the merge, so it never makes a delivery checked; a red one without time could have been the last,
-// so it leaves the order unknown.
+// Only a decision bound to the landing identifies what the gate accepted. In the fallback,
+// Git's whole second cannot distinguish the original run from a rerun on the same head.
+function orderOf(at: string | null, mergedAt: number) {
+  if (at === null) return 'unknown';
+  const run = Math.floor(instant(at) / 1000);
+  const landing = Math.floor(mergedAt / 1000);
+  return run < landing ? 'before' : run > landing ? 'after' : 'unknown';
+}
+
+// A red with no known order might have been the last verification before the merge.
 function verificationReasons(mergedAt: number, own: readonly Verification[]) {
-  const runs = own.filter(
-    (event) => event.occurredAt !== null && instant(event.occurredAt) <= mergedAt,
-  );
+  const runs = own.filter((event) => orderOf(event.occurredAt, mergedAt) === 'before');
   if (runs.length === 0) return ['verification_missing'] as const;
   const last = lastByTime(runs)!;
   if (!last.every(green))
     return last.some(green)
       ? (['verification_order_unknown'] as const)
       : (['verification_not_green'] as const);
-  const untimedRed = own.some((event) => event.occurredAt === null && !green(event));
-  return untimedRed ? (['verification_order_unknown'] as const) : [];
+  const unorderedRed = own.some(
+    (event) => !green(event) && orderOf(event.occurredAt, mergedAt) === 'unknown',
+  );
+  return unorderedRed ? (['verification_order_unknown'] as const) : [];
 }
 
 type Review = Pick<Extract<TeamEvent, { kind: 'review_outcome' }>, 'occurredAt' | 'payload'> & {
@@ -207,8 +214,7 @@ function landedEvidence(facts: DeliveryFacts, events: readonly ObserverEvent[]) 
     const tree = event.schemaVersion === 2 ? event.payload.tree : null;
     if (tree === null ? candidate !== merge.commit : tree !== merge.tree) continue;
     runs.push(event);
-    if (event.occurredAt && instant(event.occurredAt) <= instant(merge.mergedAt))
-      heads.add(candidate);
+    if (orderOf(event.occurredAt, instant(merge.mergedAt)) === 'before') heads.add(candidate);
   }
   // The router projection has no head. Its stored verdict binds the same result to one.
   const reviews = own.filter((event) => event.kind === 'review_outcome');
