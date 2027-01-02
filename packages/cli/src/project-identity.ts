@@ -67,7 +67,7 @@ export async function projectIdentity(
     const local = program ? await localGithubSite(repository, program) : null;
     if (!local) {
       site = { host: publicHost, name: null };
-      origin = null;
+      origin = program ? await hostedOrigin(repository, program) : null;
     } else if (local.host === publicHost) {
       const parsed = await originProject(repository, program);
       site = { host: publicHost, name: parsed.github };

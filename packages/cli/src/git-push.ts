@@ -2,7 +2,7 @@
 // Runs `ls-remote` and conditional `--force-with-lease` push from a disposable bare repository
 // that borrows objects via `objects/info/alternates`, never reading the checkout's `.git/config`
 // or running repository or global hooks.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import {
   mkdirSync,
   readdirSync,
@@ -522,7 +522,6 @@ export function pushTransportArgs(
   ];
 }
 
-const TRANSPORT_MAX_BUFFER = 16 * 1024 * 1024;
 const WINDOWS_REMOVE_RETRIES = 5;
 const WINDOWS_REMOVE_RETRY_MS = 50;
 const TRANSIENT_REMOVE_CODES: ReadonlySet<string> = new Set([
@@ -532,47 +531,9 @@ const TRANSIENT_REMOVE_CODES: ReadonlySet<string> = new Set([
   'EACCES',
 ]);
 
-function terminateProcessTree(
-  pid: number | undefined,
-  env: NodeJS.ProcessEnv,
-  fallbackKill: () => void,
-): void {
-  if (pid === undefined) {
-    fallbackKill();
-    return;
-  }
-  if (process.platform === 'win32') {
-    const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? process.env.SystemRoot;
-    if (systemRoot) {
-      try {
-        execFileSync(
-          join(systemRoot, 'System32', 'taskkill.exe'),
-          ['/pid', String(pid), '/t', '/f'],
-          {
-            env: { SystemRoot: systemRoot },
-            windowsHide: true,
-            stdio: 'ignore',
-            timeout: 5_000,
-          },
-        );
-        return;
-      } catch {
-        // Fall through to killing the direct child when taskkill fails or the process already ended.
-      }
-    }
-    fallbackKill();
-    return;
-  }
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch {
-    fallbackKill();
-  }
-}
-
 /**
- * Best-effort cleanup of a disposable transport folder. On Windows, brief kernel handle rundown
- * after stopping a Git/SSH child tree can transiently raise EPERM/EBUSY/ENOTEMPTY.
+ * Best-effort cleanup of a disposable transport folder. On Windows, a timed-out Git/SSH child or
+ * brief kernel handle rundown can transiently hold the temporary folder and raise EPERM/EBUSY.
  */
 export function removeDisposableFolder(folder: string): void {
   const retries = process.platform === 'win32' ? WINDOWS_REMOVE_RETRIES : 0;
@@ -597,66 +558,29 @@ export function gitPushCommand(git: string): GitPushRunner {
   return {
     run(invocation) {
       return new Promise((resolve) => {
-        const child = spawn(git, invocation.args, {
-          cwd: invocation.cwd,
-          env: invocation.env,
-          windowsHide: true,
-          detached: process.platform !== 'win32',
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-        const stdoutChunks: Buffer[] = [];
-        const stderrChunks: Buffer[] = [];
-        let stdoutBytes = 0;
-        let stderrBytes = 0;
-        let aborted = false;
-        let settled = false;
-
-        const stopTree = () => {
-          if (aborted) return;
-          aborted = true;
-          terminateProcessTree(child.pid, invocation.env, () => {
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // Already exited.
+        const child = execFile(
+          git,
+          invocation.args,
+          {
+            cwd: invocation.cwd,
+            env: invocation.env,
+            timeout: invocation.timeoutMs,
+            maxBuffer: 16 * 1024 * 1024,
+            windowsHide: true,
+            encoding: 'utf8',
+          },
+          (error, stdout, stderr) => {
+            if (error && (typeof error.code !== 'number' || error.signal)) {
+              resolve({ exit: null, stdout: stdout ?? '', stderr: stderr ?? '' });
+              return;
             }
-          });
-        };
-
-        const finish = (exit: number | null) => {
-          if (settled) return;
-          settled = true;
-          if (timer !== undefined) clearTimeout(timer);
-          resolve({
-            exit,
-            stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-            stderr: Buffer.concat(stderrChunks).toString('utf8'),
-          });
-        };
-
-        const timer =
-          invocation.timeoutMs > 0 ? setTimeout(stopTree, invocation.timeoutMs) : undefined;
-
-        child.stdout?.on('data', (chunk: Buffer) => {
-          stdoutBytes += chunk.length;
-          if (stdoutBytes > TRANSPORT_MAX_BUFFER) {
-            stopTree();
-            return;
-          }
-          stdoutChunks.push(chunk);
-        });
-        child.stderr?.on('data', (chunk: Buffer) => {
-          stderrBytes += chunk.length;
-          if (stderrBytes > TRANSPORT_MAX_BUFFER) {
-            stopTree();
-            return;
-          }
-          stderrChunks.push(chunk);
-        });
-        child.on('error', () => finish(null));
-        child.on('close', (code, signal) => {
-          finish(aborted || signal !== null || typeof code !== 'number' ? null : code);
-        });
+            resolve({
+              exit: typeof error?.code === 'number' ? error.code : 0,
+              stdout: stdout ?? '',
+              stderr: stderr ?? '',
+            });
+          },
+        );
         child.stdin?.on('error', () => undefined);
         child.stdin?.end();
       });
