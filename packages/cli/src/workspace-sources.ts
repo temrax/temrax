@@ -249,23 +249,20 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     const members = installed.filter((name) => wanted.has(name) && !explicitPath(manifest, name));
     for (const name of installed) missing.delete(name);
     if (!members.length) continue;
+    // On Windows a relative package link behind a junction can resolve from
+    // the junction's spelling. Node imports it from the actual directory.
+    const directory = await realpath(modules).catch(() => null);
     const links = await Promise.all(
       members.map(async (name) => ({
         name,
-        target: await realpath(join(modules, name)).catch(() => null),
+        target: await realpath(join(directory ?? modules, name)).catch(() => null),
       })),
     );
-    let localInstallation: boolean | undefined;
+    const localInstallation = directory !== null && isInside(checkout, directory);
     for (const { name, target } of links) {
       if (!target || target === checkout || isInside(checkout, target)) continue;
       // A shared store is fine only through this checkout's own installation.
-      if (target.split(sep).includes('node_modules')) {
-        localInstallation ??= await realpath(modules).then(
-          (path) => isInside(checkout, path),
-          () => false,
-        );
-        if (localInstallation) continue;
-      }
+      if (localInstallation && target.split(sep).includes('node_modules')) continue;
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const install =
         typeof manager === 'string'

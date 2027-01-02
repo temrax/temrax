@@ -272,6 +272,23 @@ test('pnpm accepts a registry version of a member in the global virtual store', 
   await check();
 });
 
+test('pnpm resolves a relative member link from the actual node_modules directory', async (t) => {
+  const { root, repository, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\ninjectWorkspacePackages: true\n",
+    'packages/price/index.js': 'module.exports = 999;',
+  });
+  writeFileSync(join(other, 'index.js'), 'module.exports = 125;');
+  const shared = join(root, 'other', 'packages/cart/node_modules');
+  const member = join(shared, pkg);
+  mkdirSync(dirname(member), { recursive: true });
+  symlinkSync(join('..', '..', '..', 'price'), member, 'dir');
+  link(join(repository, 'packages/cart/node_modules'), shared);
+  const load = createRequire(join(repository, 'packages/cart/cart.test.cjs'));
+  assert.equal(load(pkg), 125);
+  await assert.rejects(check(), /shop\/price.*packages\/cart.*pnpm install/u);
+});
+
 test('pnpm follows a shared node_modules through to the other worktree source', async (t) => {
   const { repository, root, other, link, check } = shop(t, {
     'package.json': '{}',
