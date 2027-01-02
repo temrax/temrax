@@ -190,9 +190,11 @@ case as its `Check`. The agent records deliberate exclusions. Dropping a require
 approval. An unplayed requirement stays open. When acceptance stops on a failure or a user-only
 check, it ends with the next command. Land the plan changes with `Criterion none: only the plan`.
 
-Once all packages have landed, run `/temrax-ship M1` in a fresh independent session. It replays
-only failed and unplayed cases and adds the new observations to the record. Both block acceptance
-until they hold or you explicitly drop them. When every required case holds, replace the open box
+Once all packages have landed, run `/temrax-ship M1` in a fresh independent session. It finds the
+record and replays only failed and unplayed cases and what the repairs touched. It adds the replay
+below with its commit, provider and date, and leaves the earlier observations as they are. The
+latest verdict of each case counts. Failed and unplayed cases block acceptance until they hold or
+you explicitly drop them. When every required case holds, replace the open box
 (or add it below the milestone title if an older plan has none) with
 `- [x] accepted: <provider>, <commit>, <n> of <m> played`.
 

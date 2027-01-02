@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -458,4 +458,37 @@ test('readReportHistory follows the landed line across fast-forward merges of ma
     ),
   };
   await assert.rejects(readReportHistory(repo.repository, injectedLine, groups), TypeError);
+});
+
+test('the size of a landing comes from its two commits, whatever the working tree holds', async (t) => {
+  const repo = toy(t);
+  const { repository } = repo;
+  const prices = (fee: number) =>
+    Array.from({ length: 20 }, (_, at) => `price ${at === 7 ? fee : at}\n`).join('');
+  repo.write('2026-01-01T01:00:00Z', 'fee.js', prices(7), 'prices');
+  const base = head(repository);
+  repo.write('2026-01-01T02:00:00Z', 'fee.js', prices(9), 'another fee');
+  const landed = head(repository);
+  // Both readers: the range as Git logs it, and the pairs along the landed line.
+  const sizes = async () => {
+    const ranged = await readProcessHistory(repository, { base, tip: landed }, groups);
+    const merge = { commit: landed, base, mergedAt: '2026-01-01T02:00:00.000Z' };
+    const line = [{ ...merge, tree: 'b'.repeat(40), named: true }];
+    const merges = [{ ...merge, delivery: '1', tree: 'b'.repeat(40), pullRequest: 1 }];
+    const paired = await readReportHistory(repository, { merges, landings: [merge], line }, groups);
+    return [ranged.at(-1)!.size, paired.history.at(-1)!.size];
+  };
+  const size = { files: 1, additions: 1, deletions: 1 };
+  assert.deepEqual(await sizes(), [size, size]);
+  // What core.autocrlf=true leaves on Windows: CRLF in the folder, LF in the commits, a clean status.
+  const path = join(repository, 'fee.js');
+  writeFileSync(path, prices(9).replaceAll('\n', '\r\n'));
+  // Git trusts only a file that is older than its index.
+  utimesSync(path, 1_700_000_000, 1_700_000_000);
+  git(repository, null, '-c', 'core.autocrlf=true', 'add', 'fee.js');
+  assert.equal(git(repository, null, 'diff', '--cached', '--name-only'), '');
+  assert.deepEqual(await sizes(), [size, size]);
+  // A later landing says how Git shows such files. The size of this one stays.
+  repo.write('2026-01-01T03:00:00Z', '.gitattributes', '*.js -diff\n', 'hide prices in diffs');
+  assert.deepEqual(await sizes(), [size, size]);
 });

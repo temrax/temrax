@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -27,7 +27,7 @@ import {
   KEEPER_SCRIPT,
 } from '../../packages/supervisor/src/windows/runtime-pin.ts';
 import { zigArchive } from '../linux-keeper.ts';
-import { compareDeclarations } from '../build-package.ts';
+import { compareDeclarations, copyPackageFiles } from '../build-package.ts';
 import { builtTarget } from '../built-package-hooks.ts';
 import {
   installedProblems,
@@ -1073,6 +1073,22 @@ test('a supervisor tarball needs each Linux target and its pinned bytes', (t) =>
   }
 });
 
+test('the release expects every file the CLI build copies and no other scripts', (t) => {
+  const directory = join(scratch(t), 'cli');
+  const output = join(directory, 'dist');
+  mkdirSync(join(directory, 'src/ui/page'), { recursive: true });
+  for (const file of ['ui/page/index.html', 'conda-owner.js', 'unrelated.js'])
+    writeFileSync(join(directory, 'src', file), 'fixture');
+  copyPackageFiles(directory, output);
+  const copied = readdirSync(output, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(directory, join(entry.parentPath, entry.name)).split(sep).join('/'));
+  assert.ok(copied.includes('dist/src/conda-owner.js'));
+  assert.ok(!copied.includes('dist/src/unrelated.js'));
+  const expected = expectedFiles(directory, fixturePackage('cli').manifest);
+  assert.deepEqual(compareFiles(['package.json', ...copied], expected), []);
+});
+
 test('the shipped file list is derived from the sources, and the packed list must equal it', (t) => {
   const source = sourcePackage(t);
   assert.deepEqual(expectedFiles(source.directory, source.manifest), EXPECTED);
@@ -1312,6 +1328,7 @@ test('the packed CLI ships a node binary named temrax', (t) => {
   const files = [
     'dist/LICENSE',
     'dist/NOTICE',
+    'dist/src/conda-owner.js',
     'dist/src/main.d.ts',
     'dist/src/main.js',
     'package.json',

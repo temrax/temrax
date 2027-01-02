@@ -43,7 +43,7 @@ const nonExampleIgnoredPath =
   /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|samples?|docs|testdata)\//u;
 const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
 const exampleSubpackageManifest = /^(examples?)\/(.+)\/(?:pyproject\.toml|setup\.py)$/u;
-const pythonPackageSection =
+export const pythonPackageSection =
   /^\s*\[(?:project|build-system|tool\.(?:poetry|flit|hatch\.build|setuptools|maturin|pdm))(?:\.|\])/mu;
 
 const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
@@ -552,6 +552,20 @@ function parseListOption(raw: string | undefined, isToml: boolean): readonly str
   const trimmed = raw.trim();
   if (isToml && trimmed.startsWith('[')) return parseTomlStringArray(trimmed).filter(Boolean);
   return (isToml ? unquoteTomlString(trimmed) : trimmed).split(/\s+/u).filter(Boolean);
+}
+
+export function hasSetupProjectName(manifest: string): boolean {
+  return Boolean(extractIniSection(manifest, ['metadata'])?.get('name')?.trim());
+}
+
+export function pythonProjectName(manifest: string) {
+  const name = extractTomlSection(manifest, ['project', 'tool.poetry'])?.get('name');
+  return (
+    name &&
+    unquoteTomlString(name)
+      .toLowerCase()
+      .replace(/[-_.]+/gu, '-')
+  );
 }
 
 function parseAddoptsOption(raw: string | undefined, isToml: boolean): readonly string[] {
