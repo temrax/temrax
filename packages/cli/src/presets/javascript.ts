@@ -3881,6 +3881,17 @@ function noteScript(notRun: NotRun[], scope: string, key: string, reason: string
   notRun.push(aboutScript([key], { folder: scope, file: manifestPath(scope), reason }));
 }
 
+const grouped = new WeakMap<NotRun, readonly NotRun[]>();
+
+/** Keep the original single-script wording available when a saved plan runs part of a group. */
+export function missingScripts(note: NotRun, runs: (key: string) => boolean): NotRun[] {
+  const entries = (grouped.get(note) ?? [note]).filter((item) =>
+    keysOfNote(item).some((key) => !runs(key)),
+  );
+  shareSentences(entries);
+  return entries;
+}
+
 /** Scripts of one package with the same sentence share it. Watch scripts keep their own. */
 function shareSentences(notRun: NotRun[]): void {
   const places = new Map<string, number>();
@@ -3895,7 +3906,10 @@ function shareSentences(notRun: NotRun[]): void {
       const all = [...keysOfNote(notRun[place]!), ...keys];
       const names = all.map((key) => `"${key}"`).join(', ');
       const reason = `${before.replace(/^has a /u, 'has ')}${names} scripts${after}`;
-      notRun[place] = aboutScript(all, { ...entry, reason });
+      const previous = notRun[place]!;
+      const combined = aboutScript(all, { ...entry, reason });
+      grouped.set(combined, [...(grouped.get(previous) ?? [previous]), entry]);
+      notRun[place] = combined;
     }
   }
 }

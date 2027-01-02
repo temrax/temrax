@@ -324,3 +324,153 @@ test('an uncovered folder names each language even when only one has a conventio
   assert.match(shown, /Python tests in "tools\/tests"/u);
   assert.match(shown, /JavaScript tests in "tools\/tests"/u);
 });
+
+function savePlan(p: ReturnType<typeof project>, commands: unknown[]) {
+  const plan = JSON.parse(p.config());
+  plan.schemaVersion = 10;
+  plan.evidence.stack = { adapter: 'command', commands };
+  const text = JSON.stringify(plan, null, 4) + '\n';
+  p.add('temrax.config.json', text);
+  return text;
+}
+
+function check(name: string, tool: string, args: string[]) {
+  return { name, tool, args, format: 'junit-xml', reports: [{ files: `{reports}/${name}.xml` }] };
+}
+
+for (const prefix of ['', 'packages/ui/']) {
+  test(`a saved plan still names the separate script in ${prefix || 'the root'} until it runs there`, async (t) => {
+    const p = project(t, {
+      ...(prefix
+        ? {
+            'package.json': '{"private":true,"workspaces":["packages/*"]}',
+            'packages/api/package.json': '{"name":"api","scripts":{"test":"node --test"}}',
+            'packages/api/api.test.js': '',
+          }
+        : {}),
+      [prefix + 'package.json']: JSON.stringify({
+        name: 'ui',
+        scripts: {
+          test: 'node --test smoke.test.js',
+          'test:unit': 'node --test unit.test.js',
+          'test:e2e': 'npm run prepare-fixture && node --test e2e.test.js',
+          'prepare-fixture': 'node fixture.js',
+        },
+      }),
+      [prefix + 'smoke.test.js']: '',
+      [prefix + 'unit.test.js']: '',
+      [prefix + 'e2e.test.js']: '',
+      [prefix + 'fixture.js']: '',
+    });
+    const first = await p.setup();
+    assert.match(first.shown, /"test:e2e"/u);
+    const commands = JSON.parse(p.config()).evidence.stack.commands;
+    const script = [
+      'run',
+      'test:e2e',
+      '--',
+      '--test-reporter=junit',
+      '--test-reporter-destination={reports}/checkout.xml',
+    ];
+    const custom = savePlan(p, [
+      ...commands,
+      check(
+        'checkout',
+        'npm',
+        prefix ? ['--workspace=api', ...script] : ['run', 'test:unit', ...script.slice(2)],
+      ),
+    ]);
+    const again = await p.setup();
+    assert.deepEqual(again.answer.notRun, first.answer.notRun);
+    assert.match(again.shown, /"test:e2e"/u);
+    assert.equal(p.config(), custom);
+    const complete = savePlan(p, [
+      ...commands,
+      check('checkout', 'npm', prefix ? ['--workspace=ui', ...script] : script),
+    ]);
+    assert.equal((await p.setup()).answer.notRun, undefined);
+    assert.equal(p.config(), complete);
+  });
+}
+
+test('a hand-written pytest plan repeats the omitted Makefile suite until explicitly selected', async (t) => {
+  const p = project(t, {
+    'pyproject.toml': '[tool.pytest.ini_options]\ntestpaths = ["tests"]\njunit_family = "xunit1"\n',
+    Makefile:
+      'test:\n\tpython -m pytest tests\ntest-integration:\n\tpython -m pytest integration\n',
+    'tests/test_cart.py': 'def test_cart(): pass\n',
+    'integration/test_pay.py': 'def test_pay(): pass\n',
+  });
+  const first = await p.setup();
+  assert.equal(first.answer.notRun[0].folder, 'integration');
+  const plan = (...paths: string[]) =>
+    savePlan(p, [
+      check('python', 'python', ['-m', 'pytest', ...paths, '--junitxml={reports}/python.xml']),
+    ]);
+  const custom = plan('tests');
+  const again = await p.setup();
+  assert.deepEqual(again.answer.notRun, first.answer.notRun);
+  assert.match(again.shown, /integration/u);
+  assert.equal(p.config(), custom);
+  plan('tests', '-k', 'integration');
+  assert.deepEqual((await p.setup()).answer.notRun, first.answer.notRun);
+  const complete = plan('tests', 'integration');
+  assert.equal((await p.setup()).answer.notRun, undefined);
+  assert.equal(p.config(), complete);
+});
+
+test('covering part of a group leaves only the other script named', async (t) => {
+  const p = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'node --test smoke.test.js',
+        'test:unit': 'node --test unit.test.js',
+        'test:first': 'npm run prepare && node --test first.test.js',
+        'test:second': 'npm run prepare && node --test second.test.js',
+        prepare: 'node fixture.js',
+      },
+    }),
+    'fixture.js': '',
+    'smoke.test.js': '',
+    'unit.test.js': '',
+    'first.test.js': '',
+    'second.test.js': '',
+  });
+  const first = await p.setup();
+  assert.match(first.shown, /"test:first", "test:second" scripts/u);
+  savePlan(p, [
+    ...JSON.parse(p.config()).evidence.stack.commands,
+    check('first', 'npm', [
+      'run',
+      'test:first',
+      '--',
+      '--test-reporter=junit',
+      '--test-reporter-destination={reports}/first.xml',
+    ]),
+  ]);
+  const again = await p.setup();
+  assert.match(again.shown, /a separate "test:second" script/u);
+  assert.doesNotMatch(again.shown, /"test:first"/u);
+});
+
+test('a Makefile limiting pytest to unit tests does not limit an unrestricted saved command', async (t) => {
+  const p = project(t, {
+    'pyproject.toml': '[tool.pytest.ini_options]\njunit_family = "xunit1"\n',
+    Makefile: 'test:\n\tpython -m pytest tests/unit_tests\n',
+    'tests/unit_tests/test_cart.py': 'def test_cart(): pass\n',
+    'tests/integration_tests/test_pay.py': 'def test_pay(): pass\n',
+  });
+  const first = await p.setup();
+  assert.equal(first.answer.notRun[0].file, 'Makefile');
+  savePlan(p, [
+    check('python', 'python', [
+      '-m',
+      'pytest',
+      'tests/unit_tests',
+      '--junitxml={reports}/python.xml',
+    ]),
+  ]);
+  assert.deepEqual((await p.setup()).answer.notRun, first.answer.notRun);
+  savePlan(p, [check('python', 'python', ['-m', 'pytest', '--junitxml={reports}/python.xml'])]);
+  assert.equal((await p.setup()).answer.notRun, undefined);
+});
