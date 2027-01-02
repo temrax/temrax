@@ -7,16 +7,9 @@ import { commands } from '../src/presets/go.ts';
 import { makeRepository } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
-const source = 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n';
+import { source, modules as files } from './support/init-advice-examples.ts';
 
 test('following the Go suite advice keeps unit tests in this and later modules', async (t) => {
-  const files = {
-    'go.mod': 'module example.com/demo\n',
-    'unit/main_test.go': source,
-    'e2e/main_test.go': source,
-    'more tools/go.mod': 'module example.com/tools\n',
-    'more tools/main_test.go': source,
-  };
   const { root, host, lines } = makeHost(t);
   const repo = makeRepository(root, files);
   const advice = commands({

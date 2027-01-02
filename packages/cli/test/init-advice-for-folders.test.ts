@@ -11,27 +11,10 @@ import { git } from './support/gate-world.ts';
 import { project } from './support/init-project.ts';
 import type { Files } from './support/test-command.ts';
 
-const node = (scripts: object, runner: string): Files => ({
-  'web/package.json': JSON.stringify({
-    name: 'web',
-    scripts,
-    devDependencies: { [runner]: '1.0.0' },
-  }),
-  'web/package-lock.json': '{"lockfileVersion":3}',
-  'web/test/sum.test.js': "test('sum', () => {});\n",
-});
+import { node, folderExamples, goFiles } from './support/init-advice-examples.ts';
 
 test('an example for a project in a folder works as it is printed, typed in the root', async (t) => {
-  for (const [folder, tool, files] of [
-    ['web', 'npx', node({ test: 'jest && echo done' }, 'jest')],
-    ['web', 'npx', node({ test: 'node build.js | mocha' }, 'mocha')],
-    ['svc', 'go', { 'svc/go.mod': 'module example.org/x\n', 'svc/x.go': 'package x\n' }],
-    [
-      'my app',
-      'dotnet',
-      { 'my app/A.csproj': '<Project Sdk="Microsoft.NET.Sdk" />\n', 'my app/A.cs': 'class A {}\n' },
-    ],
-  ] as [string, string, Files][]) {
+  for (const [folder, tool, files] of folderExamples) {
     const one = project(t, files);
     const { exit, answer } = await one.init();
     assert.equal(exit, EXIT.refused);
@@ -67,11 +50,6 @@ test('an example for a project in a folder works as it is printed, typed in the 
   // Without an example the folder is named, and a suite that is left out says where it runs.
   const own = await project(t, node({ test: './run.sh jest' }, 'jest')).init();
   assert.match(own.answer.message, /Add --test-folder with "web"/u);
-  const goFiles = {
-    'svc/go.mod': 'module example.org/x\n',
-    'svc/x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
-    'svc/test/e2e/y_test.go': 'package e2e\n\nimport "testing"\n\nfunc TestY(t *testing.T) {}\n',
-  };
   const left = await project(t, goFiles).init();
   assert.match(JSON.stringify(left.answer.notRun), /--test-reports stdout --test-folder svc/u);
   const printed = left.answer.notRun[0].reason.split('`')[1];
