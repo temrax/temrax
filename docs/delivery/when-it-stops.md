@@ -13,8 +13,10 @@ computer, run the host check first (it changes nothing in your repository):
 npx temrax doctor
 ```
 
-`"exit": 0` means no counted check was blocked. Optional checks such as `--probe-profiles` appear
-as `not_run` until you ask for them. See [What Temrax needs and what it does](needs.md#what-it-needs).
+`"exit": 0` means no counted check was blocked. A bare `npx temrax doctor` lists no `not_run`
+checks when prerequisites pass; profile checks appear as `not_run` only when you pass client model
+and effort options without `--probe-profiles`. See
+[What Temrax needs and what it does](needs.md#what-it-needs).
 
 ## Understanding a successful delivery (`exit: 0`)
 
@@ -66,7 +68,7 @@ matching local run when files, inputs, tools, and policy are unchanged.
   `temrax` examples with `npx` when you use `npx`. Setup keeps existing test commands.
 - **`init_conflict`:** A managed file (`AGENTS.md`, `temrax.config.json`, or a skill file) has
   manual or uncommitted edits. Restore it from Git (or remove the `<!-- temrax:start -->` to
-  `<!-- temrax:end -->` block in `AGENTS.md`) and run setup again.
+  `<!-- temrax:end -->` block in `AGENTS.md` and commit the change) and run setup again.
 
 ### Find the words in the setup message
 
@@ -101,7 +103,8 @@ preset your CI runs.
 
 - **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
-  `commands[].reports`, when available.
+  `commands[].reports`, when available. When a CTest failure gives only a generic status, Temrax
+  can use the test's captured output to show a diagnostic or the end of the output.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
@@ -113,7 +116,9 @@ preset your CI runs.
   `evidence.stack.environment` or name the program in `evidence.stack.commands[].tool` in
   `temrax.config.json` on the default branch.
 - **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
-  the same checkout to see why it exited or timed out.
+  the same checkout to see why it exited or timed out. When a local record is available for this
+  commit, `temrax deliver` reports how the earlier checks ended and names the first failed test if
+  known. This message does not change the verdict.
 - **`no_results`** means Temrax could not use a test result. Check whether the command started
   and finished. Read `problems` and `output` when available. If the command exited with `0`,
   check for skipped tests, a missing restore step or a report path in `temrax.config.json`
@@ -122,6 +127,14 @@ preset your CI runs.
   `.venv/` must hold no Git-tracked files, be ignored by a **committed** `.gitignore`, point
   `pyvenv.cfg` `home` and interpreter links outside the checkout, and be unambiguous (activate one
   via `VIRTUAL_ENV`). Accepted environments appear in `pythonEnvironment`.
+- **Python editable installation from another checkout:** An editable installation can point to
+  another copy of your project or to a folder that no longer exists. When the sources differ or the
+  old folder is missing, Temrax can append the matching source directory in this checkout to
+  `PYTHONPATH`. It keeps existing entries first and never adds the project root. It uses a plain
+  path in a `.pth` file or, without a matching path, adds `src` only if that installation's
+  `top_level.txt` names a package or module under `src` in either copy. Without a match the tests
+  still run. See [Python](../technologies/python.md) for layouts and launch options that can still
+  load another copy.
 - **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
   or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
   committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).

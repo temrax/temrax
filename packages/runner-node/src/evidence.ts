@@ -4,6 +4,7 @@
 // is never a case. A report that does not account for every member, or names a file outside them,
 // is no result.
 import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
+import { realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import { JUnitRefusal, nativeOutcome, readJUnit, type JUnitCase } from '@temrax/schema/junit';
 
@@ -51,13 +52,34 @@ export interface NodeReport {
   readonly separator?: string;
 }
 
+function stripExtended(location: string): string {
+  if (location.startsWith('\\\\?\\UNC\\')) return `\\\\${location.slice(8)}`;
+  if (/^\\\\\?\\[A-Za-z]:\\/u.test(location)) return location.slice(4);
+  return location;
+}
+
+function resolveRealRoot(root: string): string | undefined {
+  try {
+    return stripExtended(realpathSync.native(root));
+  } catch {
+    return undefined;
+  }
+}
+
 /** The member a JUnit `file` attribute names, or `null` for a file outside the step. */
-function memberOf(file: string | null, root: string, members: ReadonlySet<string>): string | null {
+function memberOf(
+  file: string | null,
+  bases: readonly string[],
+  members: ReadonlySet<string>,
+): string | null {
   if (file === null) return null;
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  if (!file.startsWith(prefix)) return null;
-  const relative = file.slice(prefix.length).split(sep).join('/');
-  return members.has(relative) ? relative : null;
+  for (const base of bases) {
+    const prefix = base.endsWith(sep) ? base : base + sep;
+    if (!file.startsWith(prefix)) continue;
+    const relative = file.slice(prefix.length).split(sep).join('/');
+    if (members.has(relative)) return relative;
+  }
+  return null;
 }
 
 /** Node's entry for a whole file: a top-level case named by the path Node was given. */
@@ -83,6 +105,8 @@ function tallyCases(
 ): Map<string, Tally> | NodeEvidenceRefusal {
   const members = new Set(input.members);
   const separator = input.separator ?? sep;
+  const realRoot = resolveRealRoot(input.root);
+  const bases = realRoot && realRoot !== input.root ? [input.root, realRoot] : [input.root];
   const tallies = new Map<string, Tally>(
     input.members.map((member) => [
       member,
@@ -90,7 +114,7 @@ function tallyCases(
     ]),
   );
   for (const testcase of cases) {
-    const member = memberOf(testcase.file, input.root, members);
+    const member = memberOf(testcase.file, bases, members);
     if (member === null) return 'foreign_file';
     const tally = tallies.get(member)!;
     const count = nativeOutcome('node', testcase);

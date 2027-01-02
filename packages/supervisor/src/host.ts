@@ -39,7 +39,7 @@ export { policyContext } from './windows/policy.ts';
 export { disposableFolder } from './disposable.ts';
 export { JobFolderFailure, prepareJobFolder } from './job-folder.ts';
 export { withFolderChecks } from './windows/storage-reader.ts';
-export { createOwnedFolder, processElevation } from './windows/folders.ts';
+export { createOwnedFolder, processElevation, refusedNewFolder } from './windows/folders.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {
   HelperCause,

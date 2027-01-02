@@ -28,7 +28,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
   causes Vitest and Jest to discover and run that worktree's tests — and `node --test` does the same
   in an ignored folder without a leading dot. Temrax rejects test evidence when it identifies
   a counted test file inside a nested linked worktree. Some reports omit source paths.
-  Put delivery worktrees beside the project folder (`git worktree add ../<name> -b <branch>`).
+  Put delivery worktrees beside the project folder after fetching the default branch
+  (`git worktree add --no-track ../<name> -b <branch> <remote>/<default>`, or the local default
+  branch when there is no remote).
 - **Platform trials.**
   - **Linux:** of 137 open-source projects in our [first verification trial](../../CHANGELOG.md#110),
     100 showed a command starting. We inferred three more starts from timeouts. In all,
