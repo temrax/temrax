@@ -1126,7 +1126,9 @@ export function costModel(
         ? [...recorded, UNKNOWN_REVIEW]
         : recorded;
     const refusal = landed.length === 0 ? refusals.get(id) : undefined;
-    const pullRequest = landed.at(-1)?.pullRequest ?? refusal?.pullRequest ?? null;
+    const last = landed.at(-1);
+    const asCommit = last && view.unconfirmed?.has(last.commit);
+    const pullRequest = asCommit ? null : (last?.pullRequest ?? refusal?.pullRequest ?? null);
     const cost = amountOfAll(usages);
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
@@ -1152,7 +1154,7 @@ export function costModel(
     const title = titles.get(commit);
     const subject = titles.subjects?.get(commit);
     return {
-      id,
+      id: asCommit ? last.commit : id,
       pullRequest,
       ...(title === undefined ? {} : { title }),
       ...(subject === undefined || subject === title ? {} : { subject }),
@@ -1220,9 +1222,9 @@ export function costModel(
           Date.parse(latest(landed.map((merge) => merge.mergedAt)) ?? '') <
           Date.parse(cutoff.setUpAt)
         ),
-      headless: landed.some(
-        (merge) => merge.pullRequest !== null && view.headless.has(merge.pullRequest),
-      ),
+      headless:
+        !asCommit &&
+        landed.some((merge) => merge.pullRequest !== null && view.headless.has(merge.pullRequest)),
       missing: Object.fromEntries(missing),
       evidence: {
         verification: verificationOf(own),

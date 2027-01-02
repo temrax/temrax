@@ -53,11 +53,14 @@ for (const level of ['tests', 'tests + review'] as const)
     assert.equal((await observe()).line.appended, 0);
   });
 
-test('a commit the gate blocked is no outcome, even on the main line', async (t) => {
+test('a blocked head fast-forwarded to main is an unchecked outcome', async (t) => {
   const { report } = await delivered(t, 'red')();
   assert.deepEqual(
     report.deliveries.map((item) => [item.delivery, item.state]),
-    [['8', 'not_checked']],
+    [
+      ['8', 'not_checked'],
+      ['3', 'not_checked'],
+    ],
   );
   assert.equal(report.figures.costPerCheckedDelivery.perDelivery, null);
   assert.ok(report.figures.unattributed.valued > 0);
@@ -202,7 +205,7 @@ async function pageOf(world: World, repository: string) {
 
 test('the page says that nobody implemented a change only when its files are those of a plan', async (t) => {
   const { world, repository } = project(t, 'tests', false);
-  const { mark, squash } = changes(world, repository);
+  const { mark, merge } = changes(world, repository);
   const at = (minute: string) => `2030-01-02T${minute}:00Z`;
   const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000030${digit}`;
   const name = async (minute: string, folder: string, architect: string, pull: number) => {
@@ -223,18 +226,18 @@ test('the page says that nobody implemented a change only when its files are tho
   const plan = draft('plan', '10:00', 'docs/plan/PLAN.md');
   await name('10:01', plan, session(1), 21);
   await mark(plan, '10:03', session(1));
-  squash(plan, at('10:05'), 21);
+  merge(plan, at('10:05'), 21);
   // Somebody whom nothing ties to the change builds on the plan, after the architect's last command.
   const built = draft('built', '10:10', 'docs/plan/M1.md');
   await name('10:11', built, session(2), 22);
   await mark(built, '10:12', session(2));
   commit(built, at('10:13'), 'built.txt', 'Build it');
-  squash(built, at('10:15'), 22);
+  merge(built, at('10:15'), 22);
   // The architect only delivers what such an implementer wrote.
   const code = draft('code', '10:20', 'code.txt');
   await name('10:23', code, session(3), 23);
   await mark(code, '10:24', session(3));
-  squash(code, at('10:25'), 23);
+  merge(code, at('10:25'), 23);
   sessionElsewhere(world, { '10:02': OUTPUT }, session(1));
   sessionElsewhere(world, { '10:11': OUTPUT }, session(2));
   sessionElsewhere(world, { '10:22': OUTPUT }, session(3));
@@ -349,7 +352,7 @@ test('the page counts no time in which a conversation of Antigravity stood still
 
 test('a number that the session corrects at once takes no work from its change, an early one stays', async (t) => {
   const { world, repository } = project(t, 'tests', false);
-  const { mark, change, squash } = changes(world, repository);
+  const { mark, change, merge } = changes(world, repository);
   const at = (minute: string) => `2030-01-02T${minute}:00Z`;
   const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000040${digit}`;
   const name = async (minute: string, folder: string, architect: string, pull: number) => {
@@ -365,7 +368,7 @@ test('a number that the session corrects at once takes no work from its change, 
   await name('10:05', mine, session(1), 32);
   await name('10:06', mine, session(1), 31);
   await mark(mine, '10:08', session(2));
-  squash(mine, at('10:10'), 31);
+  merge(mine, at('10:10'), 31);
   // The number goes to another change. Its own architect names it before an implementer writes it anew.
   const main = 'refs/remotes/origin/main';
   const other = change('other', at('10:20'), main);
@@ -373,7 +376,7 @@ test('a number that the session corrects at once takes no work from its change, 
   git(other, at('10:25'), 'reset', '--quiet', '--soft', main);
   commit(other, at('10:25'), 'more.txt', 'All of it');
   await mark(other, '10:26', session(4));
-  squash(other, at('10:30'), 32);
+  merge(other, at('10:30'), 32);
   // Each answer costs a different power of two, so a sum names its answers.
   sessionElsewhere(world, { '10:04': OUTPUT, '10:06': 2 * OUTPUT }, session(1));
   sessionElsewhere(world, { '10:07': 4 * OUTPUT }, session(2));

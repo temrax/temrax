@@ -446,9 +446,8 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   through, so the change has a name. The work of the other branch came to main with the push and belongs to no
   change, and the change that took it in does not say so. The same holds for a session that only named the
   number of such a change after the gate, and for a commit made after the gate that "Rebase and merge" landed.
-- **An issue number at the end of a commit message.** "Rebase and merge" on GitHub keeps the messages. The
-  observer takes a number in parentheses at the end for a pull request, so a commit "Fix the total (#7)" shows
-  up as a change 7.
+- **A squash without a recorded head.** The observation report can use a number at the end of a subject
+  to look for a pull request. The cost page shows the commit when the number is the only link.
 - **A session that reads in a folder of an unnamed merge.** When somebody merged a change to main without a pull
   request number in its subject, a later session that reads in that folder can lose part of its cost without a
   partial-cost mark.

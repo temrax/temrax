@@ -2338,6 +2338,13 @@ async function readProject(
     incomplete: decisionsIncomplete = false,
     raw: decisionsRaw,
   } = await readDecisions(request.repository, (text) => readDecision(text, newerRecord));
+  const knownAttempts =
+    operationSettings(config).mode === 'team'
+      ? []
+      : attemptMemory({
+          ...streamLayout(request.root, settings, request.stream),
+          repository: request.repository,
+        }).read();
   let merges;
   let worktrees;
   try {
@@ -2346,6 +2353,7 @@ async function readProject(
       { main: request.main, idPattern: request.deliveryPattern },
       decisions,
       direct,
+      knownAttempts,
     );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
@@ -2393,6 +2401,7 @@ async function readProject(
     request,
     observedAt,
     decisions,
+    knownAttempts,
     decisionsTimedOut,
     decisionsIncomplete,
     decisionsRaw,
@@ -2442,6 +2451,8 @@ export interface JournalView {
   readonly unfetched: number;
   /** The landed pull requests whose head nothing on this computer names. */
   readonly headless: ReadonlySet<number>;
+  /** A number in a commit subject that neither the repository nor GitHub confirmed. */
+  readonly unconfirmed?: ReadonlySet<string>;
   /** When the main line got a commit that names no pull request. */
   readonly unnamed: readonly string[];
   /** Commits on the main line without Temrax and without a pull request since the first recorded delivery. */
@@ -2678,6 +2689,7 @@ function viewOf(
     unfetched,
     refused: refused.changes,
     headless: headlessOf(project),
+    unconfirmed: new Set([...project.merges.hints].filter((commit) => !proofs.heads.has(commit))),
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
     ...(directCommits > 0 ? { directCommits } : {}),
     setup,
@@ -3168,7 +3180,7 @@ async function collectProject(
     }
   }
   // The mode of a team delivers through a queue, and its journal is shared.
-  const knownAttempts = team ? [] : attemptMemory(layout).read();
+  const { knownAttempts } = project;
   const followed = options.flag('--fetch')
     ? await attemptOf(request.repository, request.github, project.decisions, observedAt)
     : [];

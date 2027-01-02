@@ -19,7 +19,7 @@ export interface Refused extends Attempt {
 
 interface MainLine {
   readonly merges: readonly { readonly pullRequest: number | null }[];
-  readonly trees: ReadonlySet<string>;
+  readonly rewritten: ReadonlySet<string>;
 }
 
 /** How a test run on the head of an open change ended. `null`: nothing kept it from passing. */
@@ -51,7 +51,7 @@ export async function attemptOf(
 export async function openAttempts(
   repository: string,
   main: string,
-  { merges, trees }: MainLine,
+  { merges, rewritten }: MainLine,
   attempts: readonly Attempt[],
   decisions: readonly StoredDecision[],
 ): Promise<{ readonly attempts: readonly Attempt[]; readonly commits: OpenCommits }> {
@@ -61,11 +61,9 @@ export async function openAttempts(
   );
   const open = [...attempts, ...decided].filter(({ pullRequest }) => !landed.has(pullRequest));
   const commits = await openCommits(repository, open, main);
-  const waits = ({ head }: Attempt) => {
-    const node = commits.get(head);
-    // Main can hold it after a landing that names no pull request.
-    return node !== undefined && !trees.has(node.tree);
-  };
+  // offMainGraph already excludes ancestors of main. An equal tree from another
+  // change is not a landing of this head.
+  const waits = ({ head }: Attempt) => commits.has(head) && !rewritten.has(head);
   return { attempts: open.filter(waits), commits };
 }
 
