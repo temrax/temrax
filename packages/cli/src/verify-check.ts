@@ -340,10 +340,8 @@ function notRunHint(
 function judgeResult(...run: Parameters<typeof judgedRun>): CheckResult {
   const result = judgedRun(...run);
   // A command that ran and did not pass may have left something running.
-  if (result.status !== 'passed' && result.reason !== 'launch_failed') {
-    const answer = run[3];
-    result.hint = withLeftRunning(result.hint, answer ? [answer] : []);
-  }
+  if (result.status !== 'passed' && result.reason !== 'launch_failed')
+    result.hint = withLeftRunning(result.hint);
   return result;
 }
 

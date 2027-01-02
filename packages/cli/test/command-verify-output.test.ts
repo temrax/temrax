@@ -729,8 +729,10 @@ test('a run whose time was up says that it may be repeated and where a longer li
 test('a red answer says that something may still run, and only where a command ran', async (t) => {
   const left =
     /Containers or background services[^.]*may still be running; Temrax does not end them\./u;
-  // The command fails without naming a test: not one of the answers about a failed test.
-  const world = commandWorld(t, plan({ exit: 1, write: { 'target/a.xml': PASSED } }), own);
+  // The command fails without naming a test: not one of the answers about a failed test. What it
+  // prints about a program of its own does not say that nothing ran.
+  const print = 'The command did not start: the service of this test\n';
+  const world = commandWorld(t, plan({ exit: 1, print }), own);
   const ran = await world.verify();
   assert.equal(ran.line.reason, 'red_evidence', JSON.stringify(ran.line));
   assert.match(ran.line.hint, left);

@@ -644,16 +644,9 @@ export function staleBaseHint(
 
 /**
  * The hint of a red or stopped run, with the one sentence about what it may leave behind. To be
- * asked only where a command was dispatched; `commands` are the ones the answer names, and when
- * the runner could start none of them, nothing can be left.
+ * asked only where the commands of the project had their turn. What they printed decides nothing.
  */
-export function withLeftRunning(
-  hint: string | undefined,
-  commands: readonly CommandAnswer[] = [],
-): string | undefined {
-  const neverStarted = ({ problems }: CommandAnswer) =>
-    problems.some((problem) => problem.startsWith('The command did not start:'));
-  if (commands.length > 0 && commands.every(neverStarted)) return hint;
+export function withLeftRunning(hint: string | undefined): string {
   return hint === undefined ? LEFT_RUNNING : `${hint} ${LEFT_RUNNING}`;
 }
 

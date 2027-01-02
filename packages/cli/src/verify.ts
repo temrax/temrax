@@ -1786,7 +1786,7 @@ async function operateIn(
     // Said here for every red or stopped run in which a command of the project was dispatched.
     const leftRunning =
       verification.result.verdict !== 'passed' && hasDispatchedAttempt(verification.execution)
-        ? withLeftRunning(cause.hint ?? shown.hint, cause.commands)
+        ? withLeftRunning(cause.hint ?? shown.hint)
         : undefined;
     let imageChecks = 0;
     if (images) {
