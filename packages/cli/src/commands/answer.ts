@@ -65,6 +65,8 @@ export interface KeptOutput {
   readonly folder: string;
   /** The commands whose step passed; their output is not kept. */
   readonly passed: ReadonlySet<string>;
+  /** Source of each case in the final report copies, for the checkout check only. */
+  readonly onCaseFile?: (file: string | undefined) => void;
 }
 
 function indexOf(root: string, name: string): ReportIndex | null {
@@ -269,7 +271,7 @@ export function watchCommands(
         return adapter.evidence(step, ...rest);
       },
     }),
-    answer: ({ folder, passed }) => ({
+    answer: ({ folder, passed, onCaseFile }) => ({
       commands: commands.flatMap(({ name, format }) => {
         const index = indexOf(root, name);
         const check = isCheckFormat(format);
@@ -312,6 +314,7 @@ export function watchCommands(
                         if (failedReports.length < SHOWN)
                           failedReports.push({ number: reportIndex, bytes });
                       },
+                  onCaseFile,
                 );
         const { failed, flaky, problems } = judged;
         if (index !== null)

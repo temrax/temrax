@@ -139,6 +139,7 @@ export function judgeReports(
   read: (index: number) => Uint8Array | null,
   onFailure?: JudgedFailureSink,
   onFailedReport?: (reportIndex: number, bytes: Uint8Array) => void,
+  onCaseFile?: (file: string | undefined) => void,
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
@@ -180,6 +181,7 @@ export function judgeReports(
     }
     const before = failed.length;
     for (const entry of reading.cases) {
+      onCaseFile?.(entry.file);
       if (entry.outcome === 'failed') {
         if (entry.message !== undefined)
           onFailure?.(failed.length, entry.id, entry.message, entry.file);
