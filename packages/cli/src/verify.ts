@@ -94,6 +94,7 @@ import {
   baseCure,
   cures,
   passedOnSecond,
+  redTestHint,
   runCure,
   staleBaseHint,
   untrackedCure,
@@ -800,7 +801,7 @@ async function causeView(
   const baseNotAncestor =
     verification.admission?.outcome === 'refused' &&
     verification.admission.reason === 'base_not_ancestor';
-  const cure = verification.gitFailed
+  let cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : baseNotAncestor
       ? staleBaseHint(undefined, 'verify run')
@@ -831,6 +832,19 @@ async function causeView(
               process.platform,
               commands.firstFailed,
             );
+  const failed =
+    reason === 'red_evidence'
+      ? (answer.commands ?? red.failures)?.find((entry) => entry.reasons?.length)
+      : undefined;
+  if (failed && cure) {
+    const cwd =
+      'name' in failed
+        ? (commandsOf(planned.configuration.settings.stack).find(
+            (command) => command.name === failed.name,
+          )?.cwd ?? '.')
+        : basePlan.steps.find((step) => step.label === failed.step)?.command.cwd;
+    if (cwd !== undefined) cure = redTestHint(cure, planned.candidate, cwd, failed);
+  }
   return {
     ...(cure === null
       ? {}

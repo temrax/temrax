@@ -113,6 +113,7 @@ export interface Profile {
 // The variables a step receives, each as the platform spells it; nothing else of the CLI's own
 // environment reaches a step. No credential name is among them.
 const WINDOWS_NAMES = [
+  'APPDATA',
   'ComSpec',
   'HOMEDRIVE',
   'HOMEPATH',
