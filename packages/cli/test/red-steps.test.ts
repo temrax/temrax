@@ -456,3 +456,22 @@ test('a Playwright test that threw something else than an error keeps what it th
     [thrown.value, thrown.value],
   );
 });
+
+const token = (middle: string) => ['ghp', 'A'.repeat(12) + middle + 'A'.repeat(12)].join('_');
+
+// Each one is a secret broken by a tab, or by a picture of a control that the program wrote itself.
+for (const [label, body, reason] of [
+  ['a tab in a token', `got ${token('\t')}\nafter`, '[withheld]\nafter'],
+  ['the picture of a tab in a token', `got ${token('␉')}\nafter`, '[withheld]\nafter'],
+  [
+    'the picture of a line feed in a key marker',
+    `sent\n-----BEG␊IN ${'PRIVATE'} KEY-----\nc2VjcmV0`,
+    'sent\n[withheld]\n[withheld]',
+  ],
+] as const) {
+  test(`no secret passes the search: ${label}`, async (t) => {
+    const cases = `<testcase name="${token('␉')}"><failure>${body}</failure></testcase>`;
+    const { reasons } = await answered(t, 'node', junit(cases));
+    assert.deepEqual(reasons, [{ index: 0, name: '[withheld]', reason }]);
+  });
+}

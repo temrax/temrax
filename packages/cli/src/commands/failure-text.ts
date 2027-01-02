@@ -38,11 +38,18 @@ const END_PRIVATE_KEY = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
  * A report reader shows a forbidden C0 control as its picture, U+2400 to U+241F. Before a message is
  * cleaned, each becomes the control again and takes the way of a raw one: it is removed with its
  * sequence, and only then the search for secrets reads the line. A name is only searched this way.
+ * Tab, line feed and carriage return have their place in XML, so the reader never shows them as
+ * pictures: such a picture is the program's own text and stays.
  */
 const withControls = (text: string): string =>
-  text.replaceAll(/[\u2400-\u241f]/gu, (found) =>
+  text.replaceAll(/[\u2400-\u2408\u240b\u240c\u240e-\u241f]/gu, (found) =>
     String.fromCharCode(found.charCodeAt(0) - 0x2400),
   );
+
+// What can stand unseen between two characters of a secret: controls, tab, pictures of controls.
+const BETWEEN = /[\x00-\x08\t\x0b\x0c\x0e-\x1f\x7f-\x9f\u2400-\u241f]/gu;
+/** Only for the search for secrets, never for what is shown. */
+const closedUp = (text: string): string => text.replaceAll(BETWEEN, '');
 
 /** Removes ANSI escape sequences and control characters, preserving newlines. */
 export function stripControlSequences(text: string): string {
@@ -68,9 +75,9 @@ export function sanitizeLines(
   let inPrivateKey = startsInPrivateKey;
   for (const raw of rawLines) {
     const clean = stripControlSequences(raw).trimEnd();
-    // Searched as shown, as written, and without the control characters alone: removing a whole
-    // sequence can take a letter of a key marker with it.
-    const forms = [clean, raw, raw.replaceAll(CONTROL_CHAR, '')];
+    // Searched as shown, as written, and closed up: removing a whole sequence can take a letter of
+    // a key marker with it.
+    const forms = [clean, raw, closedUp(raw)];
     const holds = (marker: RegExp) => forms.some((form) => marker.test(form));
     if (inPrivateKey) {
       out.push('[withheld]');
@@ -190,7 +197,7 @@ export function cleanName(name: string): string {
   const stripped = stripControlSequences(name).replaceAll('\n', ' ').trim();
   // The other forms only search: a control that stands as its picture hides nothing either.
   const read = withControls(name);
-  const forms = [stripped, name, stripControlSequences(read), read.replaceAll(CONTROL_CHAR, '')];
+  const forms = [stripped, name, stripControlSequences(read), closedUp(read)];
   const safe = hasFixedSecret(forms) ? '[withheld]' : stripped;
   return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;
 }
