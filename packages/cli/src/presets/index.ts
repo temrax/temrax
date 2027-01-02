@@ -86,6 +86,37 @@ export interface TestsNotRun extends NotRun {
 
 const originalNotice = new WeakMap<TestsNotRun, { note: NotRun; folder: string }>();
 
+export function composerScriptsOf(entry: TestsNotRun) {
+  const source = originalNotice.get(entry);
+  return source && php.composerScripts.get(source.note);
+}
+
+export function remainingComposerScripts(
+  entries: readonly TestsNotRun[],
+  commands: readonly PresetCommand[],
+): TestsNotRun[] {
+  return entries.flatMap((entry) => {
+    const names = composerScriptsOf(entry);
+    if (!names) return [entry];
+    const missing = names.filter(
+      (name) =>
+        !commands.some(
+          ({ tool, args = [], cwd = '.' }) =>
+            tool === 'composer' &&
+            cwd === entry.folder &&
+            (args[0] === name ||
+              ((args[0] === 'run' || args[0] === 'run-script') && args[1] === name)),
+        ),
+    );
+    if (!missing.length) return [];
+    if (missing.length === names.length) return [entry];
+    const note = php.scriptNotice(missing);
+    const left = { ...entry, reason: note.reason };
+    originalNotice.set(left, { note, folder: entry.folder });
+    return [left];
+  });
+}
+
 /** A saved plan can add its own commands. Reuse the preset's names, grouping and file checks. */
 export function savedPlanOmissions(
   notes: readonly TestsNotRun[],
@@ -106,7 +137,9 @@ export function savedPlanOmissions(
   const left: TestsNotRun[] = [];
   for (const entry of notes) {
     const source = originalNotice.get(entry);
-    if (source && keysOfNote(source.note).length) {
+    if (composerScriptsOf(entry)) {
+      left.push(...remainingComposerScripts([entry], configured));
+    } else if (source && keysOfNote(source.note).length) {
       const runs = (key: string) =>
         scripts.some((script) => script.folder === entry.folder && script.key === key);
       for (const part of javascript.missingScripts(source.note, runs)) {
@@ -357,7 +390,10 @@ export function notingNotRun(
           folder,
           technology: preset.title,
           commands: answer.commands.map((command) => normalizeCommandCwd(folder, command)),
-          withoutTests: (answer.withoutTests ?? []).map((empty) => posix.join(folder, empty)),
+          // A member with no tests must not hide a suite in a nested package.
+          withoutTests: (answer.withoutTests ?? [])
+            .filter((empty) => preset !== javascript || empty === '.')
+            .map((empty) => posix.join(folder, empty)),
         });
       }
 

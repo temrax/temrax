@@ -227,7 +227,24 @@ export function namedCommands(
   return { commands, environment: [...new Set(options.values('--test-environment'))] };
 }
 
+export function untestedFolders({
+  project,
+  answer,
+}: {
+  project: FoundProject;
+  answer: PresetAnswer;
+}): NotCovered[] {
+  if (typeof answer === 'string') return [];
+  const technology = project.preset.title;
+  return (answer.withoutTests ?? []).map((path) => ({
+    technology,
+    folder: posix.join(project.folder, path),
+    ...(technology === 'JavaScript' && path !== '.' ? { workspaceMember: true as const } : {}),
+  }));
+}
+
 export interface NotCovered {
+  readonly workspaceMember?: true;
   readonly technology: string;
   readonly folder: string;
 }
@@ -661,10 +678,7 @@ export function recognizedCommands(
   }));
   const withoutTests: NotCovered[] = [];
   for (const item of found) {
-    const { project, answer } = item;
-    if (typeof answer === 'string') continue;
-    for (const path of answer.withoutTests ?? []) {
-      const folder = { technology: project.preset.title, folder: posix.join(project.folder, path) };
+    for (const folder of untestedFolders(item)) {
       withoutTests.push(folder);
       // A retained adapter already lists the entire project when it skips its commands.
       if (!others.includes(item)) notCovered.push(folder);

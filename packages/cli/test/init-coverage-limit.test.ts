@@ -4,6 +4,180 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { project } from './support/init-project.ts';
 
+test('init names empty workspace members once and lists every path in JSON', async (t) => {
+  const gaps = Array.from({ length: 24 }, (_, i) => 'packages/lib' + String(i).padStart(2, '0'));
+  const p = project(t, {
+    'package.json': JSON.stringify({ workspaces: ['packages/*', '!packages/excluded'] }),
+    'packages/cart/package.json': '{"name":"cart","scripts":{"test":"node --test"}}',
+    'packages/cart/order.test.js': '',
+    'api/composer.json': JSON.stringify({
+      scripts: {
+        test: 'php smoke.php',
+        'test:api': 'php api.php',
+        'test:cart': 'php cart.php',
+        'test:unit': 'php unit.php',
+      },
+    }),
+    'packages/excluded/package.json': '{"name":"excluded"}',
+    ...Object.fromEntries(
+      gaps.map((path) => [path + '/package.json', JSON.stringify({ name: path.slice(9) })]),
+    ),
+  });
+  const first = await p.init();
+  assert.equal(first.exit, 0, JSON.stringify(first.answer));
+  const shown = p.shown();
+  assert.match(shown, /24 .*packages\/lib00.*packages\/lib01.*packages\/lib02/u);
+  assert.doesNotMatch(shown, /lib03|excluded|test:unit/u);
+  assert.match(shown, /4 Composer.*api.*test:api.*test:cart/u);
+  const full = await p.init('--json');
+  assert.deepEqual(full.answer.changed, []);
+  assert.deepEqual(
+    full.answer.notCovered,
+    gaps.map((folder) => ({ technology: 'JavaScript', folder })),
+  );
+  assert.match(JSON.stringify(full.answer.notRun), /test:unit/u);
+});
+
+test('init distinguishes empty members from a test script or file under a root runner', async (t) => {
+  const p = project(t, {
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test' },
+    }),
+    'root.test.js': '',
+    'packages/a/package.json': '{"name":"a"}',
+    'packages/a/price.test.js': '',
+    'packages/b/package.json': '{"name":"b","scripts":{"test:unit":"node --test"}}',
+    'packages/c/package.json': '{"name":"c","scripts":{"build":"tsc"}}',
+    'packages/d/package.json': '{"name":"d"}',
+    'packages/d/tests/price.js': "import test from 'node:test'; test('price', () => {});",
+  });
+  const first = await p.init();
+  assert.equal(first.exit, 0, JSON.stringify(first.answer));
+  assert.deepEqual(first.answer.notCovered, [{ technology: 'JavaScript', folder: 'packages/c' }]);
+  assert.match(p.shown(), /packages\/c/u);
+  assert.match(JSON.stringify(first.answer.notRun), /packages\/d\/tests\/price.js/u);
+});
+
+test('init names empty workspace members with a custom or saved command', async (t) => {
+  const p = project(t, {
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/one/package.json': '{"name":"one"}',
+    'check.js': '',
+  });
+  const chosen = await p.init(
+    '--test-command',
+    'node check.js',
+    '--test-format',
+    'exit-code',
+    '--test-reports',
+    'stdout',
+  );
+  assert.equal(chosen.exit, 0, JSON.stringify(chosen.answer));
+  for (const { answer } of [chosen, await p.init('--json')])
+    assert.deepEqual(answer.notCovered, [{ technology: 'JavaScript', folder: 'packages/one' }]);
+});
+
+test('init lists members even when no workspace package has a test', async (t) => {
+  const names = ['a', 'b', 'c', 'd'];
+  const p = project(t, {
+    'package.json': '{"workspaces":["packages/*"]}',
+    ...Object.fromEntries(
+      names.map((name) => ['packages/' + name + '/package.json', JSON.stringify({ name })]),
+    ),
+  });
+  const first = await p.init();
+  assert.equal(first.answer.refusal, 'stack_unknown');
+  assert.match(first.answer.message, /4 workspace members.*packages\/a.*packages\/b.*packages\/c/u);
+  assert.doesNotMatch(first.answer.message, /packages\/d/u);
+  const full = await p.init('--json');
+  assert.deepEqual(
+    full.answer.notCovered,
+    names.map((name) => ({ technology: 'JavaScript', folder: 'packages/' + name })),
+  );
+});
+
+test('a nested script example names its folder and the saved scripts need no notice', async (t) => {
+  const p = project(t, {
+    'api/composer.json': JSON.stringify({ scripts: { 'test:unit': 'php unit.php' } }),
+    'api/unit.php': '<?php',
+  });
+  const first = await p.init('--json');
+  assert.match(first.answer.message, /composer run test:unit.*--test-folder "?api/u);
+  assert.match(JSON.stringify(first.answer.notRun), /test:unit/u);
+  const selected = await p.init(
+    '--test-command',
+    'composer run-script test:unit',
+    '--test-format',
+    'exit-code',
+    '--test-reports',
+    'stdout',
+    '--test-folder',
+    'api',
+  );
+  assert.equal(selected.exit, 0, JSON.stringify(selected.answer));
+  assert.equal(selected.answer.notRun, undefined);
+  assert.doesNotMatch(p.shown(), /also found tests of PHP/u);
+  assert.equal((await p.init('--json')).answer.notRun, undefined);
+});
+
+const composerScripts = {
+  'composer.json': JSON.stringify({
+    scripts: {
+      test: 'php tests/all.php',
+      'test:unit': ['php tests/unit.php'],
+      'test:integration': 'php tests/integration.php',
+      lint: 'php -l src/cart.php',
+    },
+  }),
+  'tests/all.php': '<?php',
+  'tests/unit.php': '<?php',
+  'tests/integration.php': '<?php',
+};
+
+test('init offers a Composer test script and keeps naming only the omitted scripts', async (t) => {
+  const p = project(t, composerScripts);
+  const first = await p.init();
+  assert.equal(first.answer.refusal, 'stack_unknown');
+  assert.match(
+    first.answer.message,
+    /--test-command "composer run test" --test-format exit-code --test-reports stdout/u,
+  );
+  assert.match(first.answer.message, /test:unit/u);
+  assert.match(first.answer.message, /test:integration/u);
+  assert.doesNotMatch(first.answer.message, /phpunit|lint/iu);
+  const chosen = await p.init(
+    '--test-command',
+    'composer run test',
+    '--test-format',
+    'exit-code',
+    '--test-reports',
+    'stdout',
+  );
+  assert.equal(chosen.exit, 0, JSON.stringify(chosen.answer));
+  const again = await p.init('--json');
+  assert.deepEqual(again.answer.changed, []);
+  for (const { answer } of [chosen, again]) {
+    const left = JSON.stringify(answer.notRun);
+    assert.match(left, /test:integration/u);
+    assert.match(left, /test:unit/u);
+    assert.doesNotMatch(left, /phpunit|lint|\\?"test\\?"/iu);
+  }
+});
+
+test('a Node plan names the Composer test scripts without assuming PHPUnit', async (t) => {
+  const p = project(t, {
+    ...composerScripts,
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'cart.test.js': '',
+  });
+  const { exit, answer } = await p.init();
+  assert.equal(exit, 0);
+  assert.match(answer.hint, /"tool":"composer".*"run","test"/u);
+  assert.match(JSON.stringify(answer.notRun), /test:unit/u);
+  assert.doesNotMatch(JSON.stringify(answer), /phpunit/iu);
+});
+
 const files = (count: number) => ({
   'go.mod': 'module example.com/shop\n',
   'cart_test.go': 'package shop\nimport "testing"\nfunc TestCart(t *testing.T) {}\n',

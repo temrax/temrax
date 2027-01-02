@@ -6,6 +6,7 @@ import { posix } from 'node:path';
 import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
+import { isJsTestInFolder } from './account.ts';
 import { isNodeTestFile } from './account-coverage.ts';
 import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
 import { workspaceBuildNotes } from './javascript-build.ts';
@@ -2265,6 +2266,38 @@ export function commands(project: PresetProject): PresetAnswer {
   return fitRefusalAdvice(answer, runner, customAdvice);
 }
 
+function emptyWorkspaceMembers(
+  members: readonly WorkspaceMember[],
+  sources: readonly string[],
+  read: PresetProject['read'],
+) {
+  if (!members.length) return [];
+  const empty = new Set(members.map(({ folder }) => folder));
+  const folders = new Set(empty);
+  for (const file of sources) {
+    if (
+      IGNORED_DIR.test(file) ||
+      !(JS_TEST_FILE.test(file) || isNodeTestFile(file) || isJsTestInFolder(file, read))
+    )
+      continue;
+    for (let dir = posix.dirname(file); dir !== '.'; dir = posix.dirname(dir)) {
+      if (!folders.has(dir)) continue;
+      empty.delete(dir);
+      break;
+    }
+  }
+  for (const { folder, manifest } of members) {
+    if (!empty.has(folder)) continue;
+    for (const [key, value] of Object.entries(scriptsOf(manifest))) {
+      if (isRealTestScript(value) && isTestLikeScript(key, value, folder, sources, read)) {
+        empty.delete(folder);
+        break;
+      }
+    }
+  }
+  return [...empty];
+}
+
 function planCommands(
   project: PresetProject,
   { root, memberFolders, sources }: ReturnType<typeof workspaceIn>,
@@ -2326,6 +2359,8 @@ function planCommands(
     });
   }
   const members = [...memberMap.values()];
+  const empty = emptyWorkspaceMembers(members, sources, read);
+  const untested = empty.length ? { withoutTests: empty } : {};
   const nestedScan = inspectNestedProjects(sources, read, memberFolders);
   if (nestedScan.rootDenoRefusal) return nestedScan.rootDenoRefusal;
   const { nested: rawNested, mainTestFiles, nestedDirs, githubNotRun } = nestedScan;
@@ -3540,11 +3575,11 @@ function planCommands(
   const nested = rawNested.filter((entry) => !coveredNested.has(entry.folder));
   if (!result.length) {
     if (droppedPlaywrightNoServer) {
-      return { commands: [], environment: [], keepAdapter: false, notRun };
+      return { commands: [], environment: [], keepAdapter: false, notRun, ...untested };
     }
     if (!isRealTestScript(rawTestScript)) {
       if (depth === 0 && nested.length > 0) {
-        return planNestedSubprojects(
+        const subprojects = planNestedSubprojects(
           project,
           nested,
           mainTestFiles,
@@ -3553,6 +3588,7 @@ function planCommands(
           notRun,
           cwdPrefix,
         );
+        return typeof subprojects === 'string' ? subprojects : { ...subprojects, ...untested };
       }
       const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
       if (testFile) {
@@ -3595,7 +3631,7 @@ function planCommands(
       return {
         commands: [],
         environment: [],
-        ...(hasProjectContent && !nodeFile ? { withoutTests: ['.'] } : {}),
+        ...(hasProjectContent && !nodeFile && !members.length ? { withoutTests: ['.'] } : untested),
         keepAdapter:
           (pm === 'npm' || pm === 'pnpm') &&
           ignoredLockfiles.length === 0 &&
@@ -3691,6 +3727,7 @@ function planCommands(
   return {
     commands: result,
     environment,
+    ...untested,
     ...(notes.size ? { notes: [...notes] } : {}),
     keepAdapter:
       (pm === 'npm' || pm === 'pnpm') &&

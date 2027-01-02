@@ -820,6 +820,15 @@ function fileTechnology(
   return shebangTechnology(path, read);
 }
 
+/** Include ordinary test files such as tests/cart.js in the workspace count. */
+export function isJsTestInFolder(path: string, read: RepositoryTestAccountInput['read']) {
+  return (
+    JS_EXT.test(path) &&
+    outermostTestFolder(path) !== null &&
+    fileTechnology(path, read, false) === 'JavaScript'
+  );
+}
+
 export function coverageContext(
   paths: readonly string[],
   read: RepositoryTestAccountInput['read'],

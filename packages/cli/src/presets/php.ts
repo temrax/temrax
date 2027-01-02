@@ -2,7 +2,7 @@
 // JUnit XML with `--log-junit`, so no new report reader is needed. The preset reads only tracked
 // files, passes `--do-not-cache-result` to keep the checkout clean, and pins the tracked
 // `--configuration` file so an untracked local `phpunit.xml` cannot drop test suites.
-import type { PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'PHP';
 export const markers = ['composer.json'];
@@ -128,6 +128,36 @@ function runnerOf(
     : `"${launcher}" is a launcher of your own. Name the command that runs the tests and writes a report with --test-command and --test-reports.`;
 }
 
+// Keep the script names for matching a plan without printing its script bodies.
+export const composerScripts = new WeakMap<NotRun, readonly string[]>();
+
+export function scriptNotice(names: readonly string[]): NotRun {
+  const reason =
+    `defines Composer test script${names.length === 1 ? '' : 's'} ` +
+    names.map((name) => JSON.stringify(name)).join(', ');
+  const note = { folder: '.', file: 'composer.json', reason };
+  composerScripts.set(note, names);
+  return note;
+}
+
+function testScripts(manifest: Manifest) {
+  const scripts = manifest['scripts'];
+  if (!isRecord(scripts)) return [];
+  return Object.keys(scripts)
+    .filter((name) => {
+      if (
+        !/^[a-z0-9][a-z0-9:._-]*$/iu.test(name) ||
+        !/(?:^|[:._-])(?:tests?|unit|integration|e2e|spec)(?:$|[:._-])/iu.test(name)
+      )
+        return false;
+      const body = scripts[name];
+      return (Array.isArray(body) ? body : [body]).some(
+        (line) => typeof line === 'string' && line.trim(),
+      );
+    })
+    .sort((a, b) => (a === 'test' ? -1 : b === 'test' ? 1 : a.localeCompare(b)));
+}
+
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const manifest = readJsonObject(read, 'composer.json');
   if (manifest === null) return `Its composer.json is unreadable. ${example}`;
@@ -143,11 +173,11 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
 
   const configFile = phpunitConfigs.find((name) => tracked.has(name));
   // A composer.json without a supported test runner stops nobody else in a mixed repository.
-  if (
-    configFile === undefined &&
-    !['pestphp/pest', phpunitBridge, ...phpunitPackages].some((name) => deps.has(name))
-  )
-    return { commands: [], environment: [] };
+  if (!['pestphp/pest', phpunitBridge, ...phpunitPackages].some((name) => deps.has(name))) {
+    const scripts = testScripts(manifest);
+    if (scripts.length) return { commands: [], environment: [], notRun: [scriptNotice(scripts)] };
+    if (configFile === undefined) return { commands: [], environment: [] };
+  }
 
   const testFolder = conventionalTestFolders.find((folder) =>
     ownPaths.some((path) => path.startsWith(`${folder}/`) && path.endsWith('.php')),
