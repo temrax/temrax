@@ -9,6 +9,12 @@ Temrax usually answers in one JSON line. Read `message` or `hint` in it: the sen
 cause, and your agent can often act on it. None of these stops merges anything. The most common come
 first.
 
+A passing check can also name a file missing from the PHPUnit reports. This applies to a
+single PHPUnit command set up at the project root with an explicit `<file>` in a tracked
+suite configuration. Check the suite selection. A skipped case still names its file, and
+a report can mention a file while leaving out individual tests. With `--command`, an
+unknown source path or an incomplete check, there is no comparison.
+
 ## 1. Something lies beside your commit
 
 > The checkout holds what is neither committed nor ignored by a .gitignore in the project: ".vscode/".
