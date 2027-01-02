@@ -14,13 +14,9 @@ export interface FailedReason {
 export const MAX_TEST_NAME_CHARS = 500;
 export const MAX_TEST_MESSAGE_LINES = 16;
 export const MAX_TEST_MESSAGE_CHARS = 1000;
-export const MAX_TOTAL_MESSAGE_CHARS = 6000;
-// What every shown failure keeps whatever the others say, so that a longer limit for one takes
-// nothing from another: six lines and 400 characters while the first 2400 last, else 200.
-const KEPT_LINES = 6;
+export const MAX_TOTAL_MESSAGE_CHARS = 8000;
+// What each of the twenty shown failures keeps, whatever the others say.
 const KEPT_CHARS = 400;
-const KEPT_EARLY_CHARS = 2400;
-const KEPT_LATER_CHARS = 200;
 export const MAX_COMPILE_TAIL_LINES = 20;
 export const MAX_COMPILE_TAIL_CHARS = 1600;
 const RAW_TAIL_BYTES = 32 * 1024;
@@ -84,7 +80,27 @@ export function sanitizeLines(
   return out.slice(start, end);
 }
 
-/** Keeps the first sanitized lines cut cleanly at a line boundary under `maxLines` and `maxChars`. */
+/**
+ * What a failure says by its short message and its body, both trimmed. The body stands alone when it
+ * starts with the message or has it in the beginning that every shown failure keeps. pytest writes
+ * the source of the test first, so the error could be cut off: there the message leads, unless the
+ * search withholds it in the body.
+ */
+export function failureMessage(short: string, body: string): string {
+  if (!short || !body) return body || short;
+  if (body.startsWith(short)) return body;
+  if (!body.includes(short)) return `${short}\n${body}`;
+  const lead = sanitizeLines(short).join('\n');
+  const alone =
+    firstLinesBounded(body, MAX_TEST_MESSAGE_LINES, KEPT_CHARS).includes(lead) ||
+    !sanitizeLines(body).join('\n').includes(lead);
+  return alone ? body : `${short}\n${body}`;
+}
+
+/**
+ * Keeps the first sanitized lines under `maxLines` and `maxChars`. The line that no longer fits is cut
+ * and ends with "…": the search for secrets has read it whole before.
+ */
 export function firstLinesBounded(
   text: string,
   maxLines: number = MAX_TEST_MESSAGE_LINES,
@@ -96,18 +112,13 @@ export function firstLinesBounded(
   let used = 0;
   for (const line of lines) {
     if (kept.length >= maxLines) break;
-    if (kept.length === 0) {
-      if (line.length > maxChars) {
-        kept.push(maxChars === 1 ? '…' : `${line.slice(0, maxChars - 1)}…`);
-        break;
-      }
-      kept.push(line);
-      used = line.length;
-      continue;
+    const before = kept.length === 0 ? 0 : used + 1;
+    if (before + line.length > maxChars) {
+      if (before < maxChars) kept.push(`${line.slice(0, maxChars - before - 1)}…`);
+      break;
     }
-    if (used + 1 + line.length > maxChars) break;
     kept.push(line);
-    used += 1 + line.length;
+    used = before + line.length;
   }
   return kept.join('\n');
 }
@@ -202,20 +213,9 @@ export function formatFailureReasons(
         firstLinesBounded(message, maxLines, maxPerTest).length > 0,
     )
     .slice(0, maxEntries);
-  let early = KEPT_EARLY_CHARS;
   const kept = told.map(({ message }) => {
-    const first = firstLinesBounded(
-      message,
-      Math.min(maxLines, KEPT_LINES),
-      Math.min(maxPerTest, KEPT_CHARS, early, free),
-    );
-    early -= first.length;
-    const later = firstLinesBounded(
-      message,
-      maxLines,
-      Math.min(maxPerTest, KEPT_LATER_CHARS, free),
-    );
-    const length = Math.max(first.length, later.length);
+    const limit = Math.min(maxPerTest, KEPT_CHARS, free);
+    const { length } = firstLinesBounded(message, maxLines, limit);
     free -= length;
     return length;
   });

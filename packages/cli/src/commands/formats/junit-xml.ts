@@ -3,6 +3,7 @@
 // everything else and counts the cases itself. Whatever could hide a failure makes the file
 // unreadable. The strict reader of the Node and Python runners is another one.
 import { junitOutcome } from '@temrax/schema/junit';
+import { failureMessage } from '../failure-text.ts';
 import { reportFormat, UnreadableReport, type ReportCase } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
@@ -51,10 +52,7 @@ function failureMessageOf(element: XmlElement): string | null {
       const messageAttr = child.attributes.get('message')?.trim() ?? '';
       const typeAttr = child.attributes.get('type')?.trim() ?? '';
       const body = child.text.trim();
-      if (messageAttr && body) {
-        return body.includes(messageAttr) ? body : `${messageAttr}\n${body}`;
-      }
-      if (body) return body;
+      if (body) return failureMessage(messageAttr, body);
       if (messageAttr) {
         return typeAttr && !messageAttr.includes(typeAttr)
           ? `${typeAttr}: ${messageAttr}`

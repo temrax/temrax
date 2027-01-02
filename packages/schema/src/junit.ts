@@ -338,6 +338,24 @@ function outcomeOf(testcase: Element): JUnitOutcome {
   return kinds.has('error') ? 'errored' : junitOutcome(kinds);
 }
 
+/**
+ * What a case's failure says: from its first failure or error that says something, by message, body
+ * or type, else from the attribute of the case itself.
+ */
+function failureOf(testcase: Element): JUnitCase['failure'] {
+  const marks = testcase.children.filter(({ name }) => name === 'failure' || name === 'error');
+  for (const mark of marks) {
+    const message = attribute(mark, 'message');
+    const { text } = mark;
+    if (message?.trim() || text.trim()) return { message, text };
+    const type = attribute(mark, 'type')?.trim();
+    if (type) return { message: type, text };
+  }
+  const own = attribute(testcase, 'failure');
+  if (own?.trim()) return { message: own, text: '' };
+  return marks[0] && { message: attribute(marks[0], 'message'), text: marks[0].text };
+}
+
 function caseOf(
   testcase: Element,
   suites: readonly string[],
@@ -346,9 +364,7 @@ function caseOf(
   const name = attribute(testcase, 'name');
   if (name === null || name === '') refuse('invalid_report');
   const skip = testcase.children.find((child) => child.name === 'skipped');
-  const failure = options.includeFailureDetails
-    ? testcase.children.find((child) => child.name === 'failure' || child.name === 'error')
-    : undefined;
+  const failure = options.includeFailureDetails ? failureOf(testcase) : undefined;
   const properties: (readonly [string, string])[] = [];
   for (const group of testcase.children.filter((child) => child.name === 'properties'))
     for (const property of group.children) {
@@ -362,7 +378,7 @@ function caseOf(
     classname: attribute(testcase, 'classname'),
     file: attribute(testcase, 'file'),
     outcome: outcomeOf(testcase),
-    ...(failure && { failure: { message: attribute(failure, 'message'), text: failure.text } }),
+    ...(failure && { failure }),
     skipType: skip === undefined ? null : attribute(skip, 'type'),
     properties,
     output: testcase.children

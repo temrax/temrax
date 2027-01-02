@@ -220,8 +220,8 @@ test('a report exposes only bounded, sanitized failure text and never reuses an 
   const result = formats.readReport(read, bytes);
   assert.equal(result.outcome, 'read');
   const message = result.cases[0]!.message!;
-  assert.ok(message.length <= 1000);
-  assert.equal(message, 'wrong');
+  assert.equal(message.length, 1000);
+  assert.match(message, /^wrong\na+…$/u);
   bytes.fill(0);
   assert.equal(formats.readReport(read, bytes).outcome, 'unreadable');
 });
