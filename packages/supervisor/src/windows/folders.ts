@@ -11,9 +11,10 @@ import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
 const DIRECTORY_CHECK_DIGEST = '6c630a3729f10d399f6b2cc6a5c669b158f9f371aa6af804659e6a57c481c9e3';
-// System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
+// System tools run with only SystemRoot so shell keys never reach ACL or user-SID children. What
+// they print on their error output belongs into the failure record, not on the user's terminal.
 const quiet = (windows: string) =>
-  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
+  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000, stdio: 'pipe' }) as const;
 
 /**
  * One provisioning step. A failure keeps what Node reported and is classified as a helper failure;
@@ -130,8 +131,9 @@ export function createOwnedFolder(folder: string): void {
   const parent = dirname(folder);
   if (parent === folder) throw new Error('unsupported-windows-slot');
   if (!existsSync(parent)) createOwnedFolder(parent);
-  const above = canonicalFolder(parent);
-  const staged = namingNewFolder(folder, () => mkdtempSync(join(above, '.temrax-')));
+  const staged = namingNewFolder(folder, () =>
+    mkdtempSync(join(canonicalFolder(parent), '.temrax-')),
+  );
   const fresh = lstatSync(staged, { bigint: true });
   const unchanged = (path: string) => {
     const now = lstatSync(path, { bigint: true });
