@@ -44,22 +44,56 @@ test('the shared project procedure fits 525 words, including its headings', asyn
     skill,
     /- \[x\] accepted: <provider>, <commit>, <n> of <m> played` \(single provider: `same provider`\)/u,
   );
+  assert.match(skill, /Offline remote: refresh before delivery\/acceptance\./u);
   assert.match(
     skill,
-    /Fetch target remote if any \(unreachable: refresh before delivery\/acceptance\)\. Start from newest `<remote>\/<default>` or local default; update only this delivery's clean worktree \(dirty\/other: stop\)\./u,
+    /List IDs\/boxes\/authors: `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>`\/local\); keep `M2\.md` closed until played\./u,
   );
   assert.match(
     skill,
-    /From newest default branch: inspect only `docs\/plan\/M2\.md` IDs, boxes, authors\./u,
+    /Failures and unplayed cases block acceptance; end with next command \(`\/temrax-define <ID>`\)\. User-only check: say what to inspect and answer in `\/temrax-ship M2`\./u,
   );
-  assert.match(
-    skill,
-    /Read from it \(or PR\):.*Tick only its box: `- \[x\] delivered: <provider>`\./u,
-  );
-  assert.match(skill, /Follow `deliver`'s `next` commands for default branch, worktree/u);
+  assert.match(skill, /tick only `- \[x\] delivered: <provider>`\./u);
+  assert.match(skill, /Follow `deliver`'s `next` commands \(unless client-owned\)\./u);
   assert.doesNotMatch(skill, /Main may lag\. Worktree remains\./u);
-  assert.match(skill, /`--pull-request <number>` once open/u);
-  assert.match(skill, /If it lacks DEFINE or QA, complete them first and continue\./u);
+  assert.match(skill, /\(GitHub: `--pull-request <number>` once open\)/u);
+  assert.match(
+    skill,
+    /If it already has a pull request, draft or ready, continue there\. If it lacks DEFINE or QA, complete them first and continue\./u,
+  );
+  const specSkill = readFileSync(join(root, '.agents/skills/temrax-spec/SKILL.md'), 'utf8').replace(
+    /\s+/gu,
+    ' ',
+  );
+  assert.match(
+    specSkill,
+    /Tell the user the next step in a fresh conversation is `\/temrax-define M1`/u,
+  );
+  assert.match(
+    specSkill,
+    /On GitHub, run `temrax observe session --role architect --pull-request <number>`/u,
+  );
+  const defineSkill = readFileSync(
+    join(root, '.agents/skills/temrax-define/SKILL.md'),
+    'utf8',
+  ).replace(/\s+/gu, ' ');
+  assert.match(
+    defineSkill,
+    /Make the empty order commit first, then write into the plan \(never `git stash`\)\./u,
+  );
+  assert.match(
+    defineSkill,
+    /Result names start with a-z and use only a-z, 0-9, - or _ \(1-64 characters, no dots\); expected values are plain single-line text up to 200 characters \(no quotes, line breaks or JSON\)\./u,
+  );
+  assert.ok(skill.includes('plain 1-line value, no quotes/JSON, <=200 chars'));
+  assert.match(
+    defineSkill,
+    /On GitHub, each time this pull request is open or changed, run `temrax observe session --role architect --pull-request <number>`/u,
+  );
+  assert.match(
+    defineSkill,
+    /On GitHub, each time the draft is open or changed, run `temrax observe session --role architect --pull-request <number>`/u,
+  );
   assert.match(skill, /last package report M2 unfinished/u);
   assert.ok(skill.includes('lowercase name, e.g. `Criterion empty-order:'));
   assert.ok(skill.includes('temrax review run --request-file <file>'));
