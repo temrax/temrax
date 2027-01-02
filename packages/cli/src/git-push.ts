@@ -822,7 +822,7 @@ function certificateAdvice(detail: string, host: string): string | undefined {
   const windows = /\bschannel:|\bSEC_E_/iu.test(certDetail)
     ? ` On Windows with Schannel, also run ${config}.sslBackend openssl.`
     : '';
-  return `Git does not trust the certificate for ${host}. Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with ${config}.sslCAInfo <file>.${windows}`;
+  return `Git does not trust the certificate for ${host}. Temrax does not turn off certificate checks. If your company issued the certificate, use its CA file with ${config}.sslCAInfo <file>. A --global setting counts for all your projects on ${host}.${windows}`;
 }
 
 /** Diagnose Git's own text. Only the parsed origin supplies display text. */
