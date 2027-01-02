@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -161,5 +161,36 @@ test('Go uses the nearest go.work and distinguishes another module from a second
   writeFileSync(work, 'go 1.25\nuse ./cart\nreplace example.org/price => ../other\n');
   await assert.rejects(check(), /example.org\/price.*verify check/u);
   writeFileSync(join(repository, 'cart', 'go.work'), 'go 1.25\nuse .\nuse ../price\n');
+  await check();
+});
+
+test('Node searches above a nested checkout only until it finds the package', async (t) => {
+  const { repository, root, other, link, check } = shop(t);
+  link(join(root, 'node_modules', pkg), other);
+  await assert.rejects(check(), /shop\/price.*outside this checkout.*npm install/u);
+  link(join(repository, 'node_modules', pkg), join(repository, 'packages/price'));
+  await check();
+});
+
+test('a command below a workspace root checks that installation, including its manager', async (t) => {
+  const { repository, other, link } = shop(t, {
+    'package.json': '{}',
+    'web/pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+    'web/packages/cart/package.json': '{"name":"cart"}',
+    'web/packages/price/package.json': JSON.stringify({ name: pkg }),
+  });
+  const command = {
+    name: 'cart',
+    cwd: 'web/packages/cart',
+    tool: 'pnpm',
+    format: 'exit-code',
+    reports: 'stdout' as const,
+  };
+  const check = () => checkWorkspaceSources({ repository, git: gitPath() }, [command]);
+  const installed = join(repository, 'web/node_modules', pkg);
+  link(installed, other);
+  await assert.rejects(check(), /shop\/price.*web.*pnpm install/u);
+  unlinkSync(installed);
+  link(installed, join(repository, 'web/packages/price'));
   await check();
 });

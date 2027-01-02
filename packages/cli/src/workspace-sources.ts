@@ -143,10 +143,17 @@ export async function checkWorkspaceSources(
 ): Promise<void> {
   for (const { tool, cwd } of commands) if (tool === 'php') checkComposer(repository, cwd ?? '.');
   const read = reader(repository);
-  const root = readManifest(read, 'package.json');
   const go = commands.filter(({ tool }) => tool === 'go');
-  const node = root?.['workspaces'] || read('pnpm-workspace.yaml') !== null;
-  if (!node && !go.length) return;
+  // A command can run in a member below the directory declaring the workspaces.
+  const bases = new Set(['.']);
+  for (const { cwd } of commands)
+    for (let dir = cwd ?? '.'; !bases.has(dir); dir = posix.dirname(dir)) bases.add(dir);
+  const node = [...bases].filter(
+    (base) =>
+      readManifest(read, manifestPath(base))?.['workspaces'] ||
+      read(posix.join(base, 'pnpm-workspace.yaml')) !== null,
+  );
+  if (!node.length && !go.length) return;
   let paths: string[];
   try {
     paths = indexedEntries(repository, git).map((entry) => entry.path);
@@ -154,7 +161,19 @@ export async function checkWorkspaceSources(
     return;
   }
   for (const { cwd } of go) checkGo(repository, cwd ?? '.', paths);
-  if (!node) return;
+  for (const base of node) {
+    const prefix = base + '/';
+    const local =
+      base === '.'
+        ? paths
+        : paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+    await checkNode(repository, base, local);
+  }
+}
+
+async function checkNode(repository: string, base: string, paths: readonly string[]) {
+  const read = reader(join(repository, base));
+  const root = readManifest(read, 'package.json');
   const folders = workspaceFolders(paths, read, root);
   if (typeof folders === 'string' || !folders.length) return;
   const manifests = new Map<string, Manifest | null>([['.', root]]);
@@ -172,14 +191,32 @@ export async function checkWorkspaceSources(
     if (name.startsWith('@')) scopes.add(name.split('/')[0]!);
   }
   const checkout = realpathSync.native(repository);
-  for (const [folder, manifest] of manifests) {
-    const modules = join(repository, folder, 'node_modules');
+  const places = [...manifests].map(([folder, manifest]) => ({
+    folder: posix.join(base, folder),
+    modules: join(checkout, base, folder, 'node_modules'),
+    manifest,
+    above: false,
+  }));
+  // Node continues above the workspace, even above this checkout. Only names
+  // missing at the workspace root can be supplied by those ancestors.
+  for (let dir = join(checkout, base); dir !== dirname(dir); dir = dirname(dir))
+    places.push({
+      folder: base,
+      modules: join(dirname(dir), 'node_modules'),
+      manifest: null,
+      above: true,
+    });
+  const missing = new Set(names);
+  for (const { folder, modules, manifest, above } of places) {
+    if (above && !missing.size) break;
     const installed = entries(modules).flatMap((entry) =>
       scopes.has(entry)
         ? entries(join(modules, entry)).map((child) => entry + '/' + child)
         : [entry],
     );
-    const members = installed.filter((name) => names.has(name) && !explicitPath(manifest, name));
+    const wanted = above ? missing : names;
+    const members = installed.filter((name) => wanted.has(name) && !explicitPath(manifest, name));
+    if (folder === base) for (const name of installed) missing.delete(name);
     if (!members.length) continue;
     const links = await Promise.all(
       members.map(async (name) => ({
@@ -194,7 +231,7 @@ export async function checkWorkspaceSources(
       const tool = manager.pm.startsWith('yarn') ? 'yarn' : manager.pm;
       throw new CliRefusal(
         'workspace_outside_checkout',
-        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and run "${tool} install" at its root.`,
+        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and run "${tool} install" in ${JSON.stringify(base)}.`,
       );
     }
   }
