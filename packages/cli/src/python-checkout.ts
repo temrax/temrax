@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } fro
 import { fileURLToPath } from 'node:url';
 import { checkoutOf, isInside } from '@temrax/core/project-files';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
-import { pythonProjectName } from './presets/python.ts';
+import { hasSetupProjectName, pythonProjectName } from './presets/python.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 const inside = (root: string, folder: string) =>
@@ -153,7 +153,9 @@ export function pythonFolders(
     function add(here: string, there: string) {
       if (
         !isInside(root, here) ||
-        ['pyproject.toml', 'setup.py', 'setup.cfg'].some((file) => existsSync(join(here, file)))
+        existsSync(join(here, 'pyproject.toml')) ||
+        existsSync(join(here, 'setup.py')) ||
+        hasSetupProjectName(text(join(here, 'setup.cfg')))
       )
         return;
       const folder = relative(start, here) || '.';

@@ -554,6 +554,10 @@ function parseListOption(raw: string | undefined, isToml: boolean): readonly str
   return (isToml ? unquoteTomlString(trimmed) : trimmed).split(/\s+/u).filter(Boolean);
 }
 
+export function hasSetupProjectName(manifest: string): boolean {
+  return Boolean(extractIniSection(manifest, ['metadata'])?.get('name')?.trim());
+}
+
 export function pythonProjectName(manifest: string) {
   const name = extractTomlSection(manifest, ['project', 'tool.poetry'])?.get('name');
   return (

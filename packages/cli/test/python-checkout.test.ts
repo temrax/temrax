@@ -91,11 +91,26 @@ for (const side of ['here', 'there'])
     assert.equal(planned(), undefined);
   });
 
+test('a tool-only src/setup.cfg leaves the checkout source on the Python path', (t) => {
+  const { root, site, dir, planned } = trial(t);
+  const other = join(dir, 'other');
+  commitAll(root, { 'src/setup.cfg': '[flake8]\nmax-line-length = 88\n' });
+  git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  commitAll(root, { [moduleFile]: 'value = 1\n' });
+  assert.deepEqual(planned(), ['src']);
+  writeFiles(root, { 'src/setup.cfg': '[metadata]\nversion = 1\n[other]\nname = tool\n' });
+  assert.deepEqual(planned(), ['src']);
+});
+
 for (const marker of ['setup.cfg', 'setup.py'])
   test('a nested project root with ' + marker + ' stays off the Python path', (t) => {
     const { root, site, dir, planned } = trial(t);
     const other = join(dir, 'other');
-    commitAll(root, { ['backend/' + marker]: '', 'backend/types.py': 'value = 0\n' });
+    commitAll(root, {
+      ['backend/' + marker]: marker === 'setup.cfg' ? '[metadata]\nname = backend\n' : '',
+      'backend/types.py': 'value = 0\n',
+    });
     git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
     writeFiles(site, { 'active.pth': join(other, 'backend') + '\n' });
     writeFiles(other, { 'backend/types.py': 'value = 1\n' });
