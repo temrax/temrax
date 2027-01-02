@@ -7,15 +7,10 @@ function driveType(path) {
   return /^[A-Za-z]:\\/.test(path) ? fs.GetDrive(path.slice(0, 2)).DriveType : null;
 }
 
-// Before creating a folder. This answer cannot stand in for a folder check.
+// Explain a failed operation. This answer cannot stand in for a folder check.
 if (folders === 1 && user === 'drive') {
-  var type = driveType(WScript.Arguments(0));
-  if (type === 2) {
-    WScript.StdOut.WriteLine('local');
-    WScript.Quit(0);
-  }
-  WScript.StdOut.WriteLine(type === 3 ? 'network 1' : 'refused 1');
-  WScript.Quit(1);
+  WScript.StdOut.WriteLine(driveType(WScript.Arguments(0)) === 3 ? 'network' : 'other');
+  WScript.Quit(0);
 }
 
 var wmi = GetObject('winmgmts:root\\cimv2');

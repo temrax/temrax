@@ -10,7 +10,7 @@ import { callCause, classifyHelper, HelperFailure, type HelperFailureRecord } fr
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
-const DIRECTORY_CHECK_DIGEST = 'fdbef1fe983ce821b7c7f6709a338c73a469b116e31136d72098bd9aeafbbc8c';
+const DIRECTORY_CHECK_DIGEST = '9abdb153a92793b149c6e803e2cb19c4fede970aa0b95b772c51c365deb475f3';
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children. What
 // they print on their error output belongs into the failure record, not on the user's terminal.
 const quiet = (windows: string) =>
@@ -91,6 +91,7 @@ function namingNewFolder<T>(folder: string, work: () => T): T {
   try {
     return work();
   } catch (error) {
+    refuseNetworkDrive(folder);
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EPERM' || code === 'EACCES') {
       // Node made the folder itself. No program ran that a policy could have refused.
@@ -138,26 +139,34 @@ function publishFolder(staged: string, folder: string, windows: string): boolean
   throw new Error('incomplete-folder-publication');
 }
 
-// A share can refuse creation or permission changes before a folder can be checked.
-// This preliminary answer never authorizes a folder. Check the finished folder as usual.
-export function checkDrive(folder: string): void {
-  const windows = systemRoot();
+// An earlier failure can hide the normal drive check. Only a confirmed share
+// changes the diagnosis. A failed probe must leave the original refusal intact.
+function networkDrive(folder: string): boolean {
+  if (/^\\\\[^\\?:]+\\.+/u.test(folder)) return true;
+  try {
+    const windows = systemRoot();
+    if (storageCheck(folder, 'drive', windows)) return false;
+    verifyDirectoryCheck(Date.now());
+    return (
+      step(
+        'owner-check',
+        join(windows, 'System32', 'cscript.exe'),
+        ['//nologo', '//E:JScript', directoryCheck, folder, 'drive'],
+        quiet(windows),
+      ) === 'network\r\n'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function refuseNetworkDrive(folder: string): void {
   const since = Date.now();
-  if (/^\\\\[^\\?:]+\\.+/u.test(folder))
+  if (networkDrive(folder))
     throw classifyHelper(
       callCause('owner-check', directoryCheck, { status: 1 }, 'network drive: ' + folder),
       since,
     );
-  if (storageCheck(folder, 'drive', windows)) return;
-  verifyDirectoryCheck(since);
-  const answer = step(
-    'owner-check',
-    join(windows, 'System32', 'cscript.exe'),
-    ['//nologo', '//E:JScript', directoryCheck, folder, 'drive'],
-    quiet(windows),
-    (output) => folderDiagnosis(output, [folder]),
-  );
-  if (answer !== 'local\r\n') throw new Error('incomplete-drive-check');
 }
 
 // Only a complete private folder becomes visible under its final name.
@@ -167,7 +176,6 @@ export function createOwnedFolder(folder: string): void {
   folder = resolve(folder);
   const parent = dirname(folder);
   if (parent === folder) throw new Error('unsupported-windows-slot');
-  checkDrive(folder);
   if (!existsSync(parent)) createOwnedFolder(parent);
   const staged = namingNewFolder(folder, () =>
     mkdtempSync(join(canonicalFolder(parent), '.temrax-')),
@@ -225,7 +233,6 @@ export function createOwnedFolder(folder: string): void {
 export function ownFolder(folder: string): void {
   const windows = systemRoot();
   if (storageCheck(folder, 'owner', windows)) return;
-  checkDrive(folder);
   step(
     'owner-set',
     join(windows, 'System32', 'icacls.exe'),
@@ -295,7 +302,7 @@ export function checkOwnedFolders(folders: readonly string[]): void {
     const since = Date.now();
     const allowed = storageCheck(folder, 'check', windows);
     if (allowed === true) continue;
-    if (allowed === false) checkDrive(folder);
+    if (allowed === false) refuseNetworkDrive(folder);
     if (allowed === false || index !== 0)
       throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
 

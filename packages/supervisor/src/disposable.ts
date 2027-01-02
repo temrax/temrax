@@ -6,9 +6,9 @@ import { isAbsolute, join } from 'node:path';
 import { checkPrivateFolder } from './posix/compiler.ts';
 import {
   checkCreatedFolder,
-  checkDrive,
   checkOwnedFolders,
   createOwnedFolder,
+  refuseNetworkDrive,
 } from './windows/folders.ts';
 
 const windows = process.platform === 'win32';
@@ -16,7 +16,6 @@ const windows = process.platform === 'win32';
 /** The folder of all work, and those down to it that Windows still has to ask about. */
 function workRoot(home: string): { readonly root: string; readonly unchecked: readonly string[] } {
   if (!isAbsolute(home)) throw new Error('invalid-work-home');
-  if (windows) checkDrive(home);
   let path = realpathSync.native(home);
   const unchecked: string[] = [];
   // Walk one level at a time so provisioning never follows a redirected parent.
@@ -45,7 +44,13 @@ export function disposableFolder(purpose: Purpose, home = homedir()): string {
   if (!/^[a-z-]+$/u.test(purpose)) throw new Error('invalid-work-purpose');
   const { root, unchecked } = workRoot(home);
   // Empty until the folders down to it and the new one itself have passed together.
-  const folder = mkdtempSync(join(root, purpose + '-'));
+  let folder: string;
+  try {
+    folder = mkdtempSync(join(root, purpose + '-'));
+  } catch (error) {
+    if (windows) refuseNetworkDrive(root);
+    throw error;
+  }
   try {
     if (windows) checkCreatedFolder(folder, unchecked);
     else checkPrivateFolder(folder);

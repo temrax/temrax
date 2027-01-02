@@ -169,7 +169,7 @@ test('a missing Git is named in both setup and doctor', async (t) => {
 
 for (const stage of ['create', 'permissions', 'disposable'] as const) {
   test(
-    'a network drive is refused before Windows can deny ' + stage,
+    'a network drive explains why Windows denied ' + stage,
     { skip: process.platform !== 'win32' },
     (t) => {
       const { home } = makeHost(t);
@@ -188,12 +188,10 @@ for (const stage of ['create', 'permissions', 'disposable'] as const) {
         childProcess,
         'execFileSync',
         (file: string, args: string[], options: object) => {
-          if (args[1] === '//E:JScript')
-            throw Object.assign(new Error('remote'), {
-              status: 1,
-              stdout: 'network 1\r\n',
-              stderr: '',
-            });
+          if (args[1] === '//E:JScript' && args[4] === 'drive') {
+            attempted.push('drive');
+            return 'network\r\n';
+          }
           if (args[1] === '/reset') {
             attempted.push('permissions');
             throw Object.assign(new Error(), { status: 5, stderr: 'denied' });
@@ -219,7 +217,10 @@ for (const stage of ['create', 'permissions', 'disposable'] as const) {
           return true;
         },
       );
-      assert.deepEqual(attempted, []);
+      assert.deepEqual(
+        attempted,
+        stage === 'permissions' ? ['create', 'permissions', 'drive'] : ['create', 'drive'],
+      );
     },
   );
 }
