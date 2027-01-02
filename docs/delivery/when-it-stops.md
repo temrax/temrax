@@ -104,7 +104,17 @@ preset your CI runs.
 - **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
   `commands[].reports`, when available. When a CTest failure gives only a generic status, Temrax
-  can use the test's captured output to show a diagnostic or the end of the output.
+  can use the test's captured output to show a diagnostic or the end of the output. When a failing
+  Mocha `xunit` run writes `skipped="-1"` for a failed hook, Temrax still refuses that report as
+  evidence (and `temrax verify check` keeps its `not_run` status and counts), while showing the
+  failed hook message locally in `reasons`. When a failing `node --test` JUnit report marks a case
+  with `cancelledByParent`, Temrax keeps the report message and adds a hint that a `before` hook or
+  an enclosing suite may have failed and to run the test file directly. When a failure message
+  identifies one missing ignored entry file of a workspace package in this folder, the hint can
+  name the package and entry file so you can run the project's build first and run Temrax again.
+  When a failure message identifies one missing ignored file that exists in the main checkout, the
+  hint can tell you to run the project's own setup in this worktree rather than copying or
+  committing that file.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
@@ -112,9 +122,9 @@ preset your CI runs.
 - **`red_evidence` (build stopped):** Read the hint or the log named in `output` under
   `<home>/.temrax/state/verify/results/`.
 - **Missing program or variable in a test or build:** Tests inherit a fixed set of shell
-  variables including `PATH`. For project commands, list non-secret names under
-  `evidence.stack.environment` or name the program in `evidence.stack.commands[].tool` in
-  `temrax.config.json` on the default branch.
+  variables including `PATH` (and `APPDATA` on Windows). For project commands, list non-secret
+  names under `evidence.stack.environment` or name the program in `evidence.stack.commands[].tool`
+  in `temrax.config.json` on the default branch.
 - **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
   the same checkout to see why it exited or timed out. When a local record is available for this
   commit, `temrax deliver` reports how the earlier checks ended and names the first failed test if
@@ -135,9 +145,11 @@ preset your CI runs.
   `top_level.txt` names a package or module under `src` in either copy. Without a match the tests
   still run. See [Python](../technologies/python.md) for layouts and launch options that can still
   load another copy.
-- **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
-  or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
-  committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
+- **`dirty_tree` or `tree_changed`:** When another program holds a file briefly during checkout
+  reads on Windows, Temrax retries the read before stopping. Commit or discard uncommitted edits,
+  and add generated build or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`,
+  `.kotlin/`) to the committed `.gitignore` (personal ignores and `.git/info/exclude` do not
+  count).
 - **`tool_missing` or `tool_not_executable`:** Start Temrax with the same `PATH` as your shell,
   keeping required tools outside `node_modules` / `npx` caches. On Linux/macOS, mark tracked
   wrappers executable (`git update-index --chmod=+x gradlew`); on Windows, keep `mvnw.cmd` and
