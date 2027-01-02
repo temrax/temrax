@@ -1,4 +1,3 @@
-import { pathToFileURL } from 'node:url';
 import { projectText } from '../../gate/test/support/world.ts';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { git } from './support/gate-world.ts';
@@ -33,7 +32,7 @@ import { cures } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { setup as delivery } from './support/delivery.ts';
-import { commitAll } from './support/test-command.ts';
+import { command, configuration, commitAll } from './support/test-command.ts';
 import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
 const tree = 'b'.repeat(40);
@@ -494,12 +493,10 @@ test(
 );
 
 test(
-  'delivery refuses another checkout before reusing its earlier Python green',
-  {
-    skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
-  },
+  'delivery runs again when a different editable changes the Python path',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
   async (t) => {
-    const { world, row, hostFor, service, target } = await delivery(t, 'python', false, {
+    const { world, row, hostFor, target } = await delivery(t, 'python', false, {
       configText: projectText({
         required: [],
         gateEffect: 'required',
@@ -507,12 +504,16 @@ test(
       }),
       files: {
         ...pythonFiles,
-        'src/invented_kettle/__init__.py': 'value = 1',
+        [moduleFile]: 'value = 1\n',
+        'tests/test_local.py': readsLocal,
         '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
       },
     });
     const host = hostFor([row]);
     const prefix = projectEnvironment(world.world.root);
+    const other = join(world.world.root, 'other');
+    git(world.work, ['worktree', 'add', '--detach', other, 'HEAD']);
+    pointEditable(prefix, other);
     const deliver = async () => {
       await deliverProject(
         {
@@ -526,12 +527,10 @@ test(
     const first = await deliver();
     assert.match(first.green, /^[a-f0-9]{64}$/u);
     assert.equal((await deliver()).green, first.green);
-    pointEditable(prefix, join(world.world.root, 'other'));
-    const before = service.advances().length;
-    const answers = world.world.lines.length;
-    await assert.rejects(deliver, { code: 'python_checkout_mismatch' });
-    assert.equal(world.world.lines.length, answers);
-    assert.equal(service.advances().length, before);
+    writeFileSync(join(other, moduleFile), 'value = 0\n');
+    const changed = await deliver();
+    assert.match(changed.green, /^[a-f0-9]{64}$/u);
+    assert.notEqual(changed.green, first.green);
   },
 );
 
@@ -541,57 +540,149 @@ function pointEditable(prefix: string, checkout: string) {
     process.platform === 'win32'
       ? ''
       : readdirSync(lib).find((name) => name.startsWith('python3.'))!;
-  const info = join(lib, version, 'site-packages/invented_kettle-0.0.0.dist-info');
-  mkdirSync(info, { recursive: true });
-  writeFileSync(
-    join(info, 'direct_url.json'),
-    JSON.stringify({
-      url: pathToFileURL(checkout).href,
-      dir_info: { editable: true },
-    }),
-  );
+  writeFileSync(join(lib, version, 'site-packages/kettle.pth'), join(checkout, 'src') + '\n');
 }
+
+const moduleFile = 'src/invented_kettle/__init__.py';
+const readsLocal =
+  'def test_value():\n    from invented_kettle import value\n    assert value == 1\n';
+
+for (const temporary of [false, true])
+  test(
+    'pytest reads the changed source in ' +
+      (temporary ? 'the temporary merge checkout' : 'the current checkout'),
+    { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+    async (t) => {
+      const w = verifyWorld(
+        t,
+        {
+          schemaVersion: 7,
+          ...(temporary ? teamProject : {}),
+          evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+        },
+        {
+          ...pythonFiles,
+          [moduleFile]: 'value = 0\n',
+          // Confirmation collects tests without running their bodies.
+          'tests/test_local.py': temporary
+            ? 'from invented_kettle import value\nassert value == 1\n' + readsLocal
+            : readsLocal,
+          '.gitignore': '__pycache__/\n.pytest_cache/\n',
+        },
+      );
+      const prefix = projectEnvironment(w.root);
+      const other = temporary ? w.repository : join(w.root, 'other');
+      if (temporary) git(w.repository, ['config', '--local', 'temrax.account', 'toy-owner']);
+      else git(w.repository, ['worktree', 'add', '--detach', other, 'HEAD']);
+      writeFileSync(join(other, moduleFile), 'value = 1\n');
+      pointEditable(prefix, other);
+      const host = {
+        ...w.host,
+        environment: { ...w.host.environment, VIRTUAL_ENV: prefix, TEMRAX_PYTHON: undefined },
+      };
+      const verify = () =>
+        run(
+          temporary
+            ? [
+                'verify',
+                'confirm',
+                ...w.shared(),
+                '--head',
+                git(w.repository, ['rev-parse', 'HEAD']),
+                ...APPROVE.slice(0, -1),
+                'pyproject.toml:1',
+              ]
+            : ['verify', 'run', '--repository', w.repository, '--base', w.base, '--git', gitPath()],
+          host,
+        );
+      assert.equal(await verify(), EXIT.domainBlocked, w.lines.at(-1));
+      assert.equal(
+        w.line().reason,
+        temporary ? 'inventory_missing' : 'red_evidence',
+        w.lines.at(-1),
+      );
+      assert.equal(w.line().approval, undefined);
+      commitAll(w.repository, { [moduleFile]: 'value = 1\n' });
+      assert.equal(await verify(), 0, w.lines.at(-1));
+      assert.equal(w.line().outcome, temporary ? 'confirmed' : 'passed');
+    },
+  );
+
 test(
-  'confirmation compares the temporary merge with the editable source, including tracked data',
-  {
-    skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
-  },
+  'generated files of an editable help only when tracked sources agree',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
   async (t) => {
     const w = verifyWorld(
       t,
       {
         schemaVersion: 7,
-        ...teamProject,
         evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
       },
       {
         ...pythonFiles,
-        'src/invented_kettle/__init__.py': 'value = 1',
-        'src/invented_kettle/rate.txt': '10',
+        [moduleFile]: '',
+        'tests/test_local.py':
+          'def test_version():\n    from invented_kettle._version import version\n    assert version == 1\n',
+        '.gitignore': '__pycache__/\n.pytest_cache/\n_version.py\n',
       },
     );
-    git(w.repository, ['config', '--local', 'temrax.account', 'toy-owner']);
+    const other = join(w.root, 'other');
+    git(w.repository, ['worktree', 'add', '--detach', other, 'HEAD']);
+    writeFileSync(join(other, 'src/invented_kettle/_version.py'), 'version = 1\n');
     const prefix = projectEnvironment(w.root);
+    pointEditable(prefix, other);
     const host = {
       ...w.host,
       environment: { ...w.host.environment, VIRTUAL_ENV: prefix, TEMRAX_PYTHON: undefined },
     };
-    pointEditable(prefix, w.repository);
-    const args = [
-      'verify',
-      'confirm',
-      ...w.shared(),
-      '--head',
-      git(w.repository, ['rev-parse', 'HEAD']),
-      ...APPROVE.slice(0, -1),
-      'pyproject.toml:1',
-    ];
-    assert.equal(await run(args, host), 0, w.lines.at(-1));
-    assert.equal(w.line().outcome, 'confirmed');
-    writeFileSync(join(w.repository, 'src/invented_kettle/rate.txt'), '20');
-    assert.equal(await run(args, host), EXIT.refused, w.lines.at(-1));
-    assert.equal(w.line().refusal, 'python_checkout_mismatch');
-    assert.ok(w.line().message.includes('pythonpath = ["src"]'));
-    assert.equal(w.line().approval, undefined);
+    const check = () =>
+      run(['verify', 'check', '--repository', w.repository, '--git', gitPath()], host);
+    assert.equal(await check(), 0, w.lines.at(-1));
+    commitAll(w.repository, { [moduleFile]: 'value = 1\n' });
+    assert.equal(await check(), EXIT.domainBlocked, w.lines.at(-1));
+    assert.equal(w.line().commands[0].status, 'red', w.lines.at(-1));
+  },
+);
+
+test(
+  'a configured Python command keeps the project path before the local source',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+  async (t) => {
+    const cfg = configuration(
+      [
+        command({
+          tool: 'python',
+          args: ['-m', 'pytest', '--junitxml={reports}/result.xml'],
+          reports: [{ files: '{reports}/result.xml' }],
+        }),
+      ],
+      ['PYTHONPATH'],
+    );
+    const w = verifyWorld(t, cfg, {
+      ...pythonFiles,
+      [moduleFile]: 'value = 1\n',
+      'tests/test_local.py':
+        'def test_value():\n    import os, pathlib\n    from invented_kettle import value\n    paths = os.environ["PYTHONPATH"].split(os.pathsep)\n    assert paths[0] == "custom"\n    assert pathlib.Path(paths[1]).samefile("src")\n    assert value == 1\n',
+      '.gitignore': '__pycache__/\n.pytest_cache/\n',
+    });
+    const other = join(w.root, 'other');
+    git(w.repository, ['worktree', 'add', '--detach', other, 'HEAD']);
+    writeFileSync(join(other, moduleFile), 'value = 0\n');
+    const prefix = projectEnvironment(w.root);
+    pointEditable(prefix, other);
+    const host = {
+      ...w.host,
+      environment: {
+        ...w.host.environment,
+        VIRTUAL_ENV: prefix,
+        TEMRAX_PYTHON: undefined,
+        PYTHONPATH: 'custom',
+      },
+    };
+    assert.equal(
+      await run(['verify', 'check', '--repository', w.repository, '--git', gitPath()], host),
+      0,
+      w.lines.at(-1),
+    );
   },
 );

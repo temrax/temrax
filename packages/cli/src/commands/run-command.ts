@@ -32,6 +32,7 @@ import {
   worktreeCaseCheck,
   type TrackedEntry,
 } from '@temrax/verify';
+import { pythonPath } from '../python-checkout.ts';
 import { cures } from '../cures.ts';
 import { reportReader } from './formats/index.ts';
 import { UnreadableReport } from './formats/types.ts';
@@ -54,6 +55,7 @@ export interface RunnableCommand {
   readonly git: string;
   /** When true (used only by `verify check`), also guard report cleanup against staged index paths. */
   readonly protectIndex?: boolean;
+  readonly pythonFolders?: readonly string[];
 }
 
 export type NestedRepoCheck =
@@ -332,7 +334,7 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      env,
+      env: command.pythonFolders ? { ...env, ...pythonPath(env, command.pythonFolders) } : env,
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
       stdio: ['ignore', output ?? log, log],
       windowsHide: true,

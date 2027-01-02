@@ -26,7 +26,7 @@ import { nonExecutableWrapperNotes } from '../wrapper-mode-note.ts';
 import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
-import { checkPythonCheckout } from '../python-checkout.ts';
+import { pythonFolders } from '../python-checkout.ts';
 import {
   checkedPathPython,
   isLinkedWorktree,
@@ -299,16 +299,10 @@ export function resolveConfiguredCommand(input: {
     start = program?.found ?? wrapperScript(host, candidate.repository, command, own, skipped);
     file = program?.file ?? null;
   }
-  if (pythonTool || tool === 'uv' || tool === 'poetry' || tool === 'hatch') {
-    checkPythonCheckout(
-      join(candidate.repository, cwd),
-      start,
-      pythonTool ? { ...host.environment, PYTHONPATH: environment['PYTHONPATH'] } : environment,
-      () => own,
-      args,
-      pythonTool ? 'python' : tool,
-    );
-  }
+  const folders =
+    pythonTool || tool === 'uv' || tool === 'poetry' || tool === 'hatch'
+      ? pythonFolders(candidate, start, environment, pythonTool ? 'python' : tool, cwd)
+      : [];
   if (host.platform === 'win32' && isWindowsScript(start)) {
     const folder = state.replaceAll('/', sep);
     const unsafe = args.find((arg) =>
@@ -326,6 +320,7 @@ export function resolveConfiguredCommand(input: {
     format: command.format,
     reports,
     git: candidate.git,
+    ...(folders.length ? { pythonFolders: folders } : {}),
     ...(protectIndex ? { protectIndex: true } : {}),
   };
   const resolved: ToolCommand = {

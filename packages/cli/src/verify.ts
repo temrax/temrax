@@ -87,7 +87,6 @@ import { checkWorkspaceSources } from './workspace-sources.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
-import { indexedEntries } from './commands/run-command.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
 import { baseCure, cures, passedOnSecond, runCure, staleBaseHint, untrackedCure } from './cures.ts';
@@ -102,7 +101,7 @@ import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
-import { checkPythonCheckout } from './python-checkout.ts';
+import { pythonFolders, pythonPath } from './python-checkout.ts';
 import {
   checkedPythonEnvironment,
   resolveOptionalPythonEnvironment,
@@ -1304,14 +1303,14 @@ async function profileOf(
         }
       }
       const python = tools.get('python');
-      if (python)
-        checkPythonCheckout(
-          candidate.repository,
-          python.executable,
-          { ...host.environment, PYTHONPATH: given.profile.environment['PYTHONPATH'] },
-          () => indexedEntries(candidate.repository, candidate.git).map((entry) => entry.path),
-        );
-      const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
+      const folders = python
+        ? pythonFolders(candidate, python.executable, given.profile.environment)
+        : [];
+      const environment = {
+        ...given.profile.environment,
+        ...pythonPath(given.profile.environment, folders),
+        PYTHONDONTWRITEBYTECODE: '1',
+      };
       const profile = { ...given.profile, environment, tools };
       return {
         configuration,
@@ -1545,15 +1544,6 @@ async function operateIn(
       window = started.token;
     }
   } catch (error) {
-    if (
-      request.moduleSource &&
-      error instanceof CliRefusal &&
-      error.code === 'python_checkout_mismatch'
-    )
-      throw new CliRefusal(
-        error.code,
-        'Python would test another copy in the temporary merge checkout. Set pythonpath = ["src"] under [tool.pytest.ini_options] in pyproject.toml, commit that setting on your branch and retry.',
-      );
     if (error instanceof PlanStopped) {
       const cure = baseCure(error.stop, error.detail);
       if (error.stop === 'no_change') host.terminal?.()?.show(cures.noChange);

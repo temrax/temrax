@@ -42,7 +42,7 @@ import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import { checkWorkspaceSources } from './workspace-sources.ts';
 import * as pyEnv from './python-env.ts';
-import { checkPythonCheckout } from './python-checkout.ts';
+import { pythonFolders, pythonPath } from './python-checkout.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { isInstalledStack } from './stacks.ts';
 import * as vp from './verify-plan.ts';
@@ -573,12 +573,6 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
         const files = py.files.length ? { files: py.files } : {};
         tools.set('python', { executable: py.executable, args: [], ...files });
       }
-      checkPythonCheckout(
-        x.repo.repository,
-        tools.get('python')!.executable,
-        { ...x.host.environment, PYTHONPATH: x.profile.environment['PYTHONPATH'] },
-        () => indexedEntries(x.repo.repository, x.repo.git).map((entry) => entry.path),
-      );
     } catch (e) {
       if (e instanceof CliRefusal) return [blocked('pytest', e.code, adapt(e.message))];
       throw e;
@@ -586,7 +580,14 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
   }
   const stepEnv =
     stack === 'python'
-      ? { ...x.profile.environment, PYTHONDONTWRITEBYTECODE: '1' }
+      ? {
+          ...x.profile.environment,
+          ...pythonPath(
+            x.profile.environment,
+            pythonFolders(x.repo, tools.get('python')!.executable, x.profile.environment),
+          ),
+          PYTHONDONTWRITEBYTECODE: '1',
+        }
       : x.profile.environment;
   const profile: vp.Profile = { environment: stepEnv, tools };
   const opts = { profile, places: x.places, reportRoot: x.reportRoot };

@@ -80,7 +80,9 @@ The uv, Poetry, Hatch and Conda presets and other command-mode Python projects r
     root of the repository. A call counts when it runs in that folder or names nothing but paths in
     it.
 
-When Python would import this project from a different editable checkout or a stale installed copy, Temrax stops before testing and tells you how to install the current checkout.
+When an editable installation points to a missing folder or to a copy with different tracked files, Temrax adds this checkout's source folder after any project entries on `PYTHONPATH`.
+Python ignores that path with `-I` or `-E`. A project's `conftest.py` can put another folder first, as can compiled editable builds with meson-python or scikit-build-core.
+A strict setuptools installation with sources under `src/python` can still use the other copy, as can imports of removed top-level packages or parts of namespace packages.
 
 ## Discovery limits
 
