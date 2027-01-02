@@ -16,7 +16,7 @@ import test from 'node:test';
 import type { Execution } from '@temrax/supervisor/execution';
 import { watchCommands } from '../src/commands/answer.ts';
 import { copyPath, outputPath } from '../src/commands/judge.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
   command,
@@ -64,9 +64,9 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
   assert.ok(free!.kept.every((entry) => entry !== undefined));
   assert.deepEqual(blocked!.kept, [undefined, undefined]);
   assert.deepEqual([silent!.kept[0], silent!.kept[1].length], [undefined, 1]);
-  assert.equal(free!.told.hint, cures.redTestOfCommand);
+  assert.equal(free!.told.hint, withLeftRunning(cures.redTestOfCommand));
   for (const { told } of [blocked!, silent!]) {
-    assert.equal(told.hint, cures.redTestOfSilentCommand);
+    assert.equal(told.hint, withLeftRunning(cures.redTestOfSilentCommand));
     const { hint: _expectedHint, ...expectedRest } = free!.told;
     const { hint: _actualHint, ...actualRest } = told;
     assert.deepEqual(actualRest, expectedRest);
@@ -100,8 +100,12 @@ test(
       ended('target/*.xml', 0),
     ]);
     const problems = ['"target/locked" cannot be read, so a report that lies there is missing.'];
-    const hint = cures.unread(['target/locked']);
-    assert.deepEqual(red, { reason: 'red_evidence', hint: cures.silentCommand, problems });
+    const hint = withLeftRunning(cures.unread(['target/locked']));
+    assert.deepEqual(red, {
+      reason: 'red_evidence',
+      hint: withLeftRunning(cures.silentCommand),
+      problems,
+    });
     assert.deepEqual(blocked, { reason: 'no_results', hint, problems });
     assert.deepEqual(beside, { reason: 'no_results', hint, problems: [] });
   },
@@ -137,8 +141,12 @@ test('a file that disappears while Temrax looks blocks nothing, and one it canno
   assert.deepEqual(await ended('ENOENT'), ['passed', null, undefined]);
   const hint = cures.unread(['target/cache/entry.txt']);
   assert.ok(hint.includes('"target/cache/entry.txt"'), hint);
-  assert.deepEqual(await ended('EACCES'), ['blocked', 'no_results', hint]);
-  assert.deepEqual(await ended('EACCES', 1), ['failed', 'red_evidence', cures.silentCommand]);
+  assert.deepEqual(await ended('EACCES'), ['blocked', 'no_results', withLeftRunning(hint)]);
+  assert.deepEqual(await ended('EACCES', 1), [
+    'failed',
+    'red_evidence',
+    withLeftRunning(cures.silentCommand),
+  ]);
 });
 
 test('a long output keeps its end, and an interrupted command keeps what it printed', (t) => {

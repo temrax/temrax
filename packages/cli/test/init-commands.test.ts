@@ -17,7 +17,7 @@ import {
   namedCommands,
   recognizedCommands,
 } from '../src/commands/setup.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import * as cppPreset from '../src/presets/cpp.ts';
@@ -222,7 +222,13 @@ test('setup names what keeps the project from being verified and still sets it u
     // So does a first verification.
     const first = await world.verify('run');
     assert.equal(first.exit, EXIT.domainBlocked, label);
-    assert.equal(first.line.hint ?? first.line.detail?.hint, hint, JSON.stringify(first.line));
+    // The type check stops after the Node tests ran, so something they started may still run.
+    const ran = label === 'a type check whose compiler is not installed';
+    assert.equal(
+      first.line.hint ?? first.line.detail?.hint,
+      ran ? withLeftRunning(hint) : hint,
+      JSON.stringify(first.line),
+    );
     said[label] = [first.line.reason, first.line.hint === undefined ? 'detail.hint' : 'hint'];
     if (label !== 'a test tool that is not installed') continue;
     // Planning alone cannot list the tests of such a tool, either.
