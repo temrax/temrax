@@ -439,6 +439,41 @@ test('an unrequested app can move its start file even if the enclosing checkout 
   await assert.rejects(check(), /shop\/price.*outside this checkout.*[Bb]uild/u);
 });
 
+for (const version of ['^1.0.0', 'workspace:*'])
+  test(
+    'a package above cannot replace an uninstalled member requested with ' + version,
+    async (t) => {
+      const { root, repository, link, check } = shop(t, {
+        ...(version === 'workspace:*' && {
+          'package.json': '{}',
+          'pnpm-workspace.yaml': "packages:\n- 'packages/*'\n",
+        }),
+        'packages/cart/package.json': JSON.stringify({
+          name: 'cart',
+          dependencies: { [pkg]: version },
+        }),
+        'packages/price/package.json': JSON.stringify({ name: pkg, version: '1.0.0' }),
+        'packages/price/index.js': 'module.exports = 99;',
+      });
+      const registry = join(root, 'node_modules', pkg);
+      mkdirSync(registry, { recursive: true });
+      writeFileSync(
+        join(registry, 'package.json'),
+        JSON.stringify({ name: pkg, version: '1.0.0' }),
+      );
+      writeFileSync(join(registry, 'index.js'), 'module.exports = 4;');
+      const load = createRequire(join(repository, 'packages/cart/test.cjs'));
+      assert.equal(load('../price'), 99);
+      assert.equal(load(pkg), 4);
+      await assert.rejects(check(), /shop\/price.*outside this checkout.*install/u);
+      link(join(repository, 'node_modules', pkg), join(repository, 'packages/price'));
+      await check();
+      // A member used only by subpath need not have an entry at its root.
+      unlinkSync(join(repository, 'packages/price/index.js'));
+      await check();
+    },
+  );
+
 test('an unrelated registry package above a private app has only its name in common', async (t) => {
   const { repository, root, link, check } = shop(t, {
     'packages/server/package.json': '{"name":"server","private":true}',
