@@ -238,8 +238,9 @@ example (see [Project test commands](../design/test-commands.md) for all flags, 
   (`cwd`).
 - Committed JS/TS test files (`*.test.*`, `*.spec.*`, `__tests__/*`) in the root or a workspace
   member without a covering runner or script are refused instead of silently skipped.
-- A JavaScript folder with `package.json` and no tests is listed under `notCovered` in `temrax init`'s
-  JSON output (folders with no runnable tests) instead of being omitted silently.
+- A whole JavaScript project folder with `package.json` and no runnable tests (alone or beside
+  another covered language) is listed under `notCovered` in `temrax init`'s JSON output. Individual
+  untested workspace members inside a covered JavaScript project are not listed under `notCovered`.
 
 ## Report reading (`jest-json`)
 
