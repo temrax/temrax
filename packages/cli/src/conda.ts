@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { once } from '@temrax/core';
 import { CliRefusal } from './outcome.ts';
 
+export type CondaOwnership = boolean | 'timeout' | 'unavailable';
+
 const ownerCheck = fileURLToPath(new URL('./conda-owner.js', import.meta.url));
 
-function currentUserSid(SystemRoot: string): string | 'timeout' | null {
+function currentUserSid(SystemRoot: string): string | 'timeout' | 'unavailable' {
   return once(
     'lasting',
     ['conda-user-sid', SystemRoot],
@@ -25,20 +27,20 @@ function currentUserSid(SystemRoot: string): string | 'timeout' | null {
             stdio: ['ignore', 'pipe', 'ignore'],
           },
         );
-        return /"(S-1-[0-9-]+)"\s*$/iu.exec(answer)?.[1] ?? null;
+        return /"(S-1-[0-9-]+)"\s*$/iu.exec(answer)?.[1] ?? 'unavailable';
       } catch (error) {
         return error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT'
           ? 'timeout'
-          : null;
+          : 'unavailable';
       }
     },
-    (sid) => typeof sid === 'string' && sid !== 'timeout',
+    (sid) => typeof sid === 'string' && sid !== 'timeout' && sid !== 'unavailable',
   );
 }
 
 // Node reports uid 0 for every Windows folder. Compare SIDs without interpolating the path
 // in the script or starting a program from the environment being checked.
-export function ownsCondaFolder(folder: string): boolean | 'timeout' {
+export function ownsCondaFolder(folder: string): CondaOwnership {
   if (process.platform !== 'win32') return statSync(folder).uid === process.getuid?.();
   const path = realpathSync.native(folder);
   const { dev, ino, ctimeNs } = statSync(path, { bigint: true });
@@ -47,21 +49,28 @@ export function ownsCondaFolder(folder: string): boolean | 'timeout' {
     'lasting',
     ['conda-owner', path, String(dev), String(ino), String(ctimeNs)],
     () => {
-      // A cold PowerShell start can use the whole limit. Retry only a timeout, once.
-      const first = windowsOwner(path);
-      return first === 'timeout' ? windowsOwner(path) : first;
+      const quick = quickWindowsOwner(path);
+      if (typeof quick === 'boolean') return quick;
+      // Fall back once to PowerShell when cscript/whoami is blocked, missing, unreadable or slow.
+      return powershellWindowsOwner(path);
     },
     () => true,
   );
 }
 
-function windowsOwner(folder: string): boolean | 'timeout' {
+function parseOwnerReply(output: string): CondaOwnership {
+  const answer = output.trim();
+  if (answer === 'True') return true;
+  if (answer === 'False') return false;
+  return 'unavailable';
+}
+
+function quickWindowsOwner(folder: string): CondaOwnership {
   const SystemRoot = process.env['SystemRoot'] ?? 'C:\\Windows';
   const userSid = currentUserSid(SystemRoot);
-  if (userSid === 'timeout') return 'timeout';
-  if (userSid === null) return false;
+  if (userSid === 'timeout' || userSid === 'unavailable') return userSid;
   try {
-    return (
+    return parseOwnerReply(
       execFileSync(
         join(SystemRoot, 'System32', 'cscript.exe'),
         ['//nologo', '//E:JScript', ownerCheck],
@@ -73,12 +82,36 @@ function windowsOwner(folder: string): boolean | 'timeout' {
           timeout: 15_000,
           stdio: ['ignore', 'pipe', 'ignore'],
         },
-      ).trim() === 'True'
+      ),
     );
   } catch (error) {
     return error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT'
       ? 'timeout'
-      : false;
+      : 'unavailable';
+  }
+}
+
+function powershellWindowsOwner(folder: string): CondaOwnership {
+  const SystemRoot = process.env['SystemRoot'] ?? 'C:\\Windows';
+  const shell = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const query =
+    '[IO.Directory]::GetAccessControl($env:Folder).GetOwner([Security.Principal.SecurityIdentifier])' +
+    '.Equals([Security.Principal.WindowsIdentity]::GetCurrent().User)';
+  try {
+    return parseOwnerReply(
+      execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', query], {
+        cwd: SystemRoot,
+        env: { SystemRoot, Folder: folder },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }),
+    );
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT'
+      ? 'timeout'
+      : 'unavailable';
   }
 }
 
