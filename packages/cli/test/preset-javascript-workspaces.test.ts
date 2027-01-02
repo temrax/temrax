@@ -177,7 +177,7 @@ test('Bun types alone imply no tests', () => {
     };
     const empty = planPure(files);
     assert.deepEqual(empty.commands, []);
-    assert.deepEqual(empty.withoutTests, ['.']);
+    assert.deepEqual(empty.withoutTests, ['packages/a']);
     const tested = planPure({ ...files, 'packages/a/add.test.ts': '' });
     assert.equal(tested.commands[0]!.tool, 'bun');
   }
