@@ -2,7 +2,7 @@
 // outcome, or why it is unknown. Every figure comes from the report, and a gap is never zero.
 import { formatUsd } from '@temrax/pricing';
 import { cents, exact, type FigureView, type ObservationReport } from './report.ts';
-import type { OutcomeProof } from './outcome-proof.ts';
+import { isExplicitWithoutCriterion, type OutcomeProof } from './outcome-proof.ts';
 import type { OutcomeLevel } from './deliveries.ts';
 
 const NANO_SCALE = 1_000_000_000n;
@@ -147,11 +147,37 @@ const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
     .flatMap((gaps) => Object.keys(gaps))
     .some((gap) => !gap.startsWith('time/'));
 
+/** A merged delivery that passed all checks with an explicit `Criterion none: <reason>` (e.g. a plan). */
+function isWithoutCriterion(proof: ReturnType<typeof proofOf>): boolean {
+  return isExplicitWithoutCriterion(proof);
+}
+
 function spentWithout(lost: readonly Entry[], more: string) {
   const amount = price(lost);
   if (!amount) return '';
   const said = `${amount}${more} went into ${lost.length} ${changes(lost.length)} that did not land verified.`;
   return said[0]!.toUpperCase() + said.slice(1);
+}
+
+function spentWithoutCriterion(
+  withoutCriterion: readonly Entry[],
+  planned: readonly Entry[],
+  more: string,
+): { readonly text: string; readonly priced: boolean } {
+  const total = withoutCriterion.length;
+  if (!total) return { text: '', priced: false };
+  const amount = price(planned);
+  if (!amount)
+    return {
+      text: `${total} ${changes(total)} without a criterion (cost unknown).`,
+      priced: false,
+    };
+  const unpriced = total - planned.length;
+  const said =
+    unpriced > 0
+      ? `${amount}${more} went into ${planned.length} of ${total} ${changes(total)} without a criterion (cost unknown for ${unpriced}).`
+      : `${amount}${more} went into ${total} ${changes(total)} without a criterion.`;
+  return { text: said[0]!.toUpperCase() + said.slice(1), priced: true };
 }
 
 function earlierLine(
@@ -178,7 +204,12 @@ export function outcomeLine(
   const verified = groups.get('verified') ?? [];
   const earlier = groups.get('earlier') ?? [];
   const open = groups.get('open') ?? [];
-  const lost = [...open, ...(groups.get(undefined) ?? [])].filter((item) => item.cost.valued > 0);
+  const withoutCriterion = open.filter((item) => isWithoutCriterion(proofOf(item, proofs)));
+  const openUnverified = open.filter((item) => !isWithoutCriterion(proofOf(item, proofs)));
+  const planned = withoutCriterion.filter((item) => item.cost.valued > 0);
+  const lost = [...openUnverified, ...(groups.get(undefined) ?? [])].filter(
+    (item) => item.cost.valued > 0,
+  );
   const counted = verified.filter((item) => item.cost.valued > 0);
   const amount = price(counted, counted.length);
   const result =
@@ -186,13 +217,20 @@ export function outcomeLine(
       ? 'unknown. ' + unknownReason(report, verified, context)
       : costLine(verified, counted, proofs, amount);
   const pending =
-    !verified.length && open.length
-      ? `${open.length} ${changes(open.length)} passed ${open.length === 1 ? 'its' : 'their'} checks with the proof open.`
+    !verified.length && openUnverified.length
+      ? `${openUnverified.length} ${changes(openUnverified.length)} passed ${openUnverified.length === 1 ? 'its' : 'their'} checks with the proof open.`
       : '';
+  const plannedSentence = spentWithoutCriterion(
+    withoutCriterion,
+    planned,
+    amount === null ? '' : ' more',
+  );
+  const lostLine = spentWithout(lost, amount === null && !plannedSentence.priced ? '' : ' more');
   return [
     'Cost per verified outcome: ' + result,
     pending,
-    spentWithout(lost, amount === null ? '' : ' more'),
+    plannedSentence.text,
+    lostLine,
     earlierLine(earlier, verified.length > 0, context?.proofsSince),
   ]
     .filter(Boolean)

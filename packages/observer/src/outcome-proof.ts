@@ -22,6 +22,22 @@ function checkOf(record: ProofRecord): Check {
   return record.review === null ? 'tests' : 'tests + review';
 }
 
+export function isExplicitWithoutCriterion(
+  proof:
+    | LandingProof<ProofRecord>
+    | OutcomeProof<ProofRecord>
+    | { readonly state: 'earlier' }
+    | undefined,
+): boolean {
+  return (
+    proof?.state === 'open' &&
+    proof.reason === 'no_criteria' &&
+    typeof proof.record?.none === 'string' &&
+    proof.record.none.trim().length > 0 &&
+    proof.record.review?.request !== false
+  );
+}
+
 function together<P extends ProofRecord>(
   { level, merges }: OutcomeFacts,
   proofs: ReadonlyMap<string, LandingProof<P>>,
@@ -30,14 +46,30 @@ function together<P extends ProofRecord>(
   let last: P | undefined;
   let missing = false;
   let earlier = false;
+  let withoutCriterion: (OutcomeProof<P> & { readonly state: 'open' }) | undefined;
+  let allWithoutCriterion = merges.length > 0;
   for (const merge of merges) {
     const proof = proofs.get(merge.commit);
+    if (isExplicitWithoutCriterion(proof)) {
+      withoutCriterion ??= proof as OutcomeProof<P> & { readonly state: 'open' };
+      continue;
+    }
+    allWithoutCriterion = false;
     if (proof?.state === 'open') return proof;
     if (proof) last = proof.record;
     else if (Date.parse(merge.mergedAt) >= since) missing = true;
     else earlier = true;
   }
   if (missing) return { state: 'open', reason: 'no_record', record: null };
+  if (withoutCriterion) {
+    if (allWithoutCriterion) return withoutCriterion;
+    // Mixed with verified or earlier landings: never classify the whole delivery as Criterion none.
+    return {
+      state: 'open',
+      reason: 'no_criteria',
+      record: withoutCriterion.record ? { ...withoutCriterion.record, none: null } : null,
+    };
+  }
   if (earlier || !last) return { state: 'earlier', check: level ?? null };
   return { state: 'verified', check: checkOf(last), record: last };
 }
