@@ -216,15 +216,19 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     manifest,
     above: false,
   }));
-  // pnpm need not link a member that nobody requests. Only look above the
-  // workspace for declared members we have not found inside it.
-  const missing = new Set<string>();
-  for (const folder of ['.', ...folders]) {
-    const manifest = manifests.get(folder);
-    for (const field of dependencyFields) {
-      const deps = manifest?.[field];
-      if (!isRecord(deps)) continue;
-      for (const name of Object.keys(deps)) if (names.has(name)) missing.add(name);
+  // npm and Yarn Classic link every member at the root. Other managers may
+  // leave unrequested members unlinked even after a complete installation.
+  const manager = classifyPackageManager(paths, read, root, folders);
+  const linksAll = typeof manager !== 'string' && (manager.pm === 'npm' || manager.pm === 'yarn1');
+  const missing = new Set<string>(linksAll ? names : []);
+  if (!linksAll) {
+    for (const folder of ['.', ...folders]) {
+      const manifest = manifests.get(folder);
+      for (const field of dependencyFields) {
+        const deps = manifest?.[field];
+        if (!isRecord(deps)) continue;
+        for (const name of Object.keys(deps)) if (names.has(name)) missing.add(name);
+      }
     }
   }
   for (let dir = join(checkout, base); dir !== dirname(dir); dir = dirname(dir))
@@ -251,11 +255,17 @@ async function checkNode(repository: string, base: string, paths: readonly strin
         target: await realpath(join(modules, name)).catch(() => null),
       })),
     );
+    let localInstallation: boolean | undefined;
     for (const { name, target } of links) {
       if (!target || target === checkout || isInside(checkout, target)) continue;
-      // Installed copies in a shared store also resolve outside this checkout.
-      if (target.split(sep).includes('node_modules')) continue;
-      const manager = classifyPackageManager(paths, read, root, folders);
+      // A shared store is fine only through this checkout's own installation.
+      if (target.split(sep).includes('node_modules')) {
+        localInstallation ??= await realpath(modules).then(
+          (path) => isInside(checkout, path),
+          () => false,
+        );
+        if (localInstallation) continue;
+      }
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const install =
         typeof manager === 'string'

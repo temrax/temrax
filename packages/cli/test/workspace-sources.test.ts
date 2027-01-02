@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -193,6 +194,34 @@ test('a command below a workspace root checks that installation, including its m
   unlinkSync(installed);
   link(installed, join(repository, 'web/packages/price'));
   await check();
+});
+
+test('an npm root test can load an undeclared member above an uninstalled worktree', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'packages/cart/package.json': '{"name":"cart"}',
+    'packages/price/index.js': 'module.exports = 4;',
+    'price.test.cjs': 'require("node:assert/strict").equal(require("@shop/price"), 5);',
+  });
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  link(join(root, 'node_modules', pkg), other);
+  const load = createRequire(join(repository, 'price.test.cjs'));
+  assert.equal(load('./packages/price'), 4);
+  load('./price.test.cjs');
+  await assert.rejects(check(), /shop\/price.*in "\.\.".*npm install/u);
+});
+
+test('pnpm rejects an injected copy in another worktree’s linked node_modules', async (t) => {
+  const { repository, root, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\ninjectWorkspacePackages: true\n",
+  });
+  const shared = join(root, 'other', 'node_modules');
+  const copy = join(shared, '.pnpm', 'price', 'node_modules', pkg);
+  mkdirSync(copy, { recursive: true });
+  writeFileSync(join(copy, 'package.json'), JSON.stringify({ name: pkg }));
+  link(join(shared, pkg), copy);
+  link(join(repository, 'node_modules'), shared);
+  await assert.rejects(check(), /shop\/price.*outside this checkout.*pnpm install/u);
 });
 
 test('pnpm ignores an unrequested member above a nested worktree', async (t) => {
