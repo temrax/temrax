@@ -63,7 +63,7 @@ import {
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
-import { rememberRun, sayEarlierRun } from './last-run.ts';
+import { rememberChecks, sayEarlierRun } from './last-run.ts';
 import { GITHUB_WAIT_SECONDS, waitForNetwork } from './network-wait.ts';
 import { parseOptions } from './options.ts';
 import {
@@ -1287,10 +1287,10 @@ async function deliverToRemote(
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
       ? verification.green
       : null);
-  if (green || verification?.execution?.outcome === 'executed')
-    rememberRun(host, [head], !!green, line);
   if ((await resolveCommit(repo, 'HEAD')) !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+  const checked = { verification, original: originalCandidate, passed: !!green, line };
+  await rememberChecks(host, repo, head, checked);
   if (!green) return writeBlockedVerification(host, line, verification);
 
   const verifiedCandidate = verification ? verification.result.candidate : originalCandidate;
@@ -1624,7 +1624,7 @@ async function decide(
             configuration,
             python,
             merged: await mergeCommit(repo, pull.base, refresh.head),
-            refresh: { ...refresh, places, from: head },
+            refresh: { ...refresh, places },
           },
         );
       });
@@ -1664,7 +1664,7 @@ async function verifyAndDeliver(
     configuration: BaseConfiguration;
     merged: Awaited<ReturnType<typeof mergeCommit>>;
     python: string | undefined;
-    refresh?: Refresh & { places: OwnedPlaces; from: string };
+    refresh?: Refresh & { places: OwnedPlaces };
   },
 ) {
   const { repo, name, gh, head } = target;
@@ -1716,9 +1716,8 @@ async function verifyAndDeliver(
     (verification?.result.mode === 'required' && verification.result.verdict === 'passed'
       ? verification.green
       : null);
-  // After main was merged into the branch, the user still asks for the commit they started with.
-  if (green || verification?.execution?.outcome === 'executed')
-    rememberRun(host, refresh ? [refresh.from, head] : [head], !!green, line);
+  const checked = { verification, original: originalCandidate, passed: !!green, line };
+  await rememberChecks(host, repo, head, checked);
   if (!green) {
     host.write(
       JSON.stringify({
