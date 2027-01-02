@@ -48,9 +48,7 @@ Details of what `temrax init` writes:
 
 ## Before delivery
 
-- Install locked dependencies before running `temrax deliver` (`composer install`). Give each
-  linked worktree its own `vendor/` folder: before running or reusing tests, Temrax stops with
-  `workspace_outside_checkout` if `vendor/` resolves outside the current checkout.
+- Install locked dependencies before running `temrax deliver` (`composer install`).
 - The Symfony bridge installs a PHPUnit of its own at its first start and needs the network for that.
   Run `php vendor/bin/simple-phpunit install` (or your launcher with `install`) before, and again after
   an update of the bridge.
