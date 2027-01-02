@@ -180,6 +180,36 @@ jobs:
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      # Without pytest these files skip their cases, and the first run with it would be the merge
+      # queue's. Only a pull request needs this: elsewhere the queue verifier or the job
+      # `synthetic-suite` runs them with pytest. The names are those the queue gives pytest to
+      # (packages/cli/src/queue-parts.ts); a test keeps the two lists equal.
+      - name: Look for tests that need pytest in this part
+        id: pytest-part
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          TEST_PLAN: ${{ needs.plan.outputs.contract }}
+        run: |
+          files="$(node -p 'JSON.parse(process.env.TEST_PLAN).linuxParts[${{ matrix.part }} - 1].join("\n")')"
+          if grep -qxE 'packages/(cli/test/(stack-adapter|synthetic-suite)|runner-pytest/test/real-pytest)\.test\.ts' <<< "$files"; then
+            echo 'needed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        if: steps.pytest-part.outputs.needed == 'true'
+        with:
+          python-version: 3.14.10
+          update-environment: false
+      - name: Install pytest for this part with checked digests
+        if: steps.pytest-part.outputs.needed == 'true'
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/suite-python"
+          "$RUNNER_TEMP/suite-python/bin/python" -m pip install --disable-pip-version-check \
+            --no-deps --only-binary=:all: --require-hashes -r .github/python/requirements.txt
       - name: Run this part of the test suite
         # Compare all four patterns before checking the parts on this checkout.
         # A separate command keeps a failed check visible to bash before mapfile runs.
@@ -187,7 +217,9 @@ jobs:
         env:
           TEST_PLAN: ${{ needs.plan.outputs.contract }}
           WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
+          PYTEST_PART: ${{ steps.pytest-part.outputs.needed }}
         run: |
+          if [[ "$PYTEST_PART" == true ]]; then export TEMRAX_PYTHON="$RUNNER_TEMP/suite-python/bin/python"; fi
           patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
           expected="node --test$(printf ' "%s"' "${patterns[@]}")"
           test "$(node -p 'require("./package.json").scripts.test')" = "$expected"
