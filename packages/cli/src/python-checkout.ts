@@ -23,7 +23,7 @@ function text(path: string) {
 export function installationHint(root: string): string {
   const project = text(join(root, 'pyproject.toml'));
   const locks = new Set(['uv.lock', 'poetry.lock'].filter((file) => existsSync(join(root, file))));
-  if (!locks.size && !pythonProjectName(project) && !existsSync(join(root, 'setup.cfg'))) return '';
+  if (!locks.size && !pythonProjectName(project) && !existsSync(join(root, 'setup.py'))) return '';
   const found = classifyManager(locks, project);
   if (found.outcome !== 'found')
     return ' Install this checkout and its test dependencies in that environment.';
@@ -171,7 +171,11 @@ export function pythonFolders(
     }
     // Bind a path from the step's cwd, stable across temporary merge checkouts.
     function add(here: string, there: string) {
-      if (!isInside(root, here) || existsSync(join(here, 'pyproject.toml'))) return;
+      if (
+        !isInside(root, here) ||
+        ['pyproject.toml', 'setup.py', 'setup.cfg'].some((file) => existsSync(join(here, file)))
+      )
+        return;
       const folder = relative(start, here) || '.';
       if (!folder.includes(delimiter) && relative(here, there) !== '' && differs(git, here, there))
         local.add(folder);
@@ -187,11 +191,12 @@ export function pythonFolders(
       if (mappedRows.some((row) => inside(path, row))) continue;
       const here = mapped(path);
       if (!here || !directory(here)) continue;
-      const sub =
-        directory(join(here, 'src')) && (!existsSync(path) || directory(join(path, 'src')))
-          ? 'src'
-          : '.';
-      add(join(here, sub), join(path, sub));
+      const source = join(here, 'src');
+      const other = join(path, 'src');
+      if (!directory(source) || (existsSync(path) && !directory(other))) continue;
+      if (existsSync(join(source, '__init__.py')) || existsSync(join(other, '__init__.py')))
+        continue;
+      add(source, other);
     }
   } catch {
     // An unknown checkout or layout must not prevent the tests from running.

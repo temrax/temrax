@@ -300,7 +300,7 @@ export function resolveConfiguredCommand(input: {
     file = program?.file ?? null;
   }
   const folders =
-    pythonTool || tool === 'uv' || tool === 'poetry' || tool === 'hatch'
+    pythonTool || tool === 'pytest' || tool === 'uv' || tool === 'poetry' || tool === 'hatch'
       ? pythonFolders(candidate, start, environment, pythonTool ? 'python' : tool, cwd)
       : [];
   if (host.platform === 'win32' && isWindowsScript(start)) {

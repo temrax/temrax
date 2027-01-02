@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
+import { installationHint } from '../src/python-checkout.ts';
 import { resolvePythonEnvironment } from '../src/python-env.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles } from './support/test-command.ts';
@@ -24,8 +25,13 @@ function trial(t: TestContext) {
   writeFiles(prefix, { [win ? 'Scripts/python.exe' : 'bin/python']: 'must not run' });
   if (!win) chmodSync(join(prefix, 'bin/python'), 0o755);
   const site = join(prefix, win ? 'Lib' : 'lib/python3.13', 'site-packages');
-  function planned() {
-    const environment = { VIRTUAL_ENV: prefix, PATH: '' };
+  function planned(commandTool = 'python') {
+    const bin = join(prefix, win ? 'Scripts' : 'bin');
+    if (commandTool === 'pytest') {
+      writeFiles(bin, { [win ? 'pytest.exe' : 'pytest']: 'must not run' });
+      if (!win) chmodSync(join(bin, 'pytest'), 0o755);
+    }
+    const environment = { VIRTUAL_ENV: prefix, PATH: commandTool === 'pytest' ? bin : '' };
     const tool = resolveConfiguredCommand({
       candidate: { repository: root, git: gitPath() },
       host: { environment, node: process.execPath, platform: process.platform },
@@ -35,8 +41,11 @@ function trial(t: TestContext) {
       tree: [moduleFile, 'pyproject.toml'],
       command: {
         name: 'tests',
-        tool: 'python',
-        args: ['-m', 'pytest', '--junitxml={reports}/pytest.xml'],
+        tool: commandTool,
+        args: [
+          ...(commandTool === 'pytest' ? [] : ['-m', 'pytest']),
+          '--junitxml={reports}/pytest.xml',
+        ],
         format: 'junit-xml',
         reports: [{ files: '{reports}/pytest.xml' }],
       },
@@ -70,6 +79,47 @@ test('a nested worktree maps its source once, only when tracked files differ', (
   commitAll(root, { 'src/rate.txt': '10' });
   assert.deepEqual(planned(), ['src']);
 });
+
+test('a pytest launcher uses the editable from its own environment', (t) => {
+  const { root, site, dir, planned } = trial(t);
+  const other = join(dir, 'other');
+  git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  assert.equal(planned('pytest'), undefined);
+  writeFiles(other, { [moduleFile]: 'value = 1\n' });
+  assert.deepEqual(planned('pytest'), ['src']);
+});
+
+for (const side of ['here', 'there'])
+  test('a finder skips src when it is a package ' + side, (t) => {
+    const { root, site, dir, planned } = trial(t);
+    const other = join(dir, 'other');
+    git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+    writeFiles(site, { 'water_meter.dist-info/direct_url.json': editable(other) });
+    writeFiles(other, { [moduleFile]: 'value = 1\n' });
+    assert.deepEqual(planned(), ['src']);
+    writeFiles(side === 'here' ? root : other, { 'src/__init__.py': '' });
+    assert.equal(planned(), undefined);
+  });
+
+test('a setup.cfg alone cannot justify an editable pip install', (t) => {
+  const { dir } = trial(t);
+  writeFiles(dir, { 'setup.cfg': '[flake8]\n' });
+  assert.equal(installationHint(dir), '');
+  writeFiles(dir, { 'setup.py': 'from setuptools import setup\nsetup()\n' });
+  assert.match(installationHint(dir), /pip install -e \. pytest/u);
+});
+
+for (const marker of ['setup.cfg', 'setup.py'])
+  test('a nested project root with ' + marker + ' stays off the Python path', (t) => {
+    const { root, site, dir, planned } = trial(t);
+    const other = join(dir, 'other');
+    commitAll(root, { ['backend/' + marker]: '', 'backend/types.py': 'value = 0\n' });
+    git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+    writeFiles(site, { 'active.pth': join(other, 'backend') + '\n' });
+    writeFiles(other, { 'backend/types.py': 'value = 1\n' });
+    assert.equal(planned(), undefined);
+  });
 
 function editable(folder: string) {
   return JSON.stringify({ url: pathToFileURL(folder).href, dir_info: { editable: true } });
