@@ -7,6 +7,7 @@ import test from 'node:test';
 import { cures, passedOnSecond } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
+import { EARLIER_GREEN } from './support/earlier-run.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
@@ -46,9 +47,12 @@ test('a test that passed only on its second attempt is named, and its delivery l
   assert.deepEqual(shown, [`stderr: ${passedOnSecond(retried)}\n`]);
   assert.ok(!JSON.stringify(service.calls).includes('fails once'));
   // Another delivery takes that run over. It starts nothing, and the run has said it already.
+  // It says only that an earlier run ended.
   const { green } = world.last();
   assert.equal(await deliverProject(host, target), EXIT.passed);
-  assert.deepEqual([world.last().green, world.last().retried, shown.length], [green, undefined, 1]);
+  assert.deepEqual([world.last().green, world.last().retried, shown.length], [green, undefined, 2]);
+  assert.ok(shown[1]!.startsWith('stderr: '), shown[1]);
+  assert.match(shown[1]!.slice('stderr: '.length), EARLIER_GREEN);
   assert.equal(existsSync(signed), false);
   // The user's own commit would have started it.
   if (WINDOWS) return;

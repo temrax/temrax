@@ -9,6 +9,7 @@ import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
+import { EARLIER_GREEN } from './support/earlier-run.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
@@ -82,7 +83,8 @@ test('V1.127 Part A Row 9: combined two-case non-main delivery puts plural messa
   assert.equal(events[0], 'show');
   assert.ok(events.includes('execute'), 'expected verification execution after start notice');
 
-  // Reused green delivery without a terminal preserves the exact first-field plural non-main message quietly.
+  // Reused green delivery without a terminal preserves the exact first-field plural non-main message,
+  // and standard error has only how the earlier run ended.
   const silentStderr: string[] = [];
   const quietHost = {
     ...hostFor([row]),
@@ -103,5 +105,6 @@ test('V1.127 Part A Row 9: combined two-case non-main delivery puts plural messa
     status: 'repeated',
     where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
   });
-  assert.deepEqual(silentStderr, []);
+  assert.equal(silentStderr.length, 1);
+  assert.match(silentStderr[0]!, EARLIER_GREEN);
 });
