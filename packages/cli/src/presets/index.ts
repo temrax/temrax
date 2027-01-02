@@ -174,18 +174,33 @@ export function inFolder(text: string, folder: string): string {
  * Keep the preparation steps and option lists that explain how to combine suites. */
 export function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
   const { reason } = item;
+  // These notices name every planned suite, or ask for it.
+  if (
+    /every suite in one setup|keep all other project commands|these tests with the configured suites/u.test(
+      reason,
+    )
+  )
+    return item;
   let from = 0;
   let kept = '';
-  for (const match of reason.matchAll(/\btemrax init (?=--test-)/gu)) {
+  for (const match of reason.matchAll(/(?:\btemrax init )?(?=--test-[a-z]+ )/gu)) {
+    if (match.index < from) continue;
     const { options, end } = printedOptions(reason, match.index + match[0].length);
-    if (!options.some(({ name }) => name === '--test-command')) continue;
+    if (!options.some(({ name, value }) => name === '--test-command' && /^["']/u.test(value)))
+      continue;
     const quoted = reason[match.index - 1] === '`' && reason[end] === '`';
     kept += reason.slice(from, quoted ? match.index - 1 : match.index);
     kept +=
       'one setup that includes these tests and every check already planned in temrax.config.json';
+    const variables = options.filter(({ name }) => name === '--test-environment');
+    if (variables.length)
+      kept += ' (include ' + variables.map(({ value }) => value).join(', ') + ')';
     from = quoted ? end + 1 : end;
   }
-  return from === 0 ? item : { ...item, reason: kept + reason.slice(from) };
+  if (from === 0) return item;
+  const updated = { ...item, reason: kept + reason.slice(from) };
+  if (onlyNames.has(item)) onlyNames.add(updated);
+  return updated;
 }
 
 /** A refusal that prints no example still has to say where the command runs. */

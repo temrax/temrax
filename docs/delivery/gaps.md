@@ -476,7 +476,9 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   can briefly make its record unreadable. On macOS, inspecting an interrupted generation during
   recovery can retire a live service and leave its end unconfirmed.
 - A single failed status check by the helper can leave the end of a running job unconfirmed.
-  Its slot stays reserved until Temrax can confirm that the job ended.
+  Its slot stays reserved until Temrax can confirm that the job ended. `temrax slot reap` then frees
+  it. If Temrax keeps the slot because the helper itself is gone, end the job's processes first and
+  use `temrax slot release --operator`. `temrax doctor` prints both commands for the affected folder.
 - On Windows, [helper loss](windows-job-containment.md) can yield crash cleanup
   without a normal end receipt. A scanner holding a lock file can make slot state temporarily
   unreadable. Temrax retries publishing the helper for up to 5 s within the job deadline.

@@ -116,7 +116,9 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 - **Milestone acceptance (text rule).** `Verified` applies to a package. Even if every package is
   verified, its criteria may miss a requirement. For example, a report and its export may disagree.
   [Milestone acceptance](plan-a-larger-request.md#when-a-milestone-is-finished) calls for a fresh
-  session to check the running program against the original request and later changes.
+  session of a provider that built none of the packages to check the running program against the
+  original request and later changes. If you have only one provider, a fresh session of that one
+  does it, and the record says so.
 
 ## Platform evidence
 
