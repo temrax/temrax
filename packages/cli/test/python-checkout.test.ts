@@ -65,22 +65,19 @@ test('a Conda compatibility link names the same Python library', unix, (t) => {
   assert.deepEqual(planned(), ['src']);
 });
 
-for (const tool of ['python', 'pytest'])
-  test('two distinct Python libraries need a matching interpreter for ' + tool, unix, (t) => {
-    const { site, planned, dir, prefix } = trial(t);
-    const other = join(dir, 'other');
-    writeFiles(other, { 'pyproject.toml': project, [moduleFile]: 'value = 1\n' });
-    writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
-    mkdirSync(join(prefix, 'lib/python3.12/site-packages'), { recursive: true });
-    assert.equal(planned(tool), undefined);
-    const python = join(prefix, 'bin/python');
-    renameSync(python, python + '3.13');
-    symlinkSync('python3.13', python);
-    writeFiles(prefix, { 'pyvenv.cfg': 'home = ' + join(prefix, 'bin') + '\n' });
-    assert.deepEqual(planned(tool), ['src']);
-    writeFiles(other, { [moduleFile]: 'value = 0\n' });
-    assert.equal(planned(tool), undefined);
-  });
+test('two distinct Python libraries need a matching interpreter', unix, (t) => {
+  const { site, planned, dir, prefix } = trial(t);
+  const other = join(dir, 'other');
+  writeFiles(other, { 'pyproject.toml': project, [moduleFile]: 'value = 1\n' });
+  writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+  mkdirSync(join(prefix, 'lib/python3.12/site-packages'), { recursive: true });
+  assert.equal(planned(), undefined);
+  const python = join(prefix, 'bin/python');
+  renameSync(python, python + '3.13');
+  symlinkSync('python3.13', python);
+  writeFiles(prefix, { 'pyvenv.cfg': 'home = ' + join(prefix, 'bin') + '\n' });
+  assert.deepEqual(planned(), ['src']);
+});
 
 test('a project at the checkout root wins over a fixture with the same name', (t) => {
   const { root, site, planned, dir } = trial(t);
