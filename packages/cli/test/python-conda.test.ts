@@ -36,7 +36,9 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
   const python = join(prefix, platform === 'win32' ? 'python.exe' : 'bin/python');
   const environment = { CONDA_PREFIX: prefix, CONDA_DEFAULT_ENV: 'trial', PATH: '' };
   const host = { platform, environment, node: process.execPath };
-  let owned: boolean | 'timeout' = true;
+  type Answer = boolean | 'timeout' | 'unavailable';
+  let owned: Answer = true;
+  let next: Answer | undefined;
   const timeouts: number[] = [];
   if (process.platform === 'win32') {
     t.mock.method(
@@ -45,8 +47,11 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
       (file: string, _args: string[], options: { timeout: number }) => {
         assert.match(file, /powershell\.exe$/iu);
         timeouts.push(options.timeout);
-        if (owned === 'timeout') throw Object.assign(new Error(prefix), { code: 'ETIMEDOUT' });
-        return owned ? 'True' : 'False';
+        const answer = next ?? owned;
+        next = undefined;
+        if (answer === 'unavailable') throw Object.assign(new Error(prefix), { code: 'ENOENT' });
+        if (answer === 'timeout') throw Object.assign(new Error(prefix), { code: 'ETIMEDOUT' });
+        return answer ? 'True' : 'False';
       },
     );
     syncBuiltinESMExports();
@@ -80,8 +85,9 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
     select,
     configured,
     timeouts,
-    ownership(value: boolean | 'timeout') {
-      owned = value;
+    ownership(first: Answer, later: Answer = first) {
+      owned = later;
+      next = first;
     },
   };
 }
@@ -180,7 +186,7 @@ test('a checkout prefix cannot fall back to a different Python on PATH', (t) => 
 });
 
 test(
-  'Windows asks once per Conda folder per run and a timeout never authorizes Python',
+  'Windows shares one owner decision per folder per run and stops after two timeouts',
   { skip: process.platform !== 'win32' },
   async (t) => {
     const { prefix, python, configured, select, ownership, timeouts } = fixture(t);
@@ -196,7 +202,7 @@ test(
       assert.throws(() => configured({ PATH: dirname(python) }), timeout);
       dropLive();
       assert.throws(() => select(), timeout);
-      assert.deepEqual(timeouts, [15_000]);
+      assert.deepEqual(timeouts, [15_000, 15_000]);
     });
     ownership(true);
     await inCommand(async () => {
@@ -206,13 +212,39 @@ test(
       const next = executable(join(other, 'python.exe'));
       installFixturePytest(other);
       assert.equal(select({ CONDA_PREFIX: other }).executable, next);
-      assert.deepEqual(timeouts, [15_000, 15_000, 15_000]);
+      assert.deepEqual(timeouts, [15_000, 15_000, 15_000, 15_000]);
     });
     ownership(false);
     await inCommand(async () => {
       assert.throws(() => select(), /folder you own/);
       assert.throws(() => configured(), /folder you own/);
+      assert.equal(timeouts.length, 5);
+    });
+  },
+);
+
+test(
+  'Windows retries a cold Conda owner query only on timeout and needs an explicit yes',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { prefix, python, configured, select, ownership, timeouts } = fixture(t);
+    executable(python);
+    installFixturePytest(prefix);
+    ownership('timeout', true);
+    await inCommand(async () => {
+      assert.equal(select().executable, python);
+      assert.equal(JSON.parse(configured().args[1]!).start, python);
+      assert.deepEqual(timeouts, [15_000, 15_000]);
+    });
+    ownership('timeout', false);
+    await inCommand(async () => {
+      assert.throws(() => select(), /folder you own/);
       assert.equal(timeouts.length, 4);
+    });
+    ownership('unavailable', true);
+    await inCommand(async () => {
+      assert.throws(() => select(), /folder you own/);
+      assert.equal(timeouts.length, 5);
     });
   },
 );
