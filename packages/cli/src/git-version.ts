@@ -59,9 +59,7 @@ function answerOf(git: string): string {
 /** The sentence for a call of `git` that failed. */
 export const gitCure = (git: string, repository?: string): string =>
   older(answerOf(git), git, TO_VERIFY) ??
-  (repository
-    ? (projectOwnerAdvice({ git, repository }) ?? lockedFileCure(repository, { git }))
-    : null) ??
+  (repository ? (projectOwnerAdvice({ git, repository }) ?? lockedFileCure(repository)) : null) ??
   'Git ended with an error. Run "git fsck" in this repository to see why.';
 
 /** The refusal of a merge that Git did not compute. Its message is one of the fixed texts of that call. */

@@ -12,13 +12,16 @@ import { mainCheckoutFolder } from './observe-root.ts';
 function missingNames(message: string) {
   const errors =
     /(?:ENOENT: no such file or directory, open |FileNotFoundError: \[Errno 2\] No such file or directory: )([^\r\n]*)|java\.nio\.file\.NoSuchFileException: ([^\r\n]+)/gu;
-  return Array.from(message.matchAll(errors), (match) =>
-    match[1] === undefined ? match[2] : /^'([^']+)'$/u.exec(match[1])?.[1],
-  );
+  return Array.from(message.matchAll(errors), (match) => {
+    if (match[1] === undefined) return match[2];
+    // Node wraps the first copy in [Error [ERR_TEST_FAILURE]: ...] { before repeating the cause.
+    const path = match[0].startsWith('ENOENT:') ? match[1].replace(/\] \{$/u, '') : match[1];
+    return /^'([^']+)'$/u.exec(path)?.[1];
+  });
 }
 
 // Stop before following a link, including a directory junction.
-function fileState(root: string, path: string) {
+export function fileState(root: string, path: string) {
   let current = root;
   const file = join(root, path);
   for (const part of path.split(sep)) {
@@ -235,7 +238,7 @@ export function worktreeSetup(
       return;
     const main = mainCheckoutFolder(repository);
     if (main === repository || !ignoredFile(main, repository, path, git)) return;
-    return `Git ignores "${path}", which exists in the main checkout. Please run the project's own setup in this worktree and retry without committing the file.`;
+    return `Git ignores "${path}", which exists in the main checkout. If the program or its tests produce this file, the run must create it. Do not copy it from another checkout. If this file comes from setup (such as a local configuration or an installed package), run the project's own setup in this worktree. Do not commit this file.`;
   } catch {
     return;
   }

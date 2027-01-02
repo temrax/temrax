@@ -1811,7 +1811,6 @@ async function operateIn(
     const lockedHint =
       !verification.gitFailed && verification.result.reason === 'dirty_tree'
         ? lockedFileCure(request.repository, {
-            git: request.git,
             busyFile,
             candidates: dirty?.trackedOrStaged,
           })
