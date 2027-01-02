@@ -13,8 +13,10 @@ computer, run the host check first (it changes nothing in your repository):
 npx temrax doctor
 ```
 
-`"exit": 0` means no counted check was blocked. Optional checks such as `--probe-profiles` appear
-as `not_run` until you ask for them. See [What Temrax needs and what it does](needs.md#what-it-needs).
+`"exit": 0` means no counted check was blocked. A bare `npx temrax doctor` lists no `not_run`
+checks when prerequisites pass; profile checks appear as `not_run` only when you pass client model
+and effort options without `--probe-profiles`. See
+[What Temrax needs and what it does](needs.md#what-it-needs).
 
 ## Understanding a successful delivery (`exit: 0`)
 
