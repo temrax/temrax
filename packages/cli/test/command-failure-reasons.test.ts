@@ -145,6 +145,53 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   assert.deepEqual(formatFailedLines(['TestA'], undefined), ['TestA']);
 });
 
+test('Mocha setup reasons do not displace a real failure in another report', async (t) => {
+  const write = {
+    'target/a.xml':
+      '<testsuite tests="0" errors="1" skipped="-1">' +
+      '<testcase name="before all"><failure>setup broke</failure></testcase></testsuite>',
+    'target/b.xml': suite('<testcase name="keeps"><failure>expected 5</failure></testcase>'),
+  };
+  const run = await runOnce(t, command(), plan({ exit: 1, write }));
+  using watch = watchCommands(
+    run.reports,
+    [command()],
+    () => undefined,
+    () => null,
+  );
+  const answer = watch.answer({
+    folder: join(run.reports, 'kept'),
+    passed: new Set(),
+    setupCheck: true,
+  }).commands![0]!;
+  assert.deepEqual(answer.failed, ['keeps']);
+  assert.deepEqual(answer.reasons, [
+    { index: 0, name: 'keeps', reason: 'expected 5' },
+    { name: 'before all', reason: 'setup broke' },
+  ]);
+  assert.equal(answer.reports?.length, 1);
+  assert.match(answer.problems.join(' '), /unreadable: the total "skipped"/u);
+});
+
+test('Mocha xunit with exit zero keeps the unreadable report problem in the local answer', async (t) => {
+  const xml =
+    '<testsuite tests="0" failures="0" errors="1" skipped="-1">' +
+    '<testcase name="before all"><failure>setup broke</failure></testcase></testsuite>';
+  const run = await runOnce(t, command(), plan({ exit: 0, write: { 'target/a.xml': xml } }));
+  using watch = watchCommands(
+    run.reports,
+    [command()],
+    () => undefined,
+    () => null,
+  );
+  const answer = watch.answer({ folder: join(run.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.match(answer.problems.join(' '), /unreadable: the total "skipped"/u);
+  assert.deepEqual(answer.failed, []);
+  assert.equal(answer.reasons, undefined);
+  assert.equal(answer.reports, undefined);
+});
+
 test('Mocha xunit shows the failed hook locally without accepting its negative total as evidence', async (t) => {
   const hook = '<testcase name="before all"><failure>setup broke</failure></testcase>';
   const xml =

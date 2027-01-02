@@ -14,7 +14,7 @@ import {
 import { extname, join } from 'node:path';
 import type { StackAdapter } from '@temrax/core/evidence';
 import { formatFailureReasons, lastLinesBounded, type FailedReason } from './failure-text.ts';
-import { reportReader } from './formats/index.ts';
+import { readReport, reportReader } from './formats/index.ts';
 import { junitAnswer, junitXml } from './formats/junit-xml.ts';
 import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
@@ -66,6 +66,8 @@ export interface KeptOutput {
   readonly folder: string;
   /** The commands whose step passed; their output is not kept. */
   readonly passed: ReadonlySet<string>;
+  /** Setup counts failures from the answer itself. Rejected reports may add reasons only. */
+  readonly setupCheck?: boolean;
 }
 
 function indexOf(root: string, name: string): ReportIndex | null {
@@ -270,7 +272,7 @@ export function watchCommands(
         return adapter.evidence(step, ...rest);
       },
     }),
-    answer: ({ folder, passed }) => ({
+    answer: ({ folder, passed, setupCheck }) => ({
       commands: commands.flatMap(({ name, format }) => {
         const index = indexOf(root, name);
         const check = isCheckFormat(format);
@@ -280,11 +282,23 @@ export function watchCommands(
         if ((!check && reader === null) || (index === null && output === undefined)) return [];
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
         const team = teamDiagnostics.getStore();
+        const hookDetails = !team && reader === junitXml && index?.exit != null && index.exit !== 0;
         const failures: {
           readonly index: number;
           readonly name: string;
           readonly message: string;
         }[] = [];
+        // Rejected cases have no index in failed. Keep the accepted failures first.
+        const hooks: { name: string; message: string }[] = [];
+        const hookReasons = (bytes: Uint8Array) => {
+          if (hooks.length >= SHOWN) return;
+          const report = readReport(junitAnswer, bytes);
+          if (report.outcome === 'unreadable') return;
+          for (const entry of report.cases) {
+            if (hooks.length >= SHOWN) break;
+            if (entry.message) hooks.push({ name: entry.id, message: entry.message });
+          }
+        };
         const failedReports: { readonly number: number; readonly bytes: Uint8Array }[] = [];
         const judged =
           index === null
@@ -299,7 +313,7 @@ export function watchCommands(
               ? judgeCheck(index)
               : judgeReports(
                   index,
-                  !team && reader === junitXml ? junitAnswer : reader!,
+                  hookDetails && !setupCheck ? junitAnswer : reader!,
                   read,
                   team
                     ? undefined
@@ -313,11 +327,12 @@ export function watchCommands(
                         if (failedReports.length < SHOWN)
                           failedReports.push({ number: reportIndex, bytes });
                       },
+                  hookDetails && setupCheck ? hookReasons : undefined,
                 );
         const { failed, flaky, problems } = judged;
         if (index !== null)
           team?.counts.set(name, { passed: judged.passed, skipped: judged.skipped });
-        const reasons = formatFailureReasons(failures, { maxEntries: SHOWN });
+        const reasons = formatFailureReasons([...failures, ...hooks], { maxEntries: SHOWN });
         const shownProblems = shownProblemsOf(problems);
         if (!team && index !== null && endedWithoutReport(index)) {
           const tail = lastLinesBounded(readOutputStreams(root, name, index).printed);
