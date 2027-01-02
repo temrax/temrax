@@ -285,7 +285,8 @@ test('unmatchedPytestCase returns the first foreign test name without memory add
       '</testsuite></testsuites>',
   );
   const told = await unmatchedPytestCase(colouredName, [step], evidence, reportRoot);
-  assert.match(told ?? '', /^\[not shown: it holds control characters; report: .+\]$/u);
+  const hint = cures.foreignCase(told!);
+  assert.ok(hint.includes(HIDDEN) && !hint.includes('test_other'), hint);
   // Missing case (empty suite matching listing): not a foreign_case, returns null.
   const emptyVerification = await putCase(
     '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="0" errors="0" failures="0" skipped="0" /></testsuites>',
@@ -406,8 +407,8 @@ test('a Playwright test that threw something else than an error keeps what it th
 });
 
 // What stands for a text that holds a picture of a control character.
-const hidden = (report?: string) =>
-  `[not shown: it holds control characters${report === undefined ? '' : `; report: ${report}`}]`;
+const HIDDEN =
+  '[not shown: it holds control characters such as colours; run the tests without colours to read it]';
 const token = (start: string, end: string) => `${start}${'A'.repeat(12)}${end}${'A'.repeat(12)}`;
 const keyLine = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
 const block = (begin: string, end = keyLine('END')) => [begin, 'c2VjcmV0', end].join('\n');
@@ -430,19 +431,19 @@ for (const [label, message] of [
 ] as const) {
   test(`${label}: nothing of the message is shown`, async (t) => {
     const cases = `<testcase name="x"><failure>${message}</failure></testcase>`;
-    const { reasons, details } = await answered(t, 'node', junit(cases));
+    const { reasons } = await answered(t, 'node', junit(cases));
     assert.deepEqual(
       reasons?.map(({ reason }) => reason),
-      [hidden(details)],
+      [HIDDEN],
     );
   });
 }
 
-test('a name with a colour code is not shown, and the sentence names the report', async (t) => {
+test('a name with a colour code is not shown, and gets the sentence', async (t) => {
   const cases = '<testcase name="&#27;[32mworks"><failure message="plain"/></testcase>';
-  const { failed, reasons, details } = await answered(t, 'node', junit(cases));
-  assert.deepEqual(failed, [hidden(details)]);
-  assert.deepEqual(reasons, [{ index: 0, name: hidden(details), reason: 'plain' }]);
+  const { failed, reasons } = await answered(t, 'node', junit(cases));
+  assert.deepEqual(failed, [HIDDEN]);
+  assert.deepEqual(reasons, [{ index: 0, name: HIDDEN, reason: 'plain' }]);
 });
 
 test('an ordinary message of several lines with tabs stays whole', async (t) => {
@@ -460,10 +461,10 @@ test('a failure written as an attribute of its case keeps its message', async (t
   const cases =
     '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>' +
     '<testcase name="z" failure="&#27;[0mred"/>';
-  const { reasons, details } = await answered(t, 'node', junit(cases));
+  const { reasons } = await answered(t, 'node', junit(cases));
   assert.deepEqual(
     reasons?.map(({ reason }) => reason),
-    ['wrong', 'late', hidden(details)],
+    ['wrong', 'late', HIDDEN],
   );
 });
 
@@ -488,7 +489,7 @@ test('a failure beside them is red, and neither its name nor its message is show
   const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
   assert.equal(line.reason, 'red_evidence');
   const [{ failed, reasons, details }] = line.failures;
-  assert.deepEqual(failed, [hidden(details)]);
-  assert.deepEqual(reasons, [{ index: 0, name: hidden(details), reason: hidden(details) }]);
+  assert.deepEqual(failed, [HIDDEN]);
+  assert.deepEqual(reasons, [{ index: 0, name: HIDDEN, reason: HIDDEN }]);
   assert.match(readFileSync(details, 'utf8'), /real failure/u);
 });

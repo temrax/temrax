@@ -20,7 +20,7 @@ import {
   type Verification,
 } from '@temrax/verify';
 import { keep, shown } from './commands/answer.ts';
-import { formatFailureReasons, shownText, type FailedReason } from './commands/failure-text.ts';
+import { formatFailureReasons, type FailedReason } from './commands/failure-text.ts';
 import { readReport, reportReader } from './commands/formats/index.ts';
 import { readIndex } from './commands/judge.ts';
 
@@ -317,7 +317,7 @@ export async function unmatchedPytestCase(
         exit: receipt?.exit ?? null,
       });
       if (parsed.outcome === 'refused' && parsed.reason === 'foreign_case' && parsed.firstForeign)
-        return shownText(parsed.firstForeign, storedPath(evidence, digest!));
+        return parsed.firstForeign;
     } catch {
       // A hint never throws or changes a verdict.
     }
@@ -359,8 +359,6 @@ function openable(folder: string, name: string, report: Uint8Array): string | un
   }
 }
 
-const storedPath = (evidence: string, digest: string) => join(evidence, digest.slice(0, 2), digest);
-
 /**
  * What the stored report of one attempt says. A red answer names the `folder` of its run: it gets
  * the start of each message and a copy of the report there.
@@ -382,19 +380,13 @@ async function redStep(
     const messages: string[] = [];
     const result = reportedFailures(runner, report, messages);
     const failed = result.failed.length ? result.failed : unnamedParent(runner, report, members);
-    const details =
-      answer === undefined
-        ? storedPath(evidence, digest)
-        : openable(answer.folder, `${label}-${answer.number}`, report);
-    // A text that is not shown names the report: the copy, or else the stored one.
-    const where = details ?? storedPath(evidence, digest);
-    const step = { step: label, ...result, failed: shown(failed, where) };
-    if (answer === undefined) return { ...step, details: where };
+    const step = { step: label, ...result, failed: shown(failed) };
+    if (answer === undefined)
+      return { ...step, details: join(evidence, digest.slice(0, 2), digest) };
     const reasons = formatFailureReasons(
-      result.failed.map((name, index) => {
-        return { index, name, message: messages[index] ?? '', report: where };
-      }),
+      result.failed.map((name, index) => ({ index, name, message: messages[index] ?? '' })),
     );
+    const details = openable(answer.folder, `${label}-${answer.number}`, report);
     return {
       ...step,
       ...(reasons.length === 0 ? {} : { reasons }),

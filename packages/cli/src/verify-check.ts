@@ -28,7 +28,6 @@ import { commandStack } from './commands/adapter.ts';
 import { watchCommands, type CommandAnswer } from './commands/answer.ts';
 import {
   formatFailureReasons,
-  holdsControls,
   lastLinesBounded,
   sanitizeLines,
   shownText,
@@ -636,37 +635,22 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
       }
       const failed: string[] = [];
       let reasons: CommandAnswer['reasons'];
-      // A report with a text that is not shown is kept, so that the sentence can name it.
-      const keptReport = (bytes: Buffer): string | undefined => {
-        try {
-          mkdirSync(x.outputDir, { recursive: true, mode: 0o700 });
-          const safe = step.label.replace(/[^A-Za-z0-9._-]+/gu, '-');
-          const copy = join(x.outputDir, `report-${safe}.xml`);
-          writeFileSync(copy, bytes, { mode: 0o600 });
-          return copy;
-        } catch {
-          return undefined;
-        }
-      };
       if (cases?.failed) {
         try {
           const reader = reportReader('junit-xml');
           const rawMessages = new Map<number, string>();
-          const bytes = readFileSync(sub(x.reportRoot, entry.report!.path));
-          const read = reader ? reader(bytes, (idx, msg) => rawMessages.set(idx, msg)) : [];
-          const hides = read.some(
-            ({ id, outcome }, i) =>
-              outcome === 'failed' && holdsControls(id + (rawMessages.get(i) ?? '')),
-          );
-          const report = hides ? keptReport(bytes) : undefined;
-          const entries: { index: number; name: string; message: string; report?: string }[] = [];
+          const read = reader
+            ? reader(readFileSync(sub(x.reportRoot, entry.report!.path)), (idx, msg) =>
+                rawMessages.set(idx, msg),
+              )
+            : [];
+          const entries: { index: number; name: string; message: string }[] = [];
           for (let i = 0; i < read.length; i += 1) {
             if (read[i]!.outcome !== 'failed') continue;
             const pos = failed.length;
-            const name = read[i]!.id;
-            if (pos < 20) failed.push(shownText(name, report));
-            const message = rawMessages.get(i);
-            if (message && pos < 20) entries.push({ index: pos, name, message, report });
+            if (pos < 20) failed.push(shownText(read[i]!.id));
+            const msg = rawMessages.get(i);
+            if (msg && pos < 20) entries.push({ index: pos, name: read[i]!.id, message: msg });
           }
           const formatted = formatFailureReasons(entries);
           if (formatted.length > 0) reasons = formatted;

@@ -1489,7 +1489,7 @@ test('a red answer leads to the failure: the message up to its error, and the wh
   }
 });
 
-test('a message with a picture of a control anywhere is not shown, and the sentence names the report copy', async (t) => {
+test('a message with a picture of a control anywhere is not shown, but gets the sentence', async (t) => {
   const xml = suite(
     `<testcase classname="c" name="late"><failure>${'x'.repeat(2000)}&#0;</failure></testcase>`,
   );
@@ -1504,7 +1504,8 @@ test('a message with a picture of a control anywhere is not shown, and the sente
     {
       index: 0,
       name: 'c late',
-      reason: `[not shown: it holds control characters; report: ${answer.reports[0]}]`,
+      reason:
+        '[not shown: it holds control characters such as colours; run the tests without colours to read it]',
     },
   ]);
 });

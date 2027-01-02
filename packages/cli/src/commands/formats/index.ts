@@ -4,7 +4,7 @@ import { jestJson } from './jest-json.ts';
 import { junitXml } from './junit-xml.ts';
 import { rspecJson } from './rspec-json.ts';
 import { trx } from './trx.ts';
-import { firstLinesBounded, holdsControls } from '../failure-text.ts';
+import { firstLinesBounded } from '../failure-text.ts';
 import { UnreadableReport, type ReportReader, type ReportReading } from './types.ts';
 
 const formats: Readonly<Record<string, ReportReader>> = {
@@ -25,11 +25,7 @@ export function readReport(reader: ReportReader, bytes: Uint8Array, details = tr
   try {
     const cases = reader(
       bytes,
-      details
-        ? // One picture stands for a message with controls: its start alone could be without them.
-          (index, message) =>
-            messages.set(index, holdsControls(message) ? '\u2400' : firstLinesBounded(message))
-        : undefined,
+      details ? (index, message) => messages.set(index, firstLinesBounded(message)) : undefined,
     );
     if (!details) return { outcome: 'read', cases };
     return {
