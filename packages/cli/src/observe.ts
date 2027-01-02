@@ -92,6 +92,7 @@ import {
   mainWithoutPlan,
   hostedOrigin,
   GitReadFailure,
+  resultNamesOnMain,
   type CollectOptions,
   type CollectResult,
   type DecisionReader,
@@ -2226,6 +2227,15 @@ async function hasUnrecordedApprovalOnMain(
   return false;
 }
 
+/** Whether the main line names a result that no proof here holds, as after a delivery elsewhere. */
+async function namesUnrecordedResults(repository: string, main: string): Promise<boolean> {
+  const { proofs } = await readLandingProofs(repository);
+  const here = new Set(proofs.flatMap(({ criteria }) => criteria.map(({ id }) => id)));
+  // A history that cannot be read in time says nothing.
+  const named = await resultNamesOnMain(repository, main).catch(() => []);
+  return [...named].some((name) => !here.has(name));
+}
+
 /** Read the proof store once, independently of the number or age of the landings. */
 export async function readLandingProofs(
   repository: string,
@@ -2449,6 +2459,8 @@ export interface JournalView {
   /** The setup can be known even when every session was read. */
   readonly setup?: SetupDay | undefined;
   readonly leftOut?: boolean;
+  /** No change here is Verified, and the main line names results without a record here. */
+  readonly unrecordedResults?: boolean;
   /** Sources whose Git read timed out during this collection. */
   readonly timedOut?: readonly string[];
 }
@@ -3511,6 +3523,11 @@ async function collectProject(
   const proofs = deliveryProofs(view);
   const counts = { verified: 0, open: 0, earlier: 0 };
   for (const proof of proofs.values()) counts[proof.state]++;
+  // Only this computer's records are counted. A team reads the queue's instead of local proofs.
+  const unrecordedResults =
+    counts.verified === 0 &&
+    !project.team &&
+    (await namesUnrecordedResults(request.repository, request.main));
   const saveReports = async () => {
     const { written, report: writtenReport } = writeUniqueReport(
       request.root,
@@ -3581,7 +3598,7 @@ async function collectProject(
   const { written, writtenReport, reportAt, companion } = await saveReports();
   const finalCurrent =
     reportAt === current.observedAt ? current : { ...current, observedAt: reportAt };
-  const finalView = finalCurrent === current ? view : { ...view, report: finalCurrent };
+  const finalView = { ...view, report: finalCurrent, unrecordedResults };
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).
   const staleness = {
@@ -3653,6 +3670,7 @@ async function collectProject(
       (await hasUnrecordedApprovalOnMain(request.repository, mainCommits, failedVerifyHeads)));
   const sentence = outcomeLine(finalCurrent, proofs, {
     unrecordedDirectDeliveries,
+    unrecordedResults,
     proofsSince: view.proofsSince,
   });
   return { exit, status: collection.status, line, sentence, view: finalView };
