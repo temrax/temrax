@@ -44,6 +44,7 @@ for (const command of [['init'], ['verify', 'check']]) {
         const answer = JSON.parse(lines.at(-1)!);
         assert.equal(answer.refusal, 'configuration_refused');
         assert.match(answer.message, /another program.*temrax\.config\.json.*close.*try again/iu);
+        assert.ok(answer.message.includes(command.join(' ') + '" and the same options'));
         assert.ok(!lines.at(-1)!.includes('private'));
         assert.ok(!answer.message.includes(root));
       } finally {

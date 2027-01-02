@@ -354,7 +354,13 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       if (typeof file === 'string' && basename(file) === 'temrax.config.json')
         return refusal(
           host,
-          new CliRefusal('configuration_refused', lockedProjectFileAdvice('temrax.config.json')),
+          new CliRefusal(
+            'configuration_refused',
+            lockedProjectFileAdvice(
+              'temrax.config.json',
+              name === 'init' ? 'init' : 'verify check',
+            ),
+          ),
           name,
         );
     }
