@@ -4,7 +4,12 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync 
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { checkPrivateFolder } from './posix/compiler.ts';
-import { checkCreatedFolder, checkOwnedFolders, createOwnedFolder } from './windows/folders.ts';
+import {
+  checkCreatedFolder,
+  checkOwnedFolders,
+  createOwnedFolder,
+  refuseNetworkDrive,
+} from './windows/folders.ts';
 
 const windows = process.platform === 'win32';
 
@@ -39,7 +44,13 @@ export function disposableFolder(purpose: Purpose, home = homedir()): string {
   if (!/^[a-z-]+$/u.test(purpose)) throw new Error('invalid-work-purpose');
   const { root, unchecked } = workRoot(home);
   // Empty until the folders down to it and the new one itself have passed together.
-  const folder = mkdtempSync(join(root, purpose + '-'));
+  let folder: string;
+  try {
+    folder = mkdtempSync(join(root, purpose + '-'));
+  } catch (error) {
+    if (windows) refuseNetworkDrive(root);
+    throw error;
+  }
   try {
     if (windows) checkCreatedFolder(folder, unchecked);
     else checkPrivateFolder(folder);

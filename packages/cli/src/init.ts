@@ -41,7 +41,7 @@ import {
   macAdvice,
   partialSetupSandboxAdvice,
 } from './mac-advice.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, readProjectSettings } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
 import { githubSite, initSite, publicHost, refuseTeamHost } from './github-site.ts';
@@ -423,8 +423,13 @@ export function checkDestination(
     ? undefined
     : name === 'AGENTS.md' || name === 'CLAUDE.md' || name === GEMINI_FILE
       ? readInstruction(file, name)
-      : readFileSync(file, 'utf8');
+      : readDestination(file, name);
   return { file, stat, previous };
+}
+
+function readDestination(file: string, name: string): string {
+  const read = () => readFileSync(file, 'utf8');
+  return name === CONFIGURATION ? readProjectSettings('init', read) : read();
 }
 
 function prepare(
@@ -1753,7 +1758,7 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
     try {
       writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
       const current = lstatSync(file);
-      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous)
+      if (current.ino !== stat!.ino || readDestination(file, name) !== previous)
         conflict(name, changedDuringWrite);
       renameSync(draft, file);
     } finally {

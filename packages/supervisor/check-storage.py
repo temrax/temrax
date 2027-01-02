@@ -81,9 +81,11 @@ def allowed(handle, user, owner_only):
         free(data)
 
 
-def check(path, user, owner_only):
+def check(path, user, operation):
     if not re.match(r"^[a-zA-Z]:\\", path) or "\0" in path or drive_type(path[:3]) != 3:
         return False
+    if operation == b"drive":
+        return True
     current = path
     while True:
         if attributes(current) & 0x410 != 0x10:  # directory, no reparse point
@@ -104,7 +106,7 @@ def check(path, user, owner_only):
         length = final_path(handle, actual, len(actual), 0)
         if not 0 < length < len(actual) or actual.value.lower() != "\\\\?\\" + path.lower():
             return False
-        return allowed(handle, user, owner_only)
+        return allowed(handle, user, operation == b"owner")
     finally:
         close(handle)
 
@@ -113,11 +115,11 @@ def serve(user):
     number = 0
     while line := sys.stdin.buffer.readline(131104):
         number += 1
-        match = re.fullmatch(rb"(\d{1,15}) (check|owner) ([a-f0-9]{4,131068})\n", line)
+        match = re.fullmatch(rb"(\d{1,15}) (check|owner|drive) ([a-f0-9]{4,131068})\n", line)
         if not match or match[1] != str(number).encode():
             return 2
         path = bytes.fromhex(match[3].decode("ascii")).decode("utf-16le")
-        result = 0 if check(path, user, match[2] == b"owner") else 1
+        result = 0 if check(path, user, match[2]) else 1
         sys.stdout.buffer.write(f"{number} {result}\n".encode("ascii"))
         sys.stdout.buffer.flush()
     return 0

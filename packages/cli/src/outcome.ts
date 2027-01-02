@@ -1,4 +1,5 @@
 import type { ConfigIssue } from '@temrax/schema/config';
+import { temraxCommand } from './cli-name.ts';
 
 // The exit codes of every command. A caller tells a technical completion apart from the domain
 // answer it carries: a finished review that requests changes is not a blocked job, and neither is
@@ -32,6 +33,24 @@ export class CliRefusal extends Error {
     if (issue) this.place = issue.place;
     this.name = 'CliRefusal';
     this.code = code;
+  }
+}
+
+/** Use the known project name, never the operating system's path or error text. */
+export function lockedProjectFileAdvice(name: string, command: string): string {
+  return `Another program is using ${name}. Close that program or try again later with "${temraxCommand(command)}" and the same options.`;
+}
+
+/** A byte-range lock can fail the read after a successful open, without naming the path. */
+export function readProjectSettings<T>(command: 'init' | 'verify check', read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (heldCode(error) !== 'EBUSY') throw error;
+    throw new CliRefusal(
+      'configuration_refused',
+      lockedProjectFileAdvice('temrax.config.json', command),
+    );
   }
 }
 

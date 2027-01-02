@@ -31,6 +31,7 @@ import {
 import { UNITTEST_SCRIPT } from '../presets/python-unittest.ts';
 import { profile as NEXTEST_PROFILE } from '../presets/rust.ts';
 import type { PresetAnswer } from '../presets/types.ts';
+import { refuseUnownedCheckout } from '../project-owner.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { commandWords } from './command-line.ts';
@@ -65,6 +66,7 @@ export async function projectFiles(host: Host, root: string) {
     const target = { repository: root, git: gitExecutable(host, parseOptions([], {})) };
     const head = await resolveCommit(target, 'HEAD');
     if (head !== null) return { committed: true, paths: await treePaths(target, head) };
+    refuseUnownedCheckout(target);
   }
   const entries = readdirSync(root, { withFileTypes: true });
   return {

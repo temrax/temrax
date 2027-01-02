@@ -37,9 +37,10 @@ import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.
 import { unbuiltPackage, worktreeSetup } from './worktree-setup.ts';
 import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
+import { refuseUnownedCheckout } from './project-owner.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { CliRefusal, EXIT, readProjectSettings, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
@@ -159,7 +160,7 @@ function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
   try {
     config = resolveConfig({
       project: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        readFileSync(file),
+        readProjectSettings('verify check', () => readFileSync(file)),
       ),
     });
   } catch (e) {
@@ -840,9 +841,11 @@ export async function verifyCheck(
     if (keys.length) refuse('unsafe_git_configuration', cures.gitSettings(keys));
     head = await vc.resolveCommit(repo, 'HEAD');
   } catch (e) {
+    if (e instanceof vc.VerifyRefusal && e.code === 'git_failed') refuseUnownedCheckout(repo);
     if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused');
     throw e;
   }
+  if (head === null) refuseUnownedCheckout(repo);
   const cfg = readWorkingConfig(repository);
   const env = vp.stepEnvironment(host.platform, host.environment, cfg.settings.stack.environment);
   if (!env) refuse('environment_ambiguous', 'step environment variable given twice');

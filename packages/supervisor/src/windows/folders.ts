@@ -10,7 +10,7 @@ import { callCause, classifyHelper, HelperFailure, type HelperFailureRecord } fr
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
-const DIRECTORY_CHECK_DIGEST = '6c630a3729f10d399f6b2cc6a5c669b158f9f371aa6af804659e6a57c481c9e3';
+const DIRECTORY_CHECK_DIGEST = '9abdb153a92793b149c6e803e2cb19c4fede970aa0b95b772c51c365deb475f3';
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children. What
 // they print on their error output belongs into the failure record, not on the user's terminal.
 const quiet = (windows: string) =>
@@ -91,6 +91,7 @@ function namingNewFolder<T>(folder: string, work: () => T): T {
   try {
     return work();
   } catch (error) {
+    refuseNetworkDrive(folder);
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EPERM' || code === 'EACCES') {
       // Node made the folder itself. No program ran that a policy could have refused.
@@ -131,10 +132,41 @@ function publishFolder(staged: string, folder: string, windows: string): boolean
       basename(folder),
     ],
     quiet(windows),
+    (output) => folderDiagnosis(output, [folder]),
   );
   if (answer === 'published\r\n') return true;
   if (answer === 'competing\r\n') return false;
   throw new Error('incomplete-folder-publication');
+}
+
+// An earlier failure can hide the normal drive check. Only a confirmed share
+// changes the diagnosis. A failed probe must leave the original refusal intact.
+function networkDrive(folder: string): boolean {
+  if (/^\\\\[^\\?:]+\\.+/u.test(folder)) return true;
+  try {
+    const windows = systemRoot();
+    if (storageCheck(folder, 'drive', windows)) return false;
+    verifyDirectoryCheck(Date.now());
+    return (
+      step(
+        'owner-check',
+        join(windows, 'System32', 'cscript.exe'),
+        ['//nologo', '//E:JScript', directoryCheck, folder, 'drive'],
+        quiet(windows),
+      ) === 'network\r\n'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function refuseNetworkDrive(folder: string): void {
+  const since = Date.now();
+  if (networkDrive(folder))
+    throw classifyHelper(
+      callCause('owner-check', directoryCheck, { status: 1 }, 'network drive: ' + folder),
+      since,
+    );
 }
 
 // Only a complete private folder becomes visible under its final name.
@@ -249,6 +281,14 @@ function verifyDirectoryCheck(since: number): void {
 const refusedFolder = (folder: string) =>
   'not owned by the user alone, or writable by others: ' + folder;
 
+function folderDiagnosis(output: string, paths: readonly string[]): string | null {
+  const match = /^(refused|network) ([1-9][0-9]*)\r\n$/.exec(output);
+  if (!match) return null;
+  const path = paths[Number(match[2]) - 1];
+  if (path === undefined) return null;
+  return match[1] === 'network' ? 'network drive: ' + path : refusedFolder(path);
+}
+
 /**
  * Refuses unless every one of the existing `folders` passes `checkOwnedFolder`. For questions of
  * one moment only: the bootstrap script answers them all in one process, and nothing is kept. The
@@ -262,6 +302,7 @@ export function checkOwnedFolders(folders: readonly string[]): void {
     const since = Date.now();
     const allowed = storageCheck(folder, 'check', windows);
     if (allowed === true) continue;
+    if (allowed === false) refuseNetworkDrive(folder);
     if (allowed === false || index !== 0)
       throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
 
@@ -272,10 +313,7 @@ export function checkOwnedFolders(folders: readonly string[]): void {
       join(windows, 'System32', 'cscript.exe'),
       ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows), ...paths.slice(1)],
       quiet(windows),
-      (output) => {
-        const refused = paths[Number(/^refused ([1-9][0-9]*)\r\n$/.exec(output)?.[1]) - 1];
-        return refused !== undefined ? refusedFolder(refused) : output === '' ? detail : null;
-      },
+      (output) => (output === '' ? detail : folderDiagnosis(output, paths)),
     );
     if (answer !== `checked ${folders.length}\r\n`)
       throw classifyHelper(

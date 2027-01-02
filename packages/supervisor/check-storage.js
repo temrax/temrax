@@ -3,10 +3,19 @@
 var folders = WScript.Arguments.length - 1;
 var user = WScript.Arguments(1);
 var fs = new ActiveXObject('Scripting.FileSystemObject');
+function driveType(path) {
+  return /^[A-Za-z]:\\/.test(path) ? fs.GetDrive(path.slice(0, 2)).DriveType : null;
+}
+
+// Explain a failed operation. This answer cannot stand in for a folder check.
+if (folders === 1 && user === 'drive') {
+  WScript.StdOut.WriteLine(driveType(WScript.Arguments(0)) === 3 ? 'network' : 'other');
+  WScript.Quit(0);
+}
+
 var wmi = GetObject('winmgmts:root\\cimv2');
 
 function allowed(path) {
-  if (!/^[A-Za-z]:\\/.test(path) || fs.GetDrive(path.slice(0, 2)).DriveType !== 2) return false;
   var folder = fs.GetFolder(path);
   for (
     var current = folder;
@@ -40,8 +49,10 @@ function allowed(path) {
 
 // A refused folder is named by its number: this host writes no path of every language correctly.
 function check(number, path) {
-  if (allowed(path)) return;
-  WScript.StdOut.WriteLine('refused ' + number);
+  // Only a fixed local disk can pass. A mapped network drive also has a drive letter.
+  var drive = driveType(path);
+  if (drive === 2 && allowed(path)) return;
+  WScript.StdOut.WriteLine((drive === 3 ? 'network ' : 'refused ') + number);
   WScript.Quit(1);
 }
 
