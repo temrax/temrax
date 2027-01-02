@@ -302,8 +302,8 @@ and includes the same advice in the JSON field `next`. This runs the commands on
 checkout, even with uncommitted setup files. A passing check gives no proof for a delivery.
 After renewing older instructions or skill files, `init` asks you to review and commit the updated
 files on the default branch. When setup is ready, it also suggests `temrax verify check`. If
-`AGENTS.override.md` exists at the repository root, the notes warn that it takes precedence over
-`AGENTS.md` there.
+`AGENTS.override.md` exists at the repository root without a current copy of the Temrax section,
+the notes warn that it takes precedence over `AGENTS.md` there.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
@@ -1805,7 +1805,9 @@ and `run` default to repository scope. Teams supply `--contract` as a regular UT
 of at most 64 KiB. The record reader rejects an unreadable or invalid contract
 (`contract_unreadable`, `contract_refused`). Git and tool paths must be fully qualified.
 Git defaults to its usual place, `node` to the
-Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
+Node that runs the CLI, and `playwright` is absent unless given. For a Python project without
+`--python`, `verify` resolves `TEMRAX_PYTHON`, an active external `VIRTUAL_ENV`, an ignored
+project virtual environment or an active external `CONDA_PREFIX` automatically. `--evidence`,
 `--exclude` are list options.
 
 **Project tools.** The `node` adapter names the compiler, Prettier and ESLint by their identity in
@@ -2101,7 +2103,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      decision record or a later window does, and its usage counts as unattributed, never lost. The
      store keeps every record it once read after the client deletes it (REQ-OBS-020);
    - a recorded folder is compared as text only, by the platform's own path rules: absolute,
-     normalized, trailing separators removed (on Windows `` and `/`, elsewhere only `/`, where a
+     normalized, trailing separators removed (on Windows `\` and `/`, elsewhere only `/`, where a
      backslash belongs to a name), case folded only on Windows and macOS; it is never resolved, so
      a recorded network share is never reached, and never written;
    - router results (`result.json`) below each `--router-results` folder: a result is journaled
@@ -2149,10 +2151,11 @@ collector's status), `emitted` (inbox outcomes, and in `known` the events that t
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
-stored, a result or job record waiting for its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
-`measurementLine`: the delivery's line from the report (REQ-OBS-019; figures, states and
-identifiers only, `null` for a delivery the report does not hold). Without the option no line is
-produced. Exit 0 when the collector
+stored, a result or job record waiting for its delivery; `none` when there is none), and, with
+`--measurement-line <delivery>` when enabled (`"observation": { "measurementLine": true }` from
+configuration version 7 on; default `false`), `measurementLine`: the delivery's line from the
+report (REQ-OBS-019; figures, states and identifiers only, `null` for a delivery the report does
+not hold). Without the option or when disabled, the field is omitted. Exit 0 when the collector
 collected and the report was written; 1 when the collector did not collect (busy, broken journal),
 the report then shows what the journal held; 3 for a refused command line or configuration.
 

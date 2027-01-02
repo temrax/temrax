@@ -103,8 +103,8 @@ preset your CI runs.
 
 - **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
-  `commands[].reports`, when available. If the hint names a missing ignored setup file in a linked
-  worktree, restore that file in this worktree first.
+  `commands[].reports`, when available. When a CTest failure gives only a generic status, Temrax
+  can use the test's captured output to show a diagnostic or the end of the output.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
@@ -149,10 +149,9 @@ preset your CI runs.
   `replace` in the nearest `go.work` selects an outside copy of a module this checkout also
   declares. Follow the printed correction and retry.
 
-- **`dirty_tree` or `tree_changed`:** If the hint names a locked file, close the program holding it
-  and retry. Otherwise commit or discard uncommitted edits, and add generated build or cache
-  folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the committed
-  `.gitignore` (personal ignores and `.git/info/exclude` do not count).
+- **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
+  or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
+  committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
 - **`tool_missing` or `tool_not_executable`:** Start Temrax with the same `PATH` as your shell,
   keeping required tools outside `node_modules` / `npx` caches. On Linux/macOS, mark tracked
   wrappers executable (`git update-index --chmod=+x gradlew`); on Windows, keep `mvnw.cmd` and
