@@ -187,8 +187,9 @@ outside the checkout:
      through the command's working directory (`python_env_ambiguous` when more than one exists).
   6. Named visibly under `pythonEnvironment` in `verify run` and `deliver` JSON output (including
      reused runs and `inventory_missing` refusals) and bound into the verification environment
-     profile digest. A linked Git worktree without its own virtual environment refuses with
-     `missing_python` instead of reaching back into another checkout's `.venv/`.
+     profile digest. A linked Git worktree needs a virtual environment of its own or an external
+     one selected as above. Without either it refuses with `missing_python` instead of reaching back
+     into another checkout's `.venv/`.
 
 ## Caches and working-tree hygiene
 
