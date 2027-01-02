@@ -70,13 +70,13 @@ test('a red Node answer shows how each message begins and names a report that ca
   const source = [
     "import assert from 'node:assert/strict';",
     "import test from 'node:test';",
-    "test('compares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
-    "test('throws', () => { throw new Error('\\u009b31mno answer\\u009b0m from the service'); });",
+    "test('\\u001b[32mcompares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
+    "test('throws', () => { throw new Error('\\u001b[31mno answer\\u001b[0m from the service'); });",
     "test('holds', () => {});",
   ].join('\n');
   const { line } = await verified(t, {}, { 'red.test.mjs': source });
   const [{ failed, reasons, details }] = line.failures;
-  assert.deepEqual(failed, ['compares', 'throws']);
+  assert.deepEqual(failed, ['␛[32mcompares', 'throws']);
   assert.deepEqual(
     reasons.map(({ index, name }: { index: number; name: string }) => [index, name]),
     [
