@@ -3184,11 +3184,23 @@ async function collectProject(
   const followed = options.flag('--fetch')
     ? await attemptOf(request.repository, request.github, project.decisions, observedAt)
     : [];
+  // A mark already present when we observe the attempt belongs before it, even
+  // when the client and the observer have different clocks.
+  const tried = followed.map((attempt) => {
+    let latest = Date.parse(attempt.at);
+    for (const mark of marks)
+      if (!mark.elsewhere && mark.head === attempt.head && Date.parse(mark.at) >= latest)
+        latest = Date.parse(mark.at) + 1;
+    const afterMark = new Date(latest);
+    return latest > Date.parse(attempt.at) && Number.isFinite(afterMark.getTime())
+      ? { ...attempt, afterMark: afterMark.toISOString() }
+      : attempt;
+  });
   const { attempts, commits: openOnes } = await openAttempts(
     request.repository,
     request.main,
     merges,
-    [...knownAttempts, ...(team ? [] : followed)],
+    [...knownAttempts, ...(team ? [] : tried)],
     team ? [] : project.decisions,
   );
   const jobRecordFiles = readJobRecordFiles(request, collected);
@@ -3387,7 +3399,9 @@ async function collectProject(
     requested: request.github?.pullRequest
       ? merges.merges.find((merge) => merge.pullRequest === request.github?.pullRequest)
       : undefined,
-    ...(team ? {} : { attempts: { seen: knownAttempts, open: attempts } }),
+    ...(team
+      ? {}
+      : { attempts: { seen: knownAttempts, open: attempts, manual: merges.manualHeads } }),
     root: request.root,
     settings: local,
     placement: {

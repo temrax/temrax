@@ -354,3 +354,24 @@ test('an unrelated commit with an identical tree leaves the refusal open', async
     [[42, 'refused']],
   );
 });
+
+for (const pull of [42, 55]) {
+  test(`a manual fast-forward after ${pull === 42 ? 'a gate refusal' : 'failed tests'} retains the cost once`, async (t) => {
+    const { repository, at, main, session, says, change, mark, decided, tested, rows, lastReport } =
+      delivering(t);
+    const folder = change('refused', at('10:00'), main());
+    await mark(folder, '10:01', session(1));
+    says(session(1), { '10:00': 2 });
+    if (pull === 42) decided(pull, folder, '10:02', 'red');
+    else await tested(folder, pull, 'failed');
+    const amounts = async () =>
+      (await rows()).map(({ pullRequest, state, usd }) => [pullRequest, state, usd]);
+    assert.deepEqual(await amounts(), [[pull, 'refused', priceOf(2)]]);
+    const head = git(folder, null, 'rev-parse', 'HEAD');
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+    for (const read of ['first', 'later']) {
+      assert.deepEqual(await amounts(), [[pull, 'not_verified', priceOf(2)]], read);
+      assert.deepEqual(costsOf(lastReport()), { [pull]: [priceOf(2), 0], none: 0 }, read);
+    }
+  });
+}

@@ -12,6 +12,7 @@ import {
   refName,
 } from './local-git.ts';
 import { readList } from './read-list.ts';
+import type { Attempt } from './refused.ts';
 
 export interface DeliverySettings {
   /** The main line, for example `refs/remotes/origin/main`. */
@@ -381,7 +382,7 @@ export async function readMainLine(
   settings: DeliverySettings,
   decisions: readonly StoredDecision[] = [],
   direct: readonly StoredDirectDecision[] = [],
-  attempts: readonly Pick<StoredDecision, 'head' | 'pullRequest'>[] = [],
+  attempts: readonly Attempt[] = [],
 ) {
   if (
     typeof settings !== 'object' ||
@@ -401,6 +402,16 @@ export async function readMainLine(
   );
   const recorded = [...decisions, ...attempts];
   const pulls = decidedPulls(recorded);
+  // A fast-forward writes no new commit. The head was still open at the last
+  // attempt, so its own author session can be newer than the commit itself.
+  const openAt = new Map<string, string>();
+  for (const item of recorded) {
+    const at = 'at' in item ? (item.afterMark ?? item.at) : item.decidedAt;
+    const previous = openAt.get(item.head);
+    if (at && pulls.has(item.head) && (!previous || Date.parse(at) > Date.parse(previous)))
+      openAt.set(item.head, at);
+  }
+  const manualHeads = new Map<string, number>();
   const tried = new Set(recorded.map(({ pullRequest }) => pullRequest));
   const hints = new Set<string>();
   const merges: DeliveryMerge[] = [];
@@ -467,7 +478,16 @@ export async function readMainLine(
     const pullRequest = former ? undefined : repeated ? null : found.pullRequest;
     const base = line.at(-1)?.commit ?? parents[0] ?? null;
     // The marks go by this time, too: the pull request's own commit is written before its landing.
-    const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
+    if (matcher === null && !decision && pullRequest != null) {
+      const head =
+        pulls.get(commit) === pullRequest ? commit : parents.length === 2 ? parents[1] : undefined;
+      if (head && pulls.get(head) === pullRequest) manualHeads.set(head, pullRequest);
+    }
+    const lastOpen = manualHeads.has(commit) ? openAt.get(commit) : undefined;
+    const mergedAt =
+      lastOpen && Date.parse(lastOpen) > Date.parse(committedAt)
+        ? lastOpen
+        : landedAt({ commit, committedAt, titled: titled !== null }, decision);
     line.push({ commit, tree, base, mergedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined) totalUnnamed += 1;
     else unnamedThrough.set(commit, totalUnnamed);
@@ -485,7 +505,9 @@ export async function readMainLine(
     const witnessed = directHead?.head ?? parent;
     if (witnessed !== undefined) witnessedHeads.set(commit, witnessed);
     const head = own?.head ?? parent ?? decision?.head;
-    if (pullRequest !== null && head !== undefined && head !== commit)
+    if (pullRequest !== null && lastOpen)
+      heads.push({ head: commit, pullRequest, landing: commit });
+    else if (pullRequest !== null && head !== undefined && head !== commit)
       heads.push({ head, pullRequest, landing: commit });
     const delivery = pullRequest === null ? commit : nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;
@@ -524,6 +546,7 @@ export async function readMainLine(
     landings,
     heads,
     witnessedHeads,
+    manualHeads,
     hints,
     rewritten,
     rewrites,
