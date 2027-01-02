@@ -7,13 +7,18 @@ import { whileChanging } from '@temrax/core';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import { sharesResults } from '@temrax/core/observation';
 import { sharedAnswers, sharedState, type LandingProof, type SharedAnswer } from '@temrax/observer';
-import type { DeliveryProof, SharedResult } from '@temrax/schema/governance';
+import {
+  canonicalSharedResultText,
+  type DeliveryProof,
+  type SharedResult,
+} from '@temrax/schema/governance';
 import {
   addSharedResults,
   blobBytes,
   fileBlob,
   gitEnvironment,
   gitSettings,
+  readSharedCopy,
   readSharedResults,
   sharedResultRef,
   untrustedConfigurationKeys,
@@ -83,10 +88,19 @@ const CALL_TIMEOUT_MS = 35_000;
 const ATTEMPTS = 3;
 const ROOM_REF = 'refs/room/shared';
 
-function troubleOf({ exit, stdout, stderr }: GitPushResult): SharedTrouble {
+/** A server that says no was reached. Anything else Git reports is about the way there. */
+function troubleOf({ stdout, stderr }: GitPushResult): SharedTrouble {
   const output = `${stdout}\n${stderr}`;
-  if (exit === null) return 'no_answer';
-  return isAuthError(output) ? 'sign_in' : 'refused';
+  if (/^!\t/mu.test(stdout) || /\berror: 403\b|\bdenied to\b/iu.test(output)) return 'refused';
+  return isAuthError(output) ? 'sign_in' : 'no_answer';
+}
+
+/** The same report of the same landing. Another version of Temrax can repeat it. */
+const report = (result: SharedResult) => canonicalSharedResultText({ ...result, temrax: '' });
+/** Somebody else may have written something about a landing. That never stands in for the own report. */
+function notYetIn(shared: readonly SharedResult[], own: readonly SharedResult[]): SharedResult[] {
+  const there = new Set(shared.map(report));
+  return own.filter((result) => !there.has(report(result)));
 }
 
 /** Git here copies the checked chain of the room, so a clone holds what the server had. */
@@ -124,7 +138,7 @@ export async function exchangeSharedResults(
   try {
     // The project's tests may have written settings that start a program, as for every other fetch.
     if ((await untrustedConfigurationKeys(repo)).length > 0) return 'local';
-    const confirmedTip = (await readSharedResults(repo)).tip;
+    const confirmedTip = (await readSharedCopy(repo)).tip;
     return await withBareRoom(host, repo, objectFormat, async (room) => {
       const inRoom = { repository: room, git: repo.git };
       const call = (...command: string[]) =>
@@ -148,8 +162,7 @@ export async function exchangeSharedResults(
         const there = await readSharedResults(inRoom, { ref: ROOM_REF, confirmedTip });
         // Nothing goes on top of a chain that nobody can read.
         if (there.tip === null && there.unreadable) return 'unreadable';
-        const shared = new Set(there.results.map(({ landed }) => landed));
-        const missing = own.filter(({ landed }) => !shared.has(landed));
+        const missing = notYetIn(there.results, own);
         trouble = null;
         if (missing.length === 0) break;
         await addSharedResults(inRoom, ROOM_REF, missing);
@@ -317,16 +330,26 @@ export interface SharedProject {
 /** How many of the newest changes an answer names, and how many a computer looks at to share. */
 const NEWEST = 50;
 
-/** The landings that this computer can speak for and nobody has shared. */
-async function ownLandings({ repo, line, proofs }: SharedProject): Promise<SharedResult[]> {
-  const { results } = await readSharedResults(repo);
-  const shared = new Set(results.map(({ landed }) => landed));
+/** The newest landings that this computer can speak for and the switch covers. */
+async function ownLandings(
+  { repo, line, proofs }: SharedProject,
+  copy: readonly SharedResult[],
+): Promise<SharedResult[]> {
+  const proven = line.flatMap(({ commit }) => {
+    const record = proofs.get(commit)?.record;
+    return record ? [{ base: record.subject.base, result: sharedResultOf(commit, record) }] : [];
+  });
+  const newest = proven.slice(-NEWEST);
+  // What was shared before was under the switch. Its base needs no second look.
+  const isNew = new Set(
+    notYetIn(
+      copy,
+      newest.map(({ result }) => result),
+    ),
+  );
   const own: SharedResult[] = [];
-  for (const { commit } of line.slice(-NEWEST)) {
-    const record = shared.has(commit) ? null : proofs.get(commit)?.record;
-    if (record && (await sharedFrom(repo, record.subject.base)))
-      own.push(sharedResultOf(commit, record));
-  }
+  for (const { base, result } of newest)
+    if (!isNew.has(result) || (await sharedFrom(repo, base))) own.push(result);
   return own;
 }
 
@@ -341,13 +364,14 @@ export async function sharedAnswer(
   let waiting = 0;
   let trouble: SharedTrouble | null = null;
   if (server !== null) {
-    const own = await ownLandings(project);
+    const copy = (await readSharedCopy(repo)).results;
+    const own = await ownLandings(project, copy);
     trouble = await waitForNetwork(host, server.host, waitSeconds, () =>
       exchangeSharedResults(host, repo, server.line, own, formatOf(newest)),
     );
-    if (trouble !== null) waiting = own.length;
+    if (trouble !== null) waiting = notYetIn(copy, own).length;
   }
-  const { results, unreadable } = await readSharedResults(repo);
+  const { results, unreadable } = await readSharedCopy(repo);
   const answers = sharedAnswers(line, results, NEWEST);
   const known = answers.filter((answer) => answer.state !== 'none');
   // The computer that delivered the newest change has its own proof and needs nobody's report.
@@ -362,7 +386,7 @@ export async function sharedAnswer(
       newest: answers[0]!,
       changes: Object.fromEntries(known.map(({ commit, state }) => [commit, state])),
       ...(unreadable ? { unreadable } : {}),
-      ...(trouble === null ? {} : { waiting, trouble }),
+      ...(waiting && trouble ? { waiting, trouble } : {}),
     },
     sentence: sentences.length ? sentences.join('\n') : null,
   };

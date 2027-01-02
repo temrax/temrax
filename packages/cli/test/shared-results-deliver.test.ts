@@ -159,6 +159,17 @@ test('a server that refuses the result leaves the landing green, and observe --f
   assert.doesNotMatch((await observe('--fetch')).said, /not shared yet/u);
   const { answer: seen } = await colleague().observe('--fetch');
   assert.deepEqual(seen.shared.changes, { [head]: 'verified' });
+
+  // A damaged ref can be deleted. One more look from the computer with the proof brings it back.
+  git(server.bare, ['update-ref', '-d', sharedResultRef]);
+  await observe('--fetch');
+  const again = await colleague('later').observe('--fetch');
+  assert.deepEqual(again.answer.shared.changes, { [head]: 'verified' });
+  // Without a server nothing is waiting that was shared before.
+  rmSync(server.bare, { recursive: true });
+  const offline = await observe('--fetch');
+  assert.doesNotMatch(offline.said, /not shared yet/u);
+  assert.deepEqual(offline.answer.shared.changes, { [head]: 'verified' });
 });
 
 test('only what landed under the switch is shared, a squash too, and nothing that local proof leaves out', async (t) => {

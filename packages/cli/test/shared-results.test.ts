@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { sharedAnswers } from '@temrax/observer';
 import type { SharedResult } from '@temrax/schema/governance';
 import { addSharedResults, readSharedResults, sha256, sharedResultRef } from '@temrax/verify';
 import {
@@ -87,6 +88,23 @@ test('two computers that share at the same moment both keep their result', async
   assert.deepEqual(byLanded((await readSharedResults(lea)).results), ['1', '2']);
 });
 
+test('a report that somebody else wrote about a landing never stands in for the own one', async (t) => {
+  const { server, clone, exchange, onServer } = world(t);
+  const [lea, other] = [clone('lea'), clone('other')];
+  const criteria = { ...sharedResult('1').criteria, open: 1 };
+  assert.equal(await exchange(other, [sharedResult('1')]), null);
+  assert.equal(await exchange(lea, [sharedResult('1', { criteria })]), null);
+  const { results } = await onServer();
+  assert.deepEqual(results.map((result) => result.criteria.open).sort(), [0, 1]);
+  const line = [{ commit: '0'.repeat(40), tree: 'e'.repeat(40) }];
+  const landed = { commit: '1'.repeat(40), tree: 'f'.repeat(40) };
+  assert.equal(sharedAnswers([...line, landed], results)[0]!.state, 'open');
+  // The same report from a newer Temrax is no other one.
+  const pushes = server.calls.filter((call) => call === 'push').length;
+  assert.equal(await exchange(lea, [sharedResult('1', { criteria, temrax: '2.0.1' })]), null);
+  assert.equal(server.calls.filter((call) => call === 'push').length, pushes);
+});
+
 test('a server that always moves ends after three attempts and loses nothing', async (t) => {
   let next = 2;
   let inside = false;
@@ -115,6 +133,9 @@ test('a refused ref, a silent server and a missing sign-in leave the clone as it
 
   for (const [stderr, exit, trouble] of [
     ['', null, 'no_answer'],
+    ["fatal: unable to access 'https://git.example/': Could not resolve host", 128, 'no_answer'],
+    ['fatal: unable to access: The requested URL returned error: 403', 128, 'refused'],
+    ['remote: Permission to team/app.git denied to somebody.', 128, 'refused'],
     [
       "fatal: could not read Username for 'https://git.example': terminal prompts disabled",
       128,

@@ -341,6 +341,7 @@ export { proposeFailures, type FailureProposal } from './failure-proposal.ts';
 
 export {
   addSharedResults,
+  readSharedCopy,
   readSharedResults,
   sharedResultRef,
   type SharedResults,

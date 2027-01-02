@@ -106,7 +106,9 @@ base that the branch held before.
 
 A shared result is a report. Everybody who may push can write or remove one. It saves no test
 and no review, counts in no figure, and starts no merge. No shared result says nothing about
-whether a change was checked.
+whether a change was checked. If a damaged record keeps results from being read, delete the ref
+with `git push origin --delete refs/temrax/shared`. The next `temrax observe --fetch` on each
+computer shares its newest results again.
 
 Update every copy of Temrax that reads this configuration first. Versions before 2.0.0 stop
 with `unsupported_version`.

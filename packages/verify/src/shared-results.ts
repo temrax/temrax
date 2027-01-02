@@ -12,6 +12,7 @@ import {
   addToStore,
   forEachStoreBlob,
   readStoreSnapshot,
+  readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
 import type { GitRepository } from './git.ts';
@@ -63,6 +64,20 @@ export async function readSharedResults(
     if (!(error instanceof VerifyRefusal)) throw error;
     return { tip: null, results: [], unreadable: true };
   }
+}
+
+/**
+ * This clone's copy. Its chain was checked when it was fetched, so only the records are read again:
+ * the whole history of some thousand landings takes seconds.
+ */
+export async function readSharedCopy(repository: GitRepository): Promise<SharedResults> {
+  const tip = await readStoreTip({ ...repository, ref: sharedResultRef }, broken).catch(
+    (error: unknown) => {
+      if (error instanceof VerifyRefusal) return null;
+      throw error;
+    },
+  );
+  return readSharedResults(repository, { confirmedTip: tip });
 }
 
 /** Adds results on top of what the ref holds. One that stands there already changes nothing. */
