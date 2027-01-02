@@ -90,6 +90,7 @@ export {
   gitReadForms,
   checkKnownCommits,
   knownCommits,
+  mergedTrees,
   originDefault,
   pullHeads,
   otherOrigin,

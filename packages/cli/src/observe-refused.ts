@@ -3,6 +3,8 @@
 // last test run on the head that was delivered, or the gate's own decision.
 import {
   checkedOutCommit,
+  GitReadFailure,
+  mergedTrees,
   openCommits,
   type Attempt,
   type OpenCommits,
@@ -20,6 +22,8 @@ export interface Refused extends Attempt {
 interface MainLine {
   readonly merges: readonly { readonly pullRequest: number | null }[];
   readonly trees: ReadonlySet<string>;
+  readonly line?: readonly { readonly commit: string; readonly tree: string }[];
+  readonly unregisteredPulls?: ReadonlySet<number>;
 }
 
 /** How a test run on the head of an open change ended. `null`: nothing kept it from passing. */
@@ -51,11 +55,14 @@ export async function attemptOf(
 export async function openAttempts(
   repository: string,
   main: string,
-  { merges, trees }: MainLine,
+  { merges, trees, line, unregisteredPulls }: MainLine,
   attempts: readonly Attempt[],
   decisions: readonly StoredDecision[],
 ): Promise<{ readonly attempts: readonly Attempt[]; readonly commits: OpenCommits }> {
-  const landed = new Set(merges.map((merge) => merge.pullRequest));
+  const landed = new Set<number | null>([
+    ...merges.map((merge) => merge.pullRequest),
+    ...(unregisteredPulls ?? []),
+  ]);
   const decided = decisions.flatMap(({ pullRequest, head, decidedAt }) =>
     decidedAt === null ? [] : [{ pullRequest, head, at: decidedAt }],
   );
@@ -66,7 +73,22 @@ export async function openAttempts(
     // Main can hold it after a landing that names no pull request.
     return node !== undefined && !trees.has(node.tree);
   };
-  return { attempts: open.filter(waits), commits };
+  const remaining = open.filter(waits);
+  const tip = line?.at(-1);
+  if (remaining.length === 0 || !tip) return { attempts: remaining, commits };
+  const heads = [...new Set(remaining.map(({ head }) => head))];
+  let squashed: readonly (string | null)[];
+  try {
+    squashed = await mergedTrees(
+      repository,
+      heads.map((head) => ({ onto: tip.commit, head })),
+    );
+  } catch (error) {
+    if (error instanceof GitReadFailure) return { attempts: remaining, commits };
+    throw error;
+  }
+  const landedHeads = new Set(heads.filter((_, index) => squashed[index] === tip.tree));
+  return { attempts: remaining.filter(({ head }) => !landedHeads.has(head)), commits };
 }
 
 /** What the last delivery of each open pull request came to, where a record shows that it was refused. */
