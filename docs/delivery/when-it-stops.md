@@ -135,6 +135,20 @@ preset your CI runs.
   `top_level.txt` names a package or module under `src` in either copy. Without a match the tests
   still run. See [Python](../technologies/python.md) for layouts and launch options that can still
   load another copy.
+- **`workspace_outside_checkout`:** Before running or reusing tests, Temrax checks where a
+  workspace package resolves in Node's `node_modules` search from the importing folder. That search
+  can reach a parent checkout from a nested worktree. Give each worktree its own installation. A
+  shared download cache is fine. Follow the suggested install command, such as
+  `yarn install --check-files` for Yarn 1. If a local workspace package has no `index.js`,
+  `index.json` or `index.node` (and no `"main"` or `"exports"` entry), Node's search can fall
+  through to a loadable copy outside the checkout; build the local package or set `"main"` in its
+  `package.json`.
+
+  For Composer projects that autoload their own classes, check whether the default `vendor` folder
+  containing `autoload.php` resolves outside the checkout. For Go, check whether a local `use` or
+  `replace` in the nearest `go.work` selects an outside copy of a module this checkout also
+  declares. Follow the printed correction and retry.
+
 - **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
   or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
   committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
