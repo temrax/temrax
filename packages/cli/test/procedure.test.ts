@@ -73,6 +73,10 @@ test('the shared project procedure fits 525 words, including its headings', asyn
     specSkill,
     /On GitHub, run `temrax observe session --role architect --pull-request <number>`/u,
   );
+  assert.match(
+    specSkill,
+    /write the answers into the plan, run the project's documented install and build in a new worktree, and land it like any change\./u,
+  );
   const defineSkill = readFileSync(
     join(root, '.agents/skills/temrax-define/SKILL.md'),
     'utf8',
