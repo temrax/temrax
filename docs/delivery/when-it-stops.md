@@ -66,7 +66,7 @@ matching local run when files, inputs, tools, and policy are unchanged.
   `temrax` examples with `npx` when you use `npx`. Setup keeps existing test commands.
 - **`init_conflict`:** A managed file (`AGENTS.md`, `temrax.config.json`, or a skill file) has
   manual or uncommitted edits. Restore it from Git (or remove the `<!-- temrax:start -->` to
-  `<!-- temrax:end -->` block in `AGENTS.md`) and run setup again.
+  `<!-- temrax:end -->` block in `AGENTS.md` and commit the change) and run setup again.
 
 ### Find the words in the setup message
 
@@ -101,7 +101,8 @@ preset your CI runs.
 
 - **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
-  `commands[].reports`, when available.
+  `commands[].reports`, when available. If the hint names a missing ignored setup file in a linked
+  worktree, restore that file in this worktree first.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
@@ -113,9 +114,9 @@ preset your CI runs.
   `evidence.stack.environment` or name the program in `evidence.stack.commands[].tool` in
   `temrax.config.json` on the default branch.
 - **`interrupted` (“The command did not finish.”):** Check `output` if saved and run the command in
-  the same checkout to see why it exited or timed out. If an earlier `temrax deliver` was cut off
-  while checks kept running on this commit, the next `temrax deliver` reports in one sentence how
-  that run ended (and the first failing test if it failed) before proceeding.
+  the same checkout to see why it exited or timed out. When a local record is available for this
+  commit, `temrax deliver` reports how the earlier checks ended and names the first failed test if
+  known. This message does not change the verdict.
 - **`no_results`** means Temrax could not use a test result. Check whether the command started
   and finished. Read `problems` and `output` when available. If the command exited with `0`,
   check for skipped tests, a missing restore step or a report path in `temrax.config.json`
@@ -123,22 +124,33 @@ preset your CI runs.
 - **`python_env_*` (`tracked`, `unignored`, `unsafe_home`, `invalid`, `ambiguous`):** An in-project
   `.venv/` must hold no Git-tracked files, be ignored by a **committed** `.gitignore`, point
   `pyvenv.cfg` `home` and interpreter links outside the checkout, and be unambiguous (activate one
-  via `VIRTUAL_ENV`). Accepted environments appear in `pythonEnvironment`. When an editable
-  installation in the chosen Python environment points to another worktree or clone of the same
-  project whose tracked code differs, Temrax places this checkout's matching source subfolder (such
-  as `src/`, never the project root) after any project entries on `PYTHONPATH` instead of stopping
-  — when mapped via `.pth` or proven under `src/` by `top_level.txt` (flat project roots, `-I`/`-E`,
-  `conftest.py` path overrides and compiled editable builds stay unchanged; see
-  [Python](../technologies/python.md)).
-- **`workspace_outside_checkout`:** Temrax stops before running or reusing tests when an importer's
-  Node workspace package resolves outside this checkout (following Node's `node_modules` lookup,
-  including from a nested worktree), Composer's default `vendor/` (for projects that autoload their
-  own classes) points outside this checkout, or the nearest `go.work` selects a local module copy
-  outside this checkout. Follow the printed install or workspace command in this worktree (for
-  example `yarn install --check-files` for Yarn 1) and retry.
-- **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
-  or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
-  committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
+  via `VIRTUAL_ENV`). Accepted environments appear in `pythonEnvironment`.
+- **Python editable installation from another checkout:** An editable installation can point to
+  another copy of your project or to a folder that no longer exists. When the sources differ or the
+  old folder is missing, Temrax can append the matching source directory in this checkout to
+  `PYTHONPATH`. It keeps existing entries first and never adds the project root. It uses a plain
+  path in a `.pth` file or, without a matching path, adds `src` only if that installation's
+  `top_level.txt` names a package or module under `src` in either copy. Without a match the tests
+  still run. See [Python](../technologies/python.md) for layouts and launch options that can still
+  load another copy.
+- **`workspace_outside_checkout`:** Before running or reusing tests, Temrax checks where a
+  workspace package resolves in Node's `node_modules` search from the importing folder. That search
+  can reach a parent checkout from a nested worktree. Give each worktree its own installation. A
+  shared download cache is fine. Follow the suggested install command, such as
+  `yarn install --check-files` for Yarn 1. If a local workspace package has no `index.js`,
+  `index.json` or `index.node` (and no `"main"` or `"exports"` entry), Node's search can fall
+  through to a loadable copy outside the checkout; build the local package or set `"main"` in its
+  `package.json`.
+
+  For Composer projects that autoload their own classes, check whether the default `vendor` folder
+  containing `autoload.php` resolves outside the checkout. For Go, check whether a local `use` or
+  `replace` in the nearest `go.work` selects an outside copy of a module this checkout also
+  declares. Follow the printed correction and retry.
+
+- **`dirty_tree` or `tree_changed`:** If the hint names a locked file, close the program holding it
+  and retry. Otherwise commit or discard uncommitted edits, and add generated build or cache
+  folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the committed
+  `.gitignore` (personal ignores and `.git/info/exclude` do not count).
 - **`tool_missing` or `tool_not_executable`:** Start Temrax with the same `PATH` as your shell,
   keeping required tools outside `node_modules` / `npx` caches. On Linux/macOS, mark tracked
   wrappers executable (`git update-index --chmod=+x gradlew`); on Windows, keep `mvnw.cmd` and

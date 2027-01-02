@@ -87,10 +87,9 @@ Criterion none: <reason>
   command names are reserved for mandatory checks.
 - **Text, expected value, reason:** 1–200 characters, single line, UTF-8, no control characters,
   split at the first `" => "` (staying within 100 characters avoids commit-linter refusals).
-  Keep expected values as plain single-line text without quotation marks or JSON when reporting
-  via test names: XML/JSON test reporters encode quotes and leave the criterion `open` as
-  `not_plain`, whereas literal proof lines accept them; plain values stay portable across all
-  runners.
+  For values in test names, prefer simple single-line text. If a reporter leaves a quote encoded as
+  `&quot;`, the value can remain open with `not_plain`. A literal proof line can carry quoted text
+  subject to the usual length and content rules.
 - **File lines (`in <file>`):** proven when the trimmed exact line is in the delivered commit and
   absent from the default branch.
 - **Corrections without rewriting history:** later commits override earlier ones. Only unreadable

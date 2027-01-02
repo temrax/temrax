@@ -180,9 +180,10 @@ session with a provider that built none of the packages and run `/temrax-ship M1
 only have one provider, say so there in a fresh session, and the record says “same provider”. If the
 builders are unknown, the agent asks you once.
 
-The agent checks open boxes and builders with `git grep` without opening `docs/plan/M1.md` or
-commit messages, reads the original request, later changes and startup instructions first, and
-finishes its list before opening the plan, code, tests, reports or commit messages. It records the
+The agent uses `git grep` to check the milestone headings, boxes and builders. On the first pass it
+reads the request, later changes and startup instructions, lists each requirement and plays the
+cases before opening the full milestone file or commit messages. A replay covers only failed and
+unplayed cases in scope. It records the
 commit, provider, date, number played, steps, expected and observed values and verdicts in
 `docs/plan/M1-ACCEPTANCE.md`. Each failed case becomes a new package in `docs/plan/M1.md` with that
 case as its `Check`. The agent records deliberate exclusions. Dropping a requirement needs your
