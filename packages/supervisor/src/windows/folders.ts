@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callCause, classifyHelper, HelperFailure } from '../helper.ts';
+import { callCause, classifyHelper, HelperFailure, type HelperFailureRecord } from '../helper.ts';
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
@@ -74,6 +74,31 @@ export function currentUser(windows: string): string {
   return (user = sid);
 }
 
+const NEW_FOLDER_REFUSED = 'new folder refused: ';
+
+/** The new folder that Windows did not let the user create or keep private, and which of the two. */
+export function refusedNewFolder({ cause }: HelperFailureRecord) {
+  if (!cause.detail?.startsWith(NEW_FOLDER_REFUSED)) return null;
+  const folder = cause.detail.slice(NEW_FOLDER_REFUSED.length);
+  return { folder, missing: cause.call === 'owner-create' ? 'create' : 'permissions' } as const;
+}
+
+/** A refusal names the folder the user knows, not the staging folder that is gone again. */
+function namingNewFolder<T>(folder: string, work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    const detail = NEW_FOLDER_REFUSED + folder;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES')
+      throw classifyHelper(callCause('owner-create', dirname(folder), {}, detail), Date.now());
+    // A program that did not start or did not end says nothing about the folder.
+    if (!(error instanceof HelperFailure) || error.record.cause.status === null) throw error;
+    const { call, executable, status } = error.record.cause;
+    throw classifyHelper(callCause(call, executable, { status }, detail), Date.now());
+  }
+}
+
 // Publish by leaf name only. Node's rename can replace an existing file on Windows.
 function publishFolder(staged: string, folder: string, windows: string): boolean {
   const since = Date.now();
@@ -105,7 +130,8 @@ export function createOwnedFolder(folder: string): void {
   const parent = dirname(folder);
   if (parent === folder) throw new Error('unsupported-windows-slot');
   if (!existsSync(parent)) createOwnedFolder(parent);
-  const staged = mkdtempSync(join(canonicalFolder(parent), '.temrax-'));
+  const above = canonicalFolder(parent);
+  const staged = namingNewFolder(folder, () => mkdtempSync(join(above, '.temrax-')));
   const fresh = lstatSync(staged, { bigint: true });
   const unchanged = (path: string) => {
     const now = lstatSync(path, { bigint: true });
@@ -117,24 +143,25 @@ export function createOwnedFolder(folder: string): void {
   };
   let published = false;
   try {
-    checkStaged();
-    ownFolder(staged);
+    const icacls = (...args: readonly string[]) =>
+      namingNewFolder(folder, () =>
+        step(
+          'owner-private',
+          join(windows, 'System32', 'icacls.exe'),
+          [staged, ...args],
+          quiet(windows),
+        ),
+      );
     checkStaged();
     // New directories under a shared temp root can carry explicit copies of parent grants.
     // Normalize only our empty staging directory before removing inherited grants.
-    step(
-      'owner-private',
-      join(windows, 'System32', 'icacls.exe'),
-      [staged, '/reset'],
-      quiet(windows),
-    );
+    icacls('/reset');
     checkStaged();
-    step(
-      'owner-private',
-      join(windows, 'System32', 'icacls.exe'),
-      [staged, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
-      quiet(windows),
-    );
+    icacls('/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F');
+    checkStaged();
+    // Setting an owner needs full control, and the parent may give less. Here the user has it, and
+    // nobody else has any right, so the folder is not open to others while its owner changes.
+    namingNewFolder(folder, () => ownFolder(staged));
     checkStaged();
     published = publishFolder(staged, folder, windows);
     if (!published) return checkOwnedFolder(folder);

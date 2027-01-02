@@ -63,6 +63,7 @@ import { runsPytest } from './python-env.ts';
 import { commandsOf } from './commands/settings.ts';
 import { earlierProjectTextsNotice, instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
+import { folderRefusal } from './adapter-diagnostic.ts';
 import type { Host } from './host.ts';
 import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
@@ -299,6 +300,8 @@ function helperStep(failure: HelperFailureRecord, host?: ClientHost): string {
       cause.detail ?? '',
     );
   if (held) return `A${held[1]}. Start the command again. No process was started.`;
+  const unmade = folderRefusal(failure);
+  if (unmade) return `${unmade} No process was started.`;
   if (cause.call === 'owner-check') {
     const detail = cause.detail ?? '';
     if (/Windows Script Host access is disabled/iu.test(detail))

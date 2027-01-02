@@ -4,7 +4,7 @@ import {
   UnconfirmedEnd,
   type HelperFailureRecord,
 } from '@temrax/supervisor/execution';
-import { JobFolderFailure } from '@temrax/supervisor/host';
+import { JobFolderFailure, refusedNewFolder } from '@temrax/supervisor/host';
 
 export function ownershipDenied(helper: HelperFailureRecord | null): boolean {
   const cause = helper?.cause;
@@ -15,6 +15,17 @@ export function ownershipDenied(helper: HelperFailureRecord | null): boolean {
     cause.errno === null &&
     cause.signal === null
   );
+}
+
+/** What to say when Windows did not let Temrax make one of its private folders. */
+export function folderRefusal(failure: HelperFailureRecord): string | null {
+  const refused = refusedNewFolder(failure);
+  if (!refused) return null;
+  const [denied, right] =
+    refused.missing === 'create'
+      ? ['create it', 'create folders']
+      : ['set the owner or the permissions', 'change permissions and take ownership'];
+  return `Temrax could not make the private folder ${refused.folder}. Windows did not let your account ${denied}. Your account needs the right to ${right} there. Choose a place in your user folder or ask your administrator.`;
 }
 
 export function folderAdvice(folder: string): string {

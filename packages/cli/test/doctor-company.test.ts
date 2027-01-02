@@ -64,6 +64,20 @@ test('a refused folder on a disk of the computer keeps the advice about its righ
   assert.ok(step.includes('X:\\invented\\.temrax\\state'));
 });
 
+test('a private folder that Windows does not allow is named with the right that is missing', () => {
+  const folder = 'X:\\invented\\.temrax';
+  for (const [call, right] of [
+    ['owner-create', 'the right to create folders there'],
+    ['owner-private', 'the right to change permissions and take ownership there'],
+    ['owner-set', 'the right to change permissions and take ownership there'],
+  ] as const) {
+    const step = first(record(call, `new folder refused: ${folder}`));
+    assert.ok(step.startsWith(`Temrax could not make the private folder ${folder}. `), step);
+    assert.ok(step.includes(right), step);
+    assert.doesNotMatch(step, /sandbox|Check write access/u);
+  }
+});
+
 test('a program that Windows refuses to start gets the two ways out', () => {
   const program = 'X:\\invented\\.temrax\\helpers\\win32-x64-python\\build\\python.exe';
   const step = first(record('verify', null, 'UNKNOWN', program));

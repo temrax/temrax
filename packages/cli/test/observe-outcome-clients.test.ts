@@ -1,7 +1,9 @@
 // How the sessions of each client count for a change: roles, helpers, and several projects at once.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import childProcess, { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -84,6 +86,42 @@ test('a session names its role, and the answer says when no client session calle
   markJob(world.host, randomUUID(), 'work-codex');
   assert.equal(readFileSync(sessionMarks, 'utf8'), 'A file in place of the folder');
 });
+
+test(
+  'a session and a setup check name the private folder that Windows refused',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { world, repository } = project(t, 'tests', false, true);
+    const { root } = placesOf(world.home);
+    rmSync(root, { recursive: true, force: true });
+    const original = execFileSync;
+    const mock = t.mock.method(
+      childProcess,
+      'execFileSync',
+      (file: string, args: string[], options: object) => {
+        if (args[1] === '/reset')
+          throw Object.assign(new Error('denied'), { status: 5, stderr: 'denied' });
+        return original(file, args, options);
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const environment = { ...world.host.environment, CLAUDE_CODE_SESSION_ID: SESSION_CANARY };
+    const host = { ...world.host, environment };
+    const said = async (...args: string[]) => {
+      const exit = await run([...args, '--repository', repository], host);
+      const { hint, message } = JSON.parse(world.lines.at(-1)!);
+      assert.ok((hint ?? message).includes(`the private folder ${root}. `), world.lines.at(-1));
+      assert.doesNotMatch(hint ?? message, /sandbox/u);
+      return exit;
+    };
+    assert.equal(await said('observe', 'session', '--role', 'architect'), EXIT.passed);
+    assert.notEqual(await said('verify', 'check'), EXIT.passed);
+  },
+);
 
 test('planning counts for the pull request it names, in a session of its own or before the building', async (t) => {
   const { world, repository } = project(t, 'tests', false, true);
