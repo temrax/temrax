@@ -1946,14 +1946,20 @@ export async function init(
     commands.length > 0 || stack === 'node' || stack === 'python'
       ? unplanned.map(keepPlannedChecks)
       : unplanned;
-  const defaultSuiteSlots = Math.max(0, 20 - Math.min(selected.notCovered.length, 20));
+  // Keep the existing slots for other projects and unrun suites. Empty workspace
+  // members share one terminal line and use only spare slots in the short JSON result.
+  const gaps: readonly NotCovered[] = selected.notCovered;
+  const memberGaps = gaps.filter((entry) => entry.workspaceMember);
+  const otherGaps = gaps.filter((entry) => !entry.workspaceMember);
+  const defaultSuiteSlots = Math.max(0, 20 - otherGaps.length);
   const nonLockCount = rawNotRun.filter((item) => !isLockNotice(item)).length;
   const allNotRun = nonLockCount > defaultSuiteSlots ? prioritizeNotRun(rawNotRun) : rawNotRun;
-  const total = selected.notCovered.length + allNotRun.length;
-  const limit = full ? total : 20;
-  const notCovered = selected.notCovered.slice(0, limit);
+  const total = gaps.length + allNotRun.length;
+  const others = otherGaps.slice(0, 20);
+  const memberSlots = Math.max(0, defaultSuiteSlots - nonLockCount);
+  const notCovered = full ? gaps : [...others, ...memberGaps.slice(0, memberSlots)];
   // Keep individual lockfiles in the machine result without spending the slots for suites.
-  let remaining = limit - notCovered.length;
+  let remaining = full ? nonLockCount : defaultSuiteSlots;
   const notRun = allNotRun.filter((item) => isLockNotice(item) || remaining-- > 0);
   const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
@@ -2375,18 +2381,13 @@ export async function init(
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
-  const gaps: readonly NotCovered[] = selected.notCovered;
-  const members = gaps.filter((entry) => entry.workspaceMember).map((entry) => entry.folder);
-  const others = gaps.slice(0, limit).filter((entry) => !entry.workspaceMember);
-  // A group takes one line even if its entries fill all twenty JSON slots.
+  const members = memberGaps.map((entry) => entry.folder);
+  // Group all Composer scripts, including those outside the short JSON result.
   const extraScripts = allNotRun.filter(
     (item) => composerScriptsOf(item) && !notRun.includes(item),
   );
   const shown = [...notRun, ...extraScripts];
-  const more =
-    omitted -
-    gaps.slice(limit).filter((entry) => entry.workspaceMember).length -
-    extraScripts.length;
+  const more = otherGaps.length - others.length + allNotRun.length - shown.length;
   const terminal = host.terminal?.();
   const notes = [
     ...(teamWarning ? [teamWarning] : []),

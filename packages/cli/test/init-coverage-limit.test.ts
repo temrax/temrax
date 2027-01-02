@@ -29,6 +29,9 @@ test('init names empty workspace members once and lists every path in JSON', asy
   assert.match(shown, /24 .*packages\/lib00.*packages\/lib01.*packages\/lib02/u);
   assert.doesNotMatch(shown, /lib03|excluded|test:unit/u);
   assert.match(shown, /4 Composer.*api.*test:api.*test:cart/u);
+  assert.match(JSON.stringify(first.answer.notRun), /test:unit/u);
+  assert.equal(first.answer.notCovered.length, 19);
+  assert.equal(first.answer.omitted, 5);
   const full = await p.init('--json');
   assert.deepEqual(full.answer.changed, []);
   assert.deepEqual(
@@ -36,6 +39,43 @@ test('init names empty workspace members once and lists every path in JSON', asy
     gaps.map((folder) => ({ technology: 'JavaScript', folder })),
   );
   assert.match(JSON.stringify(full.answer.notRun), /test:unit/u);
+});
+
+test('empty workspace members leave room for Playwright and other projects', async (t) => {
+  const p = project(t, {
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { 'test:e2e': 'playwright test' },
+    }),
+    'packages/cart/package.json': '{"name":"cart","scripts":{"test":"node --test"}}',
+    'packages/cart/order.test.js': '',
+    ...Object.fromEntries(
+      Array.from({ length: 24 }, (_, i) => [
+        `packages/lib${String(i).padStart(2, '0')}/package.json`,
+        JSON.stringify({ name: 'lib' + i }),
+      ]),
+    ),
+    'tools/go.mod': 'module example.com/tools\n',
+    'tools/main.go': 'package main\nfunc main() {}\n',
+  });
+  const first = await p.init();
+  assert.equal(first.exit, 0, JSON.stringify(first.answer));
+  const shown = p.shown();
+  assert.match(shown, /Playwright/u);
+  assert.match(shown, /Go in "tools"/u);
+  assert.match(shown, /24 workspace members/u);
+  assert.doesNotMatch(shown, /\d+ more\.|lib03/u);
+  assert.match(JSON.stringify(first.answer.notRun), /test:e2e/u);
+  assert.deepEqual(first.answer.notCovered[0], { technology: 'Go', folder: 'tools' });
+  assert.equal(first.answer.notCovered.length + first.answer.notRun.length, 20);
+  const full = await p.init('--json');
+  assert.deepEqual(full.answer.changed, []);
+  assert.deepEqual(first.answer.notRun, full.answer.notRun);
+  assert.equal(full.answer.notCovered.length, 25);
+  assert.equal(
+    first.answer.omitted,
+    full.answer.notCovered.length - first.answer.notCovered.length,
+  );
 });
 
 test('init distinguishes empty members from a test script or file under a root runner', async (t) => {
