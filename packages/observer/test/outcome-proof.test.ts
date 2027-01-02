@@ -277,4 +277,56 @@ test('a merged delivery with Criterion none is named apart and never called unve
     ),
     'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change without a criterion (cost unknown). 0.43 USD went into 1 change that did not land verified.',
   );
+
+  // Mixed landings under one delivery ID: Criterion none + open criteria (or verified) stays unverified,
+  // while two Criterion-none landings stay "without a criterion".
+  const mixedMerges = [merge('commit-plan', since), merge('commit-open', '2026-12-20T00:05:00Z')];
+  const mixedOpen = observer.outcomeProofs(
+    [{ delivery: 'one', checked: true, merges: mixedMerges }],
+    new Map<string, LandingProof>([
+      ['commit-plan', planOpen],
+      ['commit-open', open],
+    ]),
+    since,
+  );
+  assert.deepEqual(mixedOpen.get('one'), open);
+  assert.equal(
+    observer.outcomeLine(
+      { deliveries: [entry('one', '0.90')], figures: { unattributed: { valued: 0 } } } as never,
+      mixedOpen,
+    ),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change passed its checks with the proof open. 0.90 USD went into 1 change that did not land verified.',
+  );
+
+  const mixedVerified = observer.outcomeProofs(
+    [{ delivery: 'one', checked: true, merges: mixedMerges }],
+    new Map<string, LandingProof>([
+      ['commit-plan', planOpen],
+      ['commit-open', proven(tested)],
+    ]),
+    since,
+  );
+  assert.equal(
+    observer.outcomeLine(
+      { deliveries: [entry('one', '0.90')], figures: { unattributed: { valued: 0 } } } as never,
+      mixedVerified,
+    ),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 1 change passed its checks with the proof open. 0.90 USD went into 1 change that did not land verified.',
+  );
+
+  const bothPlans = observer.outcomeProofs(
+    [{ delivery: 'one', checked: true, merges: mixedMerges }],
+    new Map<string, LandingProof>([
+      ['commit-plan', planOpen],
+      ['commit-open', planOpen],
+    ]),
+    since,
+  );
+  assert.equal(
+    observer.outcomeLine(
+      { deliveries: [entry('one', '0.90')], figures: { unattributed: { valued: 0 } } } as never,
+      bothPlans,
+    ),
+    'Cost per verified outcome: unknown. No change has landed Verified yet. 0.90 USD went into 1 change without a criterion.',
+  );
 });

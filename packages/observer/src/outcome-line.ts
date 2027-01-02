@@ -2,7 +2,7 @@
 // outcome, or why it is unknown. Every figure comes from the report, and a gap is never zero.
 import { formatUsd } from '@temrax/pricing';
 import { cents, exact, type FigureView, type ObservationReport } from './report.ts';
-import type { OutcomeProof } from './outcome-proof.ts';
+import { isExplicitWithoutCriterion, type OutcomeProof } from './outcome-proof.ts';
 import type { OutcomeLevel } from './deliveries.ts';
 
 const NANO_SCALE = 1_000_000_000n;
@@ -149,13 +149,7 @@ const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
 
 /** A merged delivery that passed all checks with an explicit `Criterion none: <reason>` (e.g. a plan). */
 function isWithoutCriterion(proof: ReturnType<typeof proofOf>): boolean {
-  return (
-    proof?.state === 'open' &&
-    proof.reason === 'no_criteria' &&
-    typeof proof.record?.none === 'string' &&
-    proof.record.none.trim().length > 0 &&
-    proof.record.review?.request !== false
-  );
+  return isExplicitWithoutCriterion(proof);
 }
 
 function spentWithout(lost: readonly Entry[], more: string) {

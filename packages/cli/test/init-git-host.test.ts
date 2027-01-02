@@ -696,7 +696,8 @@ test('non-GitHub init names the work folder and says setup can continue when dis
   git(repo, ['remote', 'add', 'origin', upstream]);
 
   const state = join(realpathSync.native(home), '.temrax', 'state');
-  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const tmp = join(state, 'tmp');
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
   const icacls =
     process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32', 'icacls.exe') : '';
   if (process.platform === 'win32') {
@@ -727,7 +728,8 @@ test('non-GitHub init names the work folder and says setup can continue when dis
     assert.equal(refused.exit, EXIT.passed, JSON.stringify(refused.result));
     assert.equal(refused.result.hostChecked, false);
     for (const text of [refused.result.note, shown.join('\n')]) {
-      assert.ok(text.includes(state), text);
+      assert.ok(text.includes(`could not secure ${state};`), text);
+      assert.ok(!text.includes(tmp), text);
       assert.match(text, /setup finished and you can continue/iu);
       assert.match(text, /temrax doctor/u);
     }

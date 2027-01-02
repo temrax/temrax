@@ -1,6 +1,6 @@
 // A plain setup outside GitHub needs no platform client. A failed read is never a fresh tip.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
@@ -22,7 +22,6 @@ import type { Host } from './host.ts';
 import { baseBranchMessage, runGit } from './init-advice.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
-import { realHome } from './places.ts';
 import { transportEnvironment } from './records-fetch.ts';
 import { gitExecutable } from './settings.ts';
 
@@ -42,20 +41,27 @@ type RemoteTarget =
 type RemoteTipResult =
   | { readonly kind: 'tip'; readonly tip: string }
   | { readonly kind: 'unchecked' }
-  | { readonly kind: 'folder_denied'; readonly folder: string };
+  | { readonly kind: 'folder_denied'; readonly folder: string | null };
 
-function deniedWorkFolder(error: unknown, home: string): string {
+function deniedWorkFolder(error: unknown): string | null {
   const detail = helperRecordOf(error)?.cause.detail;
   if (detail?.startsWith(OWNER_CHECK_REFUSED)) {
     const folder = detail.slice(OWNER_CHECK_REFUSED.length);
     if (folder !== '') return folder;
   }
-  const base = realHome(home);
-  for (const parts of [['.temrax', 'state', 'tmp'], ['.temrax', 'state'], ['.temrax']] as const) {
-    const folder = join(base, ...parts);
-    if (existsSync(folder)) return folder;
+  if (error instanceof Error) {
+    if (error.message.startsWith(OWNER_CHECK_REFUSED)) {
+      const folder = error.message.slice(OWNER_CHECK_REFUSED.length);
+      if (folder !== '') return folder;
+    }
+    const { path } = error as NodeJS.ErrnoException;
+    if (typeof path === 'string' && path !== '') return path;
   }
-  return join(base, '.temrax');
+  if (detail) {
+    const match = /^(?:\\\\\?\\)?([A-Za-z]:\\[^:\r\n]+): /u.exec(detail);
+    if (match?.[1]) return match[1];
+  }
+  return null;
 }
 
 function localBranch(host: Host, root: string): string | null {
@@ -79,7 +85,7 @@ async function remoteBranchTip(
   try {
     home = realpathSync.native(disposableFolder('temrax-records-home', host.home));
   } catch (error) {
-    return { kind: 'folder_denied', folder: deniedWorkFolder(error, host.home) };
+    return { kind: 'folder_denied', folder: deniedWorkFolder(error) };
   }
   try {
     if (target.kind === 'local') {
@@ -208,7 +214,9 @@ export async function otherSetup(host: Host, root: string, site: InitSite, check
       : ' The local checkout was not checked against origin.';
   const folderNote =
     remote.kind === 'folder_denied'
-      ? ` Temrax could not secure ${remote.folder}; setup finished and you can continue, but run temrax doctor before verification or deliver.`
+      ? remote.folder !== null
+        ? ` Temrax could not secure ${remote.folder}; setup finished and you can continue, but run temrax doctor before verification or deliver.`
+        : ' Temrax could not secure its temporary work folder; setup finished and you can continue, but run temrax doctor before verification or deliver.'
       : '';
   return {
     checked: remote.kind === 'tip',
