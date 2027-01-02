@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isInside } from '@temrax/core/project-files';
+import { checkoutOf, isInside } from '@temrax/core/project-files';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
 import { classifyManager, pythonProjectName } from './presets/python.ts';
 
@@ -102,6 +102,15 @@ function gitList(git: string, cwd: string, ...args: string[]) {
 
 const directory = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
 const content = (path: string) => readFileSync(path, 'latin1').replaceAll('\r\n', '\n');
+function missingPythonFile(here: string, there: string): boolean {
+  return readdirSync(there, { withFileTypes: true }).some((entry) => {
+    const local = join(here, entry.name);
+    if (entry.isDirectory())
+      return entry.name !== '__pycache__' && missingPythonFile(local, join(there, entry.name));
+    return entry.isFile() && entry.name.endsWith('.py') && !existsSync(local);
+  });
+}
+
 function differs(git: string, here: string, there: string) {
   if (!directory(there)) return true;
   for (const file of gitList(git, here, 'ls-files')) {
@@ -111,7 +120,12 @@ function differs(git: string, here: string, there: string) {
     if (!lstatSync(b, { throwIfNoEntry: false })?.isFile() || content(a) !== content(b))
       return true;
   }
-  return false;
+  if (!checkoutOf(there)) return missingPythonFile(here, there);
+  return gitList(git, there, 'ls-files').some(
+    (file) =>
+      !existsSync(join(here, file)) &&
+      lstatSync(join(there, file), { throwIfNoEntry: false })?.isFile(),
+  );
 }
 
 export function pythonFolders(
@@ -157,6 +171,7 @@ export function pythonFolders(
     }
     // Bind a path from the step's cwd, stable across temporary merge checkouts.
     function add(here: string, there: string) {
+      if (!isInside(root, here) || existsSync(join(here, 'pyproject.toml'))) return;
       const folder = relative(start, here) || '.';
       if (!folder.includes(delimiter) && relative(here, there) !== '' && differs(git, here, there))
         local.add(folder);

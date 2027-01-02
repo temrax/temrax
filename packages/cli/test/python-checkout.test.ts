@@ -103,3 +103,33 @@ for (const layout of ['copy', 'gone', 'strict'])
     });
     assert.deepEqual(planned(), ['src']);
   });
+
+for (const layout of ['worktree', 'copy'])
+  test('a deleted module in this checkout differs from the editable ' + layout, (t) => {
+    const { root, site, planned, dir } = trial(t);
+    const other = join(dir, 'other');
+    if (layout === 'worktree') git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+    else
+      writeFiles(other, {
+        'pyproject.toml': project,
+        [moduleFile]: 'value = 0\n',
+        'src/water_meter/__pycache__/generated.py': '',
+        'src/water_meter/generated.txt': '',
+      });
+    writeFiles(site, { 'active.pth': join(other, 'src') + '\n' });
+    assert.equal(planned(), undefined);
+    const legacy = { 'src/water_meter/legacy.py': 'value = 1\n' };
+    if (layout === 'worktree') commitAll(other, legacy);
+    else writeFiles(other, legacy);
+    assert.deepEqual(planned(), ['src']);
+  });
+
+test('a flat editable project cannot put types.py ahead of the standard library', (t) => {
+  const { root, site, planned, dir } = trial(t);
+  const other = join(dir, 'other');
+  commitAll(root, { 'types.py': 'value = 1\n' });
+  git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+  writeFiles(other, { 'types.py': 'value = 0\n' });
+  writeFiles(site, { 'active.pth': other + '\n' });
+  assert.equal(planned(), undefined);
+});
