@@ -304,6 +304,10 @@ const beforeAcceptance = define164.replace(
 const define = beforeAcceptance
   .replace('    ### M2.1', '    - [ ] accepted\n\n    ### M2.1')
   .replace(
+    'Otherwise open the draft pull\n   request of the first package with it;',
+    'Otherwise open the draft pull\n   request of the first package with it (after the empty order commit);',
+  )
+  .replace(
     'Look at\nthe open pull requests first.',
     'Look at\nthe open pull requests first (on another Git server, pushed branches).',
   )
@@ -431,10 +435,11 @@ The default branch overrules the plan.`,
 const ship = `# SHIP: delivery
 
 Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
+Fetch target remote if any (unreachable: refresh before delivery/acceptance). Start from newest \`<remote>/<default>\` or local default; update only this delivery's clean worktree (dirty/other: stop).
 
 ## M2
 
-Updated default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
+From newest default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -451,16 +456,16 @@ Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
 Per condition: steps, expected, actual (holds, does not hold, could not be played).
 Now open the plan. Name exclusions. Only owners drop requirements.
 Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
-Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\`.
+Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
 Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
-Run \`temrax observe session --role implementer\`. Follow \`not_marked\` advice once. Continue.
+Run \`temrax observe session --role implementer\` (\`--pull-request <number>\` once open). Follow \`not_marked\` once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
-If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first.
+If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first and continue.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
-Read package, milestone, shared rules, decisions, sources. Tick only its \`delivered\` box.
+Read from it (or PR): package, milestone, shared rules, decisions, sources. Tick only its box: \`- [x] delivered: <provider>\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).
@@ -477,7 +482,7 @@ Confirm that the pull request has merged before reporting delivery.
 In Antigravity, or in any other sandbox, run this after the merge with the repository
 root as working directory: \`temrax observe\`. On GitHub run
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
-Main may lag. Worktree remains. After the last package report M2 unfinished.
+Follow \`deliver\`'s \`next\` commands for default branch, worktree (unless client-owned). After the last package report M2 unfinished.
 Always say: \`/temrax-ship M2\` in another provider's fresh session.
 Single provider? Fresh session, record "same provider".`;
 

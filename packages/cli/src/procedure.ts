@@ -347,6 +347,16 @@ Fix blockers and majors, then retry delivery. Limit follow-ups to fixes.`,
     '',
   );
 
+const acceptanceProcedure = packageProcedure
+  .replace(
+    'If blocked, request permission for this `temrax` command alone outside the sandbox.',
+    'Request permission per blocked `temrax` command outside sandbox.',
+  )
+  .replace(
+    "A QA plan's expected values are the oracle.",
+    "A QA plan's expected values are the oracle.\nAccept milestones independently with `/temrax-ship M2`.",
+  );
+
 export const previousProcedures = [
   ...earlierProcedures,
   // Keep the published versions at the end for upgrade checks.
@@ -360,12 +370,12 @@ export const previousProcedures = [
   procedure164,
 ];
 
-export const procedure = packageProcedure
+export const procedure = acceptanceProcedure
   .replace(
-    'If blocked, request permission for this `temrax` command alone outside the sandbox.',
-    'Request permission per blocked `temrax` command outside sandbox.',
+    '`git worktree add ../<name> -b <branch>`.',
+    'fetch target remote if any; `git worktree add --no-track ../<name> -b <branch> <base>` (`<remote>/<default>` or local).',
   )
   .replace(
-    "A QA plan's expected values are the oracle.",
-    "A QA plan's expected values are the oracle.\nAccept milestones independently with `/temrax-ship M2`.",
+    'Stay in a worktree your client gave you.',
+    "Stay in a worktree your client gave you. Refresh only this delivery's clean worktree from `<base>`; else stop and say why.",
   );
