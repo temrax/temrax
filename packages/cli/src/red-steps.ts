@@ -19,7 +19,13 @@ import {
   readExecutionRecord,
   type Verification,
 } from '@temrax/verify';
-import { shown } from './commands/answer.ts';
+import { keep, shown } from './commands/answer.ts';
+import {
+  failureMessage,
+  firstLinesBounded,
+  formatFailureReasons,
+  type FailedReason,
+} from './commands/failure-text.ts';
 import { readReport, reportReader } from './commands/formats/index.ts';
 import { readIndex } from './commands/judge.ts';
 
@@ -144,8 +150,10 @@ export interface RedStep {
   readonly failed: readonly string[];
   readonly globalSetup?: true;
   readonly [programNotFound]?: string;
-  /** The stored report with the messages of the failed tests. */
+  /** The report with the messages of the failed tests. In a red answer its name says what it is. */
   readonly details?: string;
+  /** The beginning of each shown test's own message, cleaned and bounded as for a test command. */
+  readonly reasons?: readonly FailedReason[];
 }
 
 /** Node names a case by its enclosing suites; the other runners name its file in `classname`. */
@@ -162,21 +170,27 @@ const records = (value: unknown): Record<string, unknown>[] =>
 
 type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof programNotFound>;
 
+const junitMessage = ({ failure }: JUnitCase): string =>
+  failureMessage(failure?.message?.trim() ?? '', failure?.text.trim() ?? '');
+
 function failureSummary<T>(
   cases: readonly T[],
   name: (entry: T) => string,
   program: (entry: T) => string | undefined,
+  message: (entry: T) => string,
+  messages: string[],
 ): ReportedFailures {
   const failed: string[] = [];
   let missing: string | undefined;
   for (const entry of cases) {
     failed.push(name(entry));
+    messages.push(message(entry));
     missing ??= program(entry);
   }
   return { failed, ...(missing && { [programNotFound]: missing }) };
 }
 
-function playwrightFailures(report: Uint8Array): ReportedFailures {
+function playwrightFailures(report: Uint8Array, messages: string[]): ReportedFailures {
   const document: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(report));
   if (!document || typeof document !== 'object') return { failed: [] };
   const failed: string[] = [];
@@ -192,8 +206,14 @@ function playwrightFailures(report: Uint8Array): ReportedFailures {
           // The last attempt can fail as expected, or pass unexpectedly.
           if (status !== 'unexpected') continue;
           const last = records(results).at(-1);
-          for (const { message } of records([last?.error, ...records(last?.errors)]))
+          let told = '';
+          for (const { message, value } of records([last?.error, ...records(last?.errors)])) {
             if (typeof message === 'string') missing ??= missingProgram(message);
+            // What a test threw that is no Error stands under `value`.
+            for (const said of [message, value])
+              if (typeof said === 'string' && firstLinesBounded(said)) told ||= said;
+          }
+          messages.push(told);
           const prefix =
             typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';
           failed.push(prefix + [...names, spec.title].join(' › '));
@@ -217,9 +237,14 @@ function playwrightFailures(report: Uint8Array): ReportedFailures {
   };
 }
 
-export function reportedFailures(runner: string | null, report: Uint8Array): ReportedFailures {
+/** `messages` gets the text of each failed test as the report has it, in the order of `failed`. */
+export function reportedFailures(
+  runner: string | null,
+  report: Uint8Array,
+  messages: string[] = [],
+): ReportedFailures {
   try {
-    if (runner === 'playwright') return playwrightFailures(report);
+    if (runner === 'playwright') return playwrightFailures(report, messages);
     if (runner === 'jest') {
       const result = readReport(reportReader('jest-json')!, report);
       if (result.outcome !== 'read') return { failed: [] };
@@ -227,6 +252,8 @@ export function reportedFailures(runner: string | null, report: Uint8Array): Rep
         result.cases.filter((entry) => entry.outcome === 'failed'),
         (entry) => entry.id,
         ({ message }) => missingProgram(message ?? ''),
+        ({ message }) => message ?? '',
+        messages,
       );
     }
     const cases = readJUnit(report, {
@@ -237,6 +264,8 @@ export function reportedFailures(runner: string | null, report: Uint8Array): Rep
       cases,
       (entry) => nameOf(runner, entry),
       (entry) => junitProgram(runner, entry),
+      junitMessage,
+      messages,
     );
   } catch {
     return { failed: [] };
@@ -317,11 +346,28 @@ export function unnamedParent(
   return ['a test with subtests' + (members.length === 1 ? ` in ${members[0]}` : '')];
 }
 
-/** What the stored report of one attempt says. */
+/** A copy of the report under a name that an editor opens, or `undefined` when none can be kept. */
+function openable(folder: string, name: string, report: Uint8Array): string | undefined {
+  const json = report.find((byte) => byte > 32 && byte < 128) === '{'.charCodeAt(0);
+  const safe = name.replaceAll(/[^A-Za-z0-9._-]+/gu, '-');
+  try {
+    // The copy belongs into the run's own folder, never through a link that stands in its place.
+    if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === false) return undefined;
+    return keep(folder, `report-${safe}.${json ? 'json' : 'xml'}`, report);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What the stored report of one attempt says. A red answer names the `folder` of its run: it gets
+ * the start of each message and a copy of the report there.
+ */
 async function redStep(
   { label, runner, members }: StepBody,
   attempt: Attempt | undefined,
   evidence: string,
+  answer?: { readonly folder: string; readonly number: number },
 ): Promise<RedStep> {
   const none = { step: label, failed: [] };
   try {
@@ -331,13 +377,20 @@ async function redStep(
     const digest = parseVerifyRecord(text, 'step-record').receipt?.report ?? null;
     const report = digest === null ? null : await store.get(digest);
     if (digest === null || report === null) return none;
-    const result = reportedFailures(runner, report);
+    const messages: string[] = [];
+    const result = reportedFailures(runner, report, messages);
     const failed = result.failed.length ? result.failed : unnamedParent(runner, report, members);
+    const step = { step: label, ...result, failed: shown(failed) };
+    if (answer === undefined)
+      return { ...step, details: join(evidence, digest.slice(0, 2), digest) };
+    const reasons = formatFailureReasons(
+      result.failed.map((name, index) => ({ index, name, message: messages[index] ?? '' })),
+    );
+    const details = openable(answer.folder, `${label}-${answer.number}`, report);
     return {
-      step: label,
-      ...result,
-      failed: shown(failed),
-      details: join(evidence, digest.slice(0, 2), digest),
+      ...step,
+      ...(reasons.length === 0 ? {} : { reasons }),
+      ...(details === undefined ? {} : { details }),
     };
   } catch {
     return none;
@@ -364,6 +417,7 @@ export async function redSteps(
   { execution }: Verification,
   steps: readonly StepBody[],
   evidence: string,
+  folder: string,
 ): Promise<{ readonly failures?: readonly RedStep[] }> {
   if (execution?.outcome !== 'executed') return {};
   const failures: RedStep[] = [];
@@ -371,7 +425,8 @@ export async function redSteps(
     if (entry.outcome !== 'failed') continue;
     const step = steps.find(({ id }) => id === entry.step)!;
     if (step.runner === 'command') continue;
-    failures.push(await redStep(step, entry.attempts.at(-1), evidence));
+    const answer = { folder, number: failures.length + 1 };
+    failures.push(await redStep(step, entry.attempts.at(-1), evidence, answer));
   }
   return failures.length > 0 ? { failures } : {};
 }
