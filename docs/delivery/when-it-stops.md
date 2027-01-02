@@ -15,7 +15,9 @@ npx temrax doctor
 
 `"exit": 0` means no counted check was blocked. A bare `npx temrax doctor` lists no `not_run`
 checks when prerequisites pass; profile checks appear as `not_run` only when you pass client model
-and effort options without `--probe-profiles`. See
+and effort options without `--probe-profiles`. On Windows, if Temrax's default storage lies on a
+mapped network drive or UNC share, `temrax doctor` stops and says the folder is on a network drive
+and must be on a local disk. See
 [What Temrax needs and what it does](needs.md#what-it-needs).
 
 ## Understanding a successful delivery (`exit: 0`)
@@ -69,6 +71,14 @@ matching local run when files, inputs, tools, and policy are unchanged.
 - **`init_conflict`:** A managed file (`AGENTS.md`, `temrax.config.json`, or a skill file) has
   manual or uncommitted edits. Restore it from Git (or remove the `<!-- temrax:start -->` to
   `<!-- temrax:end -->` block in `AGENTS.md` and commit the change) and run setup again.
+- **`configuration_refused` (held `temrax.config.json`):** If another program holds
+  `temrax.config.json` open exclusively during `temrax init` or `temrax verify check`, Temrax
+  stops and tells you to close that program or retry the same command later.
+- **Unowned or network-drive repository (`safe.directory`):** Temrax runs Git without personal or
+  system `safe.directory` exceptions. When isolated Git refuses ownership of a checkout (including
+  a network drive or another OS account, even with a non-GitHub remote), `temrax init` and
+  `temrax verify check` stop with the network-drive or ownership advice instead of continuing
+  without committed files.
 
 ### Find the words in the setup message
 
