@@ -3,7 +3,7 @@ import { findPackageJSON } from 'node:module';
 import { inCommand } from '@temrax/core';
 import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
-import { ownershipDenied } from './adapter-diagnostic.ts';
+import { folderRefusal, ownershipDenied } from './adapter-diagnostic.ts';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { image } from './commands/image.ts';
@@ -348,12 +348,15 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     if (error instanceof CliRefusal) return refusal(host, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.
     const code = heldCode(error);
+    // Only Temrax's own folder in the user's home is named.
+    const unmade = error instanceof HelperFailure ? folderRefusal(error.record) : null;
     host.write(
       JSON.stringify({
         command: name,
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
         ...(code ? { code } : {}),
+        ...(unmade && { cause: 'private-folder', hint: unmade }),
         ...(error instanceof HelperFailure &&
           ownershipDenied(error.record) && {
             cause: 'owner-check',

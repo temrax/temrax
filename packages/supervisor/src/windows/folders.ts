@@ -6,14 +6,15 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callCause, classifyHelper, HelperFailure } from '../helper.ts';
+import { callCause, classifyHelper, HelperFailure, type HelperFailureRecord } from '../helper.ts';
 import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
 const DIRECTORY_CHECK_DIGEST = '6c630a3729f10d399f6b2cc6a5c669b158f9f371aa6af804659e6a57c481c9e3';
-// System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
+// System tools run with only SystemRoot so shell keys never reach ACL or user-SID children. What
+// they print on their error output belongs into the failure record, not on the user's terminal.
 const quiet = (windows: string) =>
-  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
+  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000, stdio: 'pipe' }) as const;
 
 /**
  * One provisioning step. A failure keeps what Node reported and is classified as a helper failure;
@@ -74,6 +75,45 @@ export function currentUser(windows: string): string {
   return (user = sid);
 }
 
+interface RefusedFolder {
+  readonly folder: string;
+  readonly missing: 'create' | 'permissions';
+}
+// Beside the failure, whose record has a closed form and keeps only what Node and Windows said.
+const refusedFolders = new WeakMap<HelperFailureRecord, RefusedFolder>();
+
+/** The new folder that Windows did not let the user create or keep private, and which of the two. */
+export const refusedNewFolder = (failure: HelperFailureRecord): RefusedFolder | null =>
+  refusedFolders.get(failure) ?? null;
+
+/** A refusal names the folder the user knows, not the staging folder that is gone again. */
+function namingNewFolder<T>(folder: string, work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES') {
+      // Node made the folder itself. No program ran that a policy could have refused.
+      const failure = new HelperFailure({
+        outcome: 'helper_start_failed',
+        cause: callCause('owner-create', folder, { error }),
+        evidence: 'not_queried',
+        policy: null,
+      });
+      refusedFolders.set(failure.record, { folder, missing: 'create' });
+      throw failure;
+    }
+    // Only an answer of icacls is about the folder, not a program that did not start or did not end
+    // and not a check that broke off.
+    if (error instanceof HelperFailure) {
+      const { call, status } = error.record.cause;
+      if (status !== null && (call === 'owner-private' || call === 'owner-set'))
+        refusedFolders.set(error.record, { folder, missing: 'permissions' });
+    }
+    throw error;
+  }
+}
+
 // Publish by leaf name only. Node's rename can replace an existing file on Windows.
 function publishFolder(staged: string, folder: string, windows: string): boolean {
   const since = Date.now();
@@ -105,7 +145,9 @@ export function createOwnedFolder(folder: string): void {
   const parent = dirname(folder);
   if (parent === folder) throw new Error('unsupported-windows-slot');
   if (!existsSync(parent)) createOwnedFolder(parent);
-  const staged = mkdtempSync(join(canonicalFolder(parent), '.temrax-'));
+  const staged = namingNewFolder(folder, () =>
+    mkdtempSync(join(canonicalFolder(parent), '.temrax-')),
+  );
   const fresh = lstatSync(staged, { bigint: true });
   const unchanged = (path: string) => {
     const now = lstatSync(path, { bigint: true });
@@ -117,24 +159,25 @@ export function createOwnedFolder(folder: string): void {
   };
   let published = false;
   try {
-    checkStaged();
-    ownFolder(staged);
+    const icacls = (...args: readonly string[]) =>
+      namingNewFolder(folder, () =>
+        step(
+          'owner-private',
+          join(windows, 'System32', 'icacls.exe'),
+          [staged, ...args],
+          quiet(windows),
+        ),
+      );
     checkStaged();
     // New directories under a shared temp root can carry explicit copies of parent grants.
     // Normalize only our empty staging directory before removing inherited grants.
-    step(
-      'owner-private',
-      join(windows, 'System32', 'icacls.exe'),
-      [staged, '/reset'],
-      quiet(windows),
-    );
+    icacls('/reset');
     checkStaged();
-    step(
-      'owner-private',
-      join(windows, 'System32', 'icacls.exe'),
-      [staged, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
-      quiet(windows),
-    );
+    icacls('/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F');
+    checkStaged();
+    // Setting an owner needs full control, and the parent may give less. Here the user has it, and
+    // nobody else has any right, so the folder is not open to others while its owner changes.
+    namingNewFolder(folder, () => ownFolder(staged));
     checkStaged();
     published = publishFolder(staged, folder, windows);
     if (!published) return checkOwnedFolder(folder);

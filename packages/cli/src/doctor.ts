@@ -63,6 +63,7 @@ import { runsPytest } from './python-env.ts';
 import { commandsOf } from './commands/settings.ts';
 import { earlierProjectTextsNotice, instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
+import { folderRefusal, shownFailure } from './adapter-diagnostic.ts';
 import type { Host } from './host.ts';
 import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
@@ -256,13 +257,16 @@ function failedCheck(
   detail: Record<string, unknown> = {},
 ): Check {
   if (error instanceof HelperFailure)
-    return check(id, 'blocked', error.record.outcome, { ...detail, helper: error.record });
+    return check(id, 'blocked', error.record.outcome, {
+      ...detail,
+      helper: shownFailure(error.record),
+    });
   if (error instanceof UnconfirmedEnd)
     return check(
       id,
       'blocked',
       'end_unconfirmed',
-      error.helper === null ? detail : { ...detail, helper: error.helper },
+      error.helper === null ? detail : { ...detail, helper: shownFailure(error.helper) },
     );
   return check(id, 'blocked', failed, detail);
 }
@@ -299,6 +303,8 @@ function helperStep(failure: HelperFailureRecord, host?: ClientHost): string {
       cause.detail ?? '',
     );
   if (held) return `A${held[1]}. Start the command again. No process was started.`;
+  const unmade = folderRefusal(failure);
+  if (unmade) return `${unmade} No process was started.`;
   if (cause.call === 'owner-check') {
     const detail = cause.detail ?? '';
     if (/Windows Script Host access is disabled/iu.test(detail))
@@ -505,7 +511,7 @@ async function helperCheck(
           ? 'probe_failed'
           : null;
   return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
-    artifacts: runs,
+    artifacts: runs.map((run) => ({ ...run, failure: run.failure && shownFailure(run.failure) })),
     ...(host.platform === 'win32'
       ? { context: { ...policyContext(), elevation: diagnosis.elevation } }
       : {}),

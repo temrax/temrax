@@ -43,7 +43,7 @@ import {
   terminalStates,
   type HelperCause,
 } from '@temrax/supervisor/host';
-import { folderAdvice, ownershipDenied } from './adapter-diagnostic.ts';
+import { folderAdvice, folderRefusal, ownershipDenied } from './adapter-diagnostic.ts';
 import type { RunningStep } from './commands/leftovers.ts';
 import type { Host } from './host.ts';
 import { deniedAccess, isSandboxPlatform, macAdvice } from './mac-advice.ts';
@@ -451,6 +451,8 @@ export async function ownCheckout<T>(
     if (helper?.outcome === 'policy_blocked')
       throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
     if (helper) {
+      const unmade = folderRefusal(helper);
+      if (unmade) throw new CliRefusal(helper.outcome, unmade);
       const { cause } = helper;
       if (
         cause.call === 'owner-check' &&
