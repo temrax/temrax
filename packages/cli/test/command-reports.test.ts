@@ -405,6 +405,25 @@ test('a report that Git tracks is kept and stops the command', async (t) => {
   assert.equal(git(repository, ['status', '--porcelain']), '');
 });
 
+test('a coloured report of a test command is read, and a red case stays red', () => {
+  const read = junitXml(
+    Buffer.from(
+      suite(
+        '<testcase name="&#27;[32mworks"><system-out>\u001b[0m</system-out></testcase>' +
+          '<testcase name="fails"><failure message="\u001b[31mno"/></testcase>',
+      ),
+    ),
+  );
+  assert.deepEqual(
+    read.map(({ id, outcome }) => [id, outcome]),
+    [
+      ['␛[32mworks', 'passed'],
+      ['fails', 'failed'],
+    ],
+  );
+  assert.throws(() => junitXml(Buffer.from(suite('<testcase\u001bname="a"/>'))), /well formed/u);
+});
+
 test('the JUnit reading takes the forms of other tools and hides no failure', () => {
   const read = (text: string) => {
     try {
@@ -584,9 +603,9 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
         ['a &lt; b &#x41; &#10;', '&undefined;'],
         ['&amp;', '&'],
         ['a ] ]&gt;', 'a ]]>'],
-        ['&#9;', '&#27;'],
-        ['\t\r\n', '\u001b[31m'],
-        ['<![CDATA[ & < ]] > ]]>', '<![CDATA[ \u0000 ]]>'],
+        ['&#9;', '&#xFFFE;'],
+        ['\t\r\n', '\ufffe[31m'],
+        ['<![CDATA[ & < ]] > ]]>', '<![CDATA[ \uffff ]]>'],
         ['<!-- a - b -->', '<!-- a -- b -->'],
         ['<?tool a?>', '<?xml version="1.0"?>'],
         ['<a:b-1 c="d"/>', '<1a/>'],
@@ -597,7 +616,7 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
         ['<\u{10000}/>', '<\u{f0000}/>'],
         ['<a\u0300 b\u2040="c"/>', '<\u0300/>'],
         ['<\u037f/>', '<\u037e/>'],
-        ['&#00000065;&#x00000041;', '&#00000000;'],
+        ['&#00000065;&#x00000041;', '&#x0000FFFF;'],
         ['&#x0010ffff;', '&#x00110000;'],
         ['&#1114111;', `&#${'9'.repeat(400)};`],
       ] as const

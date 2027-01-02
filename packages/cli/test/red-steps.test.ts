@@ -70,13 +70,13 @@ test('a red Node answer shows how each message begins and names a report that ca
   const source = [
     "import assert from 'node:assert/strict';",
     "import test from 'node:test';",
-    "test('compares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
-    "test('throws', () => { throw new Error('\\u009b31mno answer\\u009b0m from the service'); });",
+    "test('\\u001b[32mcompares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
+    "test('throws', () => { throw new Error('\\u001b[31mno answer\\u001b[0m from the service'); });",
     "test('holds', () => {});",
   ].join('\n');
   const { line } = await verified(t, {}, { 'red.test.mjs': source });
   const [{ failed, reasons, details }] = line.failures;
-  assert.deepEqual(failed, ['compares', 'throws']);
+  assert.deepEqual(failed, ['␛[32mcompares', 'throws']);
   assert.deepEqual(
     reasons.map(({ index, name }: { index: number; name: string }) => [index, name]),
     [
@@ -90,6 +90,16 @@ test('a red Node answer shows how each message begins and names a report that ca
   assert.ok(reasons[0].reason.length <= 1000 && reasons[0].reason.split('\n').length <= 16);
   assert.match(details, /report-node-1\.xml$/u);
   assert.match(readFileSync(details, 'utf8'), /^<\?xml[\s\S]*no answer/u);
+});
+
+test('colour codes in a name, a diagnostic and a skip reason leave a healthy Node run green', async (t) => {
+  const source = [
+    "import test from 'node:test';",
+    "test('\\u001b[32mname', (t) => t.diagnostic('\\u001b[32mnote'));",
+    "test('skipped', { skip: '\\u001b[32mwhy' }, () => {});",
+  ].join('\n');
+  const { line } = await verified(t, {}, { 'green.test.mjs': source });
+  assert.equal(line.outcome, 'passed', JSON.stringify(line));
 });
 
 test('a run that found no test result says so', async (t) => {

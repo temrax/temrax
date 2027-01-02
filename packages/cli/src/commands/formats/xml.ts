@@ -2,6 +2,7 @@
 // namespaces, processing instructions and any element, and refuses a document type and everything
 // that is not well formed. A prefix is dropped from an element's name, so a prefixed result is
 // still seen.
+import { pictureControls } from '@temrax/schema/junit';
 import { UnreadableReport } from './types.ts';
 
 export interface XmlElement {
@@ -34,7 +35,7 @@ const declaration = new RegExp(
     `(?:${space}+standalone${space}*=${space}*(["'])(?:yes|no)\\4)?${space}*\\?>`,
   'uy',
 );
-// What XML 1.0 allows in no place, not even as a reference.
+// What XML 1.0 allows in no place, not even as a reference. A C0 control is read as its picture.
 const noCharacter = /[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/u;
 const predefined: Readonly<Record<string, string>> = {
   lt: '<',
@@ -56,6 +57,7 @@ function decode(bytes: Uint8Array): string {
   } catch {
     return refuse('not UTF-8');
   }
+  text = pictureControls(text);
   if (noCharacter.test(text)) refuse('not well formed');
   return text;
 }
@@ -80,7 +82,7 @@ function value(raw: string): string {
     const numeric = /^#(?:x([0-9A-Fa-f]+)|([0-9]+))$/u.exec(name);
     const point = numeric ? parseInt(numeric[1] ?? numeric[2]!, numeric[1] ? 16 : 10) : -1;
     if (point < 0 || point > 0x10ffff) refuse('not well formed');
-    const character = String.fromCodePoint(point);
+    const character = pictureControls(String.fromCodePoint(point));
     return noCharacter.test(character) ? refuse('not well formed') : character;
   });
 }
