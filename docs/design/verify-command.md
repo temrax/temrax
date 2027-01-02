@@ -130,8 +130,7 @@ passes the same fields on, with the `stage` at which verification stopped:
   start, `deliver` gives its reason, which `run` has under `admission.reason`.
 - `failures`: for each red step of a Node or Python project the names of the first failed tests, at
   most 20, under `reasons` the start of each message, cleaned and limited like that of a test command,
-  and in `details` the path of a copy of the report with the whole messages. A message or
-  a name that holds a control character, a colour code too, is not shown; the report has it. A Playwright report is
+  and in `details` the path of a copy of the report with the whole messages. A Playwright report is
   named without the names of its tests. A step without a test report, such as the type check, is named
   alone, and `hint` says to run its tool. A project with [test commands](test-commands.md) has the same
   in `commands`.

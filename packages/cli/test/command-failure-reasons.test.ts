@@ -967,7 +967,7 @@ test('trial QA R7-R11: XML capture cap + well-formedness past 8192 and all 4 rea
   assert.equal(bigXml.children[1]?.text, 'ok');
   for (const bad of [
     `<root>${'x'.repeat(9000)}&undefined;</root>`,
-    `<root>${'x'.repeat(9000)}&#xFFFE;</root>`,
+    `<root>${'x'.repeat(9000)}&#27;</root>`,
     `<root>${'x'.repeat(9000)}]]></root>`,
   ]) {
     assert.throws(() => readXml(Buffer.from(bad)), UnreadableReport);
@@ -1487,25 +1487,4 @@ test('a red answer leads to the failure: the message up to its error, and the wh
     assert.match(line.hint, /files under "reports"/u);
     assert.match(line.hint, /may still be running; Temrax does not end them\./u);
   }
-});
-
-test('a message with a picture of a control anywhere is not shown, but gets the sentence', async (t) => {
-  const xml = suite(
-    `<testcase classname="c" name="late"><failure>${'x'.repeat(2000)}&#0;</failure></testcase>`,
-  );
-  const world = commandWorld(
-    t,
-    plan({ exit: 1, write: { 'target/a.xml': xml } }),
-    configuration([command()]),
-  );
-  const { line } = await world.verify();
-  const [answer] = line.commands;
-  assert.deepEqual(answer.reasons, [
-    {
-      index: 0,
-      name: 'c late',
-      reason:
-        '[not shown: it holds control characters such as colours; run the tests without colours to read it]',
-    },
-  ]);
 });
