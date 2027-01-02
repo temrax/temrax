@@ -3413,3 +3413,204 @@ test('V1.384: cards switch to the new rule as soon as any post-update delivery e
     ),
   );
 });
+
+test('Needs you flags unresolved red merged changes and clears once a later landing passes tests', () => {
+  const redMerged = (id: string, pullRequest: number | null, landedAt: string) =>
+    makeOutcome({
+      id,
+      pullRequest,
+      state: 'not_verified',
+      reasons: ['verification_not_green', 'review_missing'],
+      reviewsKept: false,
+      landedAt,
+      evidence: {
+        verification: [
+          {
+            status: 'failed',
+            complete: true,
+            gateValid: false,
+            run: 'a'.repeat(64),
+            commit: 'b'.repeat(40),
+            tree: 'c'.repeat(40),
+            at: landedAt,
+          },
+        ],
+        reviews: [],
+        gate: [],
+        merges: [],
+      },
+    });
+  const greenManual = (id: string, pullRequest: number, landedAt: string) =>
+    makeOutcome({
+      id,
+      pullRequest,
+      state: 'not_verified',
+      reasons: ['review_missing'],
+      landedAt,
+      evidence: {
+        verification: [
+          {
+            status: 'passed',
+            complete: true,
+            gateValid: true,
+            run: 'd'.repeat(64),
+            commit: 'e'.repeat(40),
+            tree: 'f'.repeat(40),
+            at: landedAt,
+          },
+        ],
+        reviews: [],
+        gate: [],
+        merges: [],
+      },
+    });
+
+  // 1. Single merged red change (#2) replaces "Nothing needs you right now." identically in full & compact views.
+  const oneRed = makeCostModel([
+    makeOutcome({ id: '1', pullRequest: 1, landedAt: '2027-01-02T14:58:00.000Z' }),
+    redMerged('2', 2, '2027-01-02T15:00:00.000Z'),
+  ]);
+  const oneCompact = overviewSummary(oneRed);
+  assert.deepEqual(oneCompact?.redLanded, [{ id: '2', pullRequest: 2 }]);
+  const fullCard = renderInVm(
+    { ...BASE_FACTS, cost: oneRed, overview: oneCompact },
+    'ovNeedsYouCard(null)',
+  ).result;
+  const compactCard = renderInVm(
+    { ...BASE_FACTS, cost: null, overview: oneCompact },
+    'ovNeedsYouCard(null)',
+  ).result;
+  assert.equal(textOf(compactCard), textOf(fullCard));
+  assert.doesNotMatch(textOf(fullCard), /Nothing needs you right now/u);
+  assert.match(textOf(fullCard), /CHECK · verification_not_green/u);
+  assert.match(textOf(fullCard), /#2 landed with failed tests\./u);
+  assert.match(textOf(fullCard), /temrax verify check/u);
+  const oneLinks = findAll(fullCard, (n) => n.tag === 'a');
+  assert.equal(oneLinks.at(-1)?.attrs.href, '#/cost/outcome/2');
+  assert.equal(textOf(oneLinks.at(-1)!), 'Inspect #2');
+
+  // 2. Later unverified merge, doc-only merge, or same-second green tie do NOT clear #2.
+  const stillRed = makeCostModel([
+    redMerged('2', 2, '2027-01-02T15:00:00.000Z'),
+    makeOutcome({
+      id: '3',
+      pullRequest: 3,
+      state: 'not_verified',
+      reasons: ['verification_missing', 'review_missing'],
+      landedAt: '2027-01-02T15:05:00.000Z',
+    }),
+    makeOutcome({
+      id: '4',
+      pullRequest: 4,
+      state: 'verified',
+      level: 'no test',
+      landedAt: '2027-01-02T15:06:00.000Z',
+    }),
+    makeOutcome({
+      id: '5',
+      pullRequest: 5,
+      state: 'verified',
+      landedAt: '2027-01-02T15:00:00.000Z',
+    }),
+  ]);
+  assert.deepEqual(overviewSummary(stillRed)?.redLanded, [{ id: '2', pullRequest: 2 }]);
+
+  // 3. Strictly later landed change with passing tests clears Needs you (both verified and manual green merge).
+  for (const repair of [
+    makeOutcome({
+      id: '3',
+      pullRequest: 3,
+      state: 'verified',
+      landedAt: '2027-01-02T15:05:00.000Z',
+    }),
+    greenManual('3', 3, '2027-01-02T15:05:00.000Z'),
+  ]) {
+    const healed = makeCostModel([redMerged('2', 2, '2027-01-02T15:00:00.000Z'), repair]);
+    const healedCompact = overviewSummary(healed);
+    assert.deepEqual(healedCompact?.redLanded, []);
+    const healedText = textOf(
+      renderInVm({ ...BASE_FACTS, cost: healed, overview: healedCompact }, 'ovNeedsYouCard(null)')
+        .result,
+    );
+    assert.match(healedText, /Nothing needs you right now\./u);
+    assert.doesNotMatch(healedText, /verification_not_green/u);
+  }
+
+  // 4. Multiple unresolved red merges list newest first and link to not_verified filter; newer red after repair shows only the new one.
+  const twoRed = makeCostModel([
+    redMerged('2', 2, '2027-01-02T15:00:00.000Z'),
+    redMerged('3', 3, '2027-01-02T15:02:00.000Z'),
+  ]);
+  const twoCompact = overviewSummary(twoRed);
+  assert.deepEqual(twoCompact?.redLanded, [
+    { id: '3', pullRequest: 3 },
+    { id: '2', pullRequest: 2 },
+  ]);
+  const twoCard = renderInVm(
+    { ...BASE_FACTS, cost: twoRed, overview: twoCompact },
+    'ovNeedsYouCard(null)',
+  ).result;
+  assert.match(textOf(twoCard), /2 changes landed with failed tests \(#3, #2\)\./u);
+  assert.equal(
+    findAll(twoCard, (n) => n.tag === 'a').at(-1)?.attrs.href,
+    '#/cost?result=not_verified',
+  );
+
+  const redAfterGreen = makeCostModel([
+    redMerged('2', 2, '2027-01-02T15:00:00.000Z'),
+    makeOutcome({
+      id: '3',
+      pullRequest: 3,
+      state: 'verified',
+      landedAt: '2027-01-02T15:05:00.000Z',
+    }),
+    redMerged('4', 4, '2027-01-02T15:10:00.000Z'),
+  ]);
+  assert.deepEqual(overviewSummary(redAfterGreen)?.redLanded, [{ id: '4', pullRequest: 4 }]);
+
+  // 5. Unmerged refused delivery with red tests does NOT trigger redLanded.
+  const onlyRefused = makeCostModel([
+    makeOutcome({
+      id: '9',
+      pullRequest: 9,
+      state: 'refused',
+      reasons: ['red_evidence'],
+      landedAt: null,
+      refusedAt: '2027-01-02T15:00:00.000Z',
+    }),
+  ]);
+  assert.deepEqual(overviewSummary(onlyRefused)?.redLanded, []);
+
+  // 6. Detail card on #2 gives a concrete next step for verification_not_green and hides --router-results when no review role is configured,
+  //    while keeping --router-results when a review role exists in the matrix.
+  const verifyOnlyDetail = textOf(
+    renderInVm({ ...BASE_FACTS, cost: oneRed, overview: oneCompact }, 'checksOf(COST.outcomes[1])')
+      .result,
+  );
+  assert.match(verifyOnlyDetail, /Tests failed before merge\. Run temrax verify check/u);
+  assert.doesNotMatch(verifyOnlyDetail, /Was it reviewed\?|--router-results/u);
+
+  const withReviewMatrix: CostModel = {
+    ...oneRed,
+    matrix: [...oneRed.matrix, { role: 'review', name: 'review' }],
+  };
+  const reviewedProjectDetail = textOf(
+    renderInVm(
+      { ...BASE_FACTS, cost: withReviewMatrix, overview: overviewSummary(withReviewMatrix) },
+      'checksOf(COST.outcomes[1])',
+    ).result,
+  );
+  assert.match(reviewedProjectDetail, /Tests failed before merge\. Run temrax verify check/u);
+  assert.match(reviewedProjectDetail, /Was it reviewed\?.*--router-results/u);
+
+  const keptReviewModel = makeCostModel([
+    { ...redMerged('2', 2, '2027-01-02T15:00:00.000Z'), reviewsKept: true },
+  ]);
+  const keptReviewDetail = textOf(
+    renderInVm(
+      { ...BASE_FACTS, cost: keptReviewModel, overview: overviewSummary(keptReviewModel) },
+      'checksOf(COST.outcomes[0])',
+    ).result,
+  );
+  assert.match(keptReviewDetail, /Was it reviewed\?.*--router-results/u);
+});

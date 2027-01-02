@@ -220,11 +220,14 @@ function agGroupHints(hints) {
     }
     if (!group.causes.includes(hint.cause)) group.causes.push(hint.cause);
     if (hint.next && !group.nexts.includes(hint.next)) group.nexts.push(hint.next);
+    if (hint.link && !group.link) group.link = hint.link;
   }
   return [...byKey.values()];
 }
 
 function agHintLink(code) {
+  if (code === 'verification_not_green')
+    return { href: '#/cost?result=not_verified', label: 'Open not verified outcomes' };
   if (
     code === 'key_missing' ||
     code === 'subscription_not_personal' ||
@@ -1290,6 +1293,51 @@ function ovInEffectCard(agentsData) {
   );
 }
 
+const OV_VERIFY_FAILURE = new Set([
+  'verification_missing',
+  'verification_order_unknown',
+  'verification_not_green',
+]);
+
+function ovLandedTestsPassed(item) {
+  if (item.landedAt === null || item.level === 'no test') return false;
+  if (item.reasons.some((reason) => OV_VERIFY_FAILURE.has(reason))) return false;
+  return (
+    item.state === 'verified' ||
+    item.state === 'proof_open' ||
+    item.state === 'earlier' ||
+    item.queued ||
+    item.evidence.verification.some((run) => run.status === 'passed')
+  );
+}
+
+function ovRedLandedFromData() {
+  if (COST !== null) {
+    const items = COST.outcomes;
+    let latestGreen = -Infinity;
+    for (const item of items) {
+      if (!ovLandedTestsPassed(item)) continue;
+      const at = Date.parse(item.landedAt);
+      if (Number.isFinite(at) && at > latestGreen) latestGreen = at;
+    }
+    return items
+      .filter((item) => {
+        if (item.landedAt === null || !item.reasons.includes('verification_not_green'))
+          return false;
+        const at = Date.parse(item.landedAt);
+        return !Number.isFinite(at) || at >= latestGreen;
+      })
+      .sort((a, b) => {
+        const ta = Date.parse(a.landedAt);
+        const tb = Date.parse(b.landedAt);
+        if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
+        return b.id.localeCompare(a.id);
+      })
+      .map(({ id, pullRequest }) => ({ id, pullRequest }));
+  }
+  return DATA.overview?.redLanded ?? [];
+}
+
 function ovNeedsYouCard(agentsData) {
   const report = agentsData?.report;
   const rawHints = [];
@@ -1319,6 +1367,33 @@ function ovNeedsYouCard(agentsData) {
     }
   }
 
+  const redLanded = ovRedLandedFromData();
+  if (redLanded.length > 0) {
+    const labelOf = (item) => (item.pullRequest === null ? item.id : `#${item.pullRequest}`);
+    const names = redLanded.map(labelOf);
+    const listed =
+      names.length <= 3
+        ? names.join(', ')
+        : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+    const first = redLanded[0];
+    rawHints.push({
+      level: 'warning',
+      code: 'verification_not_green',
+      cause:
+        redLanded.length === 1
+          ? `${names[0]} landed with failed tests.`
+          : `${redLanded.length} changes landed with failed tests (${listed}).`,
+      next: 'Run temrax verify check to see the failing tests, fix the cause, and deliver a passing change.',
+      link:
+        redLanded.length === 1
+          ? {
+              href: `#/cost/outcome/${encodeURIComponent(first.pullRequest ?? first.id)}`,
+              label: `Inspect ${names[0]}`,
+            }
+          : { href: '#/cost?result=not_verified', label: 'Open not verified outcomes' },
+    });
+  }
+
   if (DATA.journal.state === 'stored' || DATA.journal.state === 'unreadable') {
     rawHints.push({
       level: 'blocking',
@@ -1346,7 +1421,7 @@ function ovNeedsYouCard(agentsData) {
                   : 'tx-note ui-rm-info';
             const badge =
               group.level === 'blocking' ? 'STOPS' : group.level === 'warning' ? 'CHECK' : 'NOTE';
-            const link = agHintLink(group.code);
+            const link = group.link ?? agHintLink(group.code);
             return h(
               'div',
               { class: cls },

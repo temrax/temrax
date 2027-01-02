@@ -272,8 +272,11 @@ function checksOf(outcome) {
             h('span', { class: 'ui-sub' }, 'no model, no cost'),
           ),
         );
+  const failedTests = outcome.reasons.includes('verification_not_green');
+  const hasReviewRole = MATRIX.some((item) => item.role === 'review') || outcome.reviewsKept;
   const unreviewed =
     reviewsOf(outcome) === null &&
+    hasReviewRole &&
     outcome.reasons.some((name) => ['review_missing', 'pinned_approval_missing'].includes(name));
   return block(
     'Tests, gate and result',
@@ -309,6 +312,13 @@ function checksOf(outcome) {
             [['Name'], ['What was asked'], ['Expected'], ['Answer']],
             outcome.proof.criteria,
           ),
+        )
+      : null,
+    failedTests
+      ? muted(
+          'Tests failed before merge. Run ',
+          code('temrax verify check'),
+          ' to see the failing tests, fix the cause, and deliver a passing change.',
         )
       : null,
     unreviewed ? muted('Was it reviewed? ', addReview()) : null,
