@@ -12,6 +12,7 @@ import {
   refName,
 } from './local-git.ts';
 import { readList } from './read-list.ts';
+import type { Attempt } from './refused.ts';
 
 export interface DeliverySettings {
   /** The main line, for example `refs/remotes/origin/main`. */
@@ -54,7 +55,9 @@ export interface DeliveryMerge {
   readonly estimated?: true;
   /** The local end an earlier collection may have used before GitHub dated this landing. */
   readonly decisionAt?: string;
-  /** A confirmed direct Git update is named only by its commit. */
+  /** An unverified commit whose title would otherwise take another change's number. */
+  readonly commitOnly?: true;
+  /** Direct Git updates and unconfirmed numbers use the commit as their name. */
   readonly pullRequest: number | null;
   /** Absent: no decision shows that everything required was green at this commit. */
   readonly decision?: LandingDecision;
@@ -268,6 +271,7 @@ async function rebasedHeads(
 ) {
   const place = new Map(commits.map((item, index) => [item.commit, index]));
   const rebased = new Map<string, MergeDecision>();
+  const rewritten = new Set<string>();
   const rewrites = new Map<string, { parent: string; base: string }>();
   /** The commits below the last one of each row: they are parts of it, no landings. */
   const parts = new Set<string>();
@@ -296,12 +300,13 @@ async function rebasedHeads(
     if (goesOn(commits, last)) continue;
     const end = row.at(-1)!;
     rebased.set(end.commit, decision);
+    for (const { commit } of work) rewritten.add(commit);
     // GitHub reports the last commit's parent. It is inside a multi-commit rewrite.
     // A leading empty step on main can instead be an intervening change of base.
     rewrites.set(end.commit, { parent: end.parents[0]!, base: written[0]!.parents[0]! });
     for (const { commit } of row.slice(0, -1)) parts.add(commit);
   }
-  return { rebased, parts, rewrites, place };
+  return { rebased, parts, rewrites, place, rewritten };
 }
 
 const ONE_GO_MS = 60_000;
@@ -323,7 +328,9 @@ function titleNumber(subject: string): number | null {
 }
 
 /** The pull request of each head that the gate decided about, unless two share it. */
-function decidedPulls(decisions: readonly StoredDecision[]): ReadonlyMap<string, number> {
+function decidedPulls(
+  decisions: readonly Pick<StoredDecision, 'head' | 'pullRequest'>[],
+): ReadonlyMap<string, number> {
   const pulls = Map.groupBy(decisions, ({ head }) => head);
   return new Map(
     [...pulls].flatMap(([head, all]) => {
@@ -375,6 +382,7 @@ export async function readMainLine(
   settings: DeliverySettings,
   decisions: readonly StoredDecision[] = [],
   direct: readonly StoredDirectDecision[] = [],
+  attempts: readonly Attempt[] = [],
 ) {
   if (
     typeof settings !== 'object' ||
@@ -387,8 +395,25 @@ export async function readMainLine(
   const decided = mergeDecisions(decisions);
   const { byHead, byTree } = decided;
   const { commits, held, whole } = await landedLine(repository, settings.main, byHead, direct);
-  const { rebased, parts, rewrites, place } = await rebasedHeads(repository, commits, decided);
-  const pulls = decidedPulls(decisions);
+  const { rebased, parts, rewrites, place, rewritten } = await rebasedHeads(
+    repository,
+    commits,
+    decided,
+  );
+  const recorded = [...decisions, ...attempts];
+  const pulls = decidedPulls(recorded);
+  // A fast-forward writes no new commit. The head was still open at the last
+  // attempt, so its own author session can be newer than the commit itself.
+  const openAt = new Map<string, string>();
+  for (const item of recorded) {
+    const at = 'at' in item ? (item.afterMark ?? item.at) : item.decidedAt;
+    const previous = openAt.get(item.head);
+    if (at && pulls.has(item.head) && (!previous || Date.parse(at) > Date.parse(previous)))
+      openAt.set(item.head, at);
+  }
+  const manualHeads = new Map<string, number>();
+  const tried = new Set(recorded.map(({ pullRequest }) => pullRequest));
+  const hints = new Set<string>();
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
   // Keep the existing attribution hints separate from the heads that can establish a proof.
@@ -415,15 +440,29 @@ export async function readMainLine(
     // two branches can end on one commit, and then the gate can have looked at it for the other one.
     const button = branch !== null && !LOCAL_MERGE.test(subject);
     const certain = own?.pullRequest ?? (button ? (pressed ?? pulls.get(branch)) : undefined);
-    const known = certain ?? titled ?? undefined;
+    // A manual fast-forward or merge can land a refused head without naming its pull.
+    // A matching subject on another commit must not consume that refusal or its cost.
+    const manual =
+      matcher === null
+        ? (pulls.get(commit) ??
+          (branch === null || place.has(branch) ? undefined : pulls.get(branch)))
+        : null;
+    const known = certain ?? manual ?? titled ?? undefined;
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
-    const pullRequest = own?.pullRequest === null ? null : (known ?? decision?.pullRequest);
+    const hint =
+      matcher === null && certain == null && manual == null && !decision && titled !== null;
+    if (hint) hints.add(commit);
+    const pullRequest =
+      own?.pullRequest === null || (hint && tried.has(titled))
+        ? null
+        : (known ?? decision?.pullRequest);
     return { titled, directHead, own, decision, pullRequest };
   };
   const identified = commits.map((item, index) =>
     parts.has(item.commit) ? null : identify(item, index),
   );
+  const grouped = Map.groupBy(identified, (item) => item?.pullRequest);
   const first =
     matcher === null
       ? firstPossibleLanding(identified, decisions, place)
@@ -434,10 +473,21 @@ export async function readMainLine(
     const { titled, directHead, own, decision } = found;
     const number = found.pullRequest ?? null;
     const former = number !== null && index < (first.get(number) ?? 0);
-    const pullRequest = former ? undefined : found.pullRequest;
+    // Two references to one issue are still separate commits.
+    const repeated = hints.has(commit) && (grouped.get(number)?.length ?? 0) > 1;
+    const pullRequest = former ? undefined : repeated ? null : found.pullRequest;
     const base = line.at(-1)?.commit ?? parents[0] ?? null;
     // The marks go by this time, too: the pull request's own commit is written before its landing.
-    const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
+    if (matcher === null && !decision && pullRequest != null) {
+      const head =
+        pulls.get(commit) === pullRequest ? commit : parents.length === 2 ? parents[1] : undefined;
+      if (head && pulls.get(head) === pullRequest) manualHeads.set(head, pullRequest);
+    }
+    const lastOpen = manualHeads.has(commit) ? openAt.get(commit) : undefined;
+    const mergedAt =
+      lastOpen && Date.parse(lastOpen) > Date.parse(committedAt)
+        ? lastOpen
+        : landedAt({ commit, committedAt, titled: titled !== null }, decision);
     line.push({ commit, tree, base, mergedAt, named: pullRequest !== undefined });
     if (pullRequest === undefined) totalUnnamed += 1;
     else unnamedThrough.set(commit, totalUnnamed);
@@ -455,7 +505,9 @@ export async function readMainLine(
     const witnessed = directHead?.head ?? parent;
     if (witnessed !== undefined) witnessedHeads.set(commit, witnessed);
     const head = own?.head ?? parent ?? decision?.head;
-    if (pullRequest !== null && head !== undefined && head !== commit)
+    if (pullRequest !== null && lastOpen)
+      heads.push({ head: commit, pullRequest, landing: commit });
+    else if (pullRequest !== null && head !== undefined && head !== commit)
       heads.push({ head, pullRequest, landing: commit });
     const delivery = pullRequest === null ? commit : nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;
@@ -467,6 +519,7 @@ export async function readMainLine(
         tree,
         mergedAt: landing.mergedAt,
         pullRequest,
+        ...(pullRequest === null && !decision ? { commitOnly: true as const } : {}),
         ...(decision === undefined ? {} : { decision: landingDecision(decision, commit, parents) }),
       });
   }
@@ -493,6 +546,9 @@ export async function readMainLine(
     landings,
     heads,
     witnessedHeads,
+    manualHeads,
+    hints,
+    rewritten,
     rewrites,
     line,
     trees,
@@ -572,7 +628,7 @@ const MERGED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
 /** Whether a value is a delivery merge as `readDeliveryMerges` gives it, by exact type and form. */
 export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const { delivery, commit, tree, mergedAt, pullRequest, decision } = value as Record<
+  const { delivery, commit, tree, mergedAt, pullRequest, decision, commitOnly } = value as Record<
     string,
     unknown
   >;
@@ -587,17 +643,19 @@ export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
     COMMIT.test(tree) &&
     Number.isFinite(time) &&
     new Date(time).toISOString().slice(0, 10) === mergedAt.slice(0, 10) &&
-    (pullRequest === null
-      ? delivery === commit &&
-        isLandingDecision(decision) &&
-        decision.head === commit &&
-        decision.headOnMain &&
-        decision.verify !== null &&
-        decision.level === 'tests' &&
-        decision.base === (value as DeliveryMerge).base
-      : Number.isSafeInteger(pullRequest) &&
-        (pullRequest as number) > 0 &&
-        (decision === undefined || isLandingDecision(decision)))
+    (commitOnly !== undefined
+      ? commitOnly === true && pullRequest === null && delivery === commit && decision === undefined
+      : pullRequest === null
+        ? delivery === commit &&
+          isLandingDecision(decision) &&
+          decision.head === commit &&
+          decision.headOnMain &&
+          decision.verify !== null &&
+          decision.level === 'tests' &&
+          decision.base === (value as DeliveryMerge).base
+        : Number.isSafeInteger(pullRequest) &&
+          (pullRequest as number) > 0 &&
+          (decision === undefined || isLandingDecision(decision)))
   );
 }
 

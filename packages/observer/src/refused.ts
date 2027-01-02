@@ -24,13 +24,20 @@ export interface Attempt {
   readonly pullRequest: number;
   readonly head: string;
   readonly at: string;
+  /** Lower bound for a later landing if a session clock ran ahead. Never dates the test. */
+  readonly afterMark?: string;
 }
 
 const FILE = 'attempts.json';
 
 function isAttempt(value: unknown): value is Attempt {
   if (typeof value !== 'object' || value === null) return false;
-  const { pullRequest, head, at } = value as Record<string, unknown>;
+  const { pullRequest, head, at, afterMark } = value as Record<string, unknown>;
+  if (
+    afterMark !== undefined &&
+    (typeof afterMark !== 'string' || Number.isNaN(Date.parse(afterMark)))
+  )
+    return false;
   if (typeof pullRequest !== 'number' || !Number.isSafeInteger(pullRequest)) return false;
   if (typeof head !== 'string' || !fullId.test(head)) return false;
   return typeof at === 'string' && !Number.isNaN(Date.parse(at));
@@ -65,13 +72,15 @@ export function attemptMemory(layout: StreamLayout) {
 export interface AttemptUpdate {
   readonly seen: readonly Attempt[];
   readonly open: readonly Attempt[];
+  /** Exact heads that landed without a gate record or a number in Git. */
+  readonly manual?: ReadonlyMap<string, number>;
 }
 
 /** Apply only this observation's changes while the collector holds the stream lock.
  * Another collection may have added a refusal or removed a landing since we read the project. */
 export function updateAttempts(
   layout: StreamLayout,
-  { seen, open }: AttemptUpdate,
+  { seen, open, manual }: AttemptUpdate,
   landed: ReadonlySet<number>,
 ) {
   const memory = attemptMemory(layout);
@@ -84,7 +93,15 @@ export function updateAttempts(
   const retained = new Map<string, Attempt>();
   for (const item of [...current, ...open]) {
     const id = change(item);
-    if (landed.has(item.pullRequest)) continue;
+    if (landed.has(item.pullRequest)) {
+      // An unnumbered landing still needs its local association on the next read.
+      // Keep just the latest stored attempt for this exact head, never a stale reader's copy.
+      if (manual?.get(item.head) === item.pullRequest && !waiting.has(id)) {
+        const previous = retained.get(id);
+        if (!previous || Date.parse(item.at) > Date.parse(previous.at)) retained.set(id, item);
+      }
+      continue;
+    }
     if (before.has(id) && (!stored.has(id) || !waiting.has(id))) continue;
     retained.set(`${id}:${item.at}`, item);
   }
