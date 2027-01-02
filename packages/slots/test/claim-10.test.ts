@@ -201,8 +201,8 @@ test('a protected run ends only through cancel on the slot API', async (t) => {
   // Cancel on the slot API stops the job and returns its confirmed end.
   assert.deepEqual(await api.cancel(holder.acquisition()), { outcome: 'ended' });
   const outcome = JSON.parse((await holder.waitFor('run ')).slice(4));
-  assert.equal(outcome.outcome, 'ended');
-  assert.equal(outcome.cancel, 'requested');
+  assert.equal(outcome.outcome, 'ended', JSON.stringify(outcome));
+  assert.equal(outcome.cancel, 'requested', JSON.stringify(outcome));
   holder.send('release');
   assert.equal(await holder.exited, 0);
   noViolation(started);

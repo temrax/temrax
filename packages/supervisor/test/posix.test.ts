@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { start, inspect, cancel, recover } from '../src/posix/index.ts';
 import type { Ticket, State } from '../src/posix/index.ts';
 import { cleanup, holdsOutput, nativeFields, survives, witness } from './posix-oracle.ts';
@@ -304,3 +305,48 @@ test('enabled WSL interop refuses launch before creating a slot', { skip: !linux
     dispose(env.folder);
   }
 });
+test(
+  'concurrent inspect during cancel never observes a half-written cancel record',
+  { skip: !linux },
+  async () => {
+    const env = environment();
+    const workerCode = `
+      import { parentPort } from 'node:worker_threads';
+      const { inspect } = await import(${JSON.stringify(adapter)});
+      parentPort.on('message', (ticket) => {
+        const end = performance.now() + 25;
+        let bad = null;
+        while (performance.now() < end) {
+          const state = inspect(ticket);
+          if (state.state === 'unconfirmed') { bad = state; break; }
+          if (state.state === 'confirmed-end') break;
+        }
+        parentPort.postMessage(bad);
+      });
+    `;
+    const worker = new Worker(workerCode, { eval: true });
+    try {
+      for (let i = 0; i < 60; i++) {
+        const slot = join(env.folder, `slot-${i}`);
+        const ticket = await start(slot, {
+          executable: process.execPath,
+          cwd: env.folder,
+          args: ['-e', 'setTimeout(() => {}, 60000)'],
+        });
+        const observed = new Promise<State | null>((resolve) => worker.once('message', resolve));
+        worker.postMessage(ticket);
+        const spinUntil = performance.now() + 0.2;
+        while (performance.now() < spinUntil) {
+          // Let the worker enter its inspect loop before cancel publishes the stop file.
+        }
+        cancel(ticket);
+        const bad = await observed;
+        assert.equal(bad, null, `iter ${i}: ${JSON.stringify(bad)}`);
+        await ended(ticket);
+      }
+    } finally {
+      await worker.terminate();
+      dispose(env.folder);
+    }
+  },
+);

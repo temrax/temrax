@@ -310,11 +310,8 @@ export function cancel(ticket: Ticket): State {
     state.state === 'reserved' ||
     (state.state === 'unconfirmed' && state.reason === 'starting')
   ) {
-    try {
-      writeFileSync(join(directory(ticket), 'cancel'), ticket.token, { flag: 'wx', flush: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
+    // Publish atomically via write+fsync+link so a concurrent inspect() never sees a 0-byte cancel file.
+    publishOnce(directory(ticket), 'cancel', ticket.token);
     return inspect(ticket);
   }
   return state;
