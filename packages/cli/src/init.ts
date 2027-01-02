@@ -113,6 +113,7 @@ import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
 import {
+  EVERY_SUITE,
   NO_COMMAND_OF_ITS_OWN,
   onlyNames,
   readManifest,
@@ -1079,6 +1080,21 @@ class SetupRefusal extends CliRefusal {
   }
 }
 
+/** Beside a list of planned commands the line of a notice adds its command and replaces nothing. */
+function asAddition(item: TestsNotRun): TestsNotRun {
+  const reason = item.reason
+    .replace(`pass ${EVERY_SUITE} An example for this folder is `, 'run ')
+    // The line starts with the program, with another option of a command or with the command itself.
+    .replace(
+      /temrax init (?=--test-)|--test-command(?= ["'])/u,
+      (start) => `${temraxCommand('init')} --add ${start.startsWith('--') ? start : ''}`,
+    );
+  if (reason === item.reason) return item;
+  const next = { ...item, reason };
+  if (onlyNames.has(item)) onlyNames.add(next);
+  return next;
+}
+
 function notRunLines(items: readonly TestsNotRun[], refused = false) {
   const locks = items.filter(isLockNotice);
   const lines = items
@@ -1943,7 +1959,8 @@ export async function init(
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
-  const rawNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const unplanned: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const rawNotRun = stack === COMMAND_STACK && !team ? unplanned.map(asAddition) : unplanned;
   const defaultSuiteSlots = Math.max(0, 20 - Math.min(selected.notCovered.length, 20));
   const nonLockCount = rawNotRun.filter((item) => !isLockNotice(item)).length;
   const allNotRun = nonLockCount > defaultSuiteSlots ? prioritizeNotRun(rawNotRun) : rawNotRun;

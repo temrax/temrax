@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { project } from './support/init-project.ts';
 import type { Files } from './support/test-command.ts';
@@ -87,4 +88,50 @@ test('a setup without a command list is left as it is', async (t) => {
   assert.match(late.answer.message, /no list of test commands that --add can extend/u);
   assert.equal(readFileSync(file, 'utf8'), text);
   assert.equal((await one.init('--add')).answer.refusal, 'missing_option');
+});
+
+test('the line of a notice, typed as printed, adds its suite and keeps the others', async (t) => {
+  const jest = (name: string, script: string): Files => ({
+    [`${name}/package.json`]: JSON.stringify({
+      name,
+      scripts: { test: script },
+      devDependencies: { jest: '1.0.0' },
+    }),
+    [`${name}/package-lock.json`]: '{"lockfileVersion":3}',
+    [`${name}/sum.test.js`]: "test('sum', () => {});\n",
+  });
+  const dart: Files = {
+    'app/pubspec.yaml': 'name: app\n',
+    'app/test/sum_test.dart': 'void main() {}\n',
+  };
+  const tagged: Files = {
+    'svc/test/e2e/y_test.go': 'package e2e\n\nimport "testing"\n\nfunc TestY(t *testing.T) {}\n',
+  };
+  for (const [folder, files] of [
+    ['api', { ...go, ...mix }],
+    ['app', { ...go, ...dart }],
+    ['ui', { ...go, ...jest('web', 'jest'), ...jest('ui', 'jest && echo done') }],
+    ['svc', { ...go, ...tagged }],
+  ] as [string, Files][]) {
+    const one = project(t, files);
+    const { answer } = await one.init();
+    const before = one.commands();
+    const { reason } = answer.notRun[0];
+    const printed =
+      /temrax init ((?:--add|(?:--test-[a-z]+ (?:"[^"]*"|[\w/-]+(?:\.\w+)*))| )+)/u.exec(
+        reason,
+      )?.[1];
+    assert.match(printed ?? '', /^--add /u, reason);
+    const typed = await one.init(...commandWords(printed!.trim())!);
+    assert.equal(typed.exit, EXIT.passed, `${printed}: ${typed.answer.message}`);
+    const after = one.commands();
+    assert.deepEqual(after.slice(0, before.length), before);
+    assert.equal(after.length, before.length + 1, reason);
+    assert.equal(after.at(-1)!.cwd, folder);
+    assert.deepEqual(typed.answer.notRun ?? [], [], folder);
+  }
+  // A root with the Node adapter has no list, so its notice still asks for every suite.
+  const root = await project(t, { ...node, ...jest('ui', 'jest') }).init();
+  assert.match(root.answer.notRun[0].reason, /for every suite in one setup/u);
+  assert.doesNotMatch(root.answer.notRun[0].reason, /--add/u);
 });

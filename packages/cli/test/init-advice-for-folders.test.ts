@@ -76,13 +76,13 @@ test('an example for a project in a folder works as it is printed, typed in the 
   assert.match(JSON.stringify(left.answer.notRun), /--test-reports stdout --test-folder svc/u);
   const printed = left.answer.notRun[0].reason.split('`')[1];
   const fresh = project(t, goFiles);
-  const configured = await fresh.init(...commandWords(printed)!);
+  const configured = await fresh.init(...commandWords(printed.replace(/^temrax init /u, ''))!);
   assert.equal(configured.exit, EXIT.passed, JSON.stringify(configured.answer));
   assert.deepEqual(
     fresh.commands().map(({ cwd, args }) => [cwd, args?.at(-1)]),
     [
-      ['svc', './test/e2e/...'],
       ['svc', '.'],
+      ['svc', './test/e2e/...'],
     ],
   );
   const saved = JSON.parse(readFileSync(join(fresh.folder, 'temrax.config.json'), 'utf8'));
@@ -180,14 +180,17 @@ test('an example for a project inside another one names the whole way to it', as
     const { answer } = await one.init();
     const { reason } =
       answer.notRun.find((left: { folder: string }) => left.folder === folder) ?? {};
-    const example = /(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(reason ?? '')?.[0];
+    const example = /(?:--add )?(?:--test-[a-z]+ (?:"[^"]*"|'[^']*'|[\w@./-]+) ?)+/u.exec(
+      reason ?? '',
+    )?.[0];
     assert.ok(example, `${folder}: ${JSON.stringify(answer)}`);
     const fresh = project(t, { ...go, ...files });
     const typed = await fresh.init(...commandWords(example)!);
     assert.equal(typed.exit, EXIT.passed, `${example}: ${typed.answer.message}`);
+    // Typed first, the line keeps the suites of the automatic setup and adds this one.
     assert.deepEqual(
       fresh.commands().map(({ cwd }) => cwd),
-      [folder],
+      [...one.commands().map(({ cwd }) => cwd), folder],
     );
   }
 });

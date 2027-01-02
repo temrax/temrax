@@ -2389,16 +2389,18 @@ const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
   deno: '--test-command "deno test --junit-path={reports}/deno.xml" --test-reports "{reports}/deno.xml"',
 };
 
+/** Stands before the example of a folder, for a setup that has no list of commands to extend. */
+export const EVERY_SUITE =
+  'a command, report, format and folder for every suite in one setup ("." for the root). Naming only this folder can replace the root tests.';
+
 export function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
-  const together =
-    'a command, report, format and folder for every suite in one setup ("." for the root). Naming only this folder can replace the root tests.';
   const word = shellWord(dir);
-  if (word === null) return `${together} Give the path to ${dir} with --test-folder`;
+  if (word === null) return `${EVERY_SUITE} Give the path to ${dir} with --test-folder`;
   const options =
     runner === 'generic'
       ? '--test-command "<command>" --test-reports "<path>"'
       : RUNNER_FLAG_EXAMPLES[runner];
-  return `${together} An example for this folder is ${options} --test-folder ${word}`;
+  return `${EVERY_SUITE} An example for this folder is ${options} --test-folder ${word}`;
 }
 
 function hasNonEmptyRecord(value: unknown): boolean {
