@@ -31,7 +31,9 @@ test('SHIP continues in the pull request of the package, draft or ready', () => 
     assert.ok(
       text
         .replace(/\s+/gu, ' ')
-        .includes('Continue its pull request, draft or ready. Complete missing DEFINE or QA first,'),
+        .includes(
+          'Continue its pull request, draft or ready. Complete missing DEFINE or QA first,',
+        ),
       name,
     );
 });
