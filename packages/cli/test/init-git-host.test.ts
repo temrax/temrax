@@ -5,6 +5,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -811,4 +812,53 @@ test('non-GitHub init names <home>/.temrax when state/tmp is a link and the refu
   assert.equal(valid.exit, EXIT.passed, JSON.stringify(valid.result));
   assert.equal(valid.result.hostChecked, true);
   assert.doesNotMatch(valid.result.note, /could not secure/iu);
+});
+
+test('plain setup on another host finishes cleanly when SSH exceeds the probe timeout', async (t) => {
+  const { root, home, host, lines } = makeHost(t);
+  const repo = join(root, 'slow-ssh-cart');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(repo, {
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'cart.test.js': "import 'node:test';\n",
+  });
+  git(repo, ['config', 'remote.origin.url', 'git@forge.example:group/sub/cart.git']);
+
+  // A child SSH command that outlives the 5 s remote tip probe and writes a marker if it is not stopped.
+  const marker = join(root, 'ssh-still-alive');
+  const script = join(root, 'slow-ssh.mjs');
+  writeFileSync(
+    script,
+    `import { writeFileSync } from 'node:fs';
+setTimeout(() => {
+  try { writeFileSync(${JSON.stringify(marker)}, 'alive'); } catch {}
+  process.exit(255);
+}, 7000);
+`,
+  );
+  const sshCommand = `"${process.execPath.replaceAll('\\', '/')}" "${script.replaceAll('\\', '/')}"`;
+  const shown: string[] = [];
+  const before = process.cwd();
+  let exit: number;
+  try {
+    process.chdir(repo);
+    exit = await run(['init'], {
+      ...host,
+      environment: { ...host.environment, GIT_SSH_COMMAND: sshCommand },
+      terminal: () => ({ show: (line) => shown.push(line), ask: async () => '' }),
+      github: () => assert.fail('local setup needs no platform API'),
+    });
+  } finally {
+    process.chdir(before);
+  }
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify({ result, shown }));
+  assert.equal(result.hostChecked, false);
+  assert.match(result.note, /main.*not checked/iu);
+  const tmpDir = join(realpathSync.native(home), '.temrax', 'state', 'tmp');
+  if (existsSync(tmpDir)) {
+    assert.deepEqual(readdirSync(tmpDir), []);
+  }
+  assert.equal(existsSync(marker), false);
 });

@@ -5,7 +5,13 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { CliRefusal } from './outcome.ts';
 import { githubSite, publicHost } from './github-site.ts';
-import { commonGitFolder, githubOrigin, hostedOrigin, observerProgram } from '@temrax/observer';
+import {
+  commonGitFolder,
+  githubOrigin,
+  hostedOrigin,
+  observerProgram,
+  originProject,
+} from '@temrax/observer';
 
 /** The file with the identity, in the folder of each kept job. */
 export const PROJECT_FILE = 'project.json';
@@ -24,14 +30,18 @@ export interface ProjectIdentity {
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
+async function localGithubSite(repository: string, git: string) {
+  return githubSite({ repository, git }, 'local').catch((error: unknown) => {
+    if (error instanceof CliRefusal && error.code === 'github_host_unavailable') return null;
+    throw error;
+  });
+}
+
 /** Keep local observation usable without a Git remote. Only a pinned Enterprise host can supply links. */
 export async function observedSite(repository: string, git = observerProgram(repository, 'git')) {
   if (!git) return { host: publicHost, name: null };
   // The local page still explains a broken checkout. No platform call uses this fallback.
-  const site = await githubSite({ repository, git }, 'local').catch((error: unknown) => {
-    if (error instanceof CliRefusal && error.code === 'github_host_unavailable') return null;
-    throw error;
-  });
+  const site = await localGithubSite(repository, git);
   if (!site) return { host: publicHost, name: null };
   return site.host === publicHost
     ? { host: publicHost, name: await githubOrigin(repository, git) }
@@ -44,10 +54,29 @@ export async function projectIdentity(
   given: string | null = null,
   git?: string,
   knownSite?: Awaited<ReturnType<typeof observedSite>>,
+  knownCommonDir?: string,
 ): Promise<ProjectIdentity> {
-  const site = knownSite ?? (await observedSite(repository, git));
-  const origin =
-    site.host === publicHost && site.name === null ? await hostedOrigin(repository, git) : null;
+  let site: Awaited<ReturnType<typeof observedSite>>;
+  let origin: Awaited<ReturnType<typeof hostedOrigin>>;
+  if (knownSite !== undefined) {
+    site = knownSite;
+    origin =
+      site.host === publicHost && site.name === null ? await hostedOrigin(repository, git) : null;
+  } else {
+    const program = git ?? observerProgram(repository, 'git');
+    const local = program ? await localGithubSite(repository, program) : null;
+    if (!local) {
+      site = { host: publicHost, name: null };
+      origin = null;
+    } else if (local.host === publicHost) {
+      const parsed = await originProject(repository, program);
+      site = { host: publicHost, name: parsed.github };
+      origin = parsed.hosted;
+    } else {
+      site = local;
+      origin = null;
+    }
+  }
   const name = origin
     ? JSON.stringify(origin)
     : site.name !== null
@@ -55,9 +84,18 @@ export async function projectIdentity(
       : given !== null
         ? (site.host === publicHost ? '' : site.host + '/') + given.toLowerCase()
         : null;
-  const folder = await commonGitFolder(repository, git)
-    .then((path) => realpathSync.native(path))
-    .catch(() => null);
+  const folder =
+    knownCommonDir !== undefined
+      ? (() => {
+          try {
+            return realpathSync.native(knownCommonDir);
+          } catch {
+            return null;
+          }
+        })()
+      : await commonGitFolder(repository, git)
+          .then((path) => realpathSync.native(path))
+          .catch(() => null);
   return {
     schemaVersion: 1,
     name: name === null ? null : sha256(name),

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   analyze,
+  checkedOutPlace,
   readJournal,
   streamLayout,
   fileDestination,
@@ -306,6 +307,14 @@ test('a Codex session that began elsewhere counts for the change of its mark', a
   assert.deepEqual(
     delivery?.process.roles?.map(({ role, client }) => [role, client]),
     [['author', 'codex']],
+    JSON.stringify({
+      delivery: delivery?.delivery,
+      roles: delivery?.process.roles,
+      gaps: report.gaps,
+      marks: existsSync(placesOf(world.home).sessionMarks)
+        ? readdirSync(placesOf(world.home).sessionMarks)
+        : [],
+    }),
   );
   // 2,500 tokens in, 1,800 of them cached, and 90 out, at 2, 0.10 and 10 USD per million.
   const listed = (700 * 2 + 1800 * 0.1 + 90 * 10) / 1e6;
@@ -780,4 +789,25 @@ test('an existing 1.4.0 journal keeps every delivery cost to the cent while leav
   const pageData = dataOf(html);
   assert.deepEqual(pageData.cost?.unbound, []);
   assert.equal(pageData.cost?.undecidableSharedUsage, 4);
+});
+
+test('checkedOutPlace reads HEAD and common Git dir together and refuses unborn checkouts', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const { gitExecutable } = await import('../src/settings.ts');
+  const { parseOptions } = await import('../src/options.ts');
+  const gitProgram = gitExecutable(world.host, parseOptions([], {}));
+
+  const place = await checkedOutPlace(worktree, gitProgram);
+  assert.ok(place !== null);
+  assert.equal(place.head, git(worktree, null, 'rev-parse', 'HEAD'));
+  assert.equal(
+    place.commonDir.replaceAll('\\', '/').toLowerCase(),
+    join(repository, '.git').replaceAll('\\', '/').toLowerCase(),
+  );
+
+  // Refusal twin: an unborn repository has no HEAD commit and returns null.
+  const unborn = join(world.root, 'unborn');
+  mkdirSync(unborn);
+  git(unborn, null, 'init', '--quiet', '--initial-branch=main');
+  assert.equal(await checkedOutPlace(unborn, gitProgram), null);
 });
