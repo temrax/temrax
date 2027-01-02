@@ -276,3 +276,28 @@ test('unmatchedPytestCase returns the first foreign test name without memory add
   );
   assert.equal(await unmatchedPytestCase(emptyVerification, [step], evidence, reportRoot), null);
 });
+
+const coloured = (...tests: string[]) => ({
+  'colour.test.mjs': ["import test from 'node:test';", ...tests].join('\n'),
+});
+const HEALTHY = [
+  "test('\\u001b[32mname', () => {});",
+  "test('tells', (t) => t.diagnostic('\\u001b[32mnote'));",
+  "test('later', { todo: true }, () => { throw new Error('\\u001b[31mnot yet'); });",
+  "test('\\u001b[32msame', () => {});",
+];
+
+test('a healthy Node run with colour codes in names, a diagnostic and a todo stays green', async (t) => {
+  const twin = "test('\\u001b[31msame', () => {});";
+  const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
+  assert.deepEqual([line.outcome, line.counts.cases], ['passed', 6], JSON.stringify(line));
+});
+
+test('a failure beside them is red and named, and two names that differ in colour stay two', async (t) => {
+  const twin = "test('\\u001b[31msame', () => { throw new Error('\\u001b[31mreal failure'); });";
+  const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
+  assert.equal(line.reason, 'red_evidence');
+  const [{ failed, details }] = line.failures;
+  assert.deepEqual(failed, ['␛[31msame']);
+  assert.match(readFileSync(details, 'utf8'), /real failure/u);
+});
