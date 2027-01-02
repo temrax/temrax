@@ -6,6 +6,7 @@ import { isInside } from '@temrax/core/project-files';
 import {
   addCheckout,
   githubDefaultBranch,
+  githubHeadRedChecks,
   isBranchName,
   LocalGitFailure,
   mergeCommit,
@@ -74,6 +75,7 @@ import {
   deliveryGitHostMergedMessage,
   deliveryMergedMessage,
   gateCure,
+  nonRequiredRedChecksNote,
   pushBranchFirstMessage,
   targetBranchMovedMessage,
   untrackedCure,
@@ -1878,7 +1880,24 @@ async function verifyAndDeliver(
             )
           : null;
       const answer = limit === null ? gateAnswer : { ...gateAnswer, hint: limit };
-      const result = await withGateProof(answer, finish, duties).catch(() => answer);
+      const withProof = await withGateProof(answer, finish, duties).catch(() => answer);
+      const redChecks =
+        outcome === 'merged' || outcome === 'enqueued' || outcome === 'verified'
+          ? await githubHeadRedChecks({
+              repository: name,
+              head,
+              runner: host.github?.(gh) ?? ghCommand({ program: gh }),
+              host: target.githubHost,
+            })
+          : [];
+      const checkNote = nonRequiredRedChecksNote(redChecks);
+      const result =
+        checkNote === null
+          ? withProof
+          : {
+              ...withProof,
+              message: withProof.message ? `${withProof.message} ${checkNote}` : checkNote,
+            };
       host.write(JSON.stringify(result));
     }
   }

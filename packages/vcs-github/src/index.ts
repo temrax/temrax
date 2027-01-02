@@ -5,7 +5,14 @@ export {
   commitId as teamCommitId,
   type TeamEvent,
 } from './team.ts';
-export { ENQUEUE_MUTATION, isBranchName, QUEUE_QUERY, READ_QUERY } from './answers.ts';
+export {
+  ENQUEUE_MUTATION,
+  HEAD_CHECKS_QUERY,
+  isBranchName,
+  QUEUE_QUERY,
+  READ_QUERY,
+  readNonRequiredRedChecks,
+} from './answers.ts';
 export {
   addCheckout,
   LocalGitFailure,
@@ -23,6 +30,7 @@ export {
   githubAppVcs,
   githubCapabilities,
   githubDefaultBranch,
+  githubHeadRedChecks,
   githubTarget,
   githubVcs,
   PlatformUnavailable,

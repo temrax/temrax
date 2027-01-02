@@ -12,6 +12,7 @@ import {
   ADVANCE_MUTATION,
   DEFAULT_BRANCH_QUERY,
   ENQUEUE_MUTATION,
+  HEAD_CHECKS_QUERY,
   LANDING_QUERY,
   MERGE_LANDING_QUERY,
   READ_QUERY,
@@ -164,6 +165,7 @@ export function platform(answers: {
   landing?: (count: number) => Answer;
   advance?: (variables: Call['variables']) => Answer;
   defaultBranch?: () => Answer;
+  checks?: (oid: string) => Answer;
 }) {
   const calls: Call[] = [];
   let reads = 0;
@@ -190,6 +192,8 @@ export function platform(answers: {
       else if (query === ADVANCE_MUTATION && answers.advance) answer = answers.advance(variables);
       else if (query === ENQUEUE_MUTATION && answers.enqueue)
         answer = answers.enqueue(variables.head ?? '');
+      else if (query === HEAD_CHECKS_QUERY)
+        answer = answers.checks ? answers.checks(variables.oid ?? '') : { exit: 1, stdout: '' };
       else throw new Error('an unexpected GitHub call');
       return { exit: answer.exit, stdout: new TextEncoder().encode(answer.stdout) };
     },
@@ -199,7 +203,57 @@ export function platform(answers: {
     calls,
     advances: () => calls.filter((call) => call.query === ADVANCE_MUTATION),
     enqueues: () => calls.filter((call) => call.query === ENQUEUE_MUTATION),
+    checkReads: () => calls.filter((call) => call.query === HEAD_CHECKS_QUERY),
   };
+}
+
+/** A recorded answer of `HEAD_CHECKS_QUERY` for a commit's status check rollup. */
+export function headChecksAnswer(options: {
+  readonly contexts?: readonly Readonly<Record<string, unknown>>[];
+  readonly requiredRules?: readonly string[];
+  readonly classicRequired?: readonly string[];
+  readonly requiresStatusChecks?: boolean;
+  readonly refUpdateRule?: Readonly<Record<string, unknown>> | null;
+  readonly rulesTotalCount?: number;
+}) {
+  const ruleNodes =
+    options.requiredRules && options.requiredRules.length > 0
+      ? [
+          {
+            type: 'REQUIRED_STATUS_CHECKS',
+            parameters: {
+              requiredStatusChecks: options.requiredRules.map((context) => ({ context })),
+            },
+          },
+        ]
+      : [];
+  return JSON.stringify({
+    data: {
+      repository: {
+        defaultBranchRef: {
+          branchProtectionRule:
+            options.classicRequired !== undefined || options.requiresStatusChecks !== undefined
+              ? {
+                  requiresStatusChecks: options.requiresStatusChecks ?? true,
+                  requiredStatusCheckContexts: options.classicRequired ?? [],
+                }
+              : null,
+          refUpdateRule: options.refUpdateRule ?? null,
+          rules: {
+            totalCount: options.rulesTotalCount ?? ruleNodes.length,
+            nodes: ruleNodes,
+          },
+        },
+        object: {
+          statusCheckRollup: {
+            contexts: {
+              nodes: options.contexts ?? [],
+            },
+          },
+        },
+      },
+    },
+  });
 }
 
 /** The recorded answer of `DEFAULT_BRANCH_QUERY`. */

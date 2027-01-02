@@ -132,6 +132,17 @@ export const QUEUE_QUERY =
   'headCommit { oid parents(first: 2) { nodes { oid } } } ' +
   'pullRequest { number headRefOid state } } } } } }';
 
+/** The status checks on one commit and the required status checks of the default branch. */
+export const HEAD_CHECKS_QUERY =
+  'query($owner: String!, $name: String!, $oid: GitObjectID!) { ' +
+  'repository(owner: $owner, name: $name) { ' +
+  'defaultBranchRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } ' +
+  'refUpdateRule { __typename } ' +
+  'rules(first: 100) { totalCount nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } } ' +
+  'object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: 100) { nodes { ' +
+  '__typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } ' +
+  '} } } } } } }';
+
 /** The largest answer the adapter reads, in characters. */
 export const ANSWER_LIMIT = 1 << 20;
 
@@ -632,6 +643,109 @@ export function readQueueAnswer(document: Json): PlatformQueue {
   const read = nodes.map(entryOf);
   if (new Set(read.map((entry) => entry.id)).size !== read.length) throw invalid();
   return { target, tip, entries: read };
+}
+
+const RED_CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
+  'FAILURE',
+  'TIMED_OUT',
+  'ACTION_REQUIRED',
+  'STARTUP_FAILURE',
+]);
+const RED_STATUS_STATES: ReadonlySet<string> = new Set(['FAILURE', 'ERROR']);
+
+/**
+ * Names of red status checks on a commit that are not required by the default branch.
+ * Best-effort reader: any missing, partial, hidden or malformed branch-rule answer yields an empty
+ * list so an incomplete GitHub response never calls a required check optional.
+ */
+export function readNonRequiredRedChecks(document: Json | null): readonly string[] {
+  if (
+    document === null ||
+    document.errors !== undefined ||
+    !isObject(document.data) ||
+    !isObject(document.data.repository)
+  )
+    return [];
+  const repo = document.data.repository;
+  if (!isObject(repo.defaultBranchRef)) return [];
+  const ref = repo.defaultBranchRef;
+  if (!Object.hasOwn(ref, 'branchProtectionRule') || !Object.hasOwn(ref, 'refUpdateRule'))
+    return [];
+  const classic = ref.branchProtectionRule;
+  const visible = ref.refUpdateRule;
+  if (classic !== null && !isObject(classic)) return [];
+  if (visible !== null && !isObject(visible)) return [];
+  // Without admin rights a classic protection appears only as `refUpdateRule` and hides its checks.
+  if (classic === null && visible !== null) return [];
+
+  const required = new Set<string>();
+  if (classic !== null) {
+    if (typeof classic.requiresStatusChecks !== 'boolean') return [];
+    if (classic.requiresStatusChecks) {
+      if (
+        !Array.isArray(classic.requiredStatusCheckContexts) ||
+        !classic.requiredStatusCheckContexts.every((context) => typeof context === 'string')
+      )
+        return [];
+      for (const context of classic.requiredStatusCheckContexts) {
+        if (context.length > 0) required.add(context);
+      }
+    }
+  }
+  if (
+    !isObject(ref.rules) ||
+    typeof ref.rules.totalCount !== 'number' ||
+    !Number.isSafeInteger(ref.rules.totalCount) ||
+    ref.rules.totalCount < 0 ||
+    !Array.isArray(ref.rules.nodes) ||
+    ref.rules.nodes.length !== ref.rules.totalCount
+  )
+    return [];
+  for (const rule of ref.rules.nodes) {
+    if (!isObject(rule) || typeof rule.type !== 'string') return [];
+    if (rule.type !== 'REQUIRED_STATUS_CHECKS') continue;
+    if (!isObject(rule.parameters) || !Array.isArray(rule.parameters.requiredStatusChecks))
+      return [];
+    for (const entry of rule.parameters.requiredStatusChecks) {
+      if (!isObject(entry) || typeof entry.context !== 'string') return [];
+      if (entry.context.length > 0) required.add(entry.context);
+    }
+  }
+  const commit = isObject(repo.object) ? repo.object : null;
+  const rollup =
+    commit !== null && isObject(commit.statusCheckRollup) ? commit.statusCheckRollup : null;
+  const contexts = rollup !== null && isObject(rollup.contexts) ? rollup.contexts : null;
+  const nodes = contexts !== null && Array.isArray(contexts.nodes) ? contexts.nodes : [];
+  const red: string[] = [];
+  const seen = new Set<string>();
+  const record = (raw: string) => {
+    if (required.has(raw)) return;
+    const clean = raw.replaceAll(/\p{Cc}/gu, '?').trim();
+    if (clean.length === 0 || seen.has(clean)) return;
+    seen.add(clean);
+    red.push(clean);
+  };
+  for (const node of nodes) {
+    if (!isObject(node)) continue;
+    const kind = node.__typename;
+    if (
+      (kind === 'CheckRun' || (kind === undefined && 'conclusion' in node)) &&
+      node.status === 'COMPLETED' &&
+      typeof node.conclusion === 'string' &&
+      RED_CHECK_CONCLUSIONS.has(node.conclusion) &&
+      typeof node.name === 'string'
+    ) {
+      record(node.name);
+    } else if (
+      (kind === 'StatusContext' || (kind === undefined && 'context' in node)) &&
+      typeof node.state === 'string' &&
+      RED_STATUS_STATES.has(node.state) &&
+      typeof node.context === 'string'
+    ) {
+      record(node.context);
+    }
+  }
+  return red;
 }
 
 export const PERSONAL_QUERY =
