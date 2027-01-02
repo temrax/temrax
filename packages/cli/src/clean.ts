@@ -1,9 +1,10 @@
 // Explicit, user-invoked cleanup for safe, redundant files in `<home>/.temrax` (V1.506).
-// Preview by default; `--apply` removes only superseded reports, old session marks, old verify
-// notes, and old failed helper builds. Proofs, journals, verification evidence, keys, and active
-// job/slot folders are never deleted.
-import { lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+// Preview by default; `--apply` removes only known superseded Temrax files (old observation reports
+// while keeping both the newest report pair and the last successful collection pair, old session
+// marks, old verify notes, and old failed helper builds). Proofs, journals, verification evidence,
+// keys, unknown user files, and active job/slot folders are never deleted.
+import { lstatSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Host } from './host.ts';
 import { rootState } from './observe-root.ts';
 import { parseOptions } from './options.ts';
@@ -14,6 +15,11 @@ import { verifyPlaces } from './verify-plan.ts';
 const DEFAULT_OLDER_THAN_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const POSITIVE_DAYS = /^[1-9]\d{0,4}$/u;
+// Matches `packages/observer/src/collection-state.ts` (`20301231T235959123Z.json` / `.md`).
+const REPORT_FILE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d*)Z\.(json|md)$/u;
+const SHA256_JSON = /^[0-9a-f]{64}\.json$/u;
+const SHA256_FILE = /^[0-9a-f]{64}$/u;
+const COMMIT_JSON = /^(?:[0-9a-f]{40}|[0-9a-f]{64})\.json$/u;
 
 interface Bucket {
   files: number;
@@ -30,10 +36,32 @@ interface Candidate {
 
 const emptyBucket = (): Bucket => ({ files: 0, bytes: 0 });
 
-function safeReaddir(dir: string): readonly string[] {
+function parseReportFile(name: string): {
+  readonly stamp: string;
+  readonly at: string;
+  readonly atMs: number;
+  readonly ext: 'json' | 'md';
+} | null {
+  const match = REPORT_FILE.exec(name);
+  if (match === null) return null;
+  const [, year, month, day, hour, minute, second, fraction, ext] = match;
+  const at = `${year}-${month}-${day}T${hour}:${minute}:${second}${fraction ? `.${fraction}` : ''}Z`;
+  const date = new Date(`${at.slice(0, 19)}Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19) !== at.slice(0, 19))
+    return null;
+  const atMs = Date.parse(at);
+  if (!Number.isFinite(atMs)) return null;
+  return {
+    stamp: name.slice(0, -(ext!.length + 1)),
+    at,
+    atMs,
+    ext: ext as 'json' | 'md',
+  };
+}
+
+function safeReaddir(platform: NodeJS.Platform, dir: string): readonly string[] {
+  if (rootState(platform, dir) !== 'folder') return [];
   try {
-    const stat = lstatSync(dir, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return [];
     return readdirSync(dir);
   } catch {
     return [];
@@ -41,16 +69,13 @@ function safeReaddir(dir: string): readonly string[] {
 }
 
 /** Measures all regular files in a real directory tree without following any symlink. */
-function measureTree(root: string): Bucket {
+function measureTree(platform: NodeJS.Platform, root: string): Bucket {
   const total = emptyBucket();
-  const rootStat = lstatSync(root, { throwIfNoEntry: false });
-  if (!rootStat || rootStat.isSymbolicLink()) return total;
-  if (rootStat.isFile()) return { files: 1, bytes: rootStat.size };
-  if (!rootStat.isDirectory()) return total;
+  if (rootState(platform, root) !== 'folder') return total;
   const stack = [root];
   while (stack.length > 0) {
     const dir = stack.pop()!;
-    for (const name of safeReaddir(dir)) {
+    for (const name of safeReaddir(platform, dir)) {
       const full = join(dir, name);
       const stat = lstatSync(full, { throwIfNoEntry: false });
       if (!stat || stat.isSymbolicLink()) continue;
@@ -65,77 +90,113 @@ function measureTree(root: string): Bucket {
   return total;
 }
 
+function isSuccessfulCollectionReport(fullPath: string, stream: string, at: string): boolean {
+  try {
+    const report = JSON.parse(readFileSync(fullPath, 'utf8')) as {
+      readonly run?: { readonly collect?: unknown };
+      readonly stream?: unknown;
+      readonly observedAt?: unknown;
+    };
+    return (
+      report?.run?.collect === 'collected' && report.stream === stream && report.observedAt === at
+    );
+  } catch {
+    return false;
+  }
+}
+
 function collectObservation(
+  platform: NodeJS.Platform,
   observationRoot: string,
   cutoffMs: number,
   candidates: Candidate[],
   journals: Bucket,
 ): void {
-  const rootStat = lstatSync(observationRoot, { throwIfNoEntry: false });
-  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return;
+  if (rootState(platform, observationRoot) !== 'folder') return;
 
-  const visitStream = (streamDir: string) => {
-    const journalSize = measureTree(join(streamDir, 'journal'));
+  const visitStream = (streamDir: string, streamName: string) => {
+    if (rootState(platform, streamDir) !== 'folder') return;
+    const journalSize = measureTree(platform, join(streamDir, 'journal'));
     journals.files += journalSize.files;
     journals.bytes += journalSize.bytes;
 
     const reportsDir = join(streamDir, 'reports');
+    if (rootState(platform, reportsDir) !== 'folder') return;
+
     const entries: {
       readonly path: string;
-      readonly name: string;
-      readonly ext: '.md' | '.json';
+      readonly stamp: string;
+      readonly at: string;
+      readonly atMs: number;
+      readonly ext: 'json' | 'md';
       readonly mtimeMs: number;
       readonly size: number;
     }[] = [];
-    for (const name of safeReaddir(reportsDir)) {
-      const ext = name.endsWith('.md') ? '.md' : name.endsWith('.json') ? '.json' : null;
-      if (ext === null) continue;
+    for (const name of safeReaddir(platform, reportsDir)) {
+      const parsed = parseReportFile(name);
+      if (parsed === null) continue;
       const full = join(reportsDir, name);
       const stat = lstatSync(full, { throwIfNoEntry: false });
       if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
-      entries.push({ path: full, name, ext, mtimeMs: stat.mtimeMs, size: stat.size });
+      entries.push({ path: full, ...parsed, mtimeMs: stat.mtimeMs, size: stat.size });
     }
-    for (const ext of ['.md', '.json'] as const) {
-      const group = entries
-        .filter((entry) => entry.ext === ext)
-        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
-      // Always keep the newest report file of each kind per stream.
-      for (const entry of group.slice(1)) {
-        if (entry.mtimeMs < cutoffMs) {
-          candidates.push({
-            path: entry.path,
-            kind: 'file',
-            files: 1,
-            bytes: entry.size,
-            category: 'supersededReports',
-          });
-        }
+    if (entries.length === 0) return;
+
+    const protectedStamps = new Set<string>();
+    const byTimeDesc = [...entries].sort(
+      (a, b) => b.atMs - a.atMs || b.stamp.localeCompare(a.stamp),
+    );
+    // Always preserve the newest report stamp overall (matching `readCollectionState`).
+    protectedStamps.add(byTimeDesc[0]!.stamp);
+    // Always preserve the last successful collection and its `.md` twin (matching `lastSuccessfulCollection`).
+    for (const entry of byTimeDesc) {
+      if (entry.ext !== 'json') continue;
+      if (isSuccessfulCollectionReport(entry.path, streamName, entry.at)) {
+        protectedStamps.add(entry.stamp);
+        break;
+      }
+    }
+
+    for (const entry of entries) {
+      if (protectedStamps.has(entry.stamp)) continue;
+      if (entry.atMs < cutoffMs && entry.mtimeMs < cutoffMs) {
+        candidates.push({
+          path: entry.path,
+          kind: 'file',
+          files: 1,
+          bytes: entry.size,
+          category: 'supersededReports',
+        });
       }
     }
   };
 
-  for (const projectName of safeReaddir(observationRoot)) {
+  for (const projectName of safeReaddir(platform, observationRoot)) {
     const obsBase = join(observationRoot, projectName, '.temrax', 'observation');
-    for (const streamName of safeReaddir(obsBase)) {
+    if (rootState(platform, obsBase) !== 'folder') continue;
+    for (const streamName of safeReaddir(platform, obsBase)) {
       const streamDir = join(obsBase, streamName);
       if (streamName === 'private') {
-        for (const person of safeReaddir(streamDir)) visitStream(join(streamDir, person));
+        for (const person of safeReaddir(platform, streamDir))
+          visitStream(join(streamDir, person), 'private');
       } else {
-        visitStream(streamDir);
+        visitStream(streamDir, streamName);
       }
     }
   }
 }
 
 function collectFlatFiles(
+  platform: NodeJS.Platform,
   dir: string,
   cutoffMs: number,
   category: 'sessionMarks' | 'verifyNotes',
   candidates: Candidate[],
-  filter?: (name: string) => boolean,
+  pattern: RegExp,
 ): void {
-  for (const name of safeReaddir(dir)) {
-    if (filter && !filter(name)) continue;
+  if (rootState(platform, dir) !== 'folder') return;
+  for (const name of safeReaddir(platform, dir)) {
+    if (!pattern.test(name)) continue;
     const full = join(dir, name);
     const stat = lstatSync(full, { throwIfNoEntry: false });
     if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
@@ -146,19 +207,23 @@ function collectFlatFiles(
 }
 
 function collectFailedHelpers(
+  platform: NodeJS.Platform,
   helpersRoot: string,
   cutoffMs: number,
   candidates: Candidate[],
 ): void {
-  for (const variant of safeReaddir(helpersRoot)) {
+  if (rootState(platform, helpersRoot) !== 'folder') return;
+  for (const variant of safeReaddir(platform, helpersRoot)) {
     const variantDir = join(helpersRoot, variant);
-    for (const name of safeReaddir(variantDir)) {
+    if (rootState(platform, variantDir) !== 'folder') continue;
+    for (const name of safeReaddir(platform, variantDir)) {
       if (!name.startsWith('failed-')) continue;
       const full = join(variantDir, name);
+      if (rootState(platform, full) !== 'folder') continue;
       const stat = lstatSync(full, { throwIfNoEntry: false });
       if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
       if (stat.mtimeMs < cutoffMs) {
-        const size = measureTree(full);
+        const size = measureTree(platform, full);
         candidates.push({
           path: full,
           kind: 'dir',
@@ -216,27 +281,46 @@ export async function clean(argv: readonly string[], host: Host): Promise<ExitCo
   if (state === 'folder') {
     const verify = verifyPlaces(places.state);
     collectObservation(
+      host.platform,
       join(places.state, 'observation'),
       cutoffMs,
       candidates,
       keptByCategory.observationJournals,
     );
-    collectFlatFiles(places.sessionMarks, cutoffMs, 'sessionMarks', candidates, (name) =>
-      name.endsWith('.json'),
+    collectFlatFiles(
+      host.platform,
+      places.sessionMarks,
+      cutoffMs,
+      'sessionMarks',
+      candidates,
+      SHA256_JSON,
     );
-    collectFlatFiles(join(verify.root, 'criteria'), cutoffMs, 'verifyNotes', candidates);
-    collectFlatFiles(join(verify.root, 'ended'), cutoffMs, 'verifyNotes', candidates);
-    collectFailedHelpers(join(places.root, 'helpers'), cutoffMs, candidates);
+    collectFlatFiles(
+      host.platform,
+      join(verify.root, 'criteria'),
+      cutoffMs,
+      'verifyNotes',
+      candidates,
+      SHA256_FILE,
+    );
+    collectFlatFiles(
+      host.platform,
+      join(verify.root, 'ended'),
+      cutoffMs,
+      'verifyNotes',
+      candidates,
+      COMMIT_JSON,
+    );
+    collectFailedHelpers(host.platform, join(places.root, 'helpers'), cutoffMs, candidates);
 
-    const evidence = measureTree(verify.evidence);
-    keptByCategory.verifyEvidence = evidence;
-    const results = measureTree(verify.results);
-    const verifyJournal = measureTree(verify.journal);
+    keptByCategory.verifyEvidence = measureTree(host.platform, verify.evidence);
+    const results = measureTree(host.platform, verify.results);
+    const verifyJournal = measureTree(host.platform, verify.journal);
     keptByCategory.verifyResults = {
       files: results.files + verifyJournal.files,
       bytes: results.bytes + verifyJournal.bytes,
     };
-    keptByCategory.routerResults = measureTree(places.routerResults);
+    keptByCategory.routerResults = measureTree(host.platform, places.routerResults);
   }
 
   const reclaimable = emptyBucket();
@@ -251,13 +335,18 @@ export async function clean(argv: readonly string[], host: Host): Promise<ExitCo
   if (apply) {
     for (const item of candidates) {
       try {
+        if (rootState(host.platform, dirname(item.path)) !== 'folder') continue;
         const stat = lstatSync(item.path, { throwIfNoEntry: false });
         if (!stat || stat.isSymbolicLink()) continue;
         if (item.kind === 'file' && stat.isFile()) {
           unlinkSync(item.path);
           removed.files += item.files;
           removed.bytes += item.bytes;
-        } else if (item.kind === 'dir' && stat.isDirectory()) {
+        } else if (
+          item.kind === 'dir' &&
+          stat.isDirectory() &&
+          rootState(host.platform, item.path) === 'folder'
+        ) {
           rmSync(item.path, { recursive: true, force: true });
           removed.files += item.files;
           removed.bytes += item.bytes;
