@@ -293,7 +293,7 @@ export function hasActiveVitestCase(source: string): boolean {
   return false;
 }
 
-interface VitestCommandInfo {
+interface VitestCommandSpec {
   readonly kind: 'vitest';
   readonly filtered: boolean;
   readonly configArg?: string;
@@ -374,7 +374,7 @@ function inspectVitestCommand(
   repository: string,
   scope: string,
   command: TestCommandConfig,
-): VitestCommandInfo | null {
+): VitestCommandSpec | null {
   const vArgs = extractVitestArgs(repository, scope, command);
   if (!vArgs) return null;
   let configArg: string | undefined;
@@ -433,7 +433,12 @@ function inspectVitestCommand(
       }
       continue;
     }
-    if (VITEST_VALUE_FLAGS.has(flag) && inline === undefined) {
+    if (
+      (VITEST_VALUE_FLAGS.has(flag) ||
+        flag.startsWith('--outputFile.') ||
+        flag.startsWith('--output-file.')) &&
+      inline === undefined
+    ) {
       index += 1;
     }
   }
@@ -714,20 +719,22 @@ export function vitestFilesTracker(
   const commandToScope = new Map<string, ScopePlan>();
 
   for (const [scope, cmds] of scopeCommands) {
-    const vitestInfos: { readonly command: TestCommandConfig; readonly info: VitestCommandInfo }[] =
-      [];
+    const vitestCommands: {
+      readonly command: TestCommandConfig;
+      readonly spec: VitestCommandSpec;
+    }[] = [];
     for (const command of cmds) {
-      const info = inspectVitestCommand(repository, scope, command);
-      if (info) vitestInfos.push({ command, info });
+      const spec = inspectVitestCommand(repository, scope, command);
+      if (spec) vitestCommands.push({ command, spec });
     }
-    if (!vitestInfos.length) continue;
+    if (!vitestCommands.length) continue;
     // Silence when any Vitest command in this scope is filtered or partial.
-    if (vitestInfos.some(({ info }) => info.filtered)) continue;
+    if (vitestCommands.some(({ spec }) => spec.filtered)) continue;
 
-    const configs = vitestInfos.map(({ info }) => {
-      const parsed = parseVitestConfig(repository, scope, info.configArg, tracked);
-      if (info.rootArg && !parsed.uncertain) {
-        return { ...parsed, dir: info.rootArg };
+    const configs = vitestCommands.map(({ spec }) => {
+      const parsed = parseVitestConfig(repository, scope, spec.configArg, tracked);
+      if (spec.rootArg && !parsed.uncertain) {
+        return { ...parsed, dir: spec.rootArg };
       }
       return parsed;
     });
@@ -767,7 +774,7 @@ export function vitestFilesTracker(
     if (!expected.size) continue;
     const plan: ScopePlan = {
       scope,
-      vitestCommands: new Set(vitestInfos.map(({ command }) => command.name)),
+      vitestCommands: new Set(vitestCommands.map(({ command }) => command.name)),
       allCommands: new Set(cmds.map((command) => command.name)),
       missing: expected,
       complete: true,

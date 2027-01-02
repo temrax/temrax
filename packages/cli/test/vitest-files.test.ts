@@ -10,6 +10,7 @@ import { watchCommands } from '../src/commands/answer.ts';
 import { copyPath, indexPath, type ReportIndex } from '../src/commands/judge.ts';
 import { hasActiveVitestCase, vitestFilesTracker } from '../src/vitest-files.ts';
 import { git } from './support/gate-world.ts';
+import { configuration } from './support/test-command.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
 function vitestCommand(
@@ -88,14 +89,14 @@ function runTracker(
       exit: 0,
       refusal: null,
       problems: [],
-      expected: [{ files: '{reports}/vitest.xml', optional: false, modules: [] }],
+      expected: [{ files: '*.xml', optional: false, modules: [] }],
       reports: xmls.map((xml, i) => {
         const bytes = Buffer.from(xml);
         const file = join(reportRoot, copyPath(command.name, i));
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, bytes);
         return {
-          path: `{reports}/vitest-${i}.xml`,
+          path: `${i}.xml`,
           size: bytes.length,
           sha256: createHash('sha256').update(bytes).digest('hex'),
         };
@@ -455,6 +456,46 @@ test('R11: nested cwd scope flags only its own files and ignores sibling package
   );
 });
 
+test('recognizes npm script wrappers, pnpm exec, yarn vitest, and dot-notated --outputFile', (t) => {
+  const files = {
+    'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }),
+    'tests/math.test.ts': activeTest,
+    'tests/discount_test.ts': activeTest,
+  };
+  const report = {
+    vitest: [vitestXml([{ file: 'tests/math.test.ts', cases: [{ name: 'works' }] }])],
+  };
+  const commands: TestCommandConfig[] = [
+    {
+      name: 'vitest',
+      tool: 'npm',
+      format: 'junit-xml',
+      args: ['run', 'test', '--', '--reporter=junit', '--outputFile.junit', '{reports}/vitest.xml'],
+      reports: [{ files: '{reports}/vitest.xml' }],
+    },
+    {
+      name: 'vitest',
+      tool: 'pnpm',
+      format: 'junit-xml',
+      args: ['exec', 'vitest', 'run', '--reporter=junit', '--outputFile={reports}/vitest.xml'],
+      reports: [{ files: '{reports}/vitest.xml' }],
+    },
+    {
+      name: 'vitest',
+      tool: 'yarn',
+      format: 'junit-xml',
+      args: ['vitest', 'run', '--reporter=junit', '--outputFile={reports}/vitest.xml'],
+      reports: [{ files: '{reports}/vitest.xml' }],
+    },
+  ];
+  for (const cmd of commands) {
+    assert.equal(
+      runTracker(t, files, [cmd], report),
+      'The Vitest reports for this run do not mention tests/discount_test.ts. Is it left out on purpose?',
+    );
+  }
+});
+
 test('end-to-end verify check and verify run surface Vitest missing-file hints without changing verdict or counts', async (t) => {
   const runnerScript = `
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -464,28 +505,15 @@ const out = outArg.slice('--outputFile='.length);
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, ${JSON.stringify(vitestXml([{ file: 'tests/math.test.ts', cases: [{ name: 'adds' }] }]))});
 `;
-  const config = {
-    schemaVersion: 8,
-    evidence: {
-      stack: {
-        adapter: 'command',
-        commands: [
-          {
-            name: 'vitest',
-            tool: 'node',
-            args: [
-              'bin/vitest.mjs',
-              'run',
-              '--reporter=junit',
-              '--outputFile={reports}/vitest.xml',
-            ],
-            format: 'junit-xml',
-            reports: [{ files: '{reports}/vitest.xml' }],
-          },
-        ],
-      },
+  const config = configuration([
+    {
+      name: 'vitest',
+      tool: 'node',
+      args: ['bin/vitest.mjs', 'run', '--reporter=junit', '--outputFile={reports}/vitest.xml'],
+      format: 'junit-xml',
+      reports: [{ files: '{reports}/vitest.xml' }],
     },
-  };
+  ]);
   const world = makeWorld(t, { config });
   const writeBase = (rel: string, content: string) => {
     const full = join(world.repository, rel);
@@ -509,7 +537,7 @@ writeFileSync(out, ${JSON.stringify(vitestXml([{ file: 'tests/math.test.ts', cas
     ['verify', 'check', '--repository', world.repository, '--git', gitPath()],
     world.host,
   );
-  assert.equal(checkExit, 0);
+  assert.equal(checkExit, 0, world.lines.at(-1));
   const checkJson = JSON.parse(world.lines.at(-1)!);
   assert.equal(checkJson.outcome, 'passed');
   assert.equal(checkJson.counts.cases.passed, 1);
@@ -562,5 +590,25 @@ writeFileSync(out, ${JSON.stringify(vitestXml([{ file: 'tests/math.test.ts', cas
   assert.equal(
     addedJson.hint,
     'The Vitest reports for this run do not mention tests/refund_test.ts. Is it left out on purpose?',
+  );
+
+  // 5. Delivery verify run modifying an existing absent test file (legacy_test.ts) notices it too.
+  writeFileSync(
+    join(world.repository, 'tests/legacy_test.ts'),
+    `${activeTest}test("second", () => expect(2).toBe(2));\n`,
+  );
+  git(world.repository, ['add', 'tests/legacy_test.ts']);
+  git(world.repository, ['commit', '-qm', 'edit legacy test']);
+  const editedExit = await run(
+    ['verify', 'run', '--repository', world.repository, '--base', baseCommit, '--git', gitPath()],
+    world.host,
+  );
+  assert.equal(editedExit, 0);
+  const editedJson = JSON.parse(world.lines.at(-1)!);
+  assert.equal(editedJson.verdict, 'passed');
+  assert.ok(editedJson.green);
+  assert.equal(
+    editedJson.hint,
+    'The Vitest reports for this run do not mention tests/legacy_test.ts and 1 more. Are they left out on purpose?',
   );
 });

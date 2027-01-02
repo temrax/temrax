@@ -15,6 +15,14 @@ suite configuration. Check the suite selection. A skipped case still names its f
 a report can mention a file while leaving out individual tests. With `--command`, an
 unknown source path or an incomplete check, there is no comparison.
 
+The same advisory applies to Vitest JUnit reports: a complete, unselected `verify check`
+compares tracked Vitest test files against the union of configured commands in the same
+scope, and a complete `verify run` or `deliver` mentions only a test file that is new or
+changed in this delivery and appears in no report. Helpers without tests, `.test-d.ts`
+files, `describe.skip`-only files, Playwright `e2e/` folders, files excluded in
+`vitest.config`, and uncertain or filtered configurations stay silent. Counts, exit code
+and delivery verdict never change.
+
 ## 1. Something lies beside your commit
 
 > The checkout holds what is neither committed nor ignored by a .gitignore in the project: ".vscode/".
