@@ -158,7 +158,7 @@ test('composer test uses the vendor folder of the application', async (t) => {
     ]);
   const vendor = join(repository, 'vendor');
   link(vendor, shared);
-  await assert.rejects(check(), /Composer.*other.*composer install/u);
+  await assert.rejects(check(), /Composer.*other.*link.*composer install/u);
   unlinkSync(vendor);
   mkdirSync(vendor);
   writeFileSync(join(vendor, 'autoload.php'), '<?php');
@@ -325,11 +325,27 @@ test(
     const work = join(repository, 'go.work');
     const parent = join(root, 'go.work');
     writeFileSync(parent, 'go 1.18\nuse ./repository/cart\nuse ./other\n');
-    await assert.rejects(check(), wrong);
+    const outsideWork =
+      /go\.work.*outside this checkout.*go work init \.\/cart \.\/price.*verify check/u;
+    await assert.rejects(check(), outsideWork);
     await check({ GOWORK: 'off' });
-    writeFileSync(work, 'go 1.18\nuse ./cart\nuse ./price\n');
+    const initialized = spawnSync(go!.found, ['work', 'init', './cart', './price'], {
+      cwd: repository,
+      env: {
+        ...stepEnvironment(process.platform, process.env),
+        GOWORK: 'off',
+        GOPROXY: 'off',
+        GOTOOLCHAIN: 'local',
+      },
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.equal(initialized.status, 0, initialized.stderr);
     await check();
-    await assert.rejects(check({ GOWORK: parent }), wrong);
+    const overridden =
+      /go\.work.*outside this checkout.*Use the go\.work in this checkout.*GOWORK override/u;
+    await assert.rejects(check({ GOWORK: parent }), overridden);
     link(join(repository, 'alias'), other);
     writeFileSync(work, 'go 1.18\nuse ./cart\nuse ./alias\n');
     await assert.rejects(check(), wrong);
@@ -338,12 +354,26 @@ test(
     writeFileSync(work, 'go 1.18\nuse ./cart\nreplace example.org/price => ./price\n');
     await check();
     await assert.rejects(check({ GOWORK: 'off' }), wrong);
+    // An unavailable toolchain leaves the diagnosis to Go, even if the
+    // installed go binary could read the module by itself.
+    const env = { GOWORK: 'off', GOTOOLCHAIN: 'go1.99.0+path' };
+    if (
+      spawnSync(go!.found, ['version'], {
+        env: { ...stepEnvironment(process.platform, process.env), ...env, GOPROXY: 'off' },
+        timeout: 5000,
+        windowsHide: true,
+      }).status === 1
+    )
+      await check(env);
     const goenv = join(root, 'settings');
     writeFileSync(goenv, 'GOWORK=' + parent + '\n');
-    await assert.rejects(check({ GOENV: goenv }), wrong);
+    await assert.rejects(check({ GOENV: goenv }), overridden);
     writeFileSync(module, local);
     writeFileSync(join(root, 'active.mod'), outside);
-    await assert.rejects(check({ GOWORK: 'off', GOFLAGS: '-modfile=../../active.mod' }), wrong);
+    await assert.rejects(
+      check({ GOWORK: 'off', GOFLAGS: '-modfile=../../active.mod' }),
+      /active\.mod.*outside this checkout.*-modfile/u,
+    );
     writeFileSync(module, outside);
     const vendor = join(repository, 'cart/vendor');
     mkdirSync(vendor);
@@ -375,6 +405,27 @@ test('Composer uses the actual install path for tracked packages and the configu
   link(lib, shared);
   await assert.rejects(check(), /Composer.*outside this checkout.*composer install/u);
   unlinkSync(lib);
+  writeFileSync(
+    join(repository, 'composer.json'),
+    JSON.stringify({
+      config: { 'vendor-dir': '../other/lib' },
+      autoload: { 'psr-4': { 'Shop\\': 'src/' } },
+    }),
+  );
+  await assert.rejects(check(), /vendor-dir.*inside this checkout.*composer install/u);
+  writeFileSync(
+    join(repository, 'composer.json'),
+    JSON.stringify({ config: { 'vendor-dir': 'lib' } }),
+  );
+  mkdirSync(join(shared, 'composer'));
+  mkdirSync(join(shared, 'shop/price'), { recursive: true });
+  writeFileSync(
+    join(shared, 'composer/installed.json'),
+    JSON.stringify({ packages: [{ name: 'shop/price', 'install-path': '../shop/price' }] }),
+  );
+  link(lib, shared);
+  await assert.rejects(check(), /link.*composer install/u);
+  unlinkSync(lib);
   mkdirSync(join(lib, 'composer'), { recursive: true });
   writeFileSync(join(lib, 'autoload.php'), '<?php');
   const price = join(lib, 'shop/price');
@@ -387,7 +438,10 @@ test('Composer uses the actual install path for tracked packages and the configu
     writeFileSync(join(lib, 'composer/installed.json'), JSON.stringify({ packages }));
     link(price, source);
     if (refuse)
-      await assert.rejects(check(), /shop\/price.*outside this checkout.*composer install/u);
+      await assert.rejects(
+        check(),
+        /shop\/price.*outside this checkout.*composer reinstall shop\/price/u,
+      );
     else await check();
     unlinkSync(price);
   }

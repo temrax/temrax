@@ -1,7 +1,7 @@
 // Only a checkout's own modules can be mistaken for a different copy.
 // A path dependency without a local counterpart is ordinary shared code.
 import { execFileSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { GitRepository } from '@temrax/verify';
@@ -86,7 +86,15 @@ function listed(root: string, cwd: string, env: Environment, names: string[], fl
       ['list', '-m', '-e', ...flags, '-f', '{{.Path}}|{{.Dir}}', '--', ...names],
       {
         cwd,
-        env: { ...env, GOPROXY: 'off', GONOPROXY: 'none', GOSUMDB: 'off', GOTOOLCHAIN: 'local' },
+        // Go may switch to a newer toolchain on PATH or in the module cache.
+        // Cached toolchains still require checksum verification. Permit cached
+        // answers, with a local file URL so a cache miss cannot contact a server.
+        env: {
+          ...env,
+          GOPROXY: 'off',
+          GONOPROXY: 'none',
+          GOSUMDB: env['GOSUMDB'] === 'off' ? 'off' : 'sum.golang.org file:///dev/null',
+        },
         windowsHide: true,
         timeout: 5_000,
         killSignal: 'SIGKILL',
@@ -125,6 +133,22 @@ function goSettings(cwd: string, env: Environment, args: readonly string[]) {
   return { work, alternate: modfile ? resolve(cwd, modfile) : null, flags };
 }
 
+function ownWorkspace(root: string, modules: Set<string>) {
+  const folders = [...modules].sort().map((dir) => (dir === '.' ? '.' : './' + dir));
+  // A repository can give a module folder a name that is unsafe in a shell.
+  const plain = folders.every((dir) => /^[a-zA-Z0-9_./@+-]+$/u.test(dir));
+  const args = plain && folders.length ? ' ' + folders.join(' ') : '';
+  const add = plain ? '' : ' Add the local module folders as use entries.';
+  const command = 'go work init' + args;
+  const init = process.platform === 'win32' ? command : 'GOWORK=off ' + command;
+  const set = process.platform === 'win32' ? 'Set GOWORK=off for this command only. ' : '';
+  const exists = real(join(root, 'go.work'));
+  const next = exists
+    ? 'Use the go.work in this checkout with its own module folders.'
+    : `${set}From the root of this checkout run "${init}".${add}`;
+  return `${next} Clear any GOWORK override before running "temrax verify check".`;
+}
+
 function checkGo(
   root: string,
   cwd: string,
@@ -137,13 +161,21 @@ function checkGo(
   const key = JSON.stringify([work ?? cwd, flags]);
   if (seen.has(key)) return;
   seen.add(key);
-  const external = [...sources(work, cwd, alternate)].filter(({ target }) => !here(root, target));
+  const all = [...sources(work, cwd, alternate)];
+  const external = all.filter(({ target }) => !here(root, target));
   if (!external.length) return;
   const read = reader(root);
   const local = new Map<string, string>();
+  const members = new Set<string>();
+  const module = enclosing(cwd, 'go.mod');
   for (const file of tracked()) {
     if (posix.basename(file) !== 'go.mod') continue;
     const name = moduleName(read(file));
+    if (
+      name &&
+      (resolve(root, file) === module || all.some((entry) => entry.use && entry.name === name))
+    )
+      members.add(posix.dirname(file));
     if (name && external.some((source) => source.name === name))
       local.set(name, posix.dirname(file));
   }
@@ -154,14 +186,30 @@ function checkGo(
       path = row.slice(bar + 1);
     if (!local.has(name) || !isAbsolute(path)) continue;
     const actual = real(path);
-    const source = external.find((entry) => entry.name === name && entry.target === actual);
+    const matches = external.filter((entry) => entry.name === name && entry.target === actual);
+    // Both a member and the workspace can name the very same folder.
+    // Fixing the member's replacement cannot change a workspace selection.
+    const source =
+      matches.find((entry) => entry.use) ??
+      matches.find((entry) => entry.file === work) ??
+      matches[0];
     if (!source) continue;
-    const file = here(root, dirname(source.file))
-      ? relative(root, source.file)
-      : basename(source.file);
+    const problem = `Go module ${JSON.stringify(name)} resolves to folder ${JSON.stringify(basename(source.target))} outside this checkout.`;
+    const origin = real(source.file);
+    if (origin && !here(root, dirname(origin))) {
+      const advice =
+        source.file === alternate
+          ? 'Remove the external -modfile override and run "temrax verify check".'
+          : ownWorkspace(root, new Set([...members, local.get(name)!]));
+      throw new CliRefusal(
+        'workspace_outside_checkout',
+        `${problem} The file ${JSON.stringify(basename(source.file))} at line ${source.line} is outside this checkout. Leave it unchanged. ${advice}`,
+      );
+    }
+    const file = relative(root, source.file);
     throw new CliRefusal(
       'workspace_outside_checkout',
-      `Go module ${JSON.stringify(name)} resolves to folder ${JSON.stringify(basename(source.target))} outside this checkout. In ${JSON.stringify(file)} at line ${source.line} select ${JSON.stringify(local.get(name))} from this checkout and run "temrax verify check".`,
+      `${problem} In ${JSON.stringify(file)} at line ${source.line} select ${JSON.stringify(local.get(name))} from this checkout and run "temrax verify check".`,
     );
   }
 }
@@ -175,16 +223,29 @@ function checkComposer(root: string, folder: string, tracked: Tracked) {
     isRecord(config) && typeof config['vendor-dir'] === 'string' ? config['vendor-dir'] : 'vendor';
   const vendor = real(resolve(project, dir));
   if (!vendor || !real(join(vendor, 'autoload.php'))) return;
+  const shared = !here(root, vendor);
+  function refuseSharedVendor(vendor: string): never {
+    const location = resolve(project, dir);
+    const parent = real(dirname(location));
+    const linked =
+      parent &&
+      here(root, parent) &&
+      lstatSync(location, { throwIfNoEntry: false })?.isSymbolicLink();
+    const fix = linked
+      ? `Remove only the link ${JSON.stringify(basename(location))} in this checkout. Leave its target untouched.`
+      : 'In composer.json set config.vendor-dir to "vendor" inside this checkout.';
+    throw new CliRefusal(
+      'workspace_outside_checkout',
+      `Composer in ${JSON.stringify(folder)} uses vendor from folder ${JSON.stringify(basename(dirname(vendor)))} outside this checkout. ${fix} Then run "composer install" in ${JSON.stringify(folder)}.`,
+    );
+  }
   if (
-    !here(root, vendor) &&
+    shared &&
     ['autoload', 'autoload-dev'].some(
       (field) => isRecord(manifest[field]) && Object.keys(manifest[field]).length,
     )
   )
-    throw new CliRefusal(
-      'workspace_outside_checkout',
-      `Composer in ${JSON.stringify(folder)} uses vendor from folder ${JSON.stringify(basename(dirname(vendor)))} outside this checkout. Give this worktree its own vendor folder and run "composer install" in ${JSON.stringify(folder)}.`,
-    );
+    refuseSharedVendor(vendor);
 
   // Composer records paths relative to vendor/composer. A path repository may
   // be mirrored here or linked to a different worktree with the same lock file.
@@ -220,11 +281,16 @@ function checkComposer(root: string, folder: string, tracked: Tracked) {
         .map((file) => readManifest(read, file)?.['name'])
         .filter((value) => typeof value === 'string'),
     );
-    if (names.has(name))
-      throw new CliRefusal(
-        'workspace_outside_checkout',
-        `Composer package ${JSON.stringify(name)} comes from folder ${JSON.stringify(basename(foreign))} outside this checkout. In ${JSON.stringify(folder)} select this checkout's package and run "composer install".`,
-      );
+    if (!names.has(name)) continue;
+    if (shared) refuseSharedVendor(vendor);
+    const fix =
+      source && !here(root, source)
+        ? "Point the path repository and its lock entry at this checkout's package. "
+        : '';
+    throw new CliRefusal(
+      'workspace_outside_checkout',
+      `Composer package ${JSON.stringify(name)} comes from folder ${JSON.stringify(basename(foreign))} outside this checkout. ${fix}In ${JSON.stringify(folder)} run "composer reinstall ${name}".`,
+    );
   }
 }
 
