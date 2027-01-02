@@ -89,7 +89,15 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { baseCure, cures, passedOnSecond, runCure, staleBaseHint, untrackedCure } from './cures.ts';
+import {
+  baseCure,
+  cures,
+  passedOnSecond,
+  runCure,
+  staleBaseHint,
+  untrackedCure,
+  withLeftRunning,
+} from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -765,7 +773,12 @@ async function causeView(
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
   });
-  const red = await redSteps(verification, basePlan.steps, places.evidence);
+  const red = await redSteps(
+    verification,
+    basePlan.steps,
+    places.evidence,
+    join(places.results, verification.result.run),
+  );
   const { reason, candidate } = verification.result;
   // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
@@ -1776,6 +1789,12 @@ async function operateIn(
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
     const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
+    const shown = runView(verification, planned, dirty);
+    // Said here for every red or stopped run in which a command of the project was dispatched.
+    const leftRunning =
+      verification.result.verdict !== 'passed' && hasDispatchedAttempt(verification.execution)
+        ? withLeftRunning(cause.hint ?? shown.hint)
+        : undefined;
     let imageChecks = 0;
     if (images) {
       images.invalidate();
@@ -1835,9 +1854,10 @@ async function operateIn(
         outcome: verification.result.verdict,
         submodules: planned.submodules,
         plan: view,
-        ...runView(verification, planned, dirty),
+        ...shown,
         imageChecks,
         ...cause,
+        ...(leftRunning === undefined ? {} : { hint: leftRunning }),
         ...omissions,
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),

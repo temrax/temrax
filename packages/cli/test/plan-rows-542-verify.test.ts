@@ -578,7 +578,7 @@ test('A07: verify run emits cures.foreignCase hint on unlisted pytest case and p
   assert.equal(foreign.line.green, null);
   assert.equal(
     foreign.line.hint,
-    'Tests ran, but their names were not in the listing, starting with "tests.test_a test_unexpected[<object object>]".',
+    'Tests ran, but their names were not in the listing, starting with "tests.test_a test_unexpected[<object object>]". Containers or background services that the tests started may still be running; Temrax does not end them.',
   );
   assert.equal(foreign.line.hint.includes(foreign.root), false);
   assert.equal(foreign.line.hint.includes(foreign.repository), false);

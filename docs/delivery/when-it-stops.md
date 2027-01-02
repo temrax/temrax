@@ -99,8 +99,9 @@ preset your CI runs.
 
 ## When `npx temrax deliver` stops
 
-- **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, see
-  the report in `failures[].details` or read `commands[].reasons` when available.
+- **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
+  `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
+  `commands[].reports`, when available.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
