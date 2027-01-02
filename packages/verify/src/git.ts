@@ -1610,7 +1610,7 @@ async function moduleStore(
   try {
     gitfile = await retryWindowsBusy(() => readFile(file));
   } catch (error) {
-    noteWindowsBusy(modulePath + '/.git', error);
+    noteWindowsBusy(modulePath + '/.git', error, 'submodule');
     throw error;
   }
   const match = /^gitdir: ([^\r\n]+)\r?\n?$/u.exec(decodeText(gitfile));

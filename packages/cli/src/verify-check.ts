@@ -39,7 +39,7 @@ import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { CliRefusal, EXIT, heldCode, lockedProjectFileAdvice, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
@@ -149,7 +149,7 @@ async function trackedAndStaged(repo: vc.GitRepository, head: string): Promise<T
   return { paths, links };
 }
 
-function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
+function readWorkingConfig(repoDir: string, platform: NodeJS.Platform): vc.BaseConfiguration {
   const file = join(repoDir, 'temrax.config.json');
   const st = lstatSync(file, { throwIfNoEntry: false });
   if (!st) refuse('source_unavailable', `No temrax.config.json. Run "${temraxCommand('init')}".`);
@@ -163,6 +163,11 @@ function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
       ),
     });
   } catch (e) {
+    if (platform === 'win32' && heldCode(e) === 'EBUSY')
+      refuse(
+        'configuration_refused',
+        lockedProjectFileAdvice('temrax.config.json', 'verify check'),
+      );
     if (e instanceof ConfigRefusal || e instanceof TypeError)
       throw new CliRefusal(
         'configuration_refused',
@@ -840,7 +845,7 @@ export async function verifyCheck(
     if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused');
     throw e;
   }
-  const cfg = readWorkingConfig(repository);
+  const cfg = readWorkingConfig(repository, host.platform);
   const env = vp.stepEnvironment(host.platform, host.environment, cfg.settings.stack.environment);
   if (!env) refuse('environment_ambiguous', 'step environment variable given twice');
   const tools = parseTools(host, repository, options);

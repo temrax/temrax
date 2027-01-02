@@ -1,5 +1,6 @@
 // Compare only files whose bytes differ from the blob. Git, in a private repository,
 // applies its check-in rules, including text=auto and binary detection.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -30,31 +31,55 @@ function blobHash(size: number, length: number) {
 const READ_BYTES = 64 * 1024;
 export const WINDOWS_BUSY_DELAYS_MS = [50, 100, 200, 300] as const;
 
-// Plain module-level recorder for the first checkout-relative path whose Windows read failed for
-// good with EBUSY in the current operation. Never set on macOS/Linux, never set for non-EBUSY
-// errors, and never set on transient retries that later succeed.
-let busyReadPath: string | null = null;
+export type BusyReadKind = 'tree' | 'submodule' | 'unread' | 'report';
 
-/** Clears the recorded Windows busy-read path at the start of a command or check. */
-export function resetBusyRead(): void {
-  busyReadPath = null;
+export interface BusyReadReport {
+  readonly tree?: string;
+  readonly submodule?: string;
+  readonly unread?: string;
+  readonly report?: string;
+  readonly nonBusyUnread: boolean;
 }
 
-/** The checkout-relative POSIX path of the first final Windows EBUSY read since the last reset. */
-export function lastBusyRead(): string | null {
-  return busyReadPath;
+interface BusyReadScope {
+  readonly paths: Partial<Record<BusyReadKind, string>>;
+  nonBusyUnread: boolean;
+  closed: boolean;
+}
+
+const busyScopes = new AsyncLocalStorage<BusyReadScope>();
+
+/**
+ * Runs one operation with its own Windows busy-read scope, isolated from concurrent calls.
+ * Each failure kind is tracked independently so an ignored-input read never contaminates an
+ * unrelated missing report or another operation.
+ */
+export async function withBusyRead<T>(
+  work: () => Promise<T>,
+): Promise<{ readonly value: T; readonly busy: BusyReadReport }> {
+  const scope: BusyReadScope = { paths: {}, nonBusyUnread: false, closed: false };
+  try {
+    const value = await busyScopes.run(scope, work);
+    return { value, busy: { ...scope.paths, nonBusyUnread: scope.nonBusyUnread } };
+  } finally {
+    scope.closed = true;
+  }
 }
 
 /**
  * Records a checkout-relative POSIX path when our own read failed for good with `EBUSY` on Windows.
- * Keeps the first path in a scope and ignores absolute or escaping paths.
+ * Keeps the first path per kind in the active scope, does nothing on macOS/Linux or outside
+ * `withBusyRead`, and ignores absolute or escaping paths.
  */
 export function noteWindowsBusy(
   relativePath: string,
   error: unknown,
+  kind: BusyReadKind = 'tree',
   platform: NodeJS.Platform = process.platform,
 ): void {
-  if (platform !== 'win32' || busyReadPath !== null) return;
+  if (platform !== 'win32') return;
+  const scope = busyScopes.getStore();
+  if (!scope || scope.closed || scope.paths[kind] !== undefined) return;
   if ((error as NodeJS.ErrnoException | null)?.code !== 'EBUSY') return;
   const clean = relativePath.replaceAll('\\', '/').replace(/^\.\//u, '');
   if (
@@ -64,7 +89,15 @@ export function noteWindowsBusy(
     clean.split('/').includes('..')
   )
     return;
-  busyReadPath = clean;
+  scope.paths[kind] = clean;
+}
+
+/** Marks that `scanUntracked` also saw a non-EBUSY unread error in the active scope. */
+export function noteNonBusyUnread(platform: NodeJS.Platform = process.platform): void {
+  if (platform !== 'win32') return;
+  const scope = busyScopes.getStore();
+  if (!scope || scope.closed) return;
+  scope.nonBusyUnread = true;
 }
 
 /**
@@ -123,7 +156,7 @@ export async function fileBlobDigest(
       return size === status.size ? hash.digest('hex') : null;
     });
   } catch (error) {
-    if (relativePath !== undefined) noteWindowsBusy(relativePath, error);
+    if (relativePath !== undefined) noteWindowsBusy(relativePath, error, 'tree');
     return null;
   }
 }
@@ -212,8 +245,14 @@ export async function checkoutDifference(
       try {
         bytes = await retryWindowsBusy(() => readFile(join(target.repository, file.path)));
       } catch (error) {
-        noteWindowsBusy(prefix ? prefix + file.path : file.path, error);
-        return 'dirty_tree';
+        if (
+          process.platform === 'win32' &&
+          (error as NodeJS.ErrnoException | null)?.code === 'EBUSY'
+        ) {
+          noteWindowsBusy(prefix ? prefix + file.path : file.path, error, 'tree');
+          return 'dirty_tree';
+        }
+        throw error;
       }
       if (!sameLines(blob, bytes)) return 'dirty_tree';
       difference = 'dirty_tree_line_endings';

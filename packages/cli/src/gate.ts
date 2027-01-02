@@ -54,12 +54,11 @@ import {
   isAncestor,
   checkSubmodules,
   isWorkingTreeClean,
-  lastBusyRead,
   localEvidenceStore,
   pathsOutsideScope,
   recordDigest,
   repositoryHead,
-  resetBusyRead,
+  withBusyRead,
   refTips,
   resolveCommit,
   readCommandChange,
@@ -746,13 +745,17 @@ async function withCheckout<T>(
         throw new CliRefusal('checkout_unusable', 'the checkout of the merge commit failed');
       throw error;
     }
-    resetBusyRead();
-    const { issue } = await checkSubmodules(delivery.repository, commit, base, { output: folder });
+    const {
+      value: { issue },
+      busy,
+    } = await withBusyRead(() =>
+      checkSubmodules(delivery.repository, commit, base, { output: folder }),
+    );
     if (issue) {
-      const busy = lastBusyRead();
+      const locked = busy.submodule ?? busy.tree;
       throw new CliRefusal(
         'unsupported_submodule',
-        busy === null ? issue.hint : lockedProjectFileAdvice(busy, command),
+        locked === undefined ? issue.hint : lockedProjectFileAdvice(locked, command),
       );
     }
     return await run({
@@ -1062,11 +1065,12 @@ async function decide(
     }
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-    resetBusyRead();
-    if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
-      const busy = lastBusyRead();
-      if (busy !== null)
-        throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busy, 'deliver'));
+    const { value: clean, busy } = await withBusyRead(() =>
+      isWorkingTreeClean(delivery.repository, expected.head),
+    );
+    if (!clean) {
+      if (busy.tree !== undefined)
+        throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busy.tree, 'deliver'));
       const cure = await untrackedCure(delivery.repository, expected.head);
       const changed = 'The checkout changed after verification.';
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);

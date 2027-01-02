@@ -41,7 +41,7 @@ import {
   macAdvice,
   partialSetupSandboxAdvice,
 } from './mac-advice.ts';
-import { CliRefusal, EXIT } from './outcome.ts';
+import { CliRefusal, EXIT, heldCode, lockedProjectFileAdvice } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
 import { githubSite, initSite, publicHost, refuseTeamHost } from './github-site.ts';
@@ -419,11 +419,23 @@ export function checkDestination(
       `replace it with a regular file or remove it, then run ${temraxCommand('init')} again`,
     );
   }
-  const previous = !stat
-    ? undefined
-    : name === 'AGENTS.md' || name === 'CLAUDE.md' || name === GEMINI_FILE
-      ? readInstruction(file, name)
-      : readFileSync(file, 'utf8');
+  let previous: string | undefined;
+  if (stat) {
+    if (name === 'AGENTS.md' || name === 'CLAUDE.md' || name === GEMINI_FILE) {
+      previous = readInstruction(file, name);
+    } else {
+      try {
+        previous = readFileSync(file, 'utf8');
+      } catch (error) {
+        if (host.platform === 'win32' && heldCode(error) === 'EBUSY')
+          throw new CliRefusal(
+            name === CONFIGURATION ? 'configuration_refused' : 'file_locked',
+            lockedProjectFileAdvice(name, 'init'),
+          );
+        throw error;
+      }
+    }
+  }
   return { file, stat, previous };
 }
 
@@ -1027,10 +1039,19 @@ function phpAndNodeChoice(
 }
 
 /** The text of an ordinary file of the project, or `null`. */
-const textIn = (root: string) => (path: string) => {
-  const file = join(root, path);
-  return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, 'utf8') : null;
-};
+const textIn =
+  (root: string, platform: NodeJS.Platform = process.platform) =>
+  (path: string) => {
+    const file = join(root, path);
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+    try {
+      return readFileSync(file, 'utf8');
+    } catch (error) {
+      if (platform === 'win32' && heldCode(error) === 'EBUSY')
+        throw new CliRefusal('file_locked', lockedProjectFileAdvice(path, 'init'));
+      throw error;
+    }
+  };
 
 // A competing lockfile says which package manager was chosen, not that a suite was skipped.
 const isLockNotice = ({ technology, reason }: TestsNotRun) =>

@@ -5,7 +5,6 @@ import { inCommand } from '@temrax/core';
 import { checkoutOf } from '@temrax/core/project-files';
 import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
-import { resetBusyRead } from '@temrax/verify';
 import { folderRefusal, ownershipDenied } from './adapter-diagnostic.ts';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
@@ -385,14 +384,12 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       return EXIT.passed;
     }
     const stop = progress(host, name, rest);
-    resetBusyRead();
     try {
       if (showsWork(argv)) await markCaller(host, argv);
       const dispatch = () => withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
       // The live page serves for hours, and the project changes meanwhile: it remembers nothing.
       return await (name === 'ui' ? dispatch() : inCommand(dispatch));
     } finally {
-      resetBusyRead();
       stop?.();
     }
   } catch (error) {
