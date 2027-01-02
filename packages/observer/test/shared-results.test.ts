@@ -29,7 +29,6 @@ function result(landed: string, base: string, tree: string, changes: Partial<Sha
     head: id(landed),
     tree: id(tree),
     verify: '5'.repeat(64),
-    check: 'tests',
     request: null,
     criteria: counts,
     temrax: '2.0.0',
@@ -84,11 +83,11 @@ test('the verdict follows the counts, and of two reports the weaker one counts',
   for (const [changes, state] of [
     [{}, 'verified'],
     [{ criteria: { ...counts, test: 0, file: 1 } }, 'verified'],
-    [{ check: 'tests + review', request: true }, 'verified'],
+    [{ request: true }, 'verified'],
     [open, 'open'],
     [{ criteria: { ...counts, unreadable: 1 } }, 'open'],
     [{ criteria: { ...counts, test: 0, none: true } }, 'open'],
-    [{ check: 'tests + review', request: false }, 'open'],
+    [{ request: false }, 'open'],
   ] as const)
     assert.equal(sharedState(result('tip', 'start', 'b', changes)), state, JSON.stringify(changes));
   const line = main('start:a', 'tip:b');

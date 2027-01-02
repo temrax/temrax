@@ -50,6 +50,36 @@ test('only a single-user project from version 12 can share its results', () => {
   refused(merge('team'), 'invalid_document');
 });
 
+test('shared results need their ref for themselves, and only under the switch', () => {
+  const taken = (config: object, shareResults = true, schemaVersion = 12) =>
+    JSON.stringify({
+      schemaVersion,
+      ...config,
+      observation: {
+        ...('observation' in config ? (config.observation as object) : {}),
+        ...(schemaVersion === 12 ? { shareResults } : {}),
+      },
+    });
+  for (const config of [
+    { observation: { namespace: 'shared' } },
+    { evidence: { git: { approvalRef: 'refs/temrax/shared' } } },
+    { evidence: { git: { contractRef: 'refs/temrax/shared/sub' } } },
+  ]) {
+    assert.throws(
+      () => parseConfig(taken(config)),
+      (error) =>
+        error instanceof ConfigRefusal &&
+        error.code === 'invalid_document' &&
+        error.message.includes('observation.shareResults needs the ref refs/temrax/shared'),
+    );
+    // A project that never switched it on keeps its refs.
+    for (const text of [taken(config, false), taken(config, false, 11)])
+      assert.deepEqual(parseConfig(text), JSON.parse(text));
+  }
+  const near = taken({ evidence: { git: { approvalRef: 'refs/temrax/shared-two' } } });
+  assert.deepEqual(parseConfig(near), JSON.parse(near));
+});
+
 test('claim 8: a unique key is accepted and every decoded duplicate is refused', () => {
   assert.equal(parseConfig('{"schemaVersion":1,"security":{"exclude":[]}}').schemaVersion, 1);
   for (const text of [

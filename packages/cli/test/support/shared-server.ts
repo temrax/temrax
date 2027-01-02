@@ -47,7 +47,6 @@ export function sharedResult(landed: string, changes: Partial<SharedResult> = {}
     head: id(landed),
     tree: id('f'),
     verify: '5'.repeat(64),
-    check: 'tests',
     request: null,
     criteria: {
       test: 1,

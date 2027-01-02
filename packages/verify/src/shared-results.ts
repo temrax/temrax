@@ -7,6 +7,7 @@ import {
   parseSharedResult,
   type SharedResult,
 } from '@temrax/schema/governance';
+import { sharedResultRef } from '@temrax/schema/config';
 import { sha256 } from './canonical.ts';
 import {
   addToStore,
@@ -19,7 +20,7 @@ import type { GitRepository } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** On the server, and in a clone the copy of what the server had when it was last asked. */
-export const sharedResultRef = 'refs/temrax/shared';
+export { sharedResultRef };
 const message = 'temrax shared-result';
 const broken = 'governance_store_broken';
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

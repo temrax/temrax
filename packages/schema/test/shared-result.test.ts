@@ -26,7 +26,6 @@ const example: SharedResult = {
   head: id('3'),
   tree: id('4'),
   verify: '5'.repeat(64),
-  check: 'tests',
   request: null,
   criteria,
   temrax: '2.0.0',
@@ -41,8 +40,8 @@ test('a shared result is read exactly, from a fast-forward, a squash, a review a
   for (const valid of [
     example,
     { ...example, head: example.landed },
-    { ...example, check: 'tests + review', request: true },
-    { ...example, check: 'tests + review', request: false },
+    { ...example, request: true },
+    { ...example, request: false },
     { ...example, criteria: none },
     { ...example, temrax: '2.0.0-rc.1' },
   ])
@@ -57,7 +56,7 @@ test('a shared result has no room for a name, a path, a text or a word of its ow
     { verdict: 'Verified' },
     { criteria: { ...criteria, names: ['empty-order'] } },
     { temrax: '2.0.0 on a laptop' },
-    { check: 'checked by me' },
+    { check: 'tests' },
     { request: 'yes' },
   ])
     refused({ ...example, ...extra });
@@ -70,8 +69,6 @@ test('counts that contradict each other, other lengths and other bytes are refus
     { base: example.landed },
     { tree: 'a'.repeat(64) },
     { verify: id('5') },
-    { check: 'tests + review' },
-    { request: true },
     { criteria: { ...criteria, none: true } },
     { criteria: { ...criteria, changed: 6 } },
     { criteria: { ...criteria, open: -1 } },

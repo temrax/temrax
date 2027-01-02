@@ -138,7 +138,10 @@ export async function exchangeSharedResults(
   try {
     // The project's tests may have written settings that start a program, as for every other fetch.
     if ((await untrustedConfigurationKeys(repo)).length > 0) return 'local';
-    const confirmedTip = (await readSharedCopy(repo)).tip;
+    const copy = await readSharedCopy(repo);
+    // Something else stands under this name here. It is not ours to replace.
+    if (copy.tip === null && copy.unreadable) return 'local';
+    const confirmedTip = copy.tip;
     return await withBareRoom(host, repo, objectFormat, async (room) => {
       const inRoom = { repository: room, git: repo.git };
       const call = (...command: string[]) =>
@@ -205,7 +208,6 @@ export function sharedResultOf(landed: string, proof: DeliveryProof): SharedResu
     landed,
     ...subject,
     verify,
-    check: review === null ? 'tests' : 'tests + review',
     request: review === null ? null : review.request,
     criteria: {
       test: count((item) => item.by === 'test'),
@@ -237,17 +239,17 @@ export async function sharedFrom(repo: GitRepository, base: string): Promise<boo
 
 const plural = (count: number, one: string, more: string) => `${count} ${count === 1 ? one : more}`;
 
-function measured({ criteria, check }: SharedResult): string {
-  const { test, check: checks, file, open, dropped, changed } = criteria;
-  const proven = test + checks + file;
+function measured({ criteria, request }: SharedResult): string {
+  const { test, check, file, open, dropped, changed } = criteria;
+  const proven = test + check + file;
   const by = [
     ...(test
       ? [`${test === proven ? '' : `${test} `}checked by ${test === 1 ? 'a test' : 'tests'}`]
       : []),
-    ...(checks ? [`${checks === proven ? '' : `${checks} `}checked by a command`] : []),
+    ...(check ? [`${check === proven ? '' : `${check} `}checked by a command`] : []),
     ...(file ? [`${file === proven ? '' : `${file} `}checked by lines in files`] : []),
   ].join(', ');
-  const review = check === 'tests + review' ? ', reviewed by a second model' : '';
+  const review = request === null ? '' : ', reviewed by a second model';
   const notes = [
     ...(dropped ? [`${dropped} dropped`] : []),
     ...(changed ? [plural(changed, 'expected value changed', 'expected values changed')] : []),

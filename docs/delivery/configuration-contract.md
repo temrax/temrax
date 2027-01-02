@@ -83,7 +83,7 @@ Everybody who can read the repository can then read the results. Each landed cha
 small record to `refs/temrax/shared` on the project's own Git server:
 
 - the landed commit, its base, the tested commit and its files as Git names them
-- the digest of the verification, and whether a review was required and read the request
+- the digest of the verification, and whether a required review read the request
 - how many criteria were proven by a test, a command or a line in a file, and how many are
   open, dropped, changed or unreadable
 - the version of Temrax
@@ -108,7 +108,8 @@ A shared result is a report. Everybody who may push can write or remove one. It 
 and no review, counts in no figure, and starts no merge. No shared result says nothing about
 whether a change was checked. If a damaged record keeps results from being read, delete the ref
 with `git push origin --delete refs/temrax/shared`. The next `temrax observe --fetch` on each
-computer shares its newest results again.
+computer shares its newest results again. Temrax refuses the switch when another setting uses
+this ref, and leaves a ref of this name alone that holds something else.
 
 Update every copy of Temrax that reads this configuration first. Versions before 2.0.0 stop
 with `unsupported_version`.

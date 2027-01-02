@@ -313,7 +313,6 @@ export interface SharedResult {
   readonly head: string;
   readonly tree: string;
   readonly verify: string;
-  readonly check: 'tests' | 'tests + review';
   /** Whether the required review read the request. Null when no review was required. */
   readonly request: boolean | null;
   readonly criteria: {

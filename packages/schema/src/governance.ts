@@ -499,9 +499,8 @@ export function parseSharedResult(text: string): SharedResult {
   readSchemaVersion(document, [1], refuse);
   invalidUnless(sharedResultSchema(document));
   const shared: SharedResult = JSON.parse(text);
-  const { landed, base, head, tree, check, request, criteria } = shared;
+  const { landed, base, head, tree, criteria } = shared;
   invalidUnless([base, head, tree].every((id) => id.length === landed.length) && base !== landed);
-  invalidUnless((check === 'tests') === (request === null));
   const active = criteria.test + criteria.check + criteria.file + criteria.open;
   invalidUnless(!criteria.none || active === 0);
   invalidUnless(criteria.changed <= active + criteria.dropped);

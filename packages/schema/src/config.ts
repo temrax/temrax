@@ -234,6 +234,9 @@ export function refsCollide(left: string, right: string): boolean {
   return left === right || left.startsWith(right + '/') || right.startsWith(left + '/');
 }
 
+/** Where a project shares the results of its landed changes. */
+export const sharedResultRef = 'refs/temrax/shared';
+
 // Checked where a layer states the refs; the effective result states all of them.
 function checkEvidenceRefs(layer: ConfigLayer): void {
   if (!fromVersion4(layer)) return;
@@ -249,6 +252,19 @@ function checkEvidenceRefs(layer: ConfigLayer): void {
     for (const other of refs.slice(index + 1))
       if (refsCollide(ref, other)) throw new ConfigRefusal('invalid_document');
   }
+  if (
+    fromVersion12(layer) &&
+    layer.observation?.shareResults &&
+    refs.some((ref) => refsCollide(ref, sharedResultRef))
+  )
+    throw new ConfigRefusal(
+      'invalid_document',
+      undefined,
+      issue(
+        'observation.shareResults',
+        `needs the ref ${sharedResultRef}, which this configuration uses for something else`,
+      ),
+    );
 }
 
 function checkSectionSemantics(layer: ConfigLayer): void {
@@ -497,7 +513,11 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
     throw new ConfigRefusal('invalid_document');
   // The queue of a team publishes its own records.
   if (fromVersion12(layer) && layer.observation?.shareResults)
-    throw new ConfigRefusal('invalid_document');
+    throw new ConfigRefusal(
+      'invalid_document',
+      undefined,
+      issue('observation.shareResults', 'works in a single-user project only'),
+    );
   if (fromVersion10(layer) && layer.teamCheck !== undefined)
     throw new ConfigRefusal('team_check_mode_conflict');
   const levels = [

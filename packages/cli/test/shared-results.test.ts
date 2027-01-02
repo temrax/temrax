@@ -196,6 +196,27 @@ test('a checkout whose settings start a program asks no server', async (t) => {
   assert.deepEqual(server.calls, []);
 });
 
+test('a ref of that name with something else in it stays as it is, here and on the server', async (t) => {
+  const { server, clone, exchange } = world(t);
+  const stranger = (folder: string) => {
+    const tree = git(folder, ['mktree'], '');
+    const who = ['-c', 'user.name=Somebody', '-c', 'user.email=somebody@example.invalid'];
+    const commit = git(folder, [...who, 'commit-tree', tree, '-m', 'Our own notes']);
+    git(folder, ['update-ref', sharedResultRef, commit]);
+    return commit;
+  };
+  const lea = clone('lea');
+  const here = stranger(lea.repository);
+  assert.equal(await exchange(lea, [sharedResult('1')]), 'local');
+  assert.deepEqual(server.calls, []);
+  assert.equal(git(lea.repository, ['rev-parse', sharedResultRef]), here);
+  const there = stranger(server.bare);
+  const eva = clone('eva');
+  assert.equal(await exchange(eva, [sharedResult('1')]), 'unreadable');
+  assert.equal(git(server.bare, ['rev-parse', sharedResultRef]), there);
+  assert.equal((await readSharedResults(eva)).tip, null);
+});
+
 test('a computer that cannot prepare the exchange answers, and nothing is thrown at a delivery', async (t) => {
   const { host, server, clone } = world(t);
   const lea = clone('lea');
@@ -263,13 +284,13 @@ test('the sentence says who reported it, and a missing result is no verdict', ()
     '1111111, the newest change on main, was reported as Verified by the computer that delivered it: 4 of 4 criteria, checked by tests; 1 dropped; 2 expected values changed. It was not checked again here.',
   );
   assert.match(
-    said({ criteria: { ...criteria, check: 1, file: 2 }, check: 'tests + review', request: true }),
+    said({ criteria: { ...criteria, check: 1, file: 2 }, request: true }),
     /: 4 of 4 criteria, 1 checked by a test, 1 checked by a command, 2 checked by lines in files, reviewed by a second model\. It was/u,
   );
   for (const [changes, why] of [
     [{ criteria: { ...criteria, test: 3, open: 1 } }, '3 of 4 criteria, checked by tests.'],
     [{ criteria: { ...criteria, test: 0, none: true } }, 'it names no criterion.'],
-    [{ check: 'tests + review', request: false }, 'the review did not see the request.'],
+    [{ request: false }, 'the review did not see the request.'],
   ] as const) {
     const sentence = said(changes);
     assert.match(sentence, /^1111111, the newest change on main: checks passed, proof open, as /u);
