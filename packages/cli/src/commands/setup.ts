@@ -23,7 +23,6 @@ import {
 } from '../init-advice.ts';
 import { CTEST_SCRIPT } from '../presets/cpp.ts';
 import {
-  combinedExamples,
   findProjects,
   isBazelTest,
   type FoundProject,
@@ -645,17 +644,15 @@ export function recognizedCommands(
       retainedCombinedNote = `${MARKERLESS_COMBINED_NOTE_PREFIX}add a Python project file (${PYTHON_PROJECT_FILES}), or delete temrax.config.json (if you have no custom settings to keep) and run: ${combinedLine}.`;
     }
     for (const [index, { folder, file }] of markerlessPython.entries()) {
-      const combined = index === 0 && !keepsBuiltIn && combinedLine !== null;
-      const item = {
+      refusedNotRun.push({
         technology: 'Python',
         folder,
         file,
-        reason: combined
-          ? `has Python test files without a Python project file (${PYTHON_PROJECT_FILES}). To include these tests with the configured suites, add a Python project file, or delete temrax.config.json (if you have no custom settings to keep) and run: ${combinedLine}`
-          : `has Python test files without a Python project file (${PYTHON_PROJECT_FILES})`,
-      };
-      if (combined) combinedExamples.add(item);
-      refusedNotRun.push(item);
+        reason:
+          index === 0 && !keepsBuiltIn && combinedLine !== null
+            ? `has Python test files without a Python project file (${PYTHON_PROJECT_FILES}). To include these tests with the configured suites, add a Python project file, or delete temrax.config.json (if you have no custom settings to keep) and run: ${combinedLine}`
+            : `has Python test files without a Python project file (${PYTHON_PROJECT_FILES})`,
+      });
     }
   }
   const notCovered = others.map(({ project }) => ({

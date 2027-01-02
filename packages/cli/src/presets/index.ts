@@ -170,15 +170,17 @@ export function inFolder(text: string, folder: string): string {
   return said + text.slice(from);
 }
 
-/** Setup assembled these examples from the covered commands and the missing suite. */
-export const combinedExamples = new WeakSet<TestsNotRun>();
-
 /** A complete init command for one omitted suite would replace the planned checks.
  * Keep the preparation steps and option lists that explain how to combine suites. */
 export function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
   const { reason } = item;
-  if (combinedExamples.has(item)) return item;
-  if (/every suite in one setup|keep all other project commands/u.test(reason)) return item;
+  // These notices name every planned suite, or ask for it.
+  if (
+    /every suite in one setup|keep all other project commands|these tests with the configured suites/u.test(
+      reason,
+    )
+  )
+    return item;
   let from = 0;
   let kept = '';
   for (const match of reason.matchAll(/(?:\btemrax init )?(?=--test-[a-z]+ )/gu)) {
