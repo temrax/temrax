@@ -429,6 +429,19 @@ temrax init --test-command "mvn --batch-mode verify" \
   --test-reports "**/target/surefire-reports/TEST-*.xml"
 ```
 
+To keep everything that runs and only add a command, put `--add` before it. The command goes behind
+the saved ones in `temrax.config.json` or, in a project without a configuration, behind the ones of
+the automatic setup. All other settings stay, and a command that is already there is not added twice. The same command
+with another report or format is refused, because one entry names all its reports:
+
+```sh
+temrax init --add --test-command "mix test" \
+  --test-reports "_build/test/**/test-junit-report.xml" --test-folder api
+```
+
+`--add` needs a list of commands to extend. It refuses a project that keeps the Node or Python
+adapter and a team setup, and changes nothing there.
+
 After setup, the terminal and the JSON result show the first 20 entries across `notCovered` and
 `notRun`, in that order. When more remain, `omitted` gives their count. Use `temrax init --json`
 to get both lists in full on stdout without terminal notes. You can repeat this on the same

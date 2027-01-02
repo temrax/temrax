@@ -98,7 +98,7 @@ function identifier(text: string): string {
   return /^(?:|con|prn|aux|nul|com\d|lpt\d)$/u.test(name) ? 'tests' : name;
 }
 
-function unused(name: string, commands: readonly TestCommandConfig[]): string {
+export function unused(name: string, commands: readonly TestCommandConfig[]): string {
   const taken = new Set(commands.map((command) => command.name));
   let free = name;
   for (let count = 2; taken.has(free); count += 1) free = `${name}-${count}`;
