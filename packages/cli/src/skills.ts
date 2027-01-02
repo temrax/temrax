@@ -248,6 +248,14 @@ const spec = [
     ' It notes whose work this is, so that its cost has\na name. Without a local copy use `npx temrax`. If it answers `not_marked`, follow its hint once.\nThen go on, whatever it answers.',
     ' Without a local copy\nuse `npx temrax`. On `not_marked`, follow its hint once. Always go on.',
   ],
+  [
+    'Then run\n   `temrax observe session --role architect --pull-request <number>` with its number,',
+    'On GitHub, run\n   `temrax observe session --role architect --pull-request <number>` with its number,',
+  ],
+  [
+    'Next is DEFINE\n   for the first open milestone.',
+    'Tell the user the next step in a fresh conversation is `/temrax-define M1` (the first open\n   milestone).',
+  ],
 ].reduce((text, [before, after]) => text.replace(before!, after!), spec164);
 
 const spec120 = spec162.replace(
@@ -308,12 +316,28 @@ const define = beforeAcceptance
     'Otherwise open the draft pull\n   request of the first package with it (after the empty order commit);',
   )
   .replace(
+    'Each time this pull request is open or\n   changed, run `temrax observe session --role architect --pull-request <number>`',
+    'On GitHub, each time this pull request is open or\n   changed, run `temrax observe session --role architect --pull-request <number>`',
+  )
+  .replace(
     'Look at\nthe open pull requests first.',
     'Look at\nthe open pull requests first (on another Git server, pushed branches).',
   )
   .replace(
+    'If the code shows two\nresults that can be used separately,',
+    'Make the empty order commit first, then write into the plan (never `git stash`). If the code shows two\nresults that can be used separately,',
+  )
+  .replace(
+    'On a Git server other than GitHub the message of the first, empty commit takes the place of the\ndraft. Push the branch.',
+    'On a Git server other than GitHub the message of the first, empty commit takes the place of the\ndraft. Result names start with a-z and use only a-z, 0-9, - or _ (1-64 characters, no dots). Push the branch.',
+  )
+  .replace(
     'the refusal with its reason and the\nnearest valid case.',
     'the refusal with its reason and the\nnearest valid case. A stand-in for a server refuses in the test what the real one refuses.',
+  )
+  .replace(
+    'Each time the\ndraft is open or changed, run\n`temrax observe session --role architect --pull-request <number>`',
+    'On GitHub, each time the\ndraft is open or changed, run\n`temrax observe session --role architect --pull-request <number>`',
   )
   .replace(
     'Show the draft and stop.\nIf you planned this change as `architect` and now build it yourself, first run `temrax observe session --role implementer`.',
@@ -435,11 +459,11 @@ The default branch overrules the plan.`,
 const ship = `# SHIP: delivery
 
 Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
-Fetch target remote if any (unreachable: refresh before delivery/acceptance). Start from newest \`<remote>/<default>\` or local default; update only this delivery's clean worktree (dirty/other: stop).
+Offline remote: refresh before delivery/acceptance.
 
 ## M2
 
-From newest default branch: inspect only \`docs/plan/M2.md\` IDs, boxes, authors.
+Read IDs, boxes, authors via \`git grep -hE "^(### |- \\[)" <base> -- docs/plan/M2.md\` (\`<remote>/<default>\` or local); keep \`M2.md\` closed until played.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -456,16 +480,17 @@ Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
 Per condition: steps, expected, actual (holds, does not hold, could not be played).
 Now open the plan. Name exclusions. Only owners drop requirements.
 Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
-Failures and unplayed cases block acceptance. When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
+Failures and unplayed cases block acceptance; end with next command (e.g. \`/temrax-define <ID>\`). User-only check: say what to inspect and answer in \`/temrax-ship M2\`.
+When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
 Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
-Run \`temrax observe session --role implementer\` (\`--pull-request <number>\` once open). Follow \`not_marked\` once. Continue.
+Run \`temrax observe session --role implementer\` (GitHub: \`--pull-request <number>\` once open). Follow \`not_marked\` once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
-If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first and continue.
+Continue existing pull requests; complete missing DEFINE/QA first and continue.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
-Read from it (or PR): package, milestone, shared rules, decisions, sources. Tick only its box: \`- [x] delivered: <provider>\`.
+Read package, milestone, shared rules, decisions, sources; tick only \`- [x] delivered: <provider>\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
 \`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`).
@@ -482,7 +507,7 @@ Confirm that the pull request has merged before reporting delivery.
 In Antigravity, or in any other sandbox, run this after the merge with the repository
 root as working directory: \`temrax observe\`. On GitHub run
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
-Follow \`deliver\`'s \`next\` commands for default branch, worktree (unless client-owned). After the last package report M2 unfinished.
+Follow \`deliver\`'s \`next\` commands (unless client-owned). After the last package report M2 unfinished.
 Always say: \`/temrax-ship M2\` in another provider's fresh session.
 Single provider? Fresh session, record "same provider".`;
 
