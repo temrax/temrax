@@ -46,12 +46,12 @@ signals a Python project.
 
 ## Where each file lives
 
-| File                                      | Written by                     | Purpose and history rule                                                                                 |
-| ----------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `docs/plan/SOURCE.md`, `SOURCE-2.md`, ... | `temrax-spec`                  | Pasted text, verbatim. Never overwrite it. Number later inputs and link files already in the repository. |
-| `docs/plan/PLAN.md`                       | `temrax-spec`                  | Outcome, contexts, milestones (`M1`..`Mn`), decisions, `Already there` and `Remainder`. No live status.  |
-| `docs/plan/M<n>.md`                       | `temrax-define`, `temrax-ship` | One file per milestone. Each delivery ticks its own package `- [x] delivered` in the same change.        |
-| `docs/plan/M<n>-ACCEPTANCE.md`            | `temrax-ship`                  | Independent results by requirement. Keep the original observations when recording a replay.              |
+| File                                      | Written by                     | Purpose and history rule                                                                                      |
+| ----------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `docs/plan/SOURCE.md`, `SOURCE-2.md`, ... | `temrax-spec`                  | Pasted text, verbatim. Never overwrite it. Number later inputs and link files already in the repository.      |
+| `docs/plan/PLAN.md`                       | `temrax-spec`                  | Outcome, contexts, milestones (`M1`..`Mn`), decisions, `Already there` and `Remainder`. No live status.       |
+| `docs/plan/M<n>.md`                       | `temrax-define`, `temrax-ship` | One file per milestone. Each delivery ticks its own package `- [x] delivered: <provider>` in the same change. |
+| `docs/plan/M<n>-ACCEPTANCE.md`            | `temrax-ship`                  | Independent results by requirement. Keep the original observations when recording a replay.                   |
 
 - **Never renumber or reuse IDs.** Pull requests and commits point to `M1` or `M1.1`. A dropped
   milestone keeps its ID with `- Dropped: <reason>`. A dropped package keeps its ID with
@@ -78,7 +78,9 @@ It must work on the desk's tablet. Sign-in is through the school account.
 
 Give `/temrax-spec` the text or path. It writes `docs/plan/PLAN.md` and commits with
 `Criterion none: only the plan`. It opens the `PLAN` pull request on GitHub or pushes the branch
-elsewhere. It reports how many numbered points have a place and waits for your yes before `temrax deliver`.
+elsewhere. It reports how many numbered points have a place, waits for your yes before running the
+project's documented install and build in a new worktree and calling `temrax deliver`, and after
+landing tells you the next step in a fresh conversation is `/temrax-define M1`.
 
 ```markdown
 # Plan: The gear desk lends and takes back equipment without the paper book
@@ -161,7 +163,8 @@ On other Git servers, push the list and land it with `temrax deliver`.
 
 `/temrax-define M1.1` records the refusal and matching valid case and says which existing output,
 interface or data changes for whom. On GitHub it opens a draft when possible. Elsewhere it writes
-the acceptance in the message of the first empty commit and pushes the branch.
+the acceptance in the message of the first empty commit and pushes the branch. It ends by telling
+you the next step in a fresh conversation is `/temrax-ship M1.1`.
 
 `/temrax-ship M1.1` measures each statement of `Check`, refusals included, in the running program.
 To prove absence, send the input through first. Name changes for existing users in the pull request.
@@ -177,12 +180,15 @@ session with a provider that built none of the packages and run `/temrax-ship M1
 only have one provider, say so there in a fresh session, and the record says “same provider”. If the
 builders are unknown, the agent asks you once.
 
-The agent reads the original request, later changes and startup instructions first. It finishes
-its list before opening the plan, code, tests or reports. It records the commit, provider, date,
-number played, steps, expected and observed values and verdicts in `docs/plan/M1-ACCEPTANCE.md`.
-Each failed case becomes a new package in `docs/plan/M1.md` with that case as its `Check`.
-The agent records deliberate exclusions. Dropping a requirement needs your approval. An unplayed
-requirement stays open. Land the plan changes with `Criterion none: only the plan`.
+The agent uses `git grep` to check the milestone headings, boxes and builders. On the first pass it
+reads the request, later changes and startup instructions, lists each requirement and plays the
+cases before opening the full milestone file or commit messages. A replay covers only failed and
+unplayed cases in scope. It records the
+commit, provider, date, number played, steps, expected and observed values and verdicts in
+`docs/plan/M1-ACCEPTANCE.md`. Each failed case becomes a new package in `docs/plan/M1.md` with that
+case as its `Check`. The agent records deliberate exclusions. Dropping a requirement needs your
+approval. An unplayed requirement stays open. When acceptance stops on a failure or a user-only
+check, it ends with the next command. Land the plan changes with `Criterion none: only the plan`.
 
 Once all packages have landed, run `/temrax-ship M1` in a fresh independent session. It finds the
 record and replays only failed and unplayed cases and what the repairs touched. It adds the replay

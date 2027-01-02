@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import { retryWindowsBusy } from '../src/checkout.ts';
 import { workingTreeDifference } from '../src/git.ts';
 
@@ -82,47 +84,44 @@ test('retryWindowsBusy retries only EBUSY on Windows within the bounded schedule
   }
 });
 
-/** Holds `filePath` open with `FileShare.None` in Windows PowerShell for `holdMs`, signalling READY once locked. */
-async function holdExclusively(filePath: string, holdMs: number): Promise<() => Promise<void>> {
+/** Hold a real Windows lock until the test closes the child's input. */
+async function holdExclusively(filePath: string): Promise<() => Promise<void>> {
   const root = process.env['SystemRoot'] ?? 'C:\\Windows';
   const powershell = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = `$s=[System.IO.File]::Open($env:TEMRAX_HOLD_FILE,'Open','ReadWrite','None'); [Console]::Out.WriteLine('READY'); [Console]::Out.Flush(); Start-Sleep -Milliseconds ${holdMs}; $s.Close()`;
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $s = [System.IO.File]::Open($env:TEMRAX_HOLD_FILE, 'Open', 'ReadWrite', 'None')
+    try {
+      [Console]::Out.WriteLine('READY')
+      [Console]::Out.Flush()
+      [void][Console]::In.ReadLine()
+    } finally { $s.Close() }
+  `;
   const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
     env: { ...process.env, TEMRAX_HOLD_FILE: filePath },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: 'pipe',
     windowsHide: true,
+  });
+  const closed = new Promise<number | null>((resolve) => child.once('close', resolve));
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8');
   });
   await new Promise<void>((resolve, reject) => {
     let stdout = '';
-    let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`lock holder did not become ready: ${stderr}`));
-    }, 10_000);
+    child.once('error', reject);
     child.stdout.on('data', (chunk: Buffer) => {
       stdout += chunk.toString('utf8');
-      if (stdout.includes('READY')) {
-        clearTimeout(timer);
-        resolve();
-      }
+      if (stdout.includes('READY')) resolve();
     });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-    });
-    child.once('exit', (code) => {
-      if (!stdout.includes('READY')) {
-        clearTimeout(timer);
+    child.once('close', (code) => {
+      if (!stdout.includes('READY'))
         reject(new Error(`lock holder exited early (${code}): ${stderr}`));
-      }
     });
   });
   return async () => {
-    if (child.exitCode !== null) return;
-    await new Promise<void>((resolve) => {
-      child.once('exit', () => resolve());
-      child.kill();
-      setTimeout(resolve, 2_000);
-    });
+    if (!child.stdin.writableEnded) child.stdin.end();
+    assert.equal(await closed, 0, stderr);
   };
 }
 
@@ -148,23 +147,30 @@ test(
     const head = runGit(['rev-parse', 'HEAD']);
     const target = { repository: repo, git };
 
-    // 1. Brief exclusive hold (180 ms) on a clean file -> retries succeed and checkout is clean.
-    const releaseBrief = await holdExclusively(tracked, 180);
-    try {
-      assert.equal(await workingTreeDifference(target, head), null);
-    } finally {
-      await releaseBrief();
-    }
+    // Only a retry wait may release the brief lock. Wait for the holder to exit
+    // before allowing the next real file read, even on a slow machine.
+    const lockedDifference = async (transient: boolean) => {
+      const release = await holdExclusively(tracked);
+      const waits: number[] = [];
+      const sleep = t.mock.method(timers, 'setTimeout', async (ms: number) => {
+        waits.push(ms);
+        if (transient) await release();
+      });
+      syncBuiltinESMExports();
+      try {
+        return { difference: await workingTreeDifference(target, head), waits };
+      } finally {
+        sleep.mock.restore();
+        syncBuiltinESMExports();
+        await release();
+      }
+    };
+    assert.deepEqual(await lockedDifference(true), { difference: null, waits: [50] });
+    assert.deepEqual(await lockedDifference(false), {
+      difference: 'dirty_tree',
+      waits: [50, 100, 200, 300],
+    });
 
-    // 2. Persistent exclusive hold (30 s) -> retries exhaust and refusal stays `dirty_tree`.
-    const releasePersistent = await holdExclusively(tracked, 30_000);
-    try {
-      assert.equal(await workingTreeDifference(target, head), 'dirty_tree');
-    } finally {
-      await releasePersistent();
-    }
-
-    // 3. Real byte edit still refuses as `dirty_tree`.
     writeFileSync(tracked, 'edited bytes\n');
     assert.equal(await workingTreeDifference(target, head), 'dirty_tree');
   },

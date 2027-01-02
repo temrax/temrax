@@ -300,6 +300,10 @@ configuration version 11, which 1.6.0 and newer versions write.
 When the configured commands are ready, `temrax init` suggests `temrax verify check` first
 and includes the same advice in the JSON field `next`. This runs the commands on the current
 checkout, even with uncommitted setup files. A passing check gives no proof for a delivery.
+After renewing older instructions or skill files, `init` asks you to review and commit the updated
+files on the default branch. When setup is ready, it also suggests `temrax verify check`. If
+`AGENTS.override.md` exists at the repository root without a current copy of the Temrax section,
+the notes warn that it takes precedence over `AGENTS.md` there.
 
 Run `temrax init` again to check the installation or update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
@@ -308,7 +312,7 @@ An instruction section from an earlier version (between `<!-- temrax:start -->` 
 renewed automatically while keeping every surrounding line. Blank lines and blanks at the end of a
 line do not count, so the section stays the one of setup after a Markdown formatter ran over it. A
 section whose words were changed stops setup with `init_conflict`: restore it from Git, or delete it
-from the start mark to the end mark, and run setup again. A different configuration, conflicting
+from the start mark to the end mark, commit the change, and run setup again. A different configuration, conflicting
 settings or uncommitted changes in a file setup wants to write stop it the same way before any file
 changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
 unrelated files do not stop setup; the output notes that only the listed setup files belong in the
@@ -359,14 +363,23 @@ The gate checks the original evidence against the current pull request and merge
 When verification stops delivery, the answer says where, why and what to do next.
 
 - `stage` and `reason`, with `detail` for a stop before the tests ran
-- `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
-  the file with their messages. A type check, a build, a format check and a lint have neither.
-- `commands`: for project commands, `failed` lists tests, `reasons` gives available messages and
-  `reports` names report files. `output` names the log of a failed or blocked command.
+- `failures` and `commands`: For built-in steps, `failures` lists the failed steps, up to 20
+  failed test names per step and cleaned `reasons` when available. If Temrax can save a copy of
+  the report, `details` gives its path. A step without a test report can appear by name alone.
+  For project commands, look under `commands[].failed`, `commands[].reasons` and
+  `commands[].reports`, and `output` for the log of a failed or blocked command.
+
+  Each list of reasons has room for up to 8,000 characters in total. Each message can use up to
+  16 lines and 1,000 characters. Temrax reserves room for up to 400 characters for each of the
+  20 shown failures. A longer line can end in an ellipsis. XML reports with raw terminal colour
+  codes are refused; run tests without colours if a runner writes them.
+
 - `hint` or `detail.hint` tells you what to do next.
 
 A red test step runs once more. When it passes then, the delivery goes on, and the answer names the step
 and the tests that failed first in `retried`. One sentence on standard error says it too.
+When a local record is available for this commit, `temrax deliver` reports how the earlier checks
+ended and names the first failed test if known. This message does not change the verdict.
 
 These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
 sends it anywhere and does not delete it. Look at it before you pass it on. See
@@ -1532,8 +1545,10 @@ of a state folder gives `state_unreadable`. Only `temrax slot reap` inspects hel
 counts steps recorded by `temrax verify`. `doctor` changes no host or distribution setting.
 
 The `procedure` field reports whether the marked instructions in `AGENTS.md` are `current`,
-`changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
-then the working directory. The observation never changes the exit code or rewrites the file.
+`earlier`, `changed`, `missing` or `unreadable`. It uses the verification checkout, then
+`--config-dir`, then the working directory. When `doctor` recognises older Temrax instructions or
+skill files and detects no conflicting edits, it suggests running `temrax init` on the default
+branch. This advice leaves the files and exit code unchanged.
 
 The `recording` field says for each client what `temrax observe` cannot record of its work on this
 computer, and why. It only looks whether the client's session folder exists. The observation never
@@ -1790,7 +1805,9 @@ and `run` default to repository scope. Teams supply `--contract` as a regular UT
 of at most 64 KiB. The record reader rejects an unreadable or invalid contract
 (`contract_unreadable`, `contract_refused`). Git and tool paths must be fully qualified.
 Git defaults to its usual place, `node` to the
-Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
+Node that runs the CLI, and `playwright` is absent unless given. For a Python project without
+`--python`, `verify` resolves `TEMRAX_PYTHON`, an active external `VIRTUAL_ENV`, an ignored
+project virtual environment or an active external `CONDA_PREFIX` automatically. `--evidence`,
 `--exclude` are list options.
 
 **Project tools.** The `node` adapter names the compiler, Prettier and ESLint by their identity in
@@ -1866,7 +1883,7 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    fresh. The gate checks the counted plan and a receipt for each obligation. With `--approval`,
    the stored decisions apply. The output names the verdict, reason, mode,
    whether it blocks, where a blocked run stopped and why admission refused, the counts, each
-   obligation, the failed tests by name with their stored report, a hint with the cure, the recorded
+   obligation, the failed test names, messages and reports when available, a hint with the cure, the recorded
    digest and the green record. Exit 0 unless the result blocks (a run of
    effect level `required` that did not pass): an observing run exits 0 whatever its verdict.
 
@@ -1959,7 +1976,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
 ```
 
 - **What did not land verified**, such as a change whose delivery was refused or whose proof stayed
-  open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
+  open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost summary counts landed changes separately when their proof records an explicit `Criterion none` reason and no other proof requirement is left open. The cost of a verified
   outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
   all-in. `(partial)` beside such an amount means that a call in it has no known price or no token counts.
 - **A verified outcome** is a landed change on the main line that meets all
@@ -1972,8 +1989,10 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
   count as `Verified`; deliveries recorded before the project's first `delivery-proof` record stay
   separate under the earlier rule (while the v4 JSON report's `checked` state and
   `figures.costPerCheckedDelivery` remain current for all deliveries whose required checks passed).
-  `temrax deliver` stores the gate decision and proof record on this computer. In a project with a
-  merge queue the queue's own gate record for the landed commit shows it (`--queue-runs`). A review
+  `temrax deliver` stores the gate decision and proof record on this computer. In a single-user
+  project with no verified outcomes, `observe` can explain that the main line names results missing
+  from the local records. This can happen after deliveries on another computer. In a project with a merge queue the queue's own gate
+  record for the landed commit shows it (`--queue-runs`). A review
   counts only where the project requires one, and the sentence names the level where the records
   show it. After a delivery run `git fetch` first, since `observe` reads the fetched default branch
   of `origin` and uses no network.
@@ -2084,7 +2103,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
      decision record or a later window does, and its usage counts as unattributed, never lost. The
      store keeps every record it once read after the client deletes it (REQ-OBS-020);
    - a recorded folder is compared as text only, by the platform's own path rules: absolute,
-     normalized, trailing separators removed (on Windows `` and `/`, elsewhere only `/`, where a
+     normalized, trailing separators removed (on Windows `\` and `/`, elsewhere only `/`, where a
      backslash belongs to a name), case folded only on Windows and macOS; it is never resolved, so
      a recorded network share is never reached, and never written;
    - router results (`result.json`) below each `--router-results` folder: a result is journaled
@@ -2132,10 +2151,11 @@ collector's status), `emitted` (inbox outcomes, and in `known` the events that t
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
-stored, a result or job record waiting for its delivery; `none` when there is none), and, only with `--measurement-line <delivery>`,
-`measurementLine`: the delivery's line from the report (REQ-OBS-019; figures, states and
-identifiers only, `null` for a delivery the report does not hold). Without the option no line is
-produced. Exit 0 when the collector
+stored, a result or job record waiting for its delivery; `none` when there is none), and, with
+`--measurement-line <delivery>` when enabled (`"observation": { "measurementLine": true }` from
+configuration version 7 on; default `false`), `measurementLine`: the delivery's line from the
+report (REQ-OBS-019; figures, states and identifiers only, `null` for a delivery the report does
+not hold). Without the option or when disabled, the field is omitted. Exit 0 when the collector
 collected and the report was written; 1 when the collector did not collect (busy, broken journal),
 the report then shows what the journal held; 3 for a refused command line or configuration.
 
