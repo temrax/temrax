@@ -1080,6 +1080,71 @@ test('a plan needed no implementer, unless work was left out of the change', () 
   assert.deepEqual(seen(['TOY.1'], leftOut), unrecorded);
 });
 
+test('a plan with an untied attribution gap before landing is partial, while a later gap leaves it complete', () => {
+  const check = (gap: ObserverEvent | null) => {
+    const { measurements, analysis, ...rest } = view(gap ? [gap] : []);
+    const planned = [...measurements].map(
+      ([id, item]) =>
+        [
+          id,
+          item.delivery === 'TOY.1' && item.part === 'worker'
+            ? { ...item, part: 'architect' as const, role: 'architect' }
+            : item,
+        ] as const,
+    );
+    const complete = analysis.deliveries.map((item) => ({
+      ...item,
+      coverage: { ...item.coverage, complete: true },
+    }));
+    const outcome = costModel(
+      {
+        ...rest,
+        analysis: { ...analysis, deliveries: complete },
+        measurements: new Map(planned),
+      },
+      new Map(),
+      new Set(['TOY.1']),
+    ).outcomes[0]!;
+    return {
+      complete: outcome.complete,
+      implementer: outcome.implementer,
+      missing: outcome.missing,
+      costMax: outcome.cost.max,
+      openImplementer: page.openRoles(outcome).includes('implementer'),
+    };
+  };
+  const clean = check(null);
+  assert.equal(clean.complete, true);
+  assert.equal(clean.implementer, 'unused');
+  assert.deepEqual(clean.missing, {});
+  assert.equal(clean.openImplementer, false);
+
+  // Unattributed attribution/missing_source gap before/at landing marks the plan partial without losing cost.
+  const untiedBefore = event(
+    'gap',
+    { dimension: 'attribution', reason: 'missing_source', records: 1 },
+    { adapter: 'architect-window', context: {}, at: '2026-01-01T00:00:00Z' },
+  );
+  const partial = check(untiedBefore);
+  assert.equal(partial.complete, false);
+  assert.equal(partial.implementer, null);
+  assert.equal(partial.missing['attribution/missing_source'], 1);
+  assert.equal(partial.openImplementer, true);
+  assert.equal(partial.costMax, clean.costMax);
+
+  // Valid twin: an untied attribution gap strictly after the plan landed leaves the plan complete.
+  const untiedAfter = event(
+    'gap',
+    { dimension: 'attribution', reason: 'missing_source', records: 1 },
+    { adapter: 'architect-window', context: {}, at: '2099-01-01T00:00:00Z' },
+  );
+  const later = check(untiedAfter);
+  assert.equal(later.complete, true);
+  assert.equal(later.implementer, 'unused');
+  assert.deepEqual(later.missing, {});
+  assert.equal(later.costMax, clean.costMax);
+});
+
 test('speed and reviews count only what is known, and a change has the same time on both sides', () => {
   const { report, ...rest } = view();
   const [reviewed, , unreviewed] = costModel({ report, ...rest }).outcomes as Outcome[];

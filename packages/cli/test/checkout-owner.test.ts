@@ -30,6 +30,7 @@ import { executionDefaults, slotStateLocation } from '@temrax/core/execution';
 import { slotJobRoot, type Slots } from '@temrax/slots';
 import {
   HelperFailure,
+  helperStore,
   identityProbe,
   provisionCurrentHelper,
   withFolderChecks,
@@ -74,6 +75,7 @@ for (const scenario of [
   'owner check timeout',
   'invalid answer',
   'incomplete folder check',
+  'owner set denied',
   'policy block',
 ]) {
   test(
@@ -150,6 +152,21 @@ for (const scenario of [
             evidence: 'not_queried',
             policy: null,
           });
+        if (scenario === 'owner set denied')
+          throw new HelperFailure({
+            outcome: 'helper_start_failed',
+            cause: {
+              call: 'owner-set',
+              executable: 'icacls.exe',
+              code: null,
+              errno: null,
+              status: 5,
+              signal: null,
+              detail: 'Access is denied.',
+            },
+            evidence: 'not_queried',
+            policy: null,
+          });
         if (scenario === 'invalid answer')
           return { status: 0, stdout: 'unknown', stderr: '', signal: null };
         return {
@@ -169,14 +186,19 @@ for (const scenario of [
             message: 'Windows policy blocked the verification helper.',
           });
         } else {
+          const asked = scenario === 'owner check timeout' ? 'C:\\helpers' : helperStore();
+          const advice =
+            'Run the command once more to rule out a one-off failure; if it ends the same way, run temrax doctor.';
           await assert.rejects(
             own(repository, () => assert.fail('unexpected verification')),
             {
               code: 'helper_start_failed',
               message:
-                scenario === 'invalid answer' || scenario === 'incomplete folder check'
-                  ? 'The Windows helper did not return a usable answer. Run the command again.'
-                  : 'The Windows helper did not answer in time. Run the command again.',
+                scenario === 'invalid answer' ||
+                scenario === 'incomplete folder check' ||
+                scenario === 'owner set denied'
+                  ? `The Windows helper did not return a usable answer for ${asked}. ${advice}`
+                  : `The Windows helper did not answer in time for ${asked}. ${advice}`,
             },
           );
         }
@@ -189,7 +211,8 @@ for (const scenario of [
 }
 
 const onlyWindows = { skip: process.platform !== 'win32' };
-const helperTimeout = 'The Windows helper did not answer in time. Run the command again.';
+const helperTimeout = () =>
+  `The Windows helper did not answer in time for ${helperStore()}. Run the command once more to rule out a one-off failure; if it ends the same way, run temrax doctor.`;
 const unexpectedVerification = () => assert.fail('unexpected verification');
 
 test('Windows checkout: the storage reader timed out', onlyWindows, async (t) => {
@@ -201,7 +224,7 @@ test('Windows checkout: the storage reader timed out', onlyWindows, async (t) =>
     withFolderChecks(() => own(path, unexpectedVerification)),
     {
       code: 'helper_start_failed',
-      message: helperTimeout,
+      message: helperTimeout(),
     },
   );
 });

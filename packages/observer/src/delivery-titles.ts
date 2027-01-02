@@ -59,8 +59,10 @@ function* headings(file: string) {
       delivered = undefined;
       continue;
     }
-    const tick = /^ {0,3}-[ \t]+\[([ xX])\][ \t]+(delivered|dropped:.*)[ \t]*$/u.exec(line);
-    if (tick) delivered = delivered === undefined && tick[1] !== ' ' && tick[2] === 'delivered';
+    const tick =
+      /^ {0,3}-[ \t]+\[([ xX])\][ \t]+(delivered(?::[ \t]*\S.*)?|dropped:.*)[ \t]*$/u.exec(line);
+    if (tick)
+      delivered = delivered === undefined && tick[1] !== ' ' && tick[2]!.startsWith('delivered');
   }
   if (heading) yield { heading, delivered };
 }
