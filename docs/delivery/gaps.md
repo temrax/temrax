@@ -202,7 +202,19 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   while the supported tests are configured. A script listed without a command of its own can
   still run through another script. Check the calls in `package.json` before adding another run.
   Check where the package manager is installed (see the exceptions above). Install the tools
-  each selected command needs, including browsers for browser tests. See
+  each selected command needs, including browsers for browser tests. If a single file is deleted
+  in a linked worktree inside another checkout and code loads it with `require` via a subpath
+  under the package, Node falls through to the copy in the outer checkout and Temrax cannot detect
+  that (this does not happen with `"exports"`, with `import`, or with a worktree outside the outer
+  checkout). If no manifest declares a workspace package and its entry file is missing here, Node
+  can still load it from a checkout above. An optional peer dependency that is absent here can
+  still come from a checkout above if a test imports it. With `injectWorkspacePackages` and
+  `enableGlobalVirtualStore` together, pnpm 11.9 can give two worktrees the same copy of a
+  package; turn off the global virtual store and reinstall in each worktree with
+  `pnpm install --config.enableGlobalVirtualStore=false --force`. Temrax can miss a nested
+  workspace if another option with a separate value comes before `--prefix`, `--dir`, or `-C`. A
+  pnpm link to an unrelated package in a parent folder can stop a private app of the same name;
+  remove the package of the same name from that parent folder. See
   [JavaScript and TypeScript](../technologies/javascript.md) and
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
