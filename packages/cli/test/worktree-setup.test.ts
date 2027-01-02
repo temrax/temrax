@@ -103,12 +103,15 @@ test('a red test that cannot load an unbuilt package of the workspace says to bu
   const world = commandWorld(
     t,
     {
-      '.gitignore': 'target/\n.temrax/\ndist/\n',
+      '.gitignore': 'target/\n.temrax/\ndist/\nnode_modules/\n',
       'plan.json': JSON.stringify({ write: { 'target/result.xml': report }, exit: 1 }),
       ...workspace({ exports: './dist/index.js' }),
     },
     configuration([command()]),
   );
+  const scope = join(world.repository, 'node_modules', '@studio');
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(join(world.repository, 'packages', 'quotes'), join(scope, 'quotes'), 'junction');
   const args = ['--repository', world.repository, '--git', gitPath()];
   const said = /"@studio\/quotes" is not built.*"packages\/quotes\/dist\/index\.js".*build first/u;
   assert.equal(await run(['verify', 'run', ...args, '--base', world.base], world.host), 1);
@@ -194,4 +197,30 @@ test('a missing link or another missing file keeps the words of before', (t) => 
     { exports: '../../dist/outside.js' },
   ])
     assert.equal(installed(t, manifest).hint(VITE), undefined, JSON.stringify(manifest));
+});
+
+test('a name alone counts only while every installation of it is the workspace package', (t) => {
+  const manifest = JSON.stringify({
+    name: '@studio/quotes',
+    version: '0.9.0',
+    main: 'lib/total.cjs',
+  });
+  // Another version under the same name: for one importer, below a dependency, in the store of
+  // pnpm, and in a package of its own beside the workspace.
+  for (const folder of [
+    'packages/prices/node_modules',
+    'node_modules/shop/node_modules',
+    'node_modules/@shop/cart/node_modules/tax/node_modules',
+    'node_modules/.pnpm/@studio+quotes@0.9.0/node_modules',
+    'examples/node_modules',
+  ]) {
+    const { hint, repository } = installed(t, { main: './dist/index.js' });
+    writeFiles(repository, { 'examples/package.json': '{}', 'packages/prices/package.json': '{}' });
+    git(repository, ['add', 'examples', 'packages/prices']);
+    assert.match(hint(VITE) ?? '', /"packages\/quotes\/dist\/index\.js"/u, folder);
+    writeFiles(repository, { [`${folder}/@studio/quotes/package.json`]: manifest });
+    assert.equal(hint(VITE), undefined, folder);
+  }
+  // Without any installation nothing shows which package the tool found.
+  assert.equal(installed(t, { main: './dist/index.js' }, false).hint(VITE), undefined);
 });
