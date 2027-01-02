@@ -29,6 +29,7 @@ import {
   checkoutDifference,
   fileBlobDigest,
   gitBlobDigest,
+  retryWindowsBusy,
   type TreeDifference,
 } from './checkout.ts';
 import { indexBytes, isPlainIndex, stagedTree, untrackedBeside } from './checkout-index.ts';
@@ -389,13 +390,15 @@ function fixedOperand(tail: string, expected: string, bare: boolean) {
 // A quoted write can contain several name=value lines. Consume escaped backslashes
 // in pairs so that a literal backslash followed by n never starts a new entry.
 function* literalReports(line: string, name: string, expect: string, bare: boolean, ph: RegExp[]) {
-  const hasWord = writing.test(line);
+  const writes = writing.test(line);
   const strings = new RegExp(quotedString);
   for (let match: RegExpExecArray | null; (match = strings.exec(line));) {
     const quote = match[1]!;
     const body = match[2]!;
     if (!match[3]) strings.lastIndex = match.index + 1;
     if (!body.includes(name)) continue;
+    // In expect(print(x)).toBe("name=value"), only the comparison text is a weak literal.
+    const hasWord = writes && !/\)\s*\.\s*toBe\s*\(\s*$/u.test(line.slice(0, match.index));
     const before = line.slice(Math.max(0, match.index - 3), match.index);
     if (!match[3] && quote !== '`' && !before.endsWith('@') && !before.endsWith(quote + quote))
       continue;
@@ -852,7 +855,7 @@ async function treeDifference(
       async (entry) => {
         const path = join(target.repository, ...entry.path.split('/'));
         try {
-          if (!(await lstat(path)).isDirectory()) dirty = true;
+          if (!(await retryWindowsBusy(() => lstat(path))).isDirectory()) dirty = true;
         } catch {
           dirty = true;
         }
@@ -872,7 +875,7 @@ async function treeDifference(
       const path = join(target.repository, ...entry.path.split('/'));
       let status: Stats;
       try {
-        status = await lstat(path);
+        status = await retryWindowsBusy(() => lstat(path));
       } catch {
         dirty = true;
         return;
@@ -890,7 +893,7 @@ async function treeDifference(
         } else if (status.isFile() && (await allowsTextLinks())) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {
-            const bytes = await readFile(path).catch(() => null);
+            const bytes = await retryWindowsBusy(() => readFile(path)).catch(() => null);
             if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
               dirty = true;
           }
