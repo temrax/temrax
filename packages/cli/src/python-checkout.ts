@@ -50,7 +50,7 @@ function sitePackages(cwd: string, executable: string, env: Environment, tool: s
 // Read only plain path rows. Never execute a hook to find an editable project.
 function sources(site: string) {
   const rows = new Set<string>(),
-    editable = new Map<string, string>();
+    editable = new Map<string, { name: string; topLevel: string }>();
   for (const file of readdirSync(site)) {
     if (file.endsWith('.pth')) {
       for (const row of text(join(site, file)).split(/\r?\n/u)) {
@@ -65,13 +65,13 @@ function sources(site: string) {
         const data = JSON.parse(raw);
         if (data?.dir_info?.editable !== true || !data.url.startsWith('file:///')) continue;
         const path = fileURLToPath(data.url);
-        editable.set(
-          existsSync(path) ? realpathSync.native(path) : resolve(path),
-          file
+        editable.set(existsSync(path) ? realpathSync.native(path) : resolve(path), {
+          topLevel: join(site, file, 'top_level.txt'),
+          name: file
             .replace(/(?:-[^-]+)?\.dist-info$/u, '')
             .toLowerCase()
             .replace(/[-_.]+/gu, '-'),
-        );
+        });
       } catch {
         // Not a local editable.
       }
@@ -97,6 +97,13 @@ function missingPythonFile(here: string, there: string): boolean {
       return entry.name !== '__pycache__' && missingPythonFile(local, join(there, entry.name));
     return entry.isFile() && entry.name.endsWith('.py') && !existsSync(local);
   });
+}
+
+function containsImport(root: string, name: string) {
+  return (
+    directory(join(root, name)) ||
+    lstatSync(join(root, name + '.py'), { throwIfNoEntry: false })?.isFile()
+  );
 }
 
 function differs(git: string, here: string, there: string) {
@@ -149,7 +156,7 @@ export function pythonFolders(
       const tree = trees.find((folder) => inside(folder, path));
       if (tree) return join(root, relative(tree, path));
       for (let dir = path; dir !== dirname(dir); dir = dirname(dir)) {
-        const name = nameAt(dir) || editable.get(dir);
+        const name = nameAt(dir) || editable.get(dir)?.name;
         if (name) {
           const project = projects.get(name);
           return project && join(project, relative(dir, path));
@@ -171,16 +178,20 @@ export function pythonFolders(
       mappedRows.push(row);
       add(here, row);
     }
-    for (const path of editable.keys()) {
+    for (const [path, { topLevel }] of editable) {
       if (mappedRows.some((row) => inside(path, row))) continue;
       const here = mapped(path);
       if (!here || !directory(here)) continue;
       const source = join(here, 'src');
       const other = join(path, 'src');
-      if (!directory(source) || (existsSync(path) && !directory(other))) continue;
-      if (existsSync(join(source, '__init__.py')) || existsSync(join(other, '__init__.py')))
-        continue;
-      add(source, other);
+      if (!directory(source)) continue;
+      const imports = text(topLevel).split(/\r?\n/u);
+      const found = imports.some(
+        (name) =>
+          /^[\p{ID_Start}_]\p{ID_Continue}*$/u.test(name) &&
+          (containsImport(source, name) || (directory(other) && containsImport(other, name))),
+      );
+      if (found) add(source, other);
     }
   } catch {
     // An unknown checkout or layout must not prevent the tests from running.

@@ -79,17 +79,45 @@ test('a pytest launcher uses the editable from its own environment', (t) => {
   assert.deepEqual(planned('pytest'), ['src']);
 });
 
-for (const side of ['here', 'there'])
-  test('a finder skips src when it is a package ' + side, (t) => {
+for (const regular of [false, true])
+  test('a package named src beside an installed library, regular = ' + regular, (t) => {
     const { root, site, dir, planned } = trial(t);
     const other = join(dir, 'other');
+    commitAll(root, {
+      'src/mylib.py': 'value = 7\n',
+      ...(regular ? { 'src/__init__.py': '' } : {}),
+    });
     git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
-    writeFiles(site, { 'water_meter.dist-info/direct_url.json': editable(other) });
-    writeFiles(other, { [moduleFile]: 'value = 1\n' });
-    assert.deepEqual(planned(), ['src']);
-    writeFiles(side === 'here' ? root : other, { 'src/__init__.py': '' });
+    writeFiles(site, {
+      'mylib.py': 'value = 7\n',
+      'water_meter.dist-info/direct_url.json': editable(other),
+      'water_meter.dist-info/top_level.txt': 'src\n',
+    });
+    commitAll(root, { 'src/mylib.py': 'value = 8\n' });
     assert.equal(planned(), undefined);
   });
+
+test('a finder needs an import name under src from the same installation', (t) => {
+  const { root, site, dir, planned } = trial(t);
+  const other = join(dir, 'other');
+  git(root, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD']);
+  commitAll(root, { 'src/wheel_meter.py': 'value = 8\n' });
+  const names = 'water_meter.dist-info/top_level.txt';
+  writeFiles(site, {
+    'water_meter.dist-info/direct_url.json': editable(other),
+    'unrelated.dist-info/top_level.txt': 'water_meter\n',
+  });
+  assert.equal(planned(), undefined);
+  writeFiles(site, { [names]: 'absent\n' });
+  assert.equal(planned(), undefined);
+  writeFiles(site, { [names]: 'absent\r\nwheel_meter\r\n' });
+  assert.deepEqual(planned(), ['src']);
+  writeFiles(other, { 'src/old_meter.py': 'value = 7\n' });
+  writeFiles(site, { [names]: 'old_meter\n' });
+  assert.deepEqual(planned(), ['src']);
+  writeFiles(site, { [names]: 'water_meter\n' });
+  assert.deepEqual(planned(), ['src']);
+});
 
 const projectMarkers = [
   ['none', '', '', false],
@@ -130,7 +158,10 @@ test('finder maps the same project in a separate clone and leaves a stranger alo
   const { root, site, planned, dir } = trial(t);
   const other = join(dir, 'other');
   git(root, ['clone', '--quiet', '--no-local', root, other]);
-  writeFiles(site, { 'water_meter.dist-info/direct_url.json': editable(other) });
+  writeFiles(site, {
+    'water_meter.dist-info/direct_url.json': editable(other),
+    'water_meter.dist-info/top_level.txt': 'water_meter\n',
+  });
   writeFiles(other, { [moduleFile]: 'value = 2\n' });
   assert.deepEqual(planned(), ['src']);
   writeFiles(other, { 'pyproject.toml': '[project]\nname="other"' });
@@ -150,6 +181,7 @@ for (const layout of ['copy', 'gone', 'strict'])
     }
     writeFiles(site, {
       'water_meter-1.0.dist-info/direct_url.json': editable(old),
+      'water_meter-1.0.dist-info/top_level.txt': 'water_meter\n',
       'active.pth': row + '\n',
     });
     assert.deepEqual(planned(), ['src']);
