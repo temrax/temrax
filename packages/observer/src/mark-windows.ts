@@ -417,6 +417,10 @@ async function readAims(repository: string, input: MarkInput) {
     otherForms(commit).find(
       (merge) => merge.delivery !== aim.delivery && before(merge.mergedAt, aim.mergedAt),
     );
+  const earlyNumber = (mark: PlacedMark, merge: Merge) => {
+    const first = begun.get(merge);
+    return first !== undefined && before(mark.at, first);
+  };
   const aimOf = (mark: PlacedMark): Aim => {
     if (mark.elsewhere) return null;
     if (mark.pullRequest != null) {
@@ -426,9 +430,7 @@ async function readAims(repository: string, input: MarkInput) {
       if (!open) return null;
       // A number from before the first commit can be right, since a branch can be written anew. It was a
       // slip when the session then named the change that holds the very commit it stood on.
-      const first = begun.get(open);
-      const early = first !== undefined && before(mark.at, first);
-      return early && corrected(mark) ? null : open;
+      return earlyNumber(mark, open) && corrected(mark) ? null : open;
     }
     const aim = pick(mark.head, mark.at);
     if (aim && aim !== 'past' && rewritten(mark.head, aim)) return null;
@@ -450,7 +452,13 @@ async function readAims(repository: string, input: MarkInput) {
    * has the work says so, too, when only an older head is known.
    */
   const doubtsOf = (mark: PlacedMark, aim: Aim): readonly string[] => {
-    if (mark.elsewhere || mark.pullRequest != null || aim === 'past') return [];
+    if (mark.elsewhere || aim === 'past') return [];
+    if (mark.pullRequest != null) {
+      // The number may be right after a rewrite. Only the commit itself can confirm it here.
+      return aim && earlyNumber(mark, aim) && !landings.get(mark.head)?.merges.includes(aim)
+        ? [aim.delivery]
+        : [];
+    }
     if (aim) {
       // The commit belongs to the pull request, but another head of it landed.
       const older = perhaps.some(({ merge }) => merge === aim) && !explained.has(aim);

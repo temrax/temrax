@@ -133,6 +133,51 @@ for (const history of ['written anew', 'by a new author', 'with a fast clock'] a
     }
   });
 
+test('an early number alone keeps the cost but leaves its attribution in doubt', async (t) => {
+  const repo = toy(t);
+  const main = git(repo.repository, null, 'rev-parse', 'main').trim();
+  const branch = repo.worktree('price', 'toy/price', at('11:00'));
+  repo.commitIn(branch, at('11:20'), 'price.txt', 'one\n', 'TOY.5 Price');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/price', at('11:30'), 'TOY.5 Price (#5)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const note = (head: string, time: string) => ({
+    session: SESSION,
+    worktree: null,
+    head,
+    at: at(time),
+    pullRequest: 5,
+  });
+  const sessions = await readMarkedSessions(repo.repository, {
+    marks: [note(main, '10:05'), note(head, '11:21')],
+    merges,
+    main: MAIN,
+    heads: [{ head, pullRequest: 5 }],
+    roots: new Map(),
+  });
+  assert.deepEqual(
+    sessions.get(stored)?.marks.map(({ aim, doubts }) => [aim?.delivery, doubts]),
+    [
+      ['TOY.5', ['TOY.5']],
+      ['TOY.5', []],
+    ],
+  );
+  const gaps = (time: string) =>
+    markWindows(sessions, {
+      merges,
+      visits: [],
+      stream: 'operational',
+      observedAt: at('12:00'),
+      events: [
+        parseObserverEvent(
+          JSON.stringify({ ...usage(), occurredAt: at(time), context: { session: stored } }),
+        ),
+      ],
+    }).doubts.map(({ context }) => context.delivery);
+  assert.deepEqual(gaps('10:02'), ['TOY.5']);
+  assert.deepEqual(gaps('11:20'), []);
+});
+
 test('an early number that the session corrects on the same commit was a slip', async (t) => {
   const repo = toy(t);
   const branch = repo.worktree('branch', 'toy/branch', at('10:00'));
