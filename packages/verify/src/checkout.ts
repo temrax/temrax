@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { disposableFolder } from '@temrax/supervisor/host';
 import type { GitRepository, TreeEntry } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -27,6 +28,34 @@ function blobHash(size: number, length: number) {
 }
 
 const READ_BYTES = 64 * 1024;
+export const WINDOWS_BUSY_DELAYS_MS = [50, 100, 200, 300] as const;
+
+/**
+ * Retries a read or stat on Windows only when another program briefly holds the file (`EBUSY`).
+ * Never retries missing files, permission errors, content mismatches, or non-Windows platforms.
+ */
+export async function retryWindowsBusy<T>(
+  action: () => Promise<T>,
+  options: {
+    readonly platform?: NodeJS.Platform;
+    readonly delaysMs?: readonly number[];
+    readonly sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<T> {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32') return action();
+  const delays = options.delaysMs ?? WINDOWS_BUSY_DELAYS_MS;
+  const sleep = options.sleep ?? ((ms: number) => delay(ms));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'EBUSY' || attempt >= delays.length)
+        throw error;
+      await sleep(delays[attempt]!);
+    }
+  }
+}
 
 /**
  * Git's blob digest of the raw bytes of a file, as `git hash-object --no-filters` says it, read through
@@ -35,21 +64,23 @@ const READ_BYTES = 64 * 1024;
  */
 export async function fileBlobDigest(path: string, length: number): Promise<string | null> {
   try {
-    await using file = await open(path, 'r');
-    const status = await file.stat();
-    if (!status.isFile()) return null;
-    const hash = blobHash(status.size, length);
-    // One byte more than the file has: a read into no space at all would look like its end.
-    const buffer = Buffer.allocUnsafe(Math.min(status.size + 1, READ_BYTES));
-    let size = 0;
-    for (;;) {
-      const { bytesRead } = await file.read(buffer, 0, buffer.length);
-      if (bytesRead === 0) break;
-      size += bytesRead;
-      if (size > status.size) return null;
-      hash.update(buffer.subarray(0, bytesRead));
-    }
-    return size === status.size ? hash.digest('hex') : null;
+    return await retryWindowsBusy(async () => {
+      await using file = await open(path, 'r');
+      const status = await file.stat();
+      if (!status.isFile()) return null;
+      const hash = blobHash(status.size, length);
+      // One byte more than the file has: a read into no space at all would look like its end.
+      const buffer = Buffer.allocUnsafe(Math.min(status.size + 1, READ_BYTES));
+      let size = 0;
+      for (;;) {
+        const { bytesRead } = await file.read(buffer, 0, buffer.length);
+        if (bytesRead === 0) break;
+        size += bytesRead;
+        if (size > status.size) return null;
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+      return size === status.size ? hash.digest('hex') : null;
+    });
   } catch {
     return null;
   }
