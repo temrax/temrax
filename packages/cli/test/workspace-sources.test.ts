@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -260,11 +261,9 @@ for (const submodule of [false, true]) {
   );
 }
 
-test('a worktree of a pinned submodule cannot supply a workspace member', async (t) => {
-  const { repository, link, check } = shop(t, {
-    'package.json': '{}',
-    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'shared/packages/*'\n",
-  });
+function pinnedPrice(t: TestContext, files: Record<string, string>) {
+  const world = shop(t, files);
+  const { repository } = world;
   const shared = join(repository, 'shared');
   const member = join(shared, 'packages/price');
   mkdirSync(member, { recursive: true });
@@ -282,6 +281,14 @@ test('a worktree of a pinned submodule cannot supply a workspace member', async 
   git(repository, ['add', 'shared', '.gitmodules']);
   git(repository, ['commit', '-qm', 'Pin current price']);
   git(repository, ['submodule', 'absorbgitdirs', '--', 'shared']);
+  return { ...world, member, shared };
+}
+
+test('a worktree of a pinned submodule cannot supply a workspace member', async (t) => {
+  const { repository, link, check, member, shared } = pinnedPrice(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'shared/packages/*'\n",
+  });
   const other = join(repository, '.claude', 'worktrees', 'x');
   git(shared, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD~1']);
   const installed = join(repository, 'node_modules', pkg);
@@ -292,6 +299,41 @@ test('a worktree of a pinned submodule cannot supply a workspace member', async 
   link(installed, member);
   await check();
 });
+
+for (const scheme of ['file', 'link'])
+  test(
+    scheme + ': also selects a pinned local folder outside the workspace patterns',
+    async (t) => {
+      const { root, repository, link, check, member, shared } = pinnedPrice(t, {
+        'package.json': JSON.stringify({
+          dependencies: { [pkg]: scheme + ':shared/packages/price' },
+        }),
+        'pnpm-workspace.yaml': "packages:\n- 'packages/cart'\n",
+        'packages/cart/package.json': '{"name":"cart"}',
+      });
+      const installed = join(repository, 'node_modules', pkg);
+      // A new process has no cached resolution of the previous link.
+      const price = () =>
+        execFileSync(process.execPath, ['-p', 'require("@shop/price")'], {
+          cwd: repository,
+          encoding: 'utf8',
+          windowsHide: true,
+        }).trim();
+      for (const other of [join(root, 'previous'), join(repository, '.claude/worktrees/x')]) {
+        git(shared, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD~1']);
+        link(installed, join(other, 'packages/price'));
+        assert.equal(price(), '18');
+        await assert.rejects(
+          check(),
+          /shop\/price.*outside this checkout\. Give this worktree.*pnpm install/u,
+        );
+        unlinkSync(installed);
+      }
+      link(installed, member);
+      assert.equal(price(), '99');
+      await check();
+    },
+  );
 
 for (const path of ['index.js', 'part.js']) {
   test('the outer checkout refuses a link to a nested worktree member with ' + path, async (t) => {
