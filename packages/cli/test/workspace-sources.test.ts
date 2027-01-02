@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { run } from '../src/cli.ts';
+import { checkWorkspaceSources } from '../src/workspace-sources.ts';
+import { gitPath, makeWorld } from './support/world.ts';
+
+const pkg = '@shop/price';
+function shop(t: TestContext, files: Record<string, string> = {}) {
+  const world = makeWorld(t, {
+    candidateFiles: {
+      '.gitignore': 'node_modules/\n',
+      'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+      'packages/cart/package.json': JSON.stringify({
+        name: 'cart',
+        dependencies: { [pkg]: 'workspace:*' },
+      }),
+      'packages/price/package.json': JSON.stringify({ name: pkg }),
+      ...files,
+    },
+  });
+  const { root, repository } = world;
+  const other = join(root, 'other', 'packages', 'price');
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, 'package.json'), JSON.stringify({ name: pkg }));
+  const link = (from: string, to: string) => {
+    mkdirSync(dirname(from), { recursive: true });
+    symlinkSync(to, from, 'junction');
+  };
+  const check = (folder = repository) =>
+    checkWorkspaceSources({ repository: folder, git: gitPath() });
+  return { ...world, other, link, check };
+}
+
+test('a shared installation must resolve a workspace package inside this checkout', async (t) => {
+  const { root, repository, other, link, check, host, lines } = shop(t);
+  const shared = join(root, 'other', 'node_modules');
+  link(join(shared, pkg), other);
+  link(join(repository, 'node_modules'), shared);
+  await assert.rejects(() => check(), /shop\/price.*other.*npm install/u);
+  const exit = await run(['verify', 'check', '--repository', repository, '--git', gitPath()], host);
+  assert.notEqual(exit, 0);
+  assert.equal(JSON.parse(lines.at(-1)!).refusal, 'workspace_outside_checkout');
+});
+
+test('pnpm checks the importer even with a local root link and an external store', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+  });
+  const modules = join(repository, 'packages/cart/node_modules');
+  link(join(repository, 'node_modules', pkg), join(repository, 'packages/price'));
+  link(join(modules, '.pnpm'), other);
+  link(join(modules, 'chalk'), other);
+  const alias = join(root, 'checkout');
+  link(alias, repository);
+  await check(alias);
+  link(join(modules, pkg), other);
+  await assert.rejects(() => check(alias), /shop\/price.*pnpm install/u);
+});
+
+test('Yarn node_modules with a member and an excluded folder', async (t) => {
+  const { repository, other, link, check } = shop(t, {
+    'package.json': JSON.stringify({
+      packageManager: 'yarn@4.0.0',
+      workspaces: { packages: ['packages/*', '!packages/external'] },
+    }),
+    '.yarnrc.yml': 'nodeLinker: node-modules\n',
+    'packages/external/package.json': '{"name":"elsewhere"}',
+  });
+  link(join(repository, 'node_modules/elsewhere'), other);
+  await check();
+  link(join(repository, 'node_modules', pkg), other);
+  await assert.rejects(() => check(), /shop\/price.*yarn install/u);
+});
+
+test('a non-workspace installation can be shared', async (t) => {
+  const { repository, root, other, link, check } = shop(t, { 'package.json': '{}' });
+  const shared = join(root, 'other', 'node_modules');
+  link(join(shared, pkg), other);
+  link(join(repository, 'node_modules'), shared);
+  await check();
+});
+
+for (const scheme of ['file', 'link'])
+  test(`an explicit ${scheme}: dependency may live elsewhere`, async (t) => {
+    const { repository, other, link, check } = shop(t, {
+      'packages/cart/package.json': JSON.stringify({
+        name: 'cart',
+        dependencies: { [pkg]: scheme + ':../../../other/packages/price' },
+      }),
+    });
+    link(join(repository, 'packages/cart/node_modules', pkg), other);
+    await check();
+  });
+
+test('a member can also import through node_modules between the member and root', async (t) => {
+  const { repository, other, link, check } = shop(t);
+  link(join(repository, 'packages/node_modules', pkg), other);
+  await assert.rejects(check(), /shop\/price.*packages.*npm install/u);
+});

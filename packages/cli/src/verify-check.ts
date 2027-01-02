@@ -40,6 +40,7 @@ import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
+import { checkWorkspaceSources } from './workspace-sources.ts';
 import * as pyEnv from './python-env.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { isInstalledStack } from './stacks.ts';
@@ -804,6 +805,7 @@ export async function verifyCheck(
     throw e;
   }
   const cfg = readWorkingConfig(repository);
+  await checkWorkspaceSources(repo);
   const env = vp.stepEnvironment(host.platform, host.environment, cfg.settings.stack.environment);
   if (!env) refuse('environment_ambiguous', 'step environment variable given twice');
   const tools = parseTools(host, repository, options);
