@@ -104,7 +104,13 @@ import {
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
-import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import {
+  findProjects,
+  inFolder,
+  keepPlannedChecks,
+  notingNotRun,
+  type TestsNotRun,
+} from './presets/index.ts';
 import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
@@ -1072,16 +1078,6 @@ class SetupRefusal extends CliRefusal {
   }
 }
 
-// A project wrapper for an omitted suite would replace the checks that setup just selected.
-function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
-  if (!item.reason.includes('--test-command "./')) return item;
-  return {
-    ...item,
-    reason:
-      'is not part of the automatic setup. Your own command replaces the automatic setup. Check that it runs these tests and every check already planned.',
-  };
-}
-
 function notRunLines(items: readonly TestsNotRun[], refused = false) {
   const locks = items.filter(isLockNotice);
   const lines = items
@@ -1513,12 +1509,7 @@ function replacedSetup(
             ...(found.length > 0 ? [`Temrax also found tests of ${listed(found)}.`] : []),
             'Check that it also runs these tests.',
           ].join(' '),
-    // A reason with a command to copy would offer a second replacement.
-    notRun: left.map((item) =>
-      item.reason.includes('--test-command')
-        ? { ...item, reason: 'is not part of the automatic setup' }
-        : item,
-    ),
+    notRun: left,
   };
 }
 
