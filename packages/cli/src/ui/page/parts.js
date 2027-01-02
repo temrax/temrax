@@ -82,8 +82,11 @@ function note(title, ...children) {
   );
 }
 
+/** The page's state, then what the main line names and this computer has no record of. */
+const standing = () => [...pageState(), DATA.cost?.unrecorded ? muted(DATA.cost.unrecorded) : null];
+
 /** When the page was made and whether its figures are fresh. */
-function standing() {
+function pageState() {
   if (document.documentElement?.dataset?.connection)
     return [muted('Generated ' + utc(DATA.generatedAt) + ' UTC'), setupDay(), undecidableShared()];
   const { state, code: reason, message, lastCollection } = DATA.journal;

@@ -18,6 +18,7 @@ import {
   type ProcessView,
   type SetupDay,
   type UsageMeasurement,
+  unrecordedSentence,
 } from '@temrax/observer';
 import { sumValuations, type Valuation } from '@temrax/pricing';
 import type { ObserverEvent } from '@temrax/schema/observer-event';
@@ -240,6 +241,8 @@ export interface CostModel {
   readonly unfetched: number;
   /** Commits pushed to the main branch without Temrax and without a pull request since the first recorded delivery. */
   readonly directCommits?: number;
+  /** Said where nothing is Verified and the main line names results without a record here. */
+  readonly unrecorded?: string;
   /** Sources whose Git read timed out during collection. */
   readonly timedOut?: readonly string[];
   /** Responses from sessions also marked in other projects that could not be assigned here (0 USD). */
@@ -1264,6 +1267,7 @@ export function costModel(
     startKnown: Number.isFinite(first),
     unfetched: view.unfetched,
     ...(view.directCommits ? { directCommits: view.directCommits } : {}),
+    ...(view.unrecordedResults ? { unrecorded: unrecordedSentence } : {}),
     ...(view.timedOut?.length ? { timedOut: view.timedOut } : {}),
     ...(undecidable > 0 ? { undecidableSharedUsage: undecidable } : {}),
     unbound: unboundCosts(unbound),

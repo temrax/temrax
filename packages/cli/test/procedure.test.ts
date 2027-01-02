@@ -47,8 +47,9 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   assert.match(skill, /Offline remote: refresh before delivery\/acceptance\./u);
   assert.match(
     skill,
-    /List IDs\/boxes\/authors: `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>`\/local\); keep `M2\.md` closed until played\./u,
+    /List IDs\/boxes\/authors: `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>`\/local\); keep `M2\.md` and commit messages closed until played\./u,
   );
+  assert.match(skill, /before opening plans, code, tests, reports, commits\./u);
   assert.match(
     skill,
     /Failures and unplayed cases block acceptance; end with next command \(`\/temrax-define <ID>`\)\. User-only check: say what to inspect and answer in `\/temrax-ship M2`\./u,
