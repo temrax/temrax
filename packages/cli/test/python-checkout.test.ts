@@ -210,13 +210,63 @@ for (const [manager, variable] of [
     },
   );
 
+test('a fixture alone does not change imports, but a project can add its own folder', (t) => {
+  const { root, old, check, direct } = trial(t);
+  direct(old);
+  put(join(old, 'src/water_meter/__init__.py'), 'value = 1');
+  put(
+    join(root, 'conftest.py'),
+    'from pathlib import Path\nimport pytest\n@pytest.fixture\ndef destination(tmp_path: Path):\n    return tmp_path\n',
+  );
+  assert.throws(check, mismatch);
+  put(join(root, 'conftest.py'), 'import site\nsite.addsitedir("lib")\n');
+  check();
+});
+
+test('pytest needs a local import location for the package, not just the tests', (t) => {
+  const { root, old, python, check, direct } = trial(t);
+  direct(old);
+  put(join(old, 'src/water_meter/__init__.py'), 'value = 1');
+  put(join(root, 'pyproject.toml'), project + '[tool.pytest.ini_options]\npythonpath = ["tests"]');
+  assert.throws(check, mismatch);
+  const override = (folder: string) =>
+    checkPythonCheckout(root, python, {}, [...args, '-o', 'pythonpath=' + folder]);
+  override('./src');
+  put(join(root, 'pytest.ini'), '[pytest]\npythonpath = tests ./src\n');
+  check();
+  assert.throws(() => override('tests'), mismatch);
+  override(join(root, 'src'));
+});
+
+test('a test file after pytest is not a project launcher', (t) => {
+  const { root, old, prefix, python, direct } = trial(t);
+  direct(old);
+  put(join(old, 'src/water_meter/__init__.py'), 'value = 1');
+  const env = {
+    UV_PROJECT_ENVIRONMENT: prefix,
+    VIRTUAL_ENV: prefix,
+    HATCH_ENV_TYPE_VIRTUAL_PATH: prefix,
+  };
+  for (const tool of ['python', 'uv', 'poetry', 'hatch']) {
+    const start = tool === 'python' ? ['-m'] : ['run'];
+    const run = () =>
+      checkPythonCheckout(root, python, env, [...start, 'pytest', 'tests/test_cart.py'], tool);
+    assert.throws(run, mismatch, tool);
+    const launcher = tool === 'python' ? [] : ['run', 'python'];
+    checkPythonCheckout(root, python, env, [...launcher, 'scripts/run.py', ...args], tool);
+    direct(root);
+    run();
+    direct(old);
+  }
+});
+
 test('a script, step PYTHONPATH or a root conftest leaves import selection to the project', (t) => {
   const { root, old, python, direct, check } = trial(t);
   direct(old);
   assert.throws(check, mismatch);
   checkPythonCheckout(root, python, {}, ['scripts/run_tests.py']);
   checkPythonCheckout(root, python, { PYTHONPATH: join(root, 'src') });
-  put(join(root, 'conftest.py'), '');
+  put(join(root, 'conftest.py'), 'import sys\nsys.path.insert(0, "src")');
   check();
 });
 

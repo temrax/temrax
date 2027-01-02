@@ -89,11 +89,13 @@ function projects(root: string, tracked: readonly string[]) {
   ];
 }
 
-function localImports(root: string) {
-  return (
-    existsSync(join(root, 'conftest.py')) ||
-    pytestPythonPath((file) => text(join(root, file))).length > 0
-  );
+function localImports(root: string, override?: string) {
+  if (/\b(?:sys|site|path|src)\b/u.test(text(join(root, 'conftest.py')) ?? '')) return;
+  const paths =
+    override === undefined
+      ? pytestPythonPath((file) => text(join(root, file)))
+      : override.split(/\s+/u).filter(Boolean);
+  return paths.map((path) => resolve(root, path));
 }
 
 function location(info: string): { folder: string; editable: boolean } | undefined {
@@ -169,11 +171,17 @@ function recordedModules(info: string) {
   });
 }
 
-function mismatch(root: string, tracked: readonly string[], site: string, files: string[]) {
+function mismatch(
+  root: string,
+  tracked: readonly string[],
+  site: string,
+  files: string[],
+  imports: readonly string[],
+) {
   const src = join(root, 'src');
   const paths = tracked.filter((path) => path.startsWith('src/')).map((path) => path.slice(4));
   const code = paths.filter((path) => path.endsWith('.py'));
-  if (!code.length || localImports(root)) return;
+  if (!code.length || imports.some((folder) => same(folder, src))) return;
   const tops = new Set(code.map((path) => path.split('/')[0]!));
   if ([...tops].some((top) => existsSync(join(root, top)))) return;
   const name = projectName(root);
@@ -224,8 +232,14 @@ export function checkPythonCheckout(
   args: readonly string[] = ['-m', 'pytest'],
   tool = 'python',
 ): void {
-  if (env['PYTHONPATH'] || args.some((arg) => arg.endsWith('.py') || arg.includes('pythonpath=')))
-    return;
+  const at =
+    tool === 'python'
+      ? args.findIndex((arg) => arg === '-m' || arg === '-mpytest')
+      : args.indexOf('pytest');
+  if (env['PYTHONPATH'] || args.some((arg, i) => (at < 0 || i < at) && arg.endsWith('.py'))) return;
+  const override = args
+    .findLast((arg) => /^(?:-o|--override-ini=)?pythonpath=/u.test(arg))
+    ?.split('pythonpath=')[1];
   let prefix: string | undefined;
   let cure: string;
   const win = process.platform === 'win32';
@@ -269,7 +283,8 @@ export function checkPythonCheckout(
     }
     const site = join(lib, 'site-packages');
     const files = readdirSync(site);
-    if (localImports(root)) return;
+    const imports = localImports(root, override);
+    if (!imports) return;
     const tree = tracked();
     for (const member of projects(root, tree)) {
       const own = member
@@ -277,7 +292,10 @@ export function checkPythonCheckout(
             .filter((file) => file.startsWith(member + '/'))
             .map((file) => file.slice(member.length + 1))
         : tree;
-      problem = mismatch(join(root, member), own, site, files);
+      const folder = join(root, member);
+      const extra = member ? localImports(folder) : [];
+      if (!extra) continue;
+      problem = mismatch(folder, own, site, files, [...imports, ...extra]);
       if (problem) break;
     }
   } catch {
