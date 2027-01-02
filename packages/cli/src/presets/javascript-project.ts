@@ -292,6 +292,7 @@ export function workspaceFolders(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
+  purpose: 'setup' | 'installation' = 'setup',
 ): string[] | string {
   const patterns: string[] = [];
   const pnpmYaml = read('pnpm-workspace.yaml');
@@ -300,7 +301,8 @@ export function workspaceFolders(
     for (const line of pnpmYaml.split(/\r?\n/u)) {
       const clean = line.replace(/\s+#.*$/u, '').trimEnd();
       if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
-      if (!/^\s/u.test(clean)) {
+      // YAML permits a block sequence at the same indentation as its key.
+      if (!/^\s/u.test(clean) && !(inPackages && /^-\s/u.test(clean))) {
         inPackages = /^packages\s*:\s*$/u.test(clean);
         if (/^packages\s*:\s*\[/u.test(clean)) {
           const body = /^packages\s*:\s*\[(.*)\]\s*(?:#.*)?$/u.exec(line)?.[1];
@@ -313,7 +315,7 @@ export function workspaceFolders(
           }
         }
       } else if (inPackages) {
-        const entry = /^\s+-\s+(.+)$/u
+        const entry = /^\s*-\s+(.+)$/u
           .exec(clean)?.[1]
           ?.trim()
           .replace(/^(['"])(.*)\1$/u, '$2');
@@ -330,20 +332,31 @@ export function workspaceFolders(
     for (const entry of entries) if (typeof entry === 'string') patterns.push(entry);
   }
   if (!patterns.length) return [];
-  const include = patterns.filter((pattern) => !pattern.startsWith('!')).map(globToRegExp);
+  // Setup skips example projects. A declared member in one of them still
+  // participates in Node's installed workspace, including brace patterns.
+  function matcher(pattern: string) {
+    if (purpose === 'installation' && pattern.includes('{')) {
+      const glob = pattern.replace(/^\.\/|\/+$/gu, '');
+      return (dir: string) => posix.matchesGlob(dir, glob);
+    }
+    const rule = globToRegExp(pattern);
+    return (dir: string) => rule.test(dir);
+  }
+  const include = patterns.filter((pattern) => !pattern.startsWith('!')).map(matcher);
   const exclude = patterns
     .filter((pattern) => pattern.startsWith('!'))
-    .map((p) => globToRegExp(p.slice(1)));
+    .map((p) => matcher(p.slice(1)));
   const packageDirs = paths
     .filter((entry) => posix.basename(entry) === 'package.json')
     .map((entry) => posix.dirname(entry));
+  const ignored = purpose === 'setup' ? IGNORED_DIR : /(?:^|\/)node_modules(?:\/|$)/u;
   return [...new Set(packageDirs)]
     .filter(
       (dir) =>
         dir !== '.' &&
-        !IGNORED_DIR.test(dir) &&
-        include.some((rule) => rule.test(dir)) &&
-        !exclude.some((rule) => rule.test(dir)),
+        !ignored.test(dir) &&
+        include.some((matches) => matches(dir)) &&
+        !exclude.some((matches) => matches(dir)),
     )
     .sort();
 }
@@ -428,6 +441,10 @@ function versionMajorAtLeast(version: string, minMajor: number): boolean {
   return true;
 }
 
+export function yarnNodeLinker(text: string | null) {
+  return /^\s*nodeLinker\s*:\s*['"]?([A-Za-z0-9_-]+)['"]?/mu.exec(text ?? '')?.[1];
+}
+
 export function classifyPackageManager(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -460,10 +477,7 @@ export function classifyPackageManager(
       return { refusal: pnpRefusal("Yarn Plug'n'Play is not supported.") };
     }
     if (has('.yarnrc.yml')) {
-      const match = /^\s*nodeLinker\s*:\s*['"]?([A-Za-z0-9_-]+)['"]?/mu.exec(
-        read('.yarnrc.yml') ?? '',
-      );
-      const linker = match?.[1] ?? 'pnp';
+      const linker = yarnNodeLinker(read('.yarnrc.yml')) ?? 'pnp';
       return linker === 'node-modules'
         ? { pm: 'yarn4' }
         : { refusal: pnpRefusal(`Yarn Berry with nodeLinker "${linker}" is not supported.`) };
