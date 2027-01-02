@@ -253,6 +253,10 @@ const spec = [
     'On GitHub, run\n   `temrax observe session --role architect --pull-request <number>` with its number,',
   ],
   [
+    "After the owner's yes,\n   write the answers into the plan and land it like any change.",
+    "After the owner's yes,\n   write the answers into the plan, run the project's documented install and build in a new\n   worktree, and land it like any change.",
+  ],
+  [
     'Next is DEFINE\n   for the first open milestone.',
     'Tell the user the next step in a fresh conversation is `/temrax-define M1` (the first open\n   milestone).',
   ],
@@ -463,7 +467,7 @@ Offline remote: refresh before delivery/acceptance.
 
 ## M2
 
-List IDs/boxes/authors: \`git grep -hE "^(### |- \\[)" <base> -- docs/plan/M2.md\` (\`<remote>/<default>\`/local); keep \`M2.md\` closed until played.
+List IDs/boxes/authors: \`git grep -hE "^(### |- \\[)" <base> -- docs/plan/M2.md\` (\`<remote>/<default>\`/local); keep \`M2.md\` and commit messages closed until played.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -471,22 +475,22 @@ stop. State both options below. Continue only if fresh and the user says single 
 
 Replay only failed and unplayed cases in scope. Initially:
 Passing cannot exclude faults. Read only \`docs/plan/SOURCE*.md\`, \`PLAN.md\`'s \`Source:\` files, startup instructions.
-List every requirement and condition before opening plans, code, tests, reports.
-Predict results, vary inputs, play through the interface, include refusals.
-Compare views, totals and exported rows, unfiltered and per filter.
+List every requirement and condition before opening plans, code, tests, reports, commits.
+Predict results, vary inputs, play via interface, include refusals.
+Compare views, totals, exported rows (unfiltered and per filter).
 Missing features and discrepancies fail.
 
 Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
 Per condition: steps, expected, actual (holds, does not hold, could not be played).
 Now open the plan. Name exclusions. Only owners drop requirements.
-Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
+Add an \`M2.md\` package per failure (\`Check\` reproduces it). Fix nothing.
 Failures and unplayed cases block acceptance; end with next command (\`/temrax-define <ID>\`). User-only check: say what to inspect and answer in \`/temrax-ship M2\`.
 When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
 Land with \`Criterion none: only the plan\`.
 
 ## M2.1
 
-Run \`temrax observe session --role implementer\` (GitHub: \`--pull-request <number>\` once open). Follow \`not_marked\` once. Continue.
+Run \`temrax observe session --role implementer\` (GitHub: \`--pull-request <number>\` once open); follow \`not_marked\`, continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
 If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first and continue.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.

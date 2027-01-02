@@ -47,8 +47,9 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   assert.match(skill, /Offline remote: refresh before delivery\/acceptance\./u);
   assert.match(
     skill,
-    /List IDs\/boxes\/authors: `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>`\/local\); keep `M2\.md` closed until played\./u,
+    /List IDs\/boxes\/authors: `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>`\/local\); keep `M2\.md` and commit messages closed until played\./u,
   );
+  assert.match(skill, /before opening plans, code, tests, reports, commits\./u);
   assert.match(
     skill,
     /Failures and unplayed cases block acceptance; end with next command \(`\/temrax-define <ID>`\)\. User-only check: say what to inspect and answer in `\/temrax-ship M2`\./u,
@@ -72,6 +73,10 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   assert.match(
     specSkill,
     /On GitHub, run `temrax observe session --role architect --pull-request <number>`/u,
+  );
+  assert.match(
+    specSkill,
+    /write the answers into the plan, run the project's documented install and build in a new worktree, and land it like any change\./u,
   );
   const defineSkill = readFileSync(
     join(root, '.agents/skills/temrax-define/SKILL.md'),
