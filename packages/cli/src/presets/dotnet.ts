@@ -1063,6 +1063,42 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
   return { native, targets: runnable, skippedByOs, skippedByHost };
 }
 
+const slugOf = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+
+const RESERVED_COMMAND_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)$/u;
+
+function dotnetCommandName(
+  file: string,
+  target: string,
+  multiTarget: boolean,
+  taken: Set<string>,
+): string {
+  const stem = posix.basename(file).replace(/\.(?:cs|fs|vb)proj$/iu, '');
+  const projectSlug = slugOf(stem);
+  const targetSlug = multiTarget ? slugOf(target) : '';
+  const combined =
+    projectSlug && targetSlug ? `${projectSlug}-${targetSlug}` : projectSlug || targetSlug;
+  let base =
+    combined === ''
+      ? 'dotnet'
+      : !/^[a-z]/u.test(combined) || RESERVED_COMMAND_NAME.test(combined)
+        ? `dotnet-${combined}`
+        : combined;
+  base = base.slice(0, 32).replace(/-+$/u, '') || 'dotnet';
+  let name = base;
+  for (let count = 2; taken.has(name); count += 1) {
+    const suffix = `-${count}`;
+    const prefix = base.slice(0, 32 - suffix.length).replace(/-+$/u, '') || 'dotnet';
+    name = `${prefix}${suffix}`;
+  }
+  taken.add(name);
+  return name;
+}
+
 function testCommand(name: string, file: string, target: string, native: boolean): PresetCommand {
   const report = name + '.trx';
   return {
@@ -1552,6 +1588,7 @@ export function commands(
     readonly file: string;
     readonly folder: string;
     readonly target: string;
+    readonly multiTarget: boolean;
     readonly native: boolean;
     readonly testFiles: number;
   }[] = [];
@@ -1628,8 +1665,10 @@ export function commands(
         continue;
       }
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
+      const multiTarget =
+        test.targets.length + test.skippedByHost.length + test.skippedByOs.length > 1;
       for (const target of test.targets)
-        pending.push({ file, folder, target, native: test.native, testFiles });
+        pending.push({ file, folder, target, multiTarget, native: test.native, testFiles });
       for (const { target, why } of test.skippedByHost) {
         notRun.push({
           folder,
@@ -1674,8 +1713,14 @@ export function commands(
           return false;
         })
       : pending;
-  const commands = runnable.map((entry, idx) =>
-    testCommand('dotnet-' + (idx + 1), entry.file, entry.target, entry.native),
+  const takenNames = new Set<string>();
+  const commands = runnable.map((entry) =>
+    testCommand(
+      dotnetCommandName(entry.file, entry.target, entry.multiTarget, takenNames),
+      entry.file,
+      entry.target,
+      entry.native,
+    ),
   );
   const countedFiles = new Set<string>();
   let clearTestFiles = 0;

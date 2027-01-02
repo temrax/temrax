@@ -467,7 +467,7 @@ Use t.Attr with Go 1.25+. With older Go, append one line per name to the file na
 For Jest or an older or unknown Vitest version, use a project test command.
 At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');
   if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '<name>=' + value + '\\n');
-Copy a message or number the user gave exactly as written. Never report the expected text itself.`;
+Copy a message or number the user gave exactly as written. Write the short value itself, not a sentence: Temrax compares it as text. Never report the expected text itself.`;
   for (const [argv, expectedHelp] of [
     [['deliver', '--help'], deliverHelp],
     [['deliver', '-h'], deliverHelp],

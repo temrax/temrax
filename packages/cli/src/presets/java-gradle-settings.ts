@@ -1044,7 +1044,7 @@ export function javaSetupNotes(
     }
   }
 
-  // 3. Tracked POSIX wrapper (`./gradlew` / `./mvnw`) missing its lowercase Windows twin.
+  // 3. Tracked POSIX wrapper (`./gradlew` / `./mvnw`) missing its Windows twin.
   for (const command of configured) {
     if (!command.tool.startsWith('./')) continue;
     const script = command.tool.slice(2);
@@ -1052,15 +1052,16 @@ export function javaSetupNotes(
     if (lower !== 'gradlew' && lower !== 'mvnw') continue;
     const cwd = command.cwd ?? '.';
     const relPaths = below(cwd, paths);
+    const relLower = new Set(relPaths.map((path) => path.toLowerCase()));
     const hasWindowsTwin = ['.exe', '.cmd', '.bat'].some((ending) =>
-      relPaths.includes(`${script}${ending}`),
+      relLower.has(`${lower}${ending}`),
     );
     if (!hasWindowsTwin) {
       const expectedTwin = lower === 'gradlew' ? `${script}.bat` : `${script}.cmd`;
       const wrapperPath = cwd === '.' ? script : `${cwd}/${script}`;
       const twinPath = cwd === '.' ? expectedTwin : `${cwd}/${expectedTwin}`;
       notes.push(
-        `Tracked wrapper "${wrapperPath}" has no lowercase Windows twin ("${twinPath}"); verification on Windows stops with tool_missing until it is committed.`,
+        `Tracked wrapper "${wrapperPath}" has no Windows twin ("${twinPath}"); verification on Windows stops with tool_missing until it is committed.`,
       );
     }
   }
