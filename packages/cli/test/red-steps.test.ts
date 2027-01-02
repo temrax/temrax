@@ -79,13 +79,13 @@ test('a red Node answer shows how each message begins and names a report that ca
   const source = [
     "import assert from 'node:assert/strict';",
     "import test from 'node:test';",
-    "test('compares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
-    "test('throws', () => { throw new Error('\\u009b31mno answer\\u009b0m from the service'); });",
+    "test('\\u001b[32mcompares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
+    "test('throws', () => { throw new Error('\\u001b[31mno answer\\u001b[0m from the service'); });",
     "test('holds', () => {});",
   ].join('\n');
   const { line } = await verified(t, {}, { 'red.test.mjs': source });
   const [{ failed, reasons, details }] = line.failures;
-  assert.deepEqual(failed, ['compares', 'throws']);
+  assert.deepEqual(failed, ['␛[32mcompares', 'throws']);
   assert.deepEqual(
     reasons.map(({ index, name }: { index: number; name: string }) => [index, name]),
     [
@@ -331,12 +331,14 @@ const junit = (cases: string) =>
   `<testsuites><testsuite name="all">${cases}</testsuite></testsuites>`;
 
 test('a failure written as an attribute of its case keeps its message', async (t) => {
+  // The third one holds a colour code as a byte and one as a reference.
   const cases =
-    '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>';
+    '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>' +
+    '<testcase name="z" failure="\u001b[31mred&#27;[0m"/>';
   const { reasons } = await answered(t, 'node', junit(cases));
   assert.deepEqual(
     reasons?.map(({ reason }) => reason),
-    ['wrong', 'late'],
+    ['wrong', 'late', 'red'],
   );
 });
 
@@ -392,4 +394,29 @@ test('a red Jest and a red Playwright step show the message of each failed test'
     const { reasons } = await answered(t, runner, report);
     assert.deepEqual(reasons, [{ index: 0, name, reason: message }], runner);
   }
+});
+
+const coloured = (...tests: string[]) => ({
+  'colour.test.mjs': ["import test from 'node:test';", ...tests].join('\n'),
+});
+const HEALTHY = [
+  "test('\\u001b[32mname', () => {});",
+  "test('tells', (t) => t.diagnostic('\\u001b[32mnote'));",
+  "test('later', { todo: true }, () => { throw new Error('\\u001b[31mnot yet'); });",
+  "test('\\u001b[32msame', () => {});",
+];
+
+test('a healthy Node run with colour codes in names, a diagnostic and a todo stays green', async (t) => {
+  const twin = "test('\\u001b[31msame', () => {});";
+  const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
+  assert.deepEqual([line.outcome, line.counts.cases], ['passed', 6], JSON.stringify(line));
+});
+
+test('a failure beside them is red and named, and two names that differ in colour stay two', async (t) => {
+  const twin = "test('\\u001b[31msame', () => { throw new Error('\\u001b[31mreal failure'); });";
+  const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
+  assert.equal(line.reason, 'red_evidence');
+  const [{ failed, details }] = line.failures;
+  assert.deepEqual(failed, ['␛[31msame']);
+  assert.match(readFileSync(details, 'utf8'), /real failure/u);
 });

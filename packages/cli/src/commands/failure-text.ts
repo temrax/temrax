@@ -25,9 +25,10 @@ export const MAX_COMPILE_TAIL_LINES = 20;
 export const MAX_COMPILE_TAIL_CHARS = 1600;
 const RAW_TAIL_BYTES = 32 * 1024;
 
-// ANSI 7-bit/8-bit OSC, 7-bit/8-bit CSI, and two-byte escape sequences.
+// ANSI 7-bit/8-bit OSC, 7-bit/8-bit CSI (also after U+241B, a report reader's stand-in for ESC),
+// and two-byte escape sequences.
 const ANSI_SEQUENCE =
-  /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
+  /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|[\x1b\u241b]\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
 // Remaining C0/C1 control characters other than LF (`\n`).
 const CONTROL_CHAR = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
 const BEGIN_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;

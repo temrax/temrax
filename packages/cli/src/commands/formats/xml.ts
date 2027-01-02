@@ -2,6 +2,7 @@
 // namespaces, processing instructions and any element, and refuses a document type and everything
 // that is not well formed. A prefix is dropped from an element's name, so a prefixed result is
 // still seen.
+import { controlStandIns } from '@temrax/schema/junit';
 import { UnreadableReport } from './types.ts';
 
 export interface XmlElement {
@@ -34,7 +35,7 @@ const declaration = new RegExp(
     `(?:${space}+standalone${space}*=${space}*(["'])(?:yes|no)\\4)?${space}*\\?>`,
   'uy',
 );
-// What XML 1.0 allows in no place, not even as a reference.
+// What XML 1.0 allows in no place, not even as a reference. A C0 control gets a stand-in first.
 const noCharacter = /[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/u;
 const predefined: Readonly<Record<string, string>> = {
   lt: '<',
@@ -48,7 +49,7 @@ function refuse(why: string): never {
   throw new UnreadableReport(why);
 }
 
-function decode(bytes: Uint8Array): string {
+function decode(bytes: Uint8Array) {
   let text: string;
   try {
     // A byte-order mark is dropped.
@@ -56,8 +57,10 @@ function decode(bytes: Uint8Array): string {
   } catch {
     return refuse('not UTF-8');
   }
+  const standIns = controlStandIns(text);
+  text = standIns(text);
   if (noCharacter.test(text)) refuse('not well formed');
-  return text;
+  return { text, standIns };
 }
 
 /** The length of the XML declaration, 0 without one. */
@@ -72,7 +75,7 @@ function declared(text: string, bytes: Uint8Array): number {
 }
 
 /** Text or an attribute value with its references resolved. */
-function value(raw: string): string {
+function value(raw: string, standIns: (text: string) => string): string {
   if (!raw.includes('&')) return raw;
   return raw.replace(/&([^;&]*);?/gu, (match, name: string) => {
     if (!match.endsWith(';')) refuse('not well formed');
@@ -80,14 +83,14 @@ function value(raw: string): string {
     const numeric = /^#(?:x([0-9A-Fa-f]+)|([0-9]+))$/u.exec(name);
     const point = numeric ? parseInt(numeric[1] ?? numeric[2]!, numeric[1] ? 16 : 10) : -1;
     if (point < 0 || point > 0x10ffff) refuse('not well formed');
-    const character = String.fromCodePoint(point);
+    const character = standIns(String.fromCodePoint(point));
     return noCharacter.test(character) ? refuse('not well formed') : character;
   });
 }
 
 /** Reads one XML document into its root element. */
 export function readXml(bytes: Uint8Array): XmlElement {
-  const text = decode(bytes);
+  const { text, standIns } = decode(bytes);
   type Open = {
     name: string;
     attributes: Map<string, string>;
@@ -119,7 +122,7 @@ export function readXml(bytes: Uint8Array): XmlElement {
     const between = text.slice(at, next < 0 ? undefined : next);
     if (open.length === 0 ? /[^ \t\r\n]/u.test(between) : between.includes(']]>'))
       refuse('not well formed');
-    appendText(value(between));
+    appendText(value(between, standIns));
     if (next < 0) break;
     at = next;
     if (text.startsWith('<!--', at)) {
@@ -145,7 +148,7 @@ export function readXml(bytes: Uint8Array): XmlElement {
       const attributes = new Map<string, string>();
       for (let found = match(attributePart); found; found = match(attributePart)) {
         if (attributes.has(found[1]!)) refuse('not well formed');
-        attributes.set(found[1]!, value(found[2] ?? found[3]!));
+        attributes.set(found[1]!, value(found[2] ?? found[3]!, standIns));
       }
       const ended = match(tagEnd);
       if (!ended) refuse('not well formed');
