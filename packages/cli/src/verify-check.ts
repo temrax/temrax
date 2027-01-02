@@ -805,13 +805,16 @@ export async function verifyCheck(
     throw e;
   }
   const cfg = readWorkingConfig(repository);
-  await checkWorkspaceSources(repo);
   const env = vp.stepEnvironment(host.platform, host.environment, cfg.settings.stack.environment);
   if (!env) refuse('environment_ambiguous', 'step environment variable given twice');
   const tools = parseTools(host, repository, options);
   if (!head) refuse('head_unresolved', 'Create at least one commit before "temrax verify check".');
 
   const selected = options.values('--command');
+  const commandsToCheck = commandsOf(cfg.settings.stack).filter(
+    ({ name }) => !selected.length || selected.includes(name),
+  );
+  await checkWorkspaceSources(repo, commandsToCheck);
   const stateRoot = placesOf(host.home).state;
   const execCfg = verifyExecutionSettings(cfg.config);
   const outputDir = join(stateRoot, 'verify', 'check-output', randomBytes(8).toString('hex'));

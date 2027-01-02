@@ -1280,7 +1280,7 @@ async function profileOf(
 }> {
   const candidate = { repository: request.repository, git: request.git };
   const configuration = await checkedBase(candidate, request.base);
-  await checkWorkspaceSources(candidate);
+  await checkWorkspaceSources(candidate, commandsOf(configuration.settings.stack));
   if (commandsOf(configuration.settings.stack).length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
       const tools = new Map(given.profile.tools);

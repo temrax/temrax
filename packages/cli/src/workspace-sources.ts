@@ -4,6 +4,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import type { GitRepository } from '@temrax/verify';
 import { indexedEntries } from './commands/run-command.ts';
 import { CliRefusal } from './outcome.ts';
@@ -55,8 +56,40 @@ function explicitPath(manifest: Manifest | null, name: string) {
   );
 }
 
+// Composer builds the root package's autoload paths from the real vendor folder.
+function checkComposer(repository: string, folder: string) {
+  const project = join(repository, folder);
+  const manifest = readManifest(reader(project), 'composer.json');
+  if (
+    !manifest ||
+    !['autoload', 'autoload-dev'].some(
+      (field) => isRecord(manifest[field]) && Object.keys(manifest[field]).length,
+    )
+  )
+    return;
+  const config = manifest['config'];
+  if (isRecord(config) && config['vendor-dir'] !== undefined && config['vendor-dir'] !== 'vendor')
+    return;
+  let vendor: string;
+  try {
+    vendor = realpathSync.native(join(project, 'vendor'));
+    if (!lstatSync(join(vendor, 'autoload.php')).isFile()) return;
+  } catch {
+    return;
+  }
+  if (!isInside(realpathSync.native(repository), vendor))
+    throw new CliRefusal(
+      'workspace_outside_checkout',
+      `Composer in ${JSON.stringify(folder)} uses ${JSON.stringify(vendor)} outside this checkout. Give this worktree its own vendor folder and run "composer install" in ${JSON.stringify(folder)}.`,
+    );
+}
+
 /** Inspect the installed names once per importer, without probing every possible pair. */
-export async function checkWorkspaceSources({ repository, git }: GitRepository): Promise<void> {
+export async function checkWorkspaceSources(
+  { repository, git }: GitRepository,
+  commands: readonly TestCommandConfig[] = [],
+): Promise<void> {
+  for (const { tool, cwd } of commands) if (tool === 'php') checkComposer(repository, cwd ?? '.');
   const read = reader(repository);
   const root = readManifest(read, 'package.json');
   if (!root?.['workspaces'] && read('pnpm-workspace.yaml') === null) return;

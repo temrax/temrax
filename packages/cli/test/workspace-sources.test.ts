@@ -100,3 +100,39 @@ test('a member can also import through node_modules between the member and root'
   link(join(repository, 'packages/node_modules', pkg), other);
   await assert.rejects(check(), /shop\/price.*packages.*npm install/u);
 });
+
+test('Composer resolves the application from the vendor folder of the PHP command', async (t) => {
+  const { repository, root, link } = shop(t, {
+    'app/composer.json': JSON.stringify({ autoload: { 'psr-4': { 'Shop\\': 'src/' } } }),
+  });
+  const vendor = join(root, 'other', 'vendor');
+  mkdirSync(vendor);
+  writeFileSync(join(vendor, 'autoload.php'), '<?php');
+  link(join(repository, 'app/vendor'), vendor);
+  const repo = { repository, git: gitPath() };
+  const command = {
+    name: 'cart',
+    tool: 'php',
+    cwd: 'app',
+    format: 'junit-xml',
+    reports: 'stdout' as const,
+  };
+  await checkWorkspaceSources(repo, [{ ...command, cwd: '.' }]);
+  await assert.rejects(
+    checkWorkspaceSources(repo, [command]),
+    /Composer.*app.*other.*composer install/u,
+  );
+});
+
+test('Composer can load external dependencies and use the worktree’s own vendor', async (t) => {
+  const { repository, other, link } = shop(t, {
+    'composer.json': '{"autoload-dev":{"classmap":["tests/"]}}',
+  });
+  const vendor = join(repository, 'vendor');
+  mkdirSync(vendor);
+  writeFileSync(join(vendor, 'autoload.php'), '<?php');
+  link(join(vendor, 'other'), other);
+  await checkWorkspaceSources({ repository, git: gitPath() }, [
+    { name: 'cart', tool: 'php', format: 'junit-xml', reports: 'stdout' },
+  ]);
+});
