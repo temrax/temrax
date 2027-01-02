@@ -75,28 +75,42 @@ export function currentUser(windows: string): string {
   return (user = sid);
 }
 
-const NEW_FOLDER_REFUSED = 'new folder refused: ';
+interface RefusedFolder {
+  readonly folder: string;
+  readonly missing: 'create' | 'permissions';
+}
+// Beside the failure, whose record has a closed form and keeps only what Node and Windows said.
+const refusedFolders = new WeakMap<HelperFailureRecord, RefusedFolder>();
 
 /** The new folder that Windows did not let the user create or keep private, and which of the two. */
-export function refusedNewFolder({ cause }: HelperFailureRecord) {
-  if (!cause.detail?.startsWith(NEW_FOLDER_REFUSED)) return null;
-  const folder = cause.detail.slice(NEW_FOLDER_REFUSED.length);
-  return { folder, missing: cause.call === 'owner-create' ? 'create' : 'permissions' } as const;
-}
+export const refusedNewFolder = (failure: HelperFailureRecord): RefusedFolder | null =>
+  refusedFolders.get(failure) ?? null;
 
 /** A refusal names the folder the user knows, not the staging folder that is gone again. */
 function namingNewFolder<T>(folder: string, work: () => T): T {
   try {
     return work();
   } catch (error) {
-    const detail = NEW_FOLDER_REFUSED + folder;
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EPERM' || code === 'EACCES')
-      throw classifyHelper(callCause('owner-create', dirname(folder), {}, detail), Date.now());
-    // A program that did not start or did not end says nothing about the folder.
-    if (!(error instanceof HelperFailure) || error.record.cause.status === null) throw error;
-    const { call, executable, status } = error.record.cause;
-    throw classifyHelper(callCause(call, executable, { status }, detail), Date.now());
+    if (code === 'EPERM' || code === 'EACCES') {
+      // Node made the folder itself. No program ran that a policy could have refused.
+      const failure = new HelperFailure({
+        outcome: 'helper_start_failed',
+        cause: callCause('owner-create', folder, { error }),
+        evidence: 'not_queried',
+        policy: null,
+      });
+      refusedFolders.set(failure.record, { folder, missing: 'create' });
+      throw failure;
+    }
+    // Only an answer of icacls is about the folder, not a program that did not start or did not end
+    // and not a check that broke off.
+    if (error instanceof HelperFailure) {
+      const { call, status } = error.record.cause;
+      if (status !== null && (call === 'owner-private' || call === 'owner-set'))
+        refusedFolders.set(error.record, { folder, missing: 'permissions' });
+    }
+    throw error;
   }
 }
 

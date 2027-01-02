@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFile, execFileSync } from 'node:child_process';
-import {
+import fs, {
   existsSync,
   mkdirSync,
   readFileSync,
@@ -282,6 +282,11 @@ for (const refused of ['/reset', '/inheritance:r', '/setowner'])
           assert.ok(advice!.includes(`the private folder ${settings}. `));
           assert.doesNotMatch(advice!, /sandbox|\.temrax-/u);
           assert.ok(helperDiagnosis([error.record], 'not_elevated').steps[0]!.startsWith(advice!));
+          // The record keeps its closed form with the program and the words of Windows.
+          assert.deepEqual(Object.keys(error.record), ['outcome', 'cause', 'evidence', 'policy']);
+          const { executable, status, detail } = error.record.cause;
+          assert.match(executable, /\\System32\\icacls\.exe$/u);
+          assert.deepEqual({ status, detail }, { status: 5, detail: 'X: Zugriff verweigert' });
           return true;
         },
       );
@@ -291,6 +296,41 @@ for (const refused of ['/reset', '/inheritance:r', '/setowner'])
       );
     },
   );
+
+test(
+  'a folder that Windows does not let the user create keeps what Node reported',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const { root } = syntheticHome(t);
+    const settings = dirname(dirname(root));
+    const mock = t.mock.method(fs, 'mkdtempSync', (prefix: string) => {
+      throw Object.assign(new Error(`EPERM: operation not permitted, mkdtemp '${prefix}XXXXXX'`), {
+        code: 'EPERM',
+        errno: -4048,
+      });
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+    assert.throws(
+      () => createPrivateFolder(settings, process.platform, process.env),
+      (error) => {
+        assert.ok(error instanceof HelperFailure);
+        const { call, code, errno, status } = error.record.cause;
+        assert.deepEqual(
+          { call, code, errno, status },
+          { call: 'owner-create', code: 'EPERM', errno: -4048, status: null },
+        );
+        const advice = folderRefusal(error.record);
+        assert.ok(advice?.includes(`the private folder ${settings}. `), advice ?? 'no advice');
+        assert.match(advice!, /the right to create folders there/u);
+        return true;
+      },
+    );
+  },
+);
 
 test(
   'publishing a Windows folder never replaces a competing file',

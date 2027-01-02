@@ -1,3 +1,4 @@
+import { win32 } from 'node:path';
 import type { StackFailure } from '@temrax/core/evidence';
 import {
   HelperFailure,
@@ -26,6 +27,16 @@ export function folderRefusal(failure: HelperFailureRecord): string | null {
       ? ['create it', 'create folders']
       : ['set the owner or the permissions', 'change permissions and take ownership'];
   return `Temrax could not make the private folder ${refused.folder}. Windows did not let your account ${denied}. Your account needs the right to ${right} there. Choose a place in your user folder or ask your administrator.`;
+}
+
+/** The failure for an answer: the advice names a refused private folder, and nothing another path. */
+export function shownFailure(failure: HelperFailureRecord): HelperFailureRecord {
+  if (!refusedNewFolder(failure)) return failure;
+  const { cause } = failure;
+  return {
+    ...failure,
+    cause: { ...cause, executable: win32.basename(cause.executable), detail: null },
+  };
 }
 
 export function folderAdvice(folder: string): string {

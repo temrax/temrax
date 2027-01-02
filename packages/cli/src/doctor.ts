@@ -63,7 +63,7 @@ import { runsPytest } from './python-env.ts';
 import { commandsOf } from './commands/settings.ts';
 import { earlierProjectTextsNotice, instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
-import { folderRefusal } from './adapter-diagnostic.ts';
+import { folderRefusal, shownFailure } from './adapter-diagnostic.ts';
 import type { Host } from './host.ts';
 import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
@@ -257,13 +257,16 @@ function failedCheck(
   detail: Record<string, unknown> = {},
 ): Check {
   if (error instanceof HelperFailure)
-    return check(id, 'blocked', error.record.outcome, { ...detail, helper: error.record });
+    return check(id, 'blocked', error.record.outcome, {
+      ...detail,
+      helper: shownFailure(error.record),
+    });
   if (error instanceof UnconfirmedEnd)
     return check(
       id,
       'blocked',
       'end_unconfirmed',
-      error.helper === null ? detail : { ...detail, helper: error.helper },
+      error.helper === null ? detail : { ...detail, helper: shownFailure(error.helper) },
     );
   return check(id, 'blocked', failed, detail);
 }
@@ -508,7 +511,7 @@ async function helperCheck(
           ? 'probe_failed'
           : null;
   return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
-    artifacts: runs,
+    artifacts: runs.map((run) => ({ ...run, failure: run.failure && shownFailure(run.failure) })),
     ...(host.platform === 'win32'
       ? { context: { ...policyContext(), elevation: diagnosis.elevation } }
       : {}),
