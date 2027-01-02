@@ -129,7 +129,7 @@ test('a fixed installation must still match the source in the same folder', (t) 
   put(join(root, 'src/water_meter/sub/meter.py'), 'total = 10\n');
   check();
   put(join(root, 'src/water_meter/sub/meter.py'), 'total = 20\n');
-  assert.throws(check, { ...mismatch, message: /pip install --force-reinstall/u });
+  assert.throws(check, { ...mismatch, message: /"python -m pip install -e \."/u });
 });
 
 for (const [tool, key, cure] of [
@@ -161,5 +161,17 @@ test('a removed Python module in a regular installation cannot supply missing ch
   put(join(site, 'water_meter/billing.py'), 'total = 10');
   assert.throws(check, mismatch);
   put(join(root, 'src/water_meter/billing.py'), 'total = 10');
+  check();
+});
+
+test('a distribution can omit checkout-only development modules', (t) => {
+  const { root, site, direct, check } = trial(t);
+  put(
+    join(root, 'pyproject.toml'),
+    project + '[tool.setuptools.packages.find]\nexclude = ["water_meter.devtools*"]\n',
+  );
+  put(join(root, 'src/water_meter/devtools/__init__.py'), '');
+  put(join(site, 'water_meter/__init__.py'), 'value = 0');
+  direct(root, false);
   check();
 });

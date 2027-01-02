@@ -142,9 +142,9 @@ function differs(source: string, installed: string): boolean {
   const local = modules(source);
   const copy = modules(installed);
   if (!local || !copy) return false;
-  if (local.size !== copy.size) return true;
-  for (const path of local) {
-    if (!copy.has(path) || changedFile(join(source, path), join(installed, path))) return true;
+  // A distribution can omit development modules. Only installed files can mask a change.
+  for (const path of copy) {
+    if (!local.has(path) || changedFile(join(source, path), join(installed, path))) return true;
   }
   return false;
 }
@@ -237,7 +237,7 @@ export function checkPythonCheckout(
   if (!problem) return;
   if (!problem.editable && tool === 'python')
     cure =
-      'run "python -m pip install --force-reinstall ." in this checkout with the selected environment active';
+      'activate a dedicated environment for this checkout and run "python -m pip install -e ." here';
   const place = JSON.stringify(basename(problem.folder));
   const what = problem.editable ? 'another folder ' + place : 'a different copy in ' + place;
   throw new CliRefusal(
