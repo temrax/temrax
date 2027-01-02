@@ -3437,7 +3437,14 @@ test('Needs you flags unresolved red merged changes and clears once a later land
         ],
         reviews: [],
         gate: [],
-        merges: [],
+        merges: [
+          {
+            commit: 'b'.repeat(40),
+            base: '0'.repeat(40),
+            tree: 'c'.repeat(40),
+            at: landedAt,
+          },
+        ],
       },
     });
   const greenManual = (id: string, pullRequest: number, landedAt: string) =>
@@ -3461,7 +3468,14 @@ test('Needs you flags unresolved red merged changes and clears once a later land
         ],
         reviews: [],
         gate: [],
-        merges: [],
+        merges: [
+          {
+            commit: 'b'.repeat(40),
+            base: '0'.repeat(40),
+            tree: 'c'.repeat(40),
+            at: landedAt,
+          },
+        ],
       },
     });
 

@@ -1293,50 +1293,7 @@ function ovInEffectCard(agentsData) {
   );
 }
 
-const OV_VERIFY_FAILURE = new Set([
-  'verification_missing',
-  'verification_order_unknown',
-  'verification_not_green',
-]);
-
-function ovLandedTestsPassed(item) {
-  if (item.landedAt === null || item.level === 'no test') return false;
-  if (item.reasons.some((reason) => OV_VERIFY_FAILURE.has(reason))) return false;
-  return (
-    item.state === 'verified' ||
-    item.state === 'proof_open' ||
-    item.state === 'earlier' ||
-    item.queued ||
-    item.evidence.verification.some((run) => run.status === 'passed')
-  );
-}
-
-function ovRedLandedFromData() {
-  if (COST !== null) {
-    const items = COST.outcomes;
-    let latestGreen = -Infinity;
-    for (const item of items) {
-      if (!ovLandedTestsPassed(item)) continue;
-      const at = Date.parse(item.landedAt);
-      if (Number.isFinite(at) && at > latestGreen) latestGreen = at;
-    }
-    return items
-      .filter((item) => {
-        if (item.landedAt === null || !item.reasons.includes('verification_not_green'))
-          return false;
-        const at = Date.parse(item.landedAt);
-        return !Number.isFinite(at) || at >= latestGreen;
-      })
-      .sort((a, b) => {
-        const ta = Date.parse(a.landedAt);
-        const tb = Date.parse(b.landedAt);
-        if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
-        return b.id.localeCompare(a.id);
-      })
-      .map(({ id, pullRequest }) => ({ id, pullRequest }));
-  }
-  return DATA.overview?.redLanded ?? [];
-}
+const ovRedLandedFromData = () => COST?.failedLanded ?? DATA.overview?.redLanded ?? [];
 
 function ovNeedsYouCard(agentsData) {
   const report = agentsData?.report;

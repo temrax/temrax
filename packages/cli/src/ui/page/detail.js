@@ -272,7 +272,9 @@ function checksOf(outcome) {
             h('span', { class: 'ui-sub' }, 'no model, no cost'),
           ),
         );
-  const failedTests = outcome.reasons.includes('verification_not_green');
+  const failedTests = (COST?.failedLanded ?? DATA.overview?.redLanded ?? []).some(
+    (item) => item.id === outcome.id,
+  );
   const hasReviewRole = MATRIX.some((item) => item.role === 'review') || outcome.reviewsKept;
   const unreviewed =
     reviewsOf(outcome) === null &&

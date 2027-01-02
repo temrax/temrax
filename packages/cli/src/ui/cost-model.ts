@@ -230,8 +230,15 @@ export interface Evidence {
   }[];
 }
 
+export interface FailedLandedOutcome {
+  readonly id: string;
+  readonly pullRequest: number | null;
+}
+
 export interface CostModel {
   readonly outcomes: readonly Outcome[];
+  /** Landed post-setup changes whose last matching pre-merge test run failed, until a later green landing. */
+  readonly failedLanded?: readonly FailedLandedOutcome[];
   readonly proofsStarted?: boolean;
   /** Changes without a record before setup or, if unknown, before the first recorded landing. */
   readonly earlier: number;
@@ -1005,6 +1012,107 @@ const UNKNOWN_REVIEW: Work = {
   },
 };
 
+const VERIFY_FAILURE = new Set([
+  'verification_missing',
+  'verification_order_unknown',
+  'verification_not_green',
+]);
+
+interface LandingMerge {
+  readonly pullRequest: number | null;
+  readonly commit: string;
+  readonly tree: string;
+  readonly mergedAt: string;
+}
+
+/**
+ * Positive evidence that the last matching verification run before a landing had failed tests
+ * (`status === 'failed'`). Passing runs in observing mode, blocked runs, runs on another tree,
+ * older superseded runs and post-merge runs all return `false`.
+ */
+export function failedBeforeMergeOf(
+  outcome: Pick<Outcome, 'id' | 'pullRequest' | 'reasons' | 'landedAt' | 'evidence'>,
+  merges?: readonly LandingMerge[],
+): boolean {
+  if (outcome.landedAt === null || !outcome.reasons.includes('verification_not_green'))
+    return false;
+  const mergedAt = Date.parse(outcome.landedAt);
+  if (!Number.isFinite(mergedAt)) return false;
+  const landed: readonly LandingMerge[] =
+    merges ??
+    outcome.evidence.merges.map((merge) => ({
+      pullRequest: outcome.pullRequest,
+      commit: merge.commit,
+      tree: merge.tree,
+      mergedAt: merge.at,
+    }));
+  let matching = outcome.evidence.verification;
+  if (landed.some((merge) => String(merge.pullRequest) === outcome.id)) {
+    if (landed.length !== 1) return false;
+    const merge = landed[0]!;
+    matching = matching.filter((run) =>
+      run.tree === null ? run.commit === merge.commit : run.tree === merge.tree,
+    );
+  }
+  const beforeMerge = matching.filter((run) => {
+    if (run.at === null) return false;
+    const at = Date.parse(run.at);
+    return Number.isFinite(at) && at <= mergedAt;
+  });
+  if (beforeMerge.length === 0) return false;
+  const latestAt = Math.max(...beforeMerge.map((run) => Date.parse(run.at!)));
+  const last = beforeMerge.filter((run) => Date.parse(run.at!) === latestAt);
+  return last.every((run) => run.status === 'failed');
+}
+
+function landedTestsPassed(item: Outcome): boolean {
+  if (item.landedAt === null || item.level === 'no test') return false;
+  if (item.reasons.some((reason) => VERIFY_FAILURE.has(reason))) return false;
+  return (
+    item.state === 'verified' ||
+    item.state === 'proof_open' ||
+    item.state === 'earlier' ||
+    item.queued ||
+    item.evidence.verification.some(
+      (run) => run.status === 'passed' && run.complete && run.gateValid === true,
+    )
+  );
+}
+
+/**
+ * Single source for unresolved post-setup landings whose last matching pre-merge test run failed.
+ * Pre-setup landings stay in history without raising a current alert; a strictly later landed
+ * change with passing tests clears earlier failures. Newest first.
+ */
+export function unresolvedFailedLandings(
+  items: readonly Outcome[],
+  setUpAt: string | null = null,
+  mergesByDelivery?: ReadonlyMap<string, readonly LandingMerge[]>,
+): readonly FailedLandedOutcome[] {
+  const parsedSetup = setUpAt === null ? -Infinity : Date.parse(setUpAt);
+  const setupMs = Number.isFinite(parsedSetup) ? parsedSetup : -Infinity;
+  let latestGreen = -Infinity;
+  for (const item of items) {
+    if (!landedTestsPassed(item)) continue;
+    const at = Date.parse(item.landedAt!);
+    if (Number.isFinite(at) && at > latestGreen) latestGreen = at;
+  }
+  return items
+    .filter((item) => {
+      if (!failedBeforeMergeOf(item, mergesByDelivery?.get(item.id))) return false;
+      const at = Date.parse(item.landedAt!);
+      if (Number.isFinite(at) && at < setupMs) return false;
+      return !Number.isFinite(at) || at >= latestGreen;
+    })
+    .sort((a, b) => {
+      const ta = Date.parse(a.landedAt!);
+      const tb = Date.parse(b.landedAt!);
+      if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
+      return b.id.localeCompare(a.id);
+    })
+    .map(({ id, pullRequest }) => ({ id, pullRequest }));
+}
+
 /**
  * `history` holds the configuration at the base of each landing, where it is known, `plans` the
  * deliveries that hold only files of the plan, and `titles` the titles by landing commit.
@@ -1262,6 +1370,7 @@ export function costModel(
   const undecidable = view.analysis.undecidableSharedUsage ?? 0;
   return {
     outcomes: counted,
+    failedLanded: unresolvedFailedLandings(counted, view.setup?.setUpAt ?? null, merges),
     proofsStarted: view.proofsSince !== null,
     earlier: outcomes.length - counted.length,
     startKnown: Number.isFinite(first),

@@ -1,7 +1,13 @@
 // Compact headline summary for the Overview area (`#/overview`). Derived once from `CostModel`
 // with the exact same selection, completeness and minimum-sample rules as `figures.js`, holding
 // zero per-outcome detail arrays so `temrax ui` can render Overview immediately.
-import type { Amount, CostModel, Outcome } from './cost-model.ts';
+import {
+  unresolvedFailedLandings,
+  type Amount,
+  type CostModel,
+  type FailedLandedOutcome,
+  type Outcome,
+} from './cost-model.ts';
 
 export interface OverviewAmount {
   readonly valued: number;
@@ -11,10 +17,7 @@ export interface OverviewAmount {
   readonly sure: boolean;
 }
 
-export interface RedLandedOutcome {
-  readonly id: string;
-  readonly pullRequest: number | null;
-}
+export type RedLandedOutcome = FailedLandedOutcome;
 
 export interface OverviewSummary {
   readonly hasDeliveries: boolean;
@@ -127,50 +130,6 @@ function finishedReviews(outcome: Outcome) {
 
 const countedOutcome = (item: Outcome) => item.state === 'verified' || item.state === 'earlier';
 
-const VERIFY_FAILURE = new Set([
-  'verification_missing',
-  'verification_order_unknown',
-  'verification_not_green',
-]);
-
-function landedTestsPassed(item: Outcome): boolean {
-  if (item.landedAt === null || item.level === 'no test') return false;
-  if (item.reasons.some((reason) => VERIFY_FAILURE.has(reason))) return false;
-  return (
-    item.state === 'verified' ||
-    item.state === 'proof_open' ||
-    item.state === 'earlier' ||
-    item.queued ||
-    item.evidence.verification.some((run) => run.status === 'passed')
-  );
-}
-
-/**
- * Landed changes whose last test run before the merge was not green, still unresolved because no
- * strictly later landed change proved passing tests on the main branch. Newest first.
- */
-function redLandedOf(items: readonly Outcome[]): readonly RedLandedOutcome[] {
-  let latestGreen = -Infinity;
-  for (const item of items) {
-    if (!landedTestsPassed(item)) continue;
-    const at = Date.parse(item.landedAt!);
-    if (Number.isFinite(at) && at > latestGreen) latestGreen = at;
-  }
-  return items
-    .filter((item) => {
-      if (item.landedAt === null || !item.reasons.includes('verification_not_green')) return false;
-      const at = Date.parse(item.landedAt);
-      return !Number.isFinite(at) || at >= latestGreen;
-    })
-    .sort((a, b) => {
-      const ta = Date.parse(a.landedAt!);
-      const tb = Date.parse(b.landedAt!);
-      if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
-      return b.id.localeCompare(a.id);
-    })
-    .map(({ id, pullRequest }) => ({ id, pullRequest }));
-}
-
 /** Keep the old figures only while the selection has no change under the new rule. */
 function figureSelection(items: readonly Outcome[], proofsStarted: boolean | undefined) {
   const earlier = items.filter((item) => item.state === 'earlier');
@@ -245,6 +204,6 @@ export function overviewSummary(cost: CostModel | null): OverviewSummary | null 
     reviewedCount,
     askedForChangesCount,
     askedForChangesShare,
-    redLanded: redLandedOf(items),
+    redLanded: cost.failedLanded ?? unresolvedFailedLandings(items, cost.setup?.setUpAt ?? null),
   };
 }
