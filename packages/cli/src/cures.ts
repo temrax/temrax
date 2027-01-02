@@ -141,7 +141,7 @@ export function deliveryGitHostMergedMessage({
 /** Refusal when the host blocks direct pushes to its default branch after local tests passed. */
 export function branchProtectedMessage(target: string, host: string, head: string): string {
   const term = requestTermForHost(host);
-  return `The server ${host} refused the push to ${target} because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit ${head.slice(0, 7)}; merge your ${term} on ${host} instead.`;
+  return `The server ${host} refused the push to ${target} because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit ${head.slice(0, 7)}; merge your ${term} on ${host} instead. If the host also refuses the merge, check the request page for a missing requirement, such as a successful build or an approval.`;
 }
 
 /** Refusal when the current commit is not yet pushed to the user's remote branch. */

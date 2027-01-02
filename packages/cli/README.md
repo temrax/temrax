@@ -1961,7 +1961,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
 - **What did not land verified**, such as a change whose delivery was refused or whose proof stayed
   open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
   outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
-  all-in.
+  all-in. `(partial)` beside such an amount means that a call in it has no known price or no token counts.
 - **A verified outcome** is a landed change on the main line that meets all
   [Verified](https://github.com/temrax/temrax/blob/main/docs/delivery/criteria.md#what-verified-means)
   conditions: active named criteria proven on the delivered commit, no unreadable criterion line,

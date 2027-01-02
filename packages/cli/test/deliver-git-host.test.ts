@@ -351,15 +351,15 @@ test('ls-remote parsers and failure classifier handle strict exact-ref matching 
   }
   assert.equal(
     branchProtectedMessage('main', 'bitbucket.org', head),
-    'The server bitbucket.org refused the push to main because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit bbbbbbb; merge your pull request on bitbucket.org instead.',
+    'The server bitbucket.org refused the push to main because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit bbbbbbb; merge your pull request on bitbucket.org instead. If the host also refuses the merge, check the request page for a missing requirement, such as a successful build or an approval.',
   );
   assert.equal(
     branchProtectedMessage('main', 'gitlab.com', head),
-    'The server gitlab.com refused the push to main because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit bbbbbbb; merge your merge request on gitlab.com instead.',
+    'The server gitlab.com refused the push to main because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit bbbbbbb; merge your merge request on gitlab.com instead. If the host also refuses the merge, check the request page for a missing requirement, such as a successful build or an approval.',
   );
   assert.equal(
     branchProtectedMessage('trunk', 'forge.example:8443', head),
-    'The server forge.example:8443 refused the push to trunk because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit bbbbbbb; merge your merge or pull request on forge.example:8443 instead.',
+    'The server forge.example:8443 refused the push to trunk because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit bbbbbbb; merge your merge or pull request on forge.example:8443 instead. If the host also refuses the merge, check the request page for a missing requirement, such as a successful build or an approval.',
   );
   assert.equal(classifyPushFailure('! [rejected] main -> main (stale info)'), 'stale_base');
   assert.equal(

@@ -24,6 +24,8 @@ enables coverage (`--cov`), collects doctests or filters individual tests with a
 as `-k`. A single negative marker such as `-m "not slow"` can still use the Python adapter when
 there is only one pytest configuration file.
 
+For a package beside the tests, start them with `python -m pytest` so Python looks in this folder first.
+
 On repeat setup, an existing Python adapter keeps running pytest at the repository root.
 Check the setup notes for commands left out of that configuration, including other languages
 such as Ruby. The `notCovered` list identifies their project folders.
@@ -77,6 +79,14 @@ The uv, Poetry, Hatch and Conda presets and other command-mode Python projects r
   - For a project in a folder, `temrax init` also reads the `Makefile` and the workflows in the
     root of the repository. A call counts when it runs in that folder or names nothing but paths in
     it.
+
+When an editable installation points to a missing folder or to a copy with different tracked files, Temrax adds this checkout's source folder after any project entries on `PYTHONPATH`.
+Temrax never adds the project root. In a flat project, running `pytest` directly can still load the installed copy.
+Python ignores that path with `-I` or `-E`. A project's `conftest.py` can put another folder first, as can compiled editable builds with meson-python or scikit-build-core.
+Without a matching path in a `.pth` file, Temrax adds `src` only when that installation's `top_level.txt` names a package or module under `src` in either checkout. Installations without either clue, such as Hatchling with `dev-mode-exact`, get no additional path.
+A strict setuptools installation with sources under `src/python` can still use the other copy, as can imports of removed top-level packages or parts of namespace packages.
+
+Configured commands pass an absolute source path to child processes. With the built-in pytest adapter, a test that starts Python in another folder can still load the installed copy there.
 
 ## Discovery limits
 

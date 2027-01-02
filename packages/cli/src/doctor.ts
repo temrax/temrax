@@ -1341,7 +1341,7 @@ export function endUnconfirmedStep(
     report.reason === 'record-unreadable' ||
     options?.advice === 'unreadable'
   )
-    return `Cannot read the job records in ${report.jobDirectory}${since} (${report.reason}). Check the folder's ownership and write access under the account that created it, then run temrax doctor again.`;
+    return `Cannot read the job records in ${report.jobDirectory}${since} (${report.reason}). Check the folder's ownership and write access under the account that created it, then run temrax doctor again. If access is correct and the records still cannot be read, restart the computer so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`;
   const restartable =
     options?.advice !== undefined
       ? options.advice === 'restart'

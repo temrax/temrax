@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { PARTIAL_SANDBOX_ADVICE } from '../mac-advice.ts';
 import { temraxCommand } from '../cli-name.ts';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
@@ -100,12 +101,16 @@ export async function readFile(
 }
 
 export async function readMain(repository: string, git: string) {
-  const target = await originDefault(repository, git);
+  let denied = false;
+  const noteDenial = () => {
+    denied = true;
+  };
+  const target = await originDefault(repository, git, noteDenial);
   if (target === null) {
-    const advice = missingOriginNextStep(
-      diagnoseMissingOrigin(repository, git),
-      temraxCommand('init'),
-    );
+    const diagnosis = diagnoseMissingOrigin(repository, git, noteDenial);
+    const advice = denied
+      ? { cause: 'Windows refused to start Git.', next: PARTIAL_SANDBOX_ADVICE }
+      : missingOriginNextStep(diagnosis, temraxCommand('init'));
     return {
       branch: null,
       commit: null,
