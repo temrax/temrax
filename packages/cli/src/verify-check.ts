@@ -40,6 +40,7 @@ import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { phpUnitFiles } from './phpunit-files.ts';
 import { placesOf } from './places.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
@@ -544,6 +545,10 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
         throw e;
       }
     };
+    const files =
+      !x.selected.length && cmds.length === 1
+        ? phpUnitFiles(x.repo.repository, command, state.paths)
+        : undefined;
     const step = identifyStep(vc.commandStep(command.name));
     const report = indexPath(command.name);
     const qual = { outcome: 'qualified' as const, reason: null };
@@ -559,8 +564,9 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
       const ans = w?.answer({
         folder: x.outputDir,
         passed: ok ? new Set([command.name]) : new Set(),
+        ...(ok && files ? { onCaseFile: files.record } : {}),
       }).commands?.[0];
-      return judgeResult(
+      const result = judgeResult(
         command.name,
         c,
         cases,
@@ -570,6 +576,11 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
         x.repo,
         command.cwd ?? '.',
       );
+      if (files && result.status === 'passed' && cases && ans && !ans.problems.length) {
+        const hint = files.notice(cases.passed + cases.skipped);
+        if (hint) result.hint = hint;
+      }
+      return result;
     };
     targets.push(
       makeTarget(x, command.name, tool, x.repo.repository, req, { beforeRun, watch, judge }),
@@ -911,7 +922,8 @@ export async function verifyCheck(
     outcome === 'passed'
       ? 'This is not a delivery proof; run "temrax verify run" or "temrax deliver" to prove a delivery.'
       : 'This is not a delivery proof.';
-  const message = `${lead} ${proofNote}`;
+  const note = outcome === 'passed' ? commands[0]?.hint : undefined;
+  const message = [lead, note, proofNote].filter(Boolean).join(' ');
   host.write(
     JSON.stringify({
       command: 'verify',
