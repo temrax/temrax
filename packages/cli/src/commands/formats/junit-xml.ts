@@ -249,7 +249,10 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
           child.attributes.get('file') ||
           file ||
           (group === suite.attributes.get('name') ? group : undefined);
-        if (path) sources?.add(path);
+        if (path) {
+          testCase.file ??= path;
+          sources?.add(path);
+        }
       } else if (results.has(child.name))
         throw new UnreadableReport(`<${child.name}> outside a case`);
       else refuseHidden(child);

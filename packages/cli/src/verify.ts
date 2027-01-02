@@ -68,6 +68,7 @@ import {
   type VerificationInput,
   storeApproval,
   storeFullSelection,
+  treePaths,
   untrustedConfigurationKeys,
   VerifyRefusal,
   type AggregateToken,
@@ -103,6 +104,7 @@ import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
 import { partReportArguments } from './queue-parts.ts';
+import { vitestFilesTracker } from './vitest-files.ts';
 import { collectImages } from './commands/image-reports.ts';
 import { imageStore } from './commands/image-state.ts';
 import { jobSecurity } from './job-run.ts';
@@ -762,6 +764,7 @@ async function causeView(
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
   dirty: DirtyTreeStatus | null,
+  vitestChanged?: ReadonlySet<string>,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -770,10 +773,41 @@ async function causeView(
       ? run.obligations.filter(({ outcome }) => outcome === 'passed').map(({ step }) => step)
       : [],
   );
+  const configured = commandsOf(planned.configuration.settings.stack);
+  let vitest = undefined;
+  if (
+    vitestChanged &&
+    vitestChanged.size > 0 &&
+    verification.result.verdict === 'passed' &&
+    !verification.blocks &&
+    configured.length > 0
+  ) {
+    const headPaths = await treePaths(planned.candidate, planned.head).catch(() => null);
+    if (headPaths)
+      vitest = vitestFilesTracker(planned.candidate.repository, configured, headPaths, {
+        onlyPaths: vitestChanged,
+      });
+  }
   const answer = commands.answer({
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
+    ...(vitest ? { onCaseFile: vitest.record } : {}),
   });
+  let vitestHint: string | undefined;
+  if (vitest && run?.outcome === 'executed') {
+    const labels = new Map(basePlan.steps.map((step) => [step.id, step.label]));
+    const problemNames = new Set(
+      (answer.commands ?? []).filter((entry) => entry.problems.length > 0).map((e) => e.name),
+    );
+    const countsByCommand = new Map<string, number>();
+    for (const entry of run.obligations) {
+      if (entry.outcome !== 'passed' || !('cases' in entry) || !entry.cases) continue;
+      const label = labels.get(entry.step);
+      if (label && !problemNames.has(label))
+        countsByCommand.set(label, entry.cases.passed + entry.cases.skipped);
+    }
+    vitestHint = vitest.notice(countsByCommand);
+  }
   const red = await redSteps(
     verification,
     basePlan.steps,
@@ -843,13 +877,14 @@ async function causeView(
         : basePlan.steps.find((step) => step.label === failed.step)?.command.cwd;
     if (cwd !== undefined) cure = redTestHint(cure, planned.candidate, cwd, failed);
   }
+  const hint =
+    cure !== null
+      ? reason === 'inventory_missing' && planned.pytestMarker
+        ? inventoryHint(planned)
+        : cure
+      : vitestHint;
   return {
-    ...(cure === null
-      ? {}
-      : {
-          hint:
-            reason === 'inventory_missing' && planned.pytestMarker ? inventoryHint(planned) : cure,
-        }),
+    ...(hint === undefined ? {} : { hint }),
     ...red,
     ...answer,
   };
@@ -1809,8 +1844,25 @@ async function operateIn(
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
-    const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
+    const vitestChanged =
+      operation === 'run' &&
+      request.fullSelection &&
+      planned.commands.skipped.length === 0 &&
+      planned.basePlan.changed.length > 0
+        ? new Set(planned.basePlan.changed)
+        : undefined;
+    const cause = await causeView(
+      verification,
+      planned,
+      places,
+      bound.report,
+      commands,
+      dirty,
+      vitestChanged,
+    );
     const shown = runView(verification, planned, dirty);
+    if (verification.result.verdict === 'passed' && !verification.blocks && cause.hint)
+      host.output('stderr', Buffer.from(`${cause.hint}\n`));
     // Said here for every red or stopped run in which a command of the project was dispatched.
     const leftRunning =
       verification.result.verdict !== 'passed' && hasDispatchedAttempt(verification.execution)

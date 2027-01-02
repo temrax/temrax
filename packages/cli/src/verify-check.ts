@@ -45,6 +45,7 @@ import { placesOf } from './places.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { vitestFilesTracker, type VitestFilesTracker } from './vitest-files.ts';
 import { isInstalledStack } from './stacks.ts';
 import * as vp from './verify-plan.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
@@ -100,6 +101,8 @@ type Ctx = {
   places: vp.OwnedPlaces;
   reportRoot: string;
   outputDir: string;
+  vitestFiles?: VitestFilesTracker;
+  vitestCounts: Map<string, number>;
 };
 
 const adapt = (h: string) =>
@@ -498,6 +501,7 @@ function makeTarget(
 async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
   const cmds = pickSelected(commandsOf(x.cfg.settings.stack), x.selected, (c) => c.name);
   const state = await trackedAndStaged(x.repo, x.head);
+  if (!x.selected.length) x.vitestFiles = vitestFilesTracker(x.repo.repository, cmds, state.paths);
   const evHead = {
     protocol: 'temrax-stack' as const,
     version: 2 as const,
@@ -561,10 +565,17 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
       const cases = ev.outcome === 'answered' ? ev.output.cases : null;
       const ended = c.outcome === 'ended' && c.cancel === null && c.exit === 0;
       const ok = ended && Boolean(cases?.passed && !cases.failed);
+      const onCaseFile =
+        ok && (files || x.vitestFiles)
+          ? (file: string | undefined, name: string) => {
+              files?.record(file);
+              x.vitestFiles?.record(file, name);
+            }
+          : undefined;
       const ans = w?.answer({
         folder: x.outputDir,
         passed: ok ? new Set([command.name]) : new Set(),
-        ...(ok && files ? { onCaseFile: files.record } : {}),
+        ...(onCaseFile ? { onCaseFile } : {}),
       }).commands?.[0];
       const result = judgeResult(
         command.name,
@@ -576,9 +587,12 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
         x.repo,
         command.cwd ?? '.',
       );
-      if (files && result.status === 'passed' && cases && ans && !ans.problems.length) {
-        const hint = files.notice(cases.passed + cases.skipped);
-        if (hint) result.hint = hint;
+      if (result.status === 'passed' && cases && ans && !ans.problems.length) {
+        if (files) {
+          const hint = files.notice(cases.passed + cases.skipped);
+          if (hint) result.hint = hint;
+        }
+        if (x.vitestFiles) x.vitestCounts.set(command.name, cases.passed + cases.skipped);
       }
       return result;
     };
@@ -858,6 +872,7 @@ export async function verifyCheck(
   const outputDir = join(stateRoot, 'verify', 'check-output', randomBytes(8).toString('hex'));
   const stack = cfg.settings.stack.adapter;
 
+  let vitestNotice: string | undefined;
   const { result: exec, interrupted } = await ownCheckout(host, repository, async (places) => {
     using reports = verificationReports(host);
     const reportRoot = reports.open(places.reports);
@@ -877,10 +892,13 @@ export async function verifyCheck(
         places,
         reportRoot,
         outputDir,
+        vitestCounts: new Map(),
       };
       const targets =
         stack === COMMAND_STACK ? await commandTargets(x, treeId) : await builtInTargets(x, treeId);
-      return runTargets(targets, slots, signal, host.platform);
+      const ran = await runTargets(targets, slots, signal, host.platform);
+      vitestNotice = x.vitestFiles?.notice(x.vitestCounts);
+      return ran;
     });
   });
 
@@ -922,7 +940,7 @@ export async function verifyCheck(
     outcome === 'passed'
       ? 'This is not a delivery proof; run "temrax verify run" or "temrax deliver" to prove a delivery.'
       : 'This is not a delivery proof.';
-  const note = outcome === 'passed' ? commands[0]?.hint : undefined;
+  const note = outcome === 'passed' ? (commands[0]?.hint ?? vitestNotice) : undefined;
   const message = [lead, note, proofNote].filter(Boolean).join(' ');
   host.write(
     JSON.stringify({

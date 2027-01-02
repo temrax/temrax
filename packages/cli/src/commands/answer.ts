@@ -65,8 +65,8 @@ export interface KeptOutput {
   readonly folder: string;
   /** The commands whose step passed; their output is not kept. */
   readonly passed: ReadonlySet<string>;
-  /** Source of each case in the final report copies, for the checkout check only. */
-  readonly onCaseFile?: (file: string | undefined) => void;
+  /** Source of each case in the final report copies, for the checkout check or delivery advisory. */
+  readonly onCaseFile?: (file: string | undefined, command: string) => void;
 }
 
 function indexOf(root: string, name: string): ReportIndex | null {
@@ -314,7 +314,7 @@ export function watchCommands(
                         if (failedReports.length < SHOWN)
                           failedReports.push({ number: reportIndex, bytes });
                       },
-                  onCaseFile,
+                  onCaseFile ? (file) => onCaseFile(file, name) : undefined,
                 );
         const { failed, flaky, problems } = judged;
         if (index !== null)

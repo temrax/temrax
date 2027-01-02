@@ -1275,7 +1275,8 @@ async function deliverToRemote(
       line = written;
     },
   );
-  const { commands, skippedCommands, retried, pythonEnvironment, obligations } = JSON.parse(line);
+  const { commands, skippedCommands, retried, pythonEnvironment, obligations, hint } =
+    JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(skippedCommands === undefined ? {} : { skippedCommands }),
@@ -1316,6 +1317,7 @@ async function deliverToRemote(
       landed: false,
       decisionStored: true,
     });
+    const ownerMessage = [recorded.sentence, hint].filter(Boolean).join(' ');
     host.write(
       JSON.stringify({
         command: 'deliver',
@@ -1326,7 +1328,7 @@ async function deliverToRemote(
           head,
           'Merge on ' + origin.displayHost + ' as you normally do.',
         ),
-        ...(recorded.sentence && { message: recorded.sentence }),
+        ...(ownerMessage && { message: ownerMessage }),
         outcome: 'verified',
         next: { merge: null, collect: null },
         proof: recorded.proof,
@@ -1427,7 +1429,8 @@ async function deliverToRemote(
       target: remote.target,
       host: origin.displayHost,
     }) +
-    warning;
+    warning +
+    (typeof hint === 'string' && hint ? ' ' + hint : '');
   const cleanup = postMergeNext(repo, remote.target, host.platform);
   host.write(
     JSON.stringify({
@@ -1784,7 +1787,7 @@ async function verifyAndDeliver(
         ...found,
         ...(imageBlocked || !currentImageChecks ? {} : { imageChecks: currentImageChecks }),
       };
-      const message =
+      const mergedMessage =
         parsed['outcome'] === 'merged'
           ? deliveryMergedMessage({
               cases: verifiedCases,
@@ -1793,6 +1796,18 @@ async function verifyAndDeliver(
               branch: pull.main,
             })
           : undefined;
+      const advisory =
+        typeof hint === 'string' &&
+        hint &&
+        (parsed['outcome'] === 'merged' || parsed['outcome'] === 'verified')
+          ? hint
+          : undefined;
+      const message =
+        mergedMessage !== undefined
+          ? advisory
+            ? `${mergedMessage} ${advisory}`
+            : mergedMessage
+          : advisory;
       const rawReport = parsed['report'];
       const report =
         rawReport !== null &&
