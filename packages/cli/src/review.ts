@@ -1417,11 +1417,27 @@ export function roundSummary(
   return { ...counts, hint: [step, summary, last].filter(Boolean).join(' ') };
 }
 
+/**
+ * Who read which commit, and the verdict. Everything comes from the record, so a fallback shows the
+ * model that answered, and an earlier review the commit it read instead of the head of now.
+ */
+function reviewed(record: Recorded) {
+  const { provider, model, effort } = record.profile.used;
+  return {
+    provider,
+    model,
+    effort,
+    commit: record.binding.head,
+    verdict: record.kind === 'verdict' ? record.verdictLine.replace('VERDICT: ', '') : record.state,
+  };
+}
+
 function recordSummary(digest: string, record: Recorded, config: EffectiveConfig) {
   const settings = reviewSettings(config);
   const standing = readProfileStanding(record.readProfile, settings);
   return {
     record: { kind: record.kind, digest, round: record.binding.assignment.round },
+    reviewed: reviewed(record),
     ...(record.kind === 'verdict'
       ? {
           verdictLine: record.verdictLine,

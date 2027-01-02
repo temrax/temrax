@@ -1398,7 +1398,9 @@ a refused write or a failed report, 3 a refusal before any job (an option, the c
 authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 an unexpected
 failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `not_required`, `blocked`, `job_blocked` or
-`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), `roundsUsed`,
+`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), `reviewed` (the
+`provider`, `model` and `effort` that answered, also after a fallback, the `commit` they read and the
+`verdict`, or the state of a role result; `status` names the newest record the same way), `roundsUsed`,
 `roundsLeft` and `hint` for a verdict, the verdict
 line, the number of `findings`, the `findingLines` with `severity` and text in the order of the
 answer (for an earlier review those of its report, the worst first, and null when the report is not in
