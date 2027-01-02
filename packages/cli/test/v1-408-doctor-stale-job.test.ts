@@ -2,8 +2,16 @@
 // are provably gone (rebooted since, or recorded processes no longer exist). Uses only invented
 // job folders in a private temporary home; never touches the real `~/.temrax`.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -12,7 +20,7 @@ import { slotJobRoot } from '@temrax/slots';
 import { identityProbe } from '@temrax/supervisor/host';
 import * as windowsSupervisor from '@temrax/supervisor/windows';
 import { run } from '../src/cli.ts';
-import { endUnconfirmedStep } from '../src/doctor.ts';
+import { endUnconfirmedStep, evaluateVerifyJobReports } from '../src/doctor.ts';
 import type { JobDirectoryReport } from '../src/job-directories.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
@@ -342,20 +350,28 @@ test('V1.493a: endUnconfirmedStep gives truthful next steps and never says resta
   );
   assert.doesNotMatch(restartable, /moving the job directory aside/iu);
 
-  // Known per-checkout verify job with helper-failed (not cleared by restart today): no restart promise, notes no shared slot.
-  const helperFailed = endUnconfirmedStep('jobs.verify', base, 'win32', {
+  // Known Windows verify job with helper-failed: restart can clear it via the read-only reboot proof.
+  const winHelperFailed = endUnconfirmedStep('jobs.verify', base, 'win32');
+  assert.match(
+    winHelperFailed,
+    /Leave the folder as it is, restart the computer, then run temrax doctor/u,
+  );
+  assert.doesNotMatch(winHelperFailed, /moving the job directory aside/iu);
+
+  // Known Linux per-checkout verify job with helper-failed (not cleared by restart): no restart promise, notes no shared slot.
+  const linuxHelperFailed = endUnconfirmedStep('jobs.verify', base, 'linux', {
     advice: 'blocked',
     sharedSlot: false,
   });
-  assert.match(helperFailed, /Leave the folder as it is/u);
-  assert.match(helperFailed, /deliveries in other checkouts are not blocked by it/u);
-  assert.doesNotMatch(helperFailed, /restart|moving the job directory aside/iu);
+  assert.match(linuxHelperFailed, /Leave the folder as it is/u);
+  assert.match(linuxHelperFailed, /deliveries in other checkouts are not blocked by it/u);
+  assert.doesNotMatch(linuxHelperFailed, /restart|moving the job directory aside/iu);
 
   // Shared-slot step marker (`step-<acquisition>-<stateDir>`): never promises other checkouts are unaffected.
   const stepJob = endUnconfirmedStep(
     'jobs.verify',
     { ...base, jobDirectory: `/tmp/job/step-${'a'.repeat(32)}-default` },
-    'win32',
+    'linux',
     { advice: 'blocked', sharedSlot: true },
   );
   assert.match(stepJob, /Leave the folder as it is/u);
@@ -565,7 +581,7 @@ test('staleVerifyJobProof enforces Windows reboot margin, liveness, and Job Obje
   const badStarter = makeCase('bad-starter', bootTimeMs - 120_000, { starterText: '{"pid":1}' });
   assert.equal(staleVerifyJobProof(badStarter, baseProbes()), null);
   // Unclear diagnosis reasons are never marked stale.
-  for (const reason of ['record-unreadable', 'witness-lost', 'identity-mismatch', 'helper-failed'])
+  for (const reason of ['record-unreadable', 'witness-lost', 'identity-mismatch'])
     assert.equal(
       staleVerifyJobProof(
         { ...justBeforeMargin, report: { ...justBeforeMargin.report, reason } },
@@ -574,6 +590,453 @@ test('staleVerifyJobProof enforces Windows reboot margin, liveness, and Job Obje
       null,
     );
 });
+
+test('V1.493b: Windows helper-failed reboot proof requires every confirmation together and refuses same-boot shortcuts', (t) => {
+  const { root } = makeHost(t);
+  const bootTimeMs = 1_767_225_600_000;
+  const oldMs = bootTimeMs - WINDOWS_BOOT_MARGIN_MS - 1;
+  const atMarginMs = bootTimeMs - WINDOWS_BOOT_MARGIN_MS;
+  const sameBootMs = bootTimeMs + 5_000;
+  const token = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+  const makeHelperFailedCase = (
+    name: string,
+    options: {
+      readonly generation?: number | null;
+      readonly requestMtimeMs?: number;
+      readonly since?: string | null;
+      readonly parentMs?: number;
+      readonly keeperMs?: number;
+      readonly rootMs?: number;
+      readonly starterMs?: number;
+      readonly corruptRequest?: boolean;
+      readonly corruptKeeper?: boolean;
+      readonly corruptIntent?: boolean;
+      readonly omitIntent?: boolean;
+      readonly receiptText?: string;
+      readonly corruptStarter?: boolean;
+    } = {},
+  ) => {
+    const runDir = join(root, name, RUN_FOLDER);
+    const records = join(runDir, 'adapter');
+    const gen = join(records, 'generation-1');
+    mkdirSync(gen, { recursive: true });
+    const reqPath = join(gen, 'request');
+    const reqMs = options.requestMtimeMs ?? oldMs;
+    writeFileSync(
+      reqPath,
+      options.corruptRequest
+        ? 'broken-request'
+        : [
+            '11111111-2222-3333-4444-555555555555',
+            token,
+            'cmd',
+            '4242',
+            windowsFiletime(options.parentMs ?? oldMs),
+          ].join('\n'),
+    );
+    utimesSync(reqPath, new Date(reqMs), new Date(reqMs));
+    writeFileSync(
+      join(gen, 'keeper'),
+      options.corruptKeeper
+        ? 'broken-keeper'
+        : `${token}\n4243\n${windowsFiletime(options.keeperMs ?? oldMs)}`,
+    );
+    if (!options.omitIntent)
+      writeFileSync(
+        join(gen, 'intent'),
+        options.corruptIntent ? 'broken-intent' : `${token}\nlaunch`,
+      );
+    writeFileSync(join(gen, 'root'), `${token}\n4244\n${windowsFiletime(options.rootMs ?? oldMs)}`);
+    if (options.receiptText !== undefined) writeFileSync(join(gen, 'receipt'), options.receiptText);
+    writeFileSync(
+      join(runDir, 'starter'),
+      options.corruptStarter
+        ? '{"pid":1}'
+        : JSON.stringify({ pid: 4241, created: windowsFiletime(options.starterMs ?? oldMs) }),
+    );
+    const report: JobDirectoryReport = {
+      jobDirectory: records,
+      generation: options.generation === undefined ? 1 : options.generation,
+      state: 'unconfirmed',
+      reason: 'helper-failed',
+      root: null,
+      since: options.since === undefined ? new Date(reqMs).toISOString() : options.since,
+    };
+    return { jobDirectory: records, records, report, platform: 'win32' as const };
+  };
+
+  const baseProbes = (overrides: Partial<StaleJobProbes> = {}): StaleJobProbes => ({
+    identityState: () => 'ended',
+    currentBootId: () => null,
+    windowsBootTimeMs: () => bootTimeMs,
+    windowsJobObjectState: () => 'empty',
+    ...overrides,
+  });
+
+  // Valid case: all confirmations together pass with `rebooted`.
+  const valid = makeHelperFailedCase('valid');
+  assert.equal(staleVerifyJobProof(valid, baseProbes()), 'rebooted');
+
+  // Missing generation blocks.
+  assert.equal(
+    staleVerifyJobProof(makeHelperFailedCase('no-gen', { generation: null }), baseProbes()),
+    null,
+  );
+
+  // Damaged records all block.
+  assert.equal(
+    staleVerifyJobProof(makeHelperFailedCase('bad-req', { corruptRequest: true }), baseProbes()),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(makeHelperFailedCase('bad-keeper', { corruptKeeper: true }), baseProbes()),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(makeHelperFailedCase('bad-intent', { corruptIntent: true }), baseProbes()),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('bad-starter', { corruptStarter: true }),
+      baseProbes(),
+    ),
+    null,
+  );
+  // Contradictory Windows records block (root without intent; receipt disagreeing with root).
+  assert.equal(
+    staleVerifyJobProof(makeHelperFailedCase('root-no-intent', { omitIntent: true }), baseProbes()),
+    null,
+  );
+  const rootCreated = windowsFiletime(oldMs);
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('receipt-wrong-pid', {
+        receiptText: `${token}\nconfirmed-end\n4245\n${rootCreated}\n0\ncomplete\n0`,
+      }),
+      baseProbes(),
+    ),
+    null,
+  );
+  // Valid twin: matching receipt PID and created timestamp with intent still passes.
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('receipt-matching', {
+        receiptText: `${token}\nconfirmed-end\n4244\n${rootCreated}\n0\ncomplete\n0`,
+      }),
+      baseProbes(),
+    ),
+    'rebooted',
+  );
+
+  // Recent request time (at exact margin or after boot) or recent/invalid `since` blocks.
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('req-at-margin', { requestMtimeMs: atMarginMs }),
+      baseProbes(),
+    ),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('req-recent', { requestMtimeMs: sameBootMs }),
+      baseProbes(),
+    ),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('since-recent', { since: new Date(atMarginMs).toISOString() }),
+      baseProbes(),
+    ),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('since-invalid', { since: 'not-a-timestamp' }),
+      baseProbes(),
+    ),
+    null,
+  );
+
+  // Any process creation time at margin or from the current boot blocks — never a same-boot shortcut.
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('root-at-margin', { rootMs: atMarginMs }),
+      baseProbes(),
+    ),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('same-boot-all', {
+        requestMtimeMs: sameBootMs,
+        parentMs: sameBootMs,
+        keeperMs: sameBootMs,
+        rootMs: sameBootMs,
+        starterMs: sameBootMs,
+      }),
+      baseProbes(),
+    ),
+    null,
+  );
+
+  // Unknown boot time blocks.
+  assert.equal(staleVerifyJobProof(valid, baseProbes({ windowsBootTimeMs: () => null })), null);
+
+  // Living or unknown identity for any recorded process blocks.
+  assert.equal(
+    staleVerifyJobProof(
+      valid,
+      baseProbes({ identityState: (id) => (id.pid === 4244 ? 'living' : 'ended') }),
+    ),
+    null,
+  );
+  assert.equal(staleVerifyJobProof(valid, baseProbes({ identityState: () => 'unknown' })), null);
+
+  // Active or unreadable Windows Job Object blocks (a date alone proves nothing).
+  assert.equal(
+    staleVerifyJobProof(valid, baseProbes({ windowsJobObjectState: () => 'active' })),
+    null,
+  );
+  assert.equal(
+    staleVerifyJobProof(valid, baseProbes({ windowsJobObjectState: () => 'unknown' })),
+    null,
+  );
+
+  // Other operating systems never clear `helper-failed`.
+  for (const platform of ['linux', 'darwin'] as const) {
+    const records = join(root, `${platform}-helper-failed`, RUN_FOLDER, 'adapter');
+    const gen = join(records, 'generation-1');
+    mkdirSync(gen, { recursive: true });
+    writeFileSync(
+      join(gen, 'request'),
+      JSON.stringify({
+        id: '22222222-3333-4444-5555-666666666666',
+        token,
+        command: 'cmd',
+        parent: { pid: 1001, created: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:10' },
+      }),
+    );
+    assert.equal(
+      staleVerifyJobProof(
+        {
+          jobDirectory: records,
+          records,
+          report: {
+            jobDirectory: records,
+            generation: 1,
+            state: 'unconfirmed',
+            reason: 'helper-failed',
+            root: null,
+            since: new Date(oldMs).toISOString(),
+          },
+          platform,
+        },
+        {
+          identityState: () => 'ended',
+          currentBootId: () => '11111111-2222-3333-4444-555555555555',
+          windowsBootTimeMs: () => null,
+          windowsJobObjectState: () => 'empty',
+        },
+      ),
+      null,
+    );
+  }
+});
+
+test('V1.493b: doctor replays both Windows helper-failed paths, including an old job beside a blocked job', (t) => {
+  const { root } = makeHost(t);
+  const bootTimeMs = 1_767_225_600_000;
+  const oldMs = bootTimeMs - WINDOWS_BOOT_MARGIN_MS - 5_000;
+  const sameBootMs = bootTimeMs + 5_000;
+  const tokenOld = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const tokenNew = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+
+  const makeSyntheticDir = (name: string, token: string, tsMs: number) => {
+    const runDir = join(root, name, RUN_FOLDER);
+    const records = join(runDir, 'adapter');
+    const gen = join(records, 'generation-1');
+    mkdirSync(gen, { recursive: true });
+    const reqPath = join(gen, 'request');
+    const created = windowsFiletime(tsMs);
+    writeFileSync(
+      reqPath,
+      ['11111111-2222-3333-4444-555555555555', token, 'cmd', '4242', created].join('\n'),
+    );
+    utimesSync(reqPath, new Date(tsMs), new Date(tsMs));
+    writeFileSync(join(gen, 'keeper'), `${token}\n4243\n${created}`);
+    writeFileSync(join(gen, 'intent'), `${token}\nlaunch`);
+    writeFileSync(join(gen, 'root'), `${token}\n4244\n${created}`);
+    return { records, reqPath };
+  };
+
+  const oldJob = makeSyntheticDir('old-job', tokenOld, oldMs);
+  const currentJob = makeSyntheticDir('current-job', tokenNew, sameBootMs);
+  const unreadableDir = join(root, 'unreadable-job', RUN_FOLDER_2, 'listing');
+  mkdirSync(unreadableDir, { recursive: true });
+
+  const oldReport: JobDirectoryReport = {
+    jobDirectory: oldJob.records,
+    generation: 1,
+    state: 'unconfirmed',
+    reason: 'helper-failed',
+    root: null,
+    since: new Date(oldMs).toISOString(),
+  };
+  const missingGenReport: JobDirectoryReport = {
+    jobDirectory: unreadableDir,
+    generation: null,
+    state: 'unconfirmed',
+    reason: 'helper-failed',
+    root: null,
+    since: null,
+  };
+  const sameBootReport: JobDirectoryReport = {
+    jobDirectory: currentJob.records,
+    generation: 1,
+    state: 'unconfirmed',
+    reason: 'helper-failed',
+    root: null,
+    since: new Date(sameBootMs).toISOString(),
+  };
+
+  const probes = (): StaleJobProbes => ({
+    identityState: () => 'ended',
+    currentBootId: () => null,
+    windowsBootTimeMs: () => bootTimeMs,
+    windowsJobObjectState: () => 'empty',
+  });
+
+  // Path 1: known-generation old Windows helper-failed job alone passes and stays listed under staleJobDirectories.
+  const stepsPass: string[] = [];
+  const passed = evaluateVerifyJobReports(
+    [{ report: oldReport, records: oldJob.records }],
+    'win32',
+    stepsPass,
+    probes,
+  );
+  assert.equal(passed.status, 'passed');
+  assert.equal(passed.reason, null);
+  assert.deepEqual(passed.detail['staleJobDirectories'], [
+    {
+      jobDirectory: oldJob.records,
+      generation: 1,
+      reason: 'helper-failed',
+      since: oldReport.since,
+      proof: 'rebooted',
+    },
+  ]);
+  assert.ok(
+    stepsPass.some((step) => step.includes(oldJob.records) && /restarted since/u.test(step)),
+  );
+  assert.equal(existsSync(oldJob.reqPath), true);
+
+  // Path 2: folder check failed before reading generation (generation: null) stays blocked with ownership advice.
+  const stepsNoGen: string[] = [];
+  const blockedNoGen = evaluateVerifyJobReports(
+    [{ report: missingGenReport, records: unreadableDir }],
+    'win32',
+    stepsNoGen,
+    probes,
+  );
+  assert.equal(blockedNoGen.status, 'blocked');
+  assert.equal(blockedNoGen.reason, 'end_unconfirmed');
+  assert.equal(blockedNoGen.detail['staleJobDirectories'], undefined);
+  assert.ok(
+    stepsNoGen.some(
+      (step) =>
+        step.includes(unreadableDir) &&
+        /ownership and write access under the account that created it/u.test(step) &&
+        !/restart|moving the job directory aside/iu.test(step),
+    ),
+  );
+
+  // Path 3: known-generation current-boot job stays blocked and advises restart without discarding records.
+  const stepsSameBoot: string[] = [];
+  const blockedSameBoot = evaluateVerifyJobReports(
+    [{ report: sameBootReport, records: currentJob.records }],
+    'win32',
+    stepsSameBoot,
+    probes,
+  );
+  assert.equal(blockedSameBoot.status, 'blocked');
+  assert.equal(blockedSameBoot.reason, 'end_unconfirmed');
+  assert.ok(
+    stepsSameBoot.some(
+      (step) =>
+        step.includes(currentJob.records) &&
+        /Leave the folder as it is, restart the computer, then run temrax doctor/u.test(step) &&
+        !/moving the job directory aside/iu.test(step),
+    ),
+  );
+
+  // Path 4: old qualifying job beside a blocked job keeps jobs.verify blocked while listing the old job as stale.
+  const stepsMixed: string[] = [];
+  const mixed = evaluateVerifyJobReports(
+    [
+      { report: oldReport, records: oldJob.records },
+      { report: missingGenReport, records: unreadableDir },
+    ],
+    'win32',
+    stepsMixed,
+    probes,
+  );
+  assert.equal(mixed.status, 'blocked');
+  assert.equal(mixed.reason, 'end_unconfirmed');
+  assert.deepEqual(mixed.detail['jobDirectories'], [unreadableDir]);
+  assert.deepEqual(mixed.detail['staleJobDirectories'], [
+    {
+      jobDirectory: oldJob.records,
+      generation: 1,
+      reason: 'helper-failed',
+      since: oldReport.since,
+      proof: 'rebooted',
+    },
+  ]);
+  assert.equal(existsSync(oldJob.reqPath), true);
+  assert.equal(existsSync(currentJob.reqPath), true);
+});
+
+test(
+  'V1.493b: Windows doctor stays blocked with ownership advice when a verify job folder fails the Windows check before reading generation',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { jobRoot, runDoctor } = makeTempWorld(t);
+    const runDir = join(jobRoot, RUN_FOLDER);
+    const adapterDir = join(runDir, 'adapter');
+    mkdirSync(adapterDir, { recursive: true });
+    writeInventedGeneration(adapterDir, {
+      parent: priorBootIdentity(999_991),
+      keeper: priorBootIdentity(999_992),
+      intent: true,
+    });
+    // Grant Users write permission on the disposable folder so checkOwnedFolder refuses it before reading generation.
+    execFileSync('icacls', [adapterDir, '/grant', '*S-1-5-32-545:(OI)(CI)W'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+
+    const { exit, report, jobs } = await runDoctor();
+    assert.equal(exit, EXIT.domainBlocked);
+    assert.equal(jobs.status, 'blocked');
+    assert.equal(jobs.reason, 'end_unconfirmed');
+    assert.equal(jobs.detail['generation'], null);
+    assert.equal(jobs.detail['reason'], 'helper-failed');
+    assert.ok(
+      report.operatorSteps.some(
+        (step) =>
+          step.includes(adapterDir) &&
+          /ownership and write access under the account that created it/u.test(step) &&
+          /temrax doctor/u.test(step) &&
+          !/restart|moving the job directory aside/iu.test(step),
+      ),
+      JSON.stringify(report.operatorSteps),
+    );
+    assert.equal(existsSync(join(adapterDir, 'generation-1', 'request')), true);
+  },
+);
 
 test('staleVerifyJobProof enforces POSIX reboot vs same-boot descendant safety', (t) => {
   const { root } = makeHost(t);

@@ -1382,21 +1382,12 @@ function jobsCheck(
   return check(id, verdict.status, verdict.reason, detail);
 }
 
-// The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
-// works concerns no other checkout. One without a confirmed end blocks its checkout and is named,
-// unless its processes are provably gone (computer restarted since, or recorded processes ended
-// with no possible remaining descendants), in which case it is reported as information and passes.
-function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
-  const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
-    .map(({ jobDirectory, records }, index) => ({
-      report: {
-        ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
-        jobDirectory,
-      },
-      records,
-    }))
-    // A verification that ended meanwhile removed its folder.
-    .filter(({ report: { jobDirectory } }) => existsSync(jobDirectory));
+export function evaluateVerifyJobReports(
+  reports: readonly { readonly report: JobDirectoryReport; readonly records: string }[],
+  platform: NodeJS.Platform,
+  steps: string[],
+  getProbes: () => StaleJobProbes = () => defaultStaleJobProbes(platform, identityProbe()),
+): Check {
   const left = reports.filter(({ report }) => {
     const { status, reason } = jobDirectoryVerdict(report);
     // One that starts at this moment is at its work, too.
@@ -1407,9 +1398,9 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
   const blocking: { readonly report: JobDirectoryReport; readonly records: string }[] = [];
   const stale: { readonly report: JobDirectoryReport; readonly proof: StaleJobProof }[] = [];
   for (const { report, records } of left) {
-    probes ??= defaultStaleJobProbes(host.platform, identityProbe());
+    probes ??= getProbes();
     const proof = staleVerifyJobProof(
-      { jobDirectory: report.jobDirectory, records, report, platform: host.platform },
+      { jobDirectory: report.jobDirectory, records, report, platform },
       probes,
     );
     if (proof !== null) stale.push({ report, proof });
@@ -1429,9 +1420,9 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
         };
   for (const { report, proof } of stale) steps.push(staleVerifyJobStep(report, proof));
   const [first] = blocking.map(({ report, records }) =>
-    jobsCheck('jobs.verify', report, steps, host.platform, {
+    jobsCheck('jobs.verify', report, steps, platform, {
       advice: verifyUnconfirmedAdvice(
-        { jobDirectory: report.jobDirectory, records, report, platform: host.platform },
+        { jobDirectory: report.jobDirectory, records, report, platform },
         probes!,
       ),
       sharedSlot:
@@ -1451,6 +1442,24 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
     jobDirectories: reports.length,
     ...staleDetail,
   });
+}
+
+// The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
+// works concerns no other checkout. One without a confirmed end blocks its checkout and is named,
+// unless its processes are provably gone (computer restarted since, or recorded processes ended
+// with no possible remaining descendants), in which case it is reported as information and passes.
+function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
+  const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
+    .map(({ jobDirectory, records }, index) => ({
+      report: {
+        ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
+        jobDirectory,
+      },
+      records,
+    }))
+    // A verification that ended meanwhile removed its folder.
+    .filter(({ report: { jobDirectory } }) => existsSync(jobDirectory));
+  return evaluateVerifyJobReports(reports, host.platform, steps);
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.
