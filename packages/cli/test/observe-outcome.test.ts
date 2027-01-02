@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
-import type { ObservationReport } from '@temrax/observer';
+import { unrecordedSentence, type ObservationReport } from '@temrax/observer';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -31,6 +31,7 @@ import {
   PULL,
   put,
   sessionElsewhere,
+  storeProof,
   typed,
 } from './support/observe-outcome.ts';
 
@@ -190,6 +191,32 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
     assert.equal(exit, EXIT.passed);
     assert.ok(sentence?.startsWith(`Cost per verified outcome: unknown. ${reason}`), sentence);
   }
+});
+
+test('a result of the main line without a record on this computer is said, here and on the page', async (t) => {
+  const { world, repository } = project(t, 'red', false);
+  const landed = (at: string, file: string, message: string) => {
+    commit(repository, at, file, message);
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  };
+  const said = async () => (await typed(t, world, repository)).sentence!;
+  const onPage = async () => {
+    assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), 0);
+    return dataOf(readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8')).cost!.unrecorded;
+  };
+  landed('2030-01-02T04:00:00Z', 'plan.md', 'Plan\n\nCriterion none: only the plan');
+  assert.ok(!(await said()).includes(unrecordedSentence));
+  assert.equal(await onPage(), undefined);
+
+  const asked = 'Total\n\n- Criterion total: The total is correct => 2';
+  landed('2030-01-02T05:00:00Z', 'total.md', asked);
+  assert.ok((await said()).includes(unrecordedSentence), await said());
+  assert.equal(await onPage(), unrecordedSentence);
+
+  // The computer that delivered holds the proof of the result, and keeps the words of today.
+  const zero = '0'.repeat(40);
+  storeProof(repository, { base: zero, head: zero, tree: zero });
+  assert.ok(!(await said()).includes(unrecordedSentence));
 });
 
 /** The changes as the finished page holds them, and its usage without one. */

@@ -75,7 +75,12 @@ export interface OutcomeLineContext {
   readonly proofsSince?: string | null;
   /** A non-GitHub project has verified commit(s) on the main line without a 1.3 or later merge decision. */
   readonly unrecordedDirectDeliveries?: boolean;
+  /** The main line names results that no proof on this computer holds. */
+  readonly unrecordedResults?: boolean;
 }
+
+export const unrecordedSentence =
+  'This computer holds no record of results that the main line names, for example of deliveries made on another computer.';
 
 function unknownReason(
   { deliveries, figures }: ObservationReport,
@@ -85,11 +90,15 @@ function unknownReason(
   if (deliveries.every((item) => item.reasons.includes('merge_unknown')))
     return context?.unrecordedDirectDeliveries
       ? 'Deliveries made with Temrax 1.2 outside GitHub cannot be counted. Your first delivery with this version will be counted.'
-      : 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
-  if (verified.length === 0)
-    return deliveries.some((item) => item.state === 'checked')
+      : context?.unrecordedResults
+        ? unrecordedSentence
+        : 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
+  if (verified.length === 0) {
+    const said = deliveries.some((item) => item.state === 'checked')
       ? 'No change has landed Verified yet.'
       : 'This computer holds no proof that everything the project requires was green for a merged change. `temrax deliver` stores that proof.';
+    return context?.unrecordedResults ? `${said} ${unrecordedSentence}` : said;
+  }
   const them = `the verified ${changes(verified.length)}`;
   if (verified.some((item) => Object.keys(item.cost.gaps).length > 0))
     return `The usage recorded for ${them} has no known price or no token counts.`;

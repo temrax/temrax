@@ -97,6 +97,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'record-store',
     'reflog',
     'refs-containing',
+    'result-names',
     'tree-files',
     'worktrees',
   ]);
