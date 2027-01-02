@@ -5,6 +5,10 @@ You can do this on the default branch before committing the setup files. If `tem
 stops with `no_change`, use the same check. It writes no delivery proof. Use `temrax verify run`
 when you have a change to verify against the base.
 
+To see a failure without editing your project, run `temrax verify example`. The example
+cart charges 125 cents for one item and the same for two. The second test expects 250 cents
+and fails. Exit 1 belongs to the example. It runs no project tests and saves no proof.
+
 Temrax usually answers in one JSON line. Read `message` or `hint` in it: the sentence names the
 cause, and your agent can often act on it. None of these stops merges anything. The most common come
 first.

@@ -473,11 +473,11 @@ Copy a message or number the user gave exactly as written. Write the short value
     [['deliver', '-h'], deliverHelp],
     [
       ['verify', '--help'],
-      'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+      'temrax verify plan\ntemrax verify run\ntemrax verify example\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. example demonstrates a failing cart test outside your project (expected exit 1). Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
     ],
     [
       ['verify', '-h'],
-      'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+      'temrax verify plan\ntemrax verify run\ntemrax verify example\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. example demonstrates a failing cart test outside your project (expected exit 1). Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
     ],
   ] as const) {
     const beforeLines = world.lines.length;

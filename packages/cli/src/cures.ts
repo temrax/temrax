@@ -252,7 +252,7 @@ const reviewWithWords =
 
 export const cures = {
   get checkSetup() {
-    return `Run "${temraxCommand('verify check')}" to try the configured commands in this checkout. This checks the setup without proving a delivery.`;
+    return `Run "${temraxCommand('verify check')}" to try the configured commands in this checkout. This checks the setup without proving a delivery. To see a failing test outside your project, try "${temraxCommand('verify example')}" (optional, exits 1).`;
   },
   get noChange() {
     return `${this.checkSetup} There is no change against the base. To verify a delivery, commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.`;

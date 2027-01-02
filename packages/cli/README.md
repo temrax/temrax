@@ -1752,6 +1752,7 @@ If `temrax` is already on `PATH`, you can omit `npx`.
 ```text
 temrax verify plan
 temrax verify run
+temrax verify example
 temrax verify check   [--repository <dir>] [--command <name>]... [tools]
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
                       [--enforcing <prefix>]...
@@ -1781,7 +1782,13 @@ tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 `verify` composes `@temrax/verify`; the design note is
 [verify-command.md](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md). Without
 options, `plan` and `run` use the enclosing Git checkout and the commit recorded locally at
-`origin/HEAD`; with options, supply both `--repository` and `--base`. `verify check` runs the
+`origin/HEAD`; with options, supply both `--repository` and `--base`.
+
+`verify example` runs two built-in Node tests without a checkout. A cart ignores quantity.
+The first test passes and the second fails on purpose (exit 1, `provesDelivery: false`).
+If Temrax cannot confirm both results it reports `not_run` (exit 3).
+
+`verify check` runs the
 configured test commands (from working-tree `temrax.config.json`) once on the checkout as it stands
 to check that setup works without writing delivery proof or evidence (`--command` repeats to run
 selected commands). `--repository` is the candidate checkout,
