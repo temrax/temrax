@@ -253,6 +253,10 @@ const spec = [
     'On GitHub, run\n   `temrax observe session --role architect --pull-request <number>` with its number,',
   ],
   [
+    "After the owner's yes,\n   write the answers into the plan and land it like any change.",
+    "After the owner's yes,\n   write the answers into the plan, run the project's documented install and build in a new\n   worktree, and land it like any change.",
+  ],
+  [
     'Next is DEFINE\n   for the first open milestone.',
     'Tell the user the next step in a fresh conversation is `/temrax-define M1` (the first open\n   milestone).',
   ],
