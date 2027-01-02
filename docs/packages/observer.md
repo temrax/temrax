@@ -219,7 +219,7 @@ A predicate plug-in judges a delivery from its merges (Git) and the journal's ev
   the `level` the decisions show. A merge queue's gate record for exactly the landed commit counts as
   such a decision (`withQueueDecisions`), also from an observing gate. It names no level unless an
   approving review is recorded. Without a decision: the last verification outcome of the delivery
-  before its last merge (by time; an outcome without time cannot be placed before the merge) is passed, complete and with a valid gate; at least one review assignment (`context.role`,
+  before its last merge (by time; an outcome without time cannot be placed before the merge, and within the second of a merge that Git dates it counts only for another commit with the files that landed) is passed, complete and with a valid gate; at least one review assignment (`context.role`,
   operation `review`; QA and role calls excluded), each with a last outcome that is a finished
   approval with no blocker or major finding. Outcomes without time are ordered only when they all
   agree; otherwise `review_order_unknown`. A verification outcome without time never makes a delivery
