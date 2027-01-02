@@ -2162,6 +2162,11 @@ export async function init(
     style.rewrapsMarkdown && markdown.length > 0
       ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
       : null;
+  const agentsOverrideStat = lstatSync(join(root, 'AGENTS.override.md'), { throwIfNoEntry: false });
+  const agentsOverrideNote =
+    agentsOverrideStat !== undefined && !agentsOverrideStat.isDirectory()
+      ? 'AGENTS.override.md takes precedence over AGENTS.md in Codex, so Codex will not read the Temrax rules in AGENTS.md until you remove AGENTS.override.md or move the Temrax section there.'
+      : null;
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
   // A first check needs no commit. Keep advice about running the commands apart
   // from how to share setup, format files or troubleshoot a later test result.
@@ -2192,6 +2197,7 @@ export async function init(
         ({ name }) =>
           `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
       ),
+    agentsOverrideNote,
     rustNote,
     upgradeSetupNote,
     unreadNote,
