@@ -31,7 +31,7 @@ type Named = Required<Pick<SessionMark, 'role' | 'pullRequest'>>;
 const UNNAMED: Named = { role: null, pullRequest: null };
 
 export const MARK_SOURCE = 'session-mark';
-const GIT_TIMEOUT_MS = 2000;
+const GIT_TIMEOUT_MS = 10_000;
 const MARK_FILE = /^[0-9a-f]{64}\.json$/u;
 
 const marksOf = (host: MarkHost) => placesOf(realpathSync.native(host.home)).sessionMarks;

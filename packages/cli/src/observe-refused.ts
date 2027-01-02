@@ -10,7 +10,7 @@ import {
 } from '@temrax/observer';
 import type { GitHubObservation } from './observe-github.ts';
 
-const GIT_TIMEOUT_MS = 2000;
+const GIT_TIMEOUT_MS = 10_000;
 
 export interface Refused extends Attempt {
   /** Why, by the codes of the test run or of the gate. */

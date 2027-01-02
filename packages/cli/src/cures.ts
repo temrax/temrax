@@ -854,7 +854,7 @@ function isSelfHidden(target: GitRepository, path: string): boolean {
       {
         encoding: 'utf8',
         env: gitEnvironment(),
-        timeout: 5_000,
+        timeout: 15_000,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
         maxBuffer: 16 * 1024 * 1024,

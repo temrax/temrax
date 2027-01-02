@@ -444,7 +444,7 @@ export function readUserSshCommand(
         windowsHide: true,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 5_000,
+        timeout: 15_000,
       },
     ).trim();
     return out || undefined;
