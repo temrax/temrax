@@ -146,6 +146,13 @@ preset your CI runs.
   command, such as `yarn install --check-files` for Yarn 1. If a local workspace package has no
   `index.js`, `index.json` or `index.node` (and no `"main"` or `"exports"` entry), build the local
   package or set `"main"` in its `package.json`.
+
+  For Composer projects that autoload their own classes, keep the configured `vendor` folder
+  (containing `autoload.php`) and any tracked path package inside this checkout and run
+  `composer install`. For Go, if a local path in `go.work` or `go.mod` points outside the checkout
+  and Go selects an outside copy of a tracked module, fix the indicated line and run
+  `temrax verify check`.
+
 - **`dirty_tree` or `tree_changed`:** When another program holds a file briefly on Windows, Temrax
   retries the read before stopping. Commit or discard uncommitted edits, and add generated build
   or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
