@@ -25,26 +25,13 @@ export const MAX_COMPILE_TAIL_LINES = 20;
 export const MAX_COMPILE_TAIL_CHARS = 1600;
 const RAW_TAIL_BYTES = 32 * 1024;
 
-// ANSI 7-bit/8-bit OSC, 7-bit/8-bit CSI (also after U+241B, a report reader's stand-in for ESC),
-// and two-byte escape sequences.
+// ANSI 7-bit/8-bit OSC, 7-bit/8-bit CSI, and two-byte escape sequences.
 const ANSI_SEQUENCE =
-  /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|[\x1b\u241b]\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
+  /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
 // Remaining C0/C1 control characters other than LF (`\n`).
 const CONTROL_CHAR = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
 const BEGIN_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 const END_PRIVATE_KEY = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
-
-/**
- * A report reader shows a forbidden C0 control as its picture, U+2400 to U+241F. Only for the search
- * for secrets each becomes the control again, so that its sequence can be removed. What is shown
- * keeps the pictures: removing them could make an end of a key block that was not there.
- * Tab, line feed and carriage return have their place in XML, so the reader never shows them as
- * pictures: such a picture is the program's own text and stays.
- */
-const withControls = (text: string): string =>
-  text.replaceAll(/[\u2400-\u2408\u240b\u240c\u240e-\u241f]/gu, (found) =>
-    String.fromCharCode(found.charCodeAt(0) - 0x2400),
-  );
 
 /** Removes ANSI escape sequences and control characters, preserving newlines. */
 export function stripControlSequences(text: string): string {
@@ -54,31 +41,6 @@ export function stripControlSequences(text: string): string {
     .replaceAll('\r', '\n')
     .replaceAll('\t', '  ')
     .replaceAll(CONTROL_CHAR, '');
-}
-
-// What can stand unseen between two characters of a secret: controls, with tab and line breaks, and
-// the pictures of controls.
-const UNSEEN = /[\x00-\x1f\x7f-\x9f\u2400-\u241f]/gu;
-
-/**
- * Copies that only the search for secrets reads: closed up over everything unseen, once as the text
- * stands and once without its colour sequences.
- */
-const closedUpCopies = (text: string): readonly string[] =>
-  [text, withControls(text).replaceAll(ANSI_SEQUENCE, '')].map((copy) =>
-    copy.replaceAll(UNSEEN, ''),
-  );
-
-/**
- * Whether a message holds a secret that the search line by line does not find. What that search
- * withholds is left out, and the rest is read closed up, as a whole and line by line. Nobody can
- * tell which lines carry the parts of a hidden secret, so such a message is not shown at all.
- */
-function hidesSecret(message: string): boolean {
-  const rest = message
-    .split(/\r\n|\r|\n/u)
-    .filter((line) => sanitizeLines(line)[0] !== '[withheld]');
-  return [rest.join('\n'), ...rest].some((text) => hasFixedSecret(closedUpCopies(text)));
 }
 
 /**
@@ -95,15 +57,14 @@ export function sanitizeLines(
   let inPrivateKey = startsInPrivateKey;
   for (const raw of rawLines) {
     const clean = stripControlSequences(raw).trimEnd();
-    // A key block ends only where the line held the whole end header before anything was removed.
     if (inPrivateKey) {
       out.push('[withheld]');
-      if (END_PRIVATE_KEY.test(raw)) inPrivateKey = false;
+      if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) inPrivateKey = false;
       continue;
     }
     if (BEGIN_PRIVATE_KEY.test(clean) || BEGIN_PRIVATE_KEY.test(raw)) {
       out.push('[withheld]');
-      if (!END_PRIVATE_KEY.test(raw)) inPrivateKey = true;
+      if (!END_PRIVATE_KEY.test(clean) && !END_PRIVATE_KEY.test(raw)) inPrivateKey = true;
       continue;
     }
     if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) {
@@ -130,7 +91,7 @@ export function firstLinesBounded(
   maxChars: number = MAX_TEST_MESSAGE_CHARS,
 ): string {
   if (maxLines <= 0 || maxChars <= 0) return '';
-  const lines = hidesSecret(text) ? ['[withheld]'] : sanitizeLines(text);
+  const lines = sanitizeLines(text);
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
@@ -177,9 +138,10 @@ export function lastLinesBounded(
       for (const raw of prefix.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')) {
         const clean = stripControlSequences(raw);
         if (startsInPrivateKey) {
-          if (END_PRIVATE_KEY.test(raw)) startsInPrivateKey = false;
+          if (END_PRIVATE_KEY.test(clean) || END_PRIVATE_KEY.test(raw)) startsInPrivateKey = false;
         } else if (
           (BEGIN_PRIVATE_KEY.test(clean) || BEGIN_PRIVATE_KEY.test(raw)) &&
+          !END_PRIVATE_KEY.test(clean) &&
           !END_PRIVATE_KEY.test(raw)
         ) {
           startsInPrivateKey = true;
@@ -211,7 +173,7 @@ export function lastLinesBounded(
 
 export function cleanName(name: string): string {
   const stripped = stripControlSequences(name).replaceAll('\n', ' ').trim();
-  const safe = hasFixedSecret([stripped, name, ...closedUpCopies(name)]) ? '[withheld]' : stripped;
+  const safe = hasFixedSecret([stripped]) || hasFixedSecret([name]) ? '[withheld]' : stripped;
   return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;
 }
 

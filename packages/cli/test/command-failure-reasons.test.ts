@@ -50,8 +50,6 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   const ansi =
     '\x1b[96msrc/app.ts\x1b[0m:\x1b[93m12\x1b[0m - \x1b]0;title\x07boom\x00\r\nnext line\x07';
   assert.equal(stripControlSequences(ansi), 'src/app.ts:12 - boom\nnext line');
-  // The same text as a report's reader hands it on, with the pictures of the controls.
-  assert.equal(stripControlSequences('␛[96msrc/app.ts␛[0m - boom␀'), 'src/app.ts - boom␀');
 
   // 2. Per-line secret redaction keeps safe assertion lines intact and withholds secrets + PEM blocks.
   const secretToken = ['ghp', 'A'.repeat(24)].join('_');
@@ -969,7 +967,7 @@ test('trial QA R7-R11: XML capture cap + well-formedness past 8192 and all 4 rea
   assert.equal(bigXml.children[1]?.text, 'ok');
   for (const bad of [
     `<root>${'x'.repeat(9000)}&undefined;</root>`,
-    `<root>${'x'.repeat(9000)}&#xFFFE;</root>`,
+    `<root>${'x'.repeat(9000)}&#27;</root>`,
     `<root>${'x'.repeat(9000)}]]></root>`,
   ]) {
     assert.throws(() => readXml(Buffer.from(bad)), UnreadableReport);

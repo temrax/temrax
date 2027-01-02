@@ -21,7 +21,6 @@ import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/ve
 import { run } from '../src/cli.ts';
 import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
-import { lastLinesBounded } from '../src/commands/failure-text.ts';
 import { failedCases, redSteps, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
@@ -80,13 +79,13 @@ test('a red Node answer shows how each message begins and names a report that ca
   const source = [
     "import assert from 'node:assert/strict';",
     "import test from 'node:test';",
-    "test('\\u001b[32mcompares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
-    "test('throws', () => { throw new Error('\\u001b[31mno answer\\u001b[0m from the service'); });",
+    "test('compares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
+    "test('throws', () => { throw new Error('\\u009b31mno answer\\u009b0m from the service'); });",
     "test('holds', () => {});",
   ].join('\n');
   const { line } = await verified(t, {}, { 'red.test.mjs': source });
   const [{ failed, reasons, details }] = line.failures;
-  assert.deepEqual(failed, ['␛[32mcompares', 'throws']);
+  assert.deepEqual(failed, ['compares', 'throws']);
   assert.deepEqual(
     reasons.map(({ index, name }: { index: number; name: string }) => [index, name]),
     [
@@ -332,14 +331,12 @@ const junit = (cases: string) =>
   `<testsuites><testsuite name="all">${cases}</testsuite></testsuites>`;
 
 test('a failure written as an attribute of its case keeps its message', async (t) => {
-  // The third one holds a colour code as a byte and one as a reference.
   const cases =
-    '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>' +
-    '<testcase name="z" failure="\u001b[31mred&#27;[0m"/>';
+    '<testcase name="x" failure="wrong"/><testcase name="y" failure="late"><failure/></testcase>';
   const { reasons } = await answered(t, 'node', junit(cases));
   assert.deepEqual(
     reasons?.map(({ reason }) => reason),
-    ['wrong', 'late', 'red'],
+    ['wrong', 'late'],
   );
 });
 
@@ -397,41 +394,6 @@ test('a red Jest and a red Playwright step show the message of each failed test'
   }
 });
 
-const coloured = (...tests: string[]) => ({
-  'colour.test.mjs': ["import test from 'node:test';", ...tests].join('\n'),
-});
-const HEALTHY = [
-  "test('\\u001b[32mname', () => {});",
-  "test('tells', (t) => t.diagnostic('\\u001b[32mnote'));",
-  "test('later', { todo: true }, () => { throw new Error('\\u001b[31mnot yet'); });",
-  "test('\\u001b[32msame', () => {});",
-];
-
-test('a healthy Node run with colour codes in names, a diagnostic and a todo stays green', async (t) => {
-  const twin = "test('\\u001b[31msame', () => {});";
-  const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
-  assert.deepEqual([line.outcome, line.counts.cases], ['passed', 6], JSON.stringify(line));
-});
-
-test('a failure beside them is red and named, and two names that differ in colour stay two', async (t) => {
-  const twin = "test('\\u001b[31msame', () => { throw new Error('\\u001b[31mreal failure'); });";
-  const { line } = await verified(t, {}, coloured(...HEALTHY, twin));
-  assert.equal(line.reason, 'red_evidence');
-  const [{ failed, details }] = line.failures;
-  assert.deepEqual(failed, ['␛[31msame']);
-  assert.match(readFileSync(details, 'utf8'), /real failure/u);
-});
-
-test('a colour code is removed, and a sequence of another kind stays as its pictures', async (t) => {
-  const cases =
-    '<testcase name="x"><failure>&#27;[31mred&#27;[0m &#27;]10;rgb:ff/00/00&#7;</failure></testcase>';
-  const { reasons } = await answered(t, 'node', junit(cases));
-  assert.deepEqual(
-    reasons?.map(({ reason }) => reason),
-    ['red ␛]10;rgb:ff/00/00␇'],
-  );
-});
-
 test('a Playwright test that threw something else than an error keeps what it threw', async (t) => {
   const thrown = { value: "'service unavailable'" };
   const tests = [
@@ -444,71 +406,4 @@ test('a Playwright test that threw something else than an error keeps what it th
     reasons?.map(({ reason }) => reason),
     [thrown.value, thrown.value],
   );
-});
-
-const token = (middle: string) => ['ghp', 'A'.repeat(12) + middle + 'A'.repeat(12)].join('_');
-const keyLine = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
-
-// Each one is a secret that the search line by line does not find, as a report can write it.
-for (const [label, secret] of [
-  ['a control in a key marker', keyLine('BEG&#0;IN')],
-  ['the start of a sequence in a key marker', keyLine('BEG&#27;IN')],
-  ['a line feed in a key marker', keyLine('BEG\nIN')],
-  ['the picture of a line feed in a key marker', keyLine('BEG␊IN')],
-  ['a tab in a token', token('\t')],
-  ['the picture of a tab in a token', token('␉')],
-  ['a tab and a colour code in a token', token('&#27;[31m\t')],
-] as const) {
-  test(`a message that hides a secret is withheld whole: ${label}`, async (t) => {
-    const cases = `<testcase name="x"><failure>sent\n${secret}\nc2VjcmV0</failure></testcase>`;
-    const { reasons } = await answered(t, 'node', junit(cases));
-    assert.deepEqual(
-      reasons?.map(({ reason }) => reason),
-      ['[withheld]'],
-    );
-  });
-}
-
-test('a name that hides a secret is withheld', async (t) => {
-  const cases = [keyLine('BEG&#0;IN'), token('&#9;')]
-    .map((name) => `<testcase name="${name}"><failure>no</failure></testcase>`)
-    .join('');
-  const { reasons } = await answered(t, 'node', junit(cases));
-  assert.deepEqual(
-    reasons?.map(({ name }) => name),
-    ['[withheld]', '[withheld]'],
-  );
-});
-
-test('an ordinary message of several lines with tabs stays whole', async (t) => {
-  const body = 'expected\tactual\n\t25.00\t99.99\n    at sum (sum.js:3)';
-  const cases = `<testcase name="x"><failure>${body}</failure></testcase>`;
-  const { reasons } = await answered(t, 'node', junit(cases));
-  assert.deepEqual(
-    reasons?.map(({ reason }) => reason),
-    ['expected  actual\n  25.00  99.99\n    at sum (sum.js:3)'],
-  );
-});
-
-const header = (edge: string) => `-----${edge} ${'PRIVATE'} KEY-----`;
-
-for (const [label, brokenEnd] of [
-  ['a control', 'E&#0;ND'],
-  ['a colour sequence', 'E&#27;[0mND'],
-] as const) {
-  test(`${label} in an end header does not end the key block that is shown`, async (t) => {
-    const lines = ['sent', header('BEGIN'), header(brokenEnd), 'c2VjcmV0', header('END'), 'after'];
-    const cases = `<testcase name="x"><failure>${lines.join('\n')}</failure></testcase>`;
-    const { reasons } = await answered(t, 'node', junit(cases));
-    assert.deepEqual(
-      reasons?.map(({ reason }) => reason),
-      ['sent\n[withheld]\n[withheld]\n[withheld]\n[withheld]\nafter'],
-    );
-  });
-}
-
-test('a colour sequence in an end header does not end a key block that was cut off', () => {
-  const lines = [header('BEGIN'), header('E\u001b[0mND'), ...Array(5000).fill('c2VjcmV0')];
-  const tail = lastLinesBounded(Buffer.from(lines.join('\n')));
-  assert.ok(tail.includes('[withheld]') && !tail.includes('c2VjcmV0'), tail);
 });

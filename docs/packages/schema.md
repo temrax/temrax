@@ -227,14 +227,12 @@ Node's, Vitest's and Playwright's JUnit reporters write: UTF-8 of at most 32 MiB
 `system-err`, `properties` and `property` with their allowed children, attributes, text, CDATA
 sections and the five predefined and numeric character references. It refuses `invalid_xml` for
 text that is not well-formed in that subset (a document type, a processing instruction, a
-namespace prefix, a repeated attribute, an unknown or unterminated reference, a byte order mark, a
-character XML does not have other than a C0 control) and `invalid_report` for a well-formed document of another shape (an unknown
+namespace prefix, a repeated attribute, an unknown or unterminated reference, a control character,
+a byte order mark) and `invalid_report` for a well-formed document of another shape (an unknown
 element or root, text or CDATA in a structural element, a case or suite without a name, a case
 with two outcomes other than a skip with a failure, two skip marks, counts that contradict the
 cases, nesting deeper than 64, more than 32 MiB). Counts are checked as Node, Vitest and
-Playwright write them. A C0 control other than tab, line feed and carriage return, as colour codes
-bring it, is read as its picture (ESC as `␛`), raw or as a reference. Counts are checked as these
-write them: a suite's `tests` is its number of direct cases and suites, `failures`
+Playwright write them: a suite's `tests` is its number of direct cases and suites, `failures`
 plus `errors` the number of those that failed, `skipped` at least its skipped cases and at most
 `tests`; the root's counts, where written, are totals over every case; `disabled` is 0. The
 declaration takes lowercase names and XML white space only. The result lists every `testcase`

@@ -263,8 +263,8 @@ const pairs: readonly (readonly [string, string, string, string])[] = [
     'invalid_xml',
   ],
   [
-    'reference to half a surrogate pair',
-    wrap('<testcase name="a&#xD800;"/>'),
+    'reference to a control character',
+    wrap('<testcase name="a&#1;"/>'),
     wrap('<testcase name="a&#10;"/>'),
     'invalid_xml',
   ],
@@ -366,8 +366,8 @@ const pairs: readonly (readonly [string, string, string, string])[] = [
     'invalid_xml',
   ],
   [
-    'no XML character in text',
-    wrap('<testcase name="a"><failure>x\ufffe</failure></testcase>'),
+    'control character in text',
+    wrap('<testcase name="a"><failure>x\u0001</failure></testcase>'),
     wrap('<testcase name="a"><failure>x\t</failure></testcase>'),
     'invalid_xml',
   ],
@@ -501,36 +501,4 @@ test('V1.115 F4b: allowExtraSuiteTests permits testsuite tests above testcase co
       label,
     );
   }
-});
-
-test('a forbidden control reads as its picture and repairs nothing broken', () => {
-  // Unicode's control pictures stand at U+2400 plus the code: NUL ␀, SOH ␁, ESC ␛.
-  const report = readJUnit(
-    bytes(
-      wrap(
-        '<testsuite name="&#27;g"><testcase name="\u001b[32ma\u0000b&#1;">' +
-          '<failure message="\u001b[31mno">\u001b[0m</failure></testcase></testsuite><!-- \u001b -->',
-      ),
-    ),
-    { includeFailureDetails: true },
-  );
-  const [first] = report.cases;
-  assert.deepEqual(first?.suites, ['␛g']);
-  assert.equal(first?.name, '␛[32ma␀b␁');
-  assert.deepEqual(first?.failure, { message: '␛[31mno', text: '␛[0m' });
-  // A report that only has pictures is read as it was.
-  assert.equal(readJUnit(bytes(wrap('<testcase name="␛a"/>'))).cases[0]?.name, '␛a');
-  for (const [broken, code] of [
-    [wrap('<testcase\u001bname="a"/>'), 'invalid_xml'],
-    [`${wrap(passing)}\u001b`, 'invalid_xml'],
-    [wrap('<testcase name="a">\u001b</testcase>'), 'invalid_report'],
-    [wrap('<testcase name="a\ufffe"/>'), 'invalid_xml'],
-    // Beside a picture of the report's own, a control would make two names one.
-    [wrap('<testcase name="\u001ba"/><testcase name="␛a"/>'), 'invalid_xml'],
-    [wrap('<testcase name="&#27;a"/><testcase name="&#x241B;a"/>'), 'invalid_xml'],
-    [wrap('<testcase name="&#27;a"/><testcase name="&#9243;a"/>'), 'invalid_xml'],
-    // Cut off in the middle.
-    ['<testsuites><testsuite name="\u001b[31m', 'invalid_xml'],
-  ] as const)
-    assert.throws(() => readJUnit(bytes(broken)), refusal(code), broken);
 });
