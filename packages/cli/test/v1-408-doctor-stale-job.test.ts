@@ -278,6 +278,19 @@ test('doctor stays blocked when a recorded process or owner still lives', async 
   assert.deepEqual(jobs.detail['jobDirectories'], [adapterDir]);
 });
 
+function offersRecoveryAfterRestart(step: string, folder: string): boolean {
+  return (
+    step.includes('ownership and write access') &&
+    step.includes(
+      'then run temrax doctor again. If access is correct and the records still cannot be read, restart the computer',
+    ) &&
+    step.includes(
+      `so no process of that job can still run, then move ${folder} aside (do not delete it) and retry.`,
+    ) &&
+    step.indexOf('restart the computer') < step.indexOf('move ')
+  );
+}
+
 test('doctor stays blocked when a verify job folder has unclear or unreadable records', async (t) => {
   const { jobRoot, runDoctor } = makeTempWorld(t);
   const runDir = join(jobRoot, RUN_FOLDER);
@@ -297,14 +310,13 @@ test('doctor stays blocked when a verify job folder has unclear or unreadable re
         step.includes(adapterDir) &&
         /ownership and write access under the account that created it/u.test(step) &&
         /temrax doctor/u.test(step) &&
-        !/restart/iu.test(step) &&
-        !/moving the job directory aside/u.test(step),
+        offersRecoveryAfterRestart(step, adapterDir),
     ),
     JSON.stringify(report.operatorSteps),
   );
 });
 
-test('V1.493a: endUnconfirmedStep gives truthful next steps and never says restart or safe-for-other-checkouts where untrue', () => {
+test('endUnconfirmedStep distinguishes unreadable records from live or shared jobs', () => {
   const base: JobDirectoryReport = {
     jobDirectory: '/tmp/job/adapter',
     generation: 1,
@@ -313,13 +325,19 @@ test('V1.493a: endUnconfirmedStep gives truthful next steps and never says resta
     root: null,
     since: null,
   };
-  // Missing generation (folder check failed before reading records): ownership & write access, no restart.
+  // With no generation, first check access and retry doctor.
   const noGen = endUnconfirmedStep('jobs.verify', { ...base, generation: null }, 'win32');
   assert.match(noGen, /ownership and write access under the account that created it/u);
   assert.match(noGen, /temrax doctor/u);
-  assert.doesNotMatch(noGen, /restart|moving the job directory aside/iu);
+  assert.ok(offersRecoveryAfterRestart(noGen, base.jobDirectory));
+  const damaged = endUnconfirmedStep(
+    'jobs.verify',
+    { ...base, reason: 'record-unreadable' },
+    'win32',
+  );
+  assert.ok(offersRecoveryAfterRestart(damaged, base.jobDirectory));
 
-  // Unreadable records even with a known generation (e.g. corrupt starter): ownership & write access, no restart.
+  // A corrupt starter can leave a known generation unreadable.
   const unreadable = endUnconfirmedStep(
     'jobs.verify',
     { ...base, reason: 'launch-undecided' },
@@ -327,7 +345,7 @@ test('V1.493a: endUnconfirmedStep gives truthful next steps and never says resta
     { advice: 'unreadable' },
   );
   assert.match(unreadable, /ownership and write access under the account that created it/u);
-  assert.doesNotMatch(unreadable, /restart|moving the job directory aside/iu);
+  assert.ok(offersRecoveryAfterRestart(unreadable, base.jobDirectory));
 
   // Known verify job with a reboot-clearable reason and readable records: leave folder, restart, run doctor.
   const restartable = endUnconfirmedStep(
@@ -375,7 +393,7 @@ test('V1.493a: endUnconfirmedStep gives truthful next steps and never says resta
   assert.match(gitJob, /temrax doctor/u);
 });
 
-test('V1.493a: doctor does not advise restart when a prior-boot verify job has an unreadable starter', async (t) => {
+test('doctor asks for a restart before setting aside an unreadable starter if access is correct', async (t) => {
   const { jobRoot, runDoctor } = makeTempWorld(t);
   const runDir = join(jobRoot, RUN_FOLDER);
   const adapterDir = join(runDir, 'adapter');
@@ -395,7 +413,7 @@ test('V1.493a: doctor does not advise restart when a prior-boot verify job has a
         step.includes(adapterDir) &&
         /Cannot read the job records/u.test(step) &&
         /ownership and write access under the account that created it/u.test(step) &&
-        !/restart|moving the job directory aside/iu.test(step),
+        offersRecoveryAfterRestart(step, adapterDir),
     ),
     JSON.stringify(blocked.report.operatorSteps),
   );
