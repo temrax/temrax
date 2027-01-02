@@ -52,6 +52,7 @@ async function remoteBranchTip(
   git: string,
   branch: string,
   target: RemoteTarget,
+  repository: string,
 ): Promise<string | null> {
   let home: string | undefined;
   try {
@@ -91,7 +92,7 @@ async function remoteBranchTip(
     mkdirSync(room, { recursive: true });
     const runner = host.gitPush?.(git) ?? gitPushCommand(git);
     const env: NodeJS.ProcessEnv = {
-      ...pushTransportEnvironment(host.environment, target.origin.protocol),
+      ...pushTransportEnvironment(host.environment, target.origin.protocol, repository),
       GIT_CEILING_DIRECTORIES: room,
     };
     const sshCommand =
@@ -170,7 +171,7 @@ export async function otherSetup(host: Host, root: string, site: InitSite, check
       : null;
   const tip =
     localTip && branch !== null && target !== null
-      ? await remoteBranchTip(host, git, branch, target)
+      ? await remoteBranchTip(host, git, branch, target, root)
       : null;
   if (tip && branch !== null && tip !== localTip)
     throw new CliRefusal('base_changed', baseBranchMessage(branch, branch));

@@ -307,7 +307,7 @@ export async function fetchGitHostMain(
   } catch {
     return false;
   }
-  const env = pushTransportEnvironment(host.environment, origin.protocol);
+  const env = pushTransportEnvironment(host.environment, origin.protocol, repository);
   if (process.platform === 'win32' && !env.SystemRoot) env.SystemRoot = WINDOWS;
   const sshCommand =
     origin.protocol === 'ssh'

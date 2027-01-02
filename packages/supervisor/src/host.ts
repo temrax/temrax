@@ -36,6 +36,7 @@ export type { ArtifactRecord, HelperArtifact };
 export { HELPER_STORE_VARIABLE, helperStore };
 export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, settleFailedLaunch };
 export { policyContext } from './windows/policy.ts';
+export { withoutCheckoutPath } from './checkout-path.ts';
 export { disposableFolder } from './disposable.ts';
 export { JobFolderFailure, prepareJobFolder } from './job-folder.ts';
 export { withFolderChecks } from './windows/storage-reader.ts';

@@ -13,6 +13,7 @@ import {
   projectTools,
   projectWorkspaces,
 } from '@temrax/stack-node';
+import { withoutCheckoutPath } from '@temrax/supervisor/host';
 import { isBranchName, readPersonalTarget } from '@temrax/vcs-github';
 import {
   fileBlob,
@@ -54,7 +55,12 @@ export function branchGit(repo: GitRepository, args: string[]): string | null {
     Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)),
   );
   const result = spawnSync(repo.git, ['-C', repo.repository, ...args], {
-    env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' },
+    env: {
+      ...(args[0] === 'push' ? withoutCheckoutPath(env, repo.repository) : env),
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_NO_LAZY_FETCH: '1',
+    },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
