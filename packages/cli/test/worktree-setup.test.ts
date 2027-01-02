@@ -50,7 +50,9 @@ for (const [label, reason, setup] of [
         answer.hint,
         /config\.local\.json.*run the project's own setup in this worktree/u,
       );
-      assert.doesNotMatch(answer.hint, /commit, push/u);
+      assert.match(answer.hint, /Repair the cause, commit, push and run Temrax again\./u);
+      assert.match(answer.hint, /If this file comes from .*setup/u);
+      assert.match(answer.hint, /Do not commit this file/u);
       assert.doesNotMatch(JSON.stringify(answer), /private contents/u);
       assert.equal(existsSync(join(linked, 'config.local.json')), false);
       assert.equal(await run(['verify', 'check', ...args], world.host), 1);
@@ -92,6 +94,54 @@ test('reads local settings', () => { readFileSync('local.json'); });
   assert.match(check.commands[0].hint, setup, JSON.stringify(check));
   assert.match(result.hint, setup, JSON.stringify(result));
   assert.equal(existsSync(join(linked, 'local.json')), false);
+  assert.match(result.hint, /Repair the cause/u);
+  // The project's own setup produces fresh settings for this checkout.
+  writeFiles(linked, { 'local.json': '{"currency":"EUR"}' });
+  assert.equal(await run(['verify', 'run', ...args, '--base', world.base], world.host), 0);
+});
+
+test('an old ignored report cannot replace the output of this run or explain a second failure', async (t) => {
+  const world = verifyWorld(
+    t,
+    {
+      schemaVersion: 7,
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
+    },
+    {
+      ...PROJECT,
+      '.gitignore': 'out/\n.temrax/\n',
+      'report.mjs': 'export function report() {}\n',
+      'test/a.test.mjs': `import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { report } from '../report.mjs';
+test('writes a report', () => {
+  report();
+  readFileSync('out/report.json');
+});
+test('checks tax', () => { throw Error('wrong tax'); });
+`,
+    },
+  );
+  const linked = join(world.root, 'linked');
+  git(world.repository, ['worktree', 'add', '--quiet', '--detach', linked, 'HEAD']);
+  writeFiles(world.repository, { 'out/report.json': '{"stale":true}' });
+  const args = ['--repository', linked, '--git', gitPath()];
+  assert.equal(await run(['verify', 'check', ...args], world.host), 1);
+  const check = world.line().commands[0];
+  assert.equal(check.cases.failed, 2);
+  assert.match(check.hint, /check whether they already fail/u);
+  assert.equal(await run(['verify', 'run', ...args, '--base', world.base], world.host), 1);
+  const answer = world.line();
+  assert.equal(answer.reason, 'red_evidence');
+  assert.match(answer.hint, /Repair the cause, commit, push and run Temrax again\./u);
+  assert.match(JSON.stringify(answer.failures), /wrong tax/u);
+  for (const hint of [check.hint, answer.hint]) {
+    assert.ok(hint.includes(join('out', 'report.json')), hint);
+    assert.match(hint, /the run must create it/u);
+    assert.match(hint, /Do not copy it from another checkout/u);
+    assert.match(hint, /If this file comes from .*setup/u);
+  }
+  assert.equal(existsSync(join(linked, 'out/report.json')), false);
 });
 
 test('only one unambiguous missing name within the checkout qualifies', (t) => {

@@ -370,10 +370,8 @@ function judgedRun(
     if (a?.reports) res.reports = a.reports;
     const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
     const setup = worktreeSetup(repo, cwd, a?.reasons);
-    const advice = setup
-      ? '. ' + setup
-      : ' — the command itself works; check whether they already fail today or need a local build, service, or fix.';
-    res.hint = `Command "${name}" ran and reported failing tests${advice} See ${where} in the JSON output.${gap}`;
+    res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
+    if (setup) res.hint += ` ${setup}`;
     return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
   }
   const trackedProblem = (a?.problems ?? []).some((x) =>

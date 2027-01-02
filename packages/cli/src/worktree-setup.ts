@@ -69,7 +69,7 @@ export function worktreeSetup(
       return;
     const main = mainCheckoutFolder(repository);
     if (main === repository || !ignoredFile(main, repository, path, git)) return;
-    return `Git ignores "${path}", which exists in the main checkout. Please run the project's own setup in this worktree and retry without committing the file.`;
+    return `Git ignores "${path}", which exists in the main checkout. If the program or its tests produce this file, the run must create it. Do not copy it from another checkout. If this file comes from setup (such as a local configuration or an installed package), run the project's own setup in this worktree. Do not commit this file.`;
   } catch {
     return;
   }
