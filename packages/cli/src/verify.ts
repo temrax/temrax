@@ -81,7 +81,6 @@ import {
   baseConfiguration,
   mergeTree,
   storedConfirmations,
-  observeBusyFile,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
@@ -110,6 +109,7 @@ import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
+import { pythonFolders, pythonPath } from './python-checkout.ts';
 import {
   checkedPythonEnvironment,
   resolveOptionalPythonEnvironment,
@@ -117,7 +117,6 @@ import {
   usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
-import { lockedFileCure } from './locked-file.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
@@ -707,7 +706,6 @@ function runView(
   verification: Verification,
   planned: PlannedChange,
   dirty: DirtyTreeStatus | null,
-  lockedHint: string | null,
 ) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
@@ -730,7 +728,7 @@ function runView(
     ...(verification.result.reason === 'dirty_tree_line_endings' ||
     verification.result.reason === 'dirty_tree'
       ? {
-          hint: lockedHint ?? treeDifferenceHint(verification.result.reason, dirty),
+          hint: treeDifferenceHint(verification.result.reason, dirty),
         }
       : {}),
     counts: verification.result.counts,
@@ -764,7 +762,6 @@ async function causeView(
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
   dirty: DirtyTreeStatus | null,
-  lockedHint: string | null,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -803,38 +800,36 @@ async function causeView(
     verification.admission?.outcome === 'refused' &&
     verification.admission.reason === 'base_not_ancestor';
   let cure = verification.gitFailed
-    ? gitCure(planned.candidate.git, planned.candidate.repository)
+    ? gitCure(planned.candidate.git)
     : baseNotAncestor
       ? staleBaseHint(undefined, 'verify run')
-      : lockedHint !== null
-        ? lockedHint
-        : staleTracked !== null
-          ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
-          : // A command that leaves files behind makes its own plan stale.
-            onlyUntrackedDirty || reason === 'stale_plan'
-            ? await untrackedCure(planned.candidate, candidate)
-            : runCure(
-                reason,
-                launchers
-                  .filter(({ outcome }) => outcome !== 'bound')
-                  .map((entry) => entry.package ?? entry.tool),
-                answer.commands,
-                red.failures,
-                run?.outcome === 'executed' ? run.unread : [],
-                (await timeWasUp(verification, places.evidence))
-                  ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-                  : null,
-                reason === 'no_results'
-                  ? await unmatchedPytestCase(
-                      verification,
-                      basePlan.steps,
-                      places.evidence,
-                      planned.reportRoot,
-                    )
-                  : null,
-                process.platform,
-                commands.firstFailed,
-              );
+      : staleTracked !== null
+        ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
+        : // A command that leaves files behind makes its own plan stale.
+          onlyUntrackedDirty || reason === 'stale_plan'
+          ? await untrackedCure(planned.candidate, candidate)
+          : runCure(
+              reason,
+              launchers
+                .filter(({ outcome }) => outcome !== 'bound')
+                .map((entry) => entry.package ?? entry.tool),
+              answer.commands,
+              red.failures,
+              run?.outcome === 'executed' ? run.unread : [],
+              (await timeWasUp(verification, places.evidence))
+                ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+                : null,
+              reason === 'no_results'
+                ? await unmatchedPytestCase(
+                    verification,
+                    basePlan.steps,
+                    places.evidence,
+                    planned.reportRoot,
+                  )
+                : null,
+              process.platform,
+              commands.firstFailed,
+            );
   const failed =
     reason === 'red_evidence'
       ? (answer.commands ?? red.failures)?.find((entry) => entry.reasons?.length)
@@ -1290,7 +1285,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
     return confirmed ? EXIT.passed : EXIT.domainBlocked;
   } catch (error) {
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, git, 'the confirmation was not read', repository);
+      throw refusedBy(error, git, 'the confirmation was not read');
     throw error;
   }
 }
@@ -1332,7 +1327,15 @@ async function profileOf(
           pythonEnvironment = checked.projectEnvironment ?? null;
         }
       }
-      const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
+      const python = tools.get('python');
+      const folders = python
+        ? pythonFolders(candidate, python.executable, given.profile.environment)
+        : [];
+      const environment = {
+        ...given.profile.environment,
+        ...pythonPath(given.profile.environment, folders),
+        PYTHONDONTWRITEBYTECODE: '1',
+      };
       const profile = { ...given.profile, environment, tools };
       return {
         configuration,
@@ -1659,7 +1662,7 @@ async function operateIn(
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-        throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
+        throw refusedBy(error, candidate.git, 'verification refused');
       throw error;
     }
     const view = planView(planned, request.contract);
@@ -1768,7 +1771,7 @@ async function operateIn(
         journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
-          throw refusedBy(error, candidate.git, 'the plan was not stored', candidate.repository);
+          throw refusedBy(error, candidate.git, 'the plan was not stored');
         throw error;
       }
     }
@@ -1794,37 +1797,20 @@ async function operateIn(
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
-    const { result: verification, busyFile } = await observeBusyFile(() =>
-      verifyWithSlots({
-        ...input,
-        execution: {
-          ...input.execution,
-          adapter: commands.keeping(input.execution.adapter),
-          ...(check ? { knownFailing: check } : {}),
-        },
-      }),
-    );
+    const verification = await verifyWithSlots({
+      ...input,
+      execution: {
+        ...input.execution,
+        adapter: commands.keeping(input.execution.adapter),
+        ...(check ? { knownFailing: check } : {}),
+      },
+    });
     const dirty =
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
-    const lockedHint =
-      !verification.gitFailed && verification.result.reason === 'dirty_tree'
-        ? lockedFileCure(request.repository, {
-            busyFile,
-            candidates: dirty?.trackedOrStaged,
-          })
-        : null;
-    const cause = await causeView(
-      verification,
-      planned,
-      places,
-      bound.report,
-      commands,
-      dirty,
-      lockedHint,
-    );
-    const shown = runView(verification, planned, dirty, lockedHint);
+    const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
+    const shown = runView(verification, planned, dirty);
     // Said here for every red or stopped run in which a command of the project was dispatched.
     const leftRunning =
       verification.result.verdict !== 'passed' && hasDispatchedAttempt(verification.execution)

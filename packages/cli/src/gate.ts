@@ -231,13 +231,13 @@ function readPull(host: Host, delivery: Delivery, main?: string) {
 }
 
 /** A stop of the base checks as a refusal of the command line. */
-function stopped(error: unknown, { git, repository }: GitRepository): never {
+function stopped(error: unknown, { git }: GitRepository): never {
   if (error instanceof PlanStopped)
     throw new CliRefusal(error.stop, `the base was refused: ${error.stop}`);
   if (error instanceof VerifyRefusal)
     throw new CliRefusal(
       'git_failed',
-      `the repository could not be read: ${isGitFailure(error) ? gitCure(git, repository) : error.code}`,
+      `the repository could not be read: ${isGitFailure(error) ? gitCure(git) : error.code}`,
     );
   throw error;
 }

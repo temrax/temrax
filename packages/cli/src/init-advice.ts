@@ -6,6 +6,7 @@ import { temraxCommand, temraxInvocation } from './cli-name.ts';
 import { commandWords } from './commands/command-line.ts';
 import { checkSubmodules, parseGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
+import { PARTIAL_SANDBOX_ADVICE, windowsGitStartDenied } from './mac-advice.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { TestsNotRun } from './presets/index.ts';
@@ -254,6 +255,11 @@ export function runGit(
       windowsHide: true,
     });
   } catch (error) {
+    if (args.includes('--show-toplevel') && windowsGitStartDenied(host.platform, error))
+      throw new CliRefusal(
+        'checkout_refused',
+        'Windows refused to start Git. ' + PARTIAL_SANDBOX_ADVICE,
+      );
     // check-ignore exits with 1 when none of the paths matched.
     if (input !== undefined && error instanceof Error && 'status' in error && error.status === 1)
       return '';

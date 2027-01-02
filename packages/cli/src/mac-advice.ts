@@ -8,8 +8,15 @@ export type ClientHost = Pick<Host, 'platform' | 'environment'>;
 const SANDBOX_ADVICE =
   'Your coding client runs this command in its sandbox, where Temrax cannot work. Nothing was changed. Run the same command outside the sandbox: ask the person for permission for this command only.';
 
-const PARTIAL_SANDBOX_ADVICE =
+export const PARTIAL_SANDBOX_ADVICE =
   'Your coding client runs this command in its sandbox, where Temrax cannot work. Run the same command outside the sandbox: ask the person for permission for this command only.';
+
+/** Only a refused process start counts. Git's own errors carry an exit status. */
+export function windowsGitStartDenied(platform: NodeJS.Platform, error: unknown): boolean {
+  if (platform !== 'win32' || !(error instanceof Error)) return false;
+  if ('status' in error && typeof error.status === 'number') return false;
+  return 'code' in error && (error.code === 'EPERM' || error.code === 'EACCES');
+}
 
 export function partialSetupSandboxAdvice(host: ClientHost, name: string, code: string): string {
   const suffix =

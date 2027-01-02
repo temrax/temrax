@@ -1,4 +1,3 @@
-export { observeBusyFile } from './checkout.ts';
 export {
   commandStep,
   expectedCommandPlan,

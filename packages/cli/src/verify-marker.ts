@@ -253,8 +253,7 @@ export async function verifyMarker(
         reason: error.stop,
         detail: error.detail,
       });
-    if (error instanceof VerifyRefusal)
-      throw refusedBy(error, git, 'verification refused', repository);
+    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
     throw error;
   }
   if (checkout === null)
