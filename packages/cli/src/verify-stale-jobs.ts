@@ -52,6 +52,14 @@ const STALE_ELIGIBLE_REASONS = new Set([
   'seal-failed',
 ]);
 
+/** Whether a restart can clear this `jobs.verify` reason in `temrax doctor` today. */
+export function isRebootClearableVerifyReason(
+  reason: string | null,
+  _platform: NodeJS.Platform,
+): boolean {
+  return reason !== null && STALE_ELIGIBLE_REASONS.has(reason);
+}
+
 // Read-only Windows Job Object query (`JOB_OBJECT_QUERY = 4`). Exit 0: job absent (`ERROR_FILE_NOT_FOUND`)
 // or zero active processes; exit 1: at least one active process; exit 4: query error / unknown.
 const WINDOWS_JOB_QUERY = [

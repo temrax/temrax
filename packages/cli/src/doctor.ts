@@ -125,6 +125,7 @@ import {
 import type { JobDirectoryReport } from './job-directories.ts';
 import {
   defaultStaleJobProbes,
+  isRebootClearableVerifyReason,
   staleVerifyJobProof,
   staleVerifyJobStep,
 } from './verify-stale-jobs.ts';
@@ -1311,6 +1312,25 @@ async function wslJobReport(
   }
 }
 
+export function endUnconfirmedStep(
+  id: string,
+  report: JobDirectoryReport,
+  platform: NodeJS.Platform,
+): string {
+  const since = report.since ? ` (since ${report.since})` : '';
+  const generation =
+    report.generation === null ? 'the latest job' : `generation ${report.generation}`;
+  if (report.reason === 'artifact-unavailable')
+    return `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its recorded helper is missing or unavailable (${report.reason}). If you know which Temrax version ran that job, install that version again and run temrax doctor. Otherwise restart the computer so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`;
+  if (report.generation === null || report.reason === 'record-unreadable')
+    return `Cannot read the job records in ${report.jobDirectory}${since} (${report.reason}). Check the folder's ownership and write access under the account that created it, then run temrax doctor again.`;
+  if (id === 'jobs.verify' && isRebootClearableVerifyReason(report.reason, platform))
+    return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is, restart the computer, then run temrax doctor again.`;
+  if (id === 'jobs.verify')
+    return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is; it only concerns its own checkout and does not stop deliveries in other checkouts.`;
+  return `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Leave the folder as it is and check that its helper and folder permissions work under this account, then run temrax doctor again.`;
+}
+
 function jobsCheck(
   id: string,
   report: JobDirectoryReport,
@@ -1330,16 +1350,7 @@ function jobsCheck(
     steps.push(
       `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its keeper was lost (keeper-lost). Temrax never releases or replaces it. ${platform === 'win32' ? 'Restart the computer' : 'Restart the computer (or for a WSL job directory run wsl --shutdown)'} so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`,
     );
-  if (verdict.reason === 'end_unconfirmed') {
-    if (report.reason === 'artifact-unavailable')
-      steps.push(
-        `Cannot confirm the end of ${generation} in ${report.jobDirectory}${since}: its recorded helper is missing or unavailable (${report.reason}). If you know which Temrax version ran that job, install that version again and run temrax doctor. Otherwise restart the computer so no process of that job can still run, then move ${report.jobDirectory} aside (do not delete it) and retry.`,
-      );
-    else
-      steps.push(
-        `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
-      );
-  }
+  if (verdict.reason === 'end_unconfirmed') steps.push(endUnconfirmedStep(id, report, platform));
   return check(id, verdict.status, verdict.reason, detail);
 }
 

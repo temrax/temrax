@@ -12,6 +12,7 @@ import { slotJobRoot } from '@temrax/slots';
 import { identityProbe } from '@temrax/supervisor/host';
 import * as windowsSupervisor from '@temrax/supervisor/windows';
 import { run } from '../src/cli.ts';
+import { endUnconfirmedStep } from '../src/doctor.ts';
 import type { JobDirectoryReport } from '../src/job-directories.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
@@ -283,12 +284,62 @@ test('doctor stays blocked when a verify job folder has unclear or unreadable re
   mkdirSync(join(adapterDir, 'generation-1'), { recursive: true });
   writeFileSync(join(adapterDir, 'generation-1', 'record'), 'unreadable');
 
-  const { exit, jobs } = await runDoctor();
+  const { exit, report, jobs } = await runDoctor();
   assert.equal(exit, EXIT.domainBlocked);
   assert.equal(jobs.status, 'blocked');
   assert.equal(jobs.reason, 'end_unconfirmed');
   assert.deepEqual(jobs.detail['jobDirectories'], [adapterDir]);
   assert.equal(readFileSync(join(adapterDir, 'generation-1', 'record'), 'utf8'), 'unreadable');
+  assert.ok(
+    report.operatorSteps.some(
+      (step) =>
+        step.includes(adapterDir) &&
+        /ownership and write access under the account that created it/u.test(step) &&
+        /temrax doctor/u.test(step) &&
+        !/restart/iu.test(step) &&
+        !/moving the job directory aside/u.test(step),
+    ),
+    JSON.stringify(report.operatorSteps),
+  );
+});
+
+test('V1.493a: endUnconfirmedStep gives truthful next steps and never says restart where restart cannot clear doctor today', () => {
+  const base: JobDirectoryReport = {
+    jobDirectory: '/tmp/job',
+    generation: 1,
+    state: 'unconfirmed',
+    reason: 'helper-failed',
+    root: null,
+    since: null,
+  };
+  // Missing generation (folder check failed before reading records): ownership & write access, no restart.
+  const noGen = endUnconfirmedStep('jobs.verify', { ...base, generation: null }, 'win32');
+  assert.match(noGen, /ownership and write access under the account that created it/u);
+  assert.match(noGen, /temrax doctor/u);
+  assert.doesNotMatch(noGen, /restart|moving the job directory aside/iu);
+
+  // Known verify job with a reboot-clearable reason today: leave folder, restart, run doctor.
+  const restartable = endUnconfirmedStep(
+    'jobs.verify',
+    { ...base, reason: 'launch-undecided' },
+    'win32',
+  );
+  assert.match(
+    restartable,
+    /Leave the folder as it is, restart the computer, then run temrax doctor/u,
+  );
+  assert.doesNotMatch(restartable, /moving the job directory aside/iu);
+
+  // Known verify job with helper-failed (not cleared by restart today): no restart promise, notes other checkouts unaffected.
+  const helperFailed = endUnconfirmedStep('jobs.verify', base, 'win32');
+  assert.match(helperFailed, /Leave the folder as it is/u);
+  assert.match(helperFailed, /does not stop deliveries in other checkouts/u);
+  assert.doesNotMatch(helperFailed, /restart|moving the job directory aside/iu);
+
+  // Non-verify job (jobs.git): does not claim deliveries are unaffected and does not promise restart clears it.
+  const gitJob = endUnconfirmedStep('jobs.git', { ...base, reason: 'launch-undecided' }, 'win32');
+  assert.doesNotMatch(gitJob, /restart|does not stop deliveries|moving the job directory aside/iu);
+  assert.match(gitJob, /temrax doctor/u);
 });
 
 test('doctor stays blocked when one leftover is unclear even if another is provably gone', async (t) => {
