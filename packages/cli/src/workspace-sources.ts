@@ -82,6 +82,26 @@ function declarations(manifest: Manifest | null) {
   return declared;
 }
 
+// A linked worktree points at <common git dir>/worktrees/<id>. A submodule's
+// .git file points into modules instead. Never follow the pointer.
+function inCheckout(root: string, target: string, cache = new Map<string, boolean>()) {
+  if (!isInside(root, target)) return false;
+  for (let folder = target; relative(root, folder) !== ''; folder = dirname(folder)) {
+    let linked = cache.get(folder);
+    if (linked === undefined) {
+      const pointer = reader(folder)('.git');
+      const gitdir = pointer && /^gitdir: (.+)/u.exec(pointer)?.[1];
+      const parts = gitdir ? resolve(folder, gitdir).split(sep) : [];
+      const admin = parts.lastIndexOf('.git');
+      // A submodule can itself be named worktrees/price.
+      linked = parts.at(-2) === 'worktrees' && (admin < 0 || admin === parts.length - 3);
+      cache.set(folder, linked);
+    }
+    if (linked) return false;
+  }
+  return true;
+}
+
 // Go selects the nearest go.work, including one ignored by Git. An external module
 // is an ordinary dependency unless this checkout declares the same module path.
 function checkGo(repository: string, cwd: string, paths: readonly string[]) {
@@ -117,7 +137,7 @@ function checkGo(repository: string, cwd: string, paths: readonly string[]) {
     } catch {
       continue;
     }
-    if (target === root || isInside(root, target)) continue;
+    if (target === root || inCheckout(root, target)) continue;
     const name = moduleName(reader(target)('go.mod'));
     if (!name) continue;
     const local = paths.find(
@@ -155,7 +175,7 @@ function checkComposer(repository: string, folder: string) {
   } catch {
     return;
   }
-  if (!isInside(realpathSync.native(repository), vendor))
+  if (!inCheckout(realpathSync.native(repository), vendor))
     throw new CliRefusal(
       'workspace_outside_checkout',
       `Composer in ${JSON.stringify(folder)} uses vendor from folder ${JSON.stringify(basename(dirname(vendor)))} outside this checkout. Give this worktree its own vendor folder and run "composer install" in ${JSON.stringify(folder)}.`,
@@ -254,6 +274,8 @@ function workspaceInstallations(
   members: ReadonlyMap<string, Manifest>,
   entries: ReturnType<typeof directoryReader>,
 ) {
+  const repositories = new Map<string, boolean>();
+  const here = (target: string) => inCheckout(checkout, target, repositories);
   const scopes = new Set<string>();
   for (const name of candidates) if (name.startsWith('@')) scopes.add(name.split('/')[0]!);
   const cache = new Map<string, ReturnType<typeof readInstallation>>();
@@ -268,13 +290,13 @@ function workspaceInstallations(
     // Resolve both levels before following a relative link behind a Windows junction.
     const directory = await realpath(modules).catch(() => null);
     if (!directory) return packages;
-    const local = isInside(checkout, directory);
+    const local = here(directory);
     const groups = await Promise.all(
       installed.map(async (entry) => {
         if (!scopes.has(entry)) return [{ name: entry, path: join(directory, entry), local }];
         const scope = await realpath(join(directory, entry)).catch(() => null);
         if (!scope) return [];
-        const localScope = local && isInside(checkout, scope);
+        const localScope = local && here(scope);
         return entries(scope)
           .map((child) => ({
             name: entry + '/' + child,
@@ -314,7 +336,7 @@ function workspaceInstallations(
           return member ? { dir, target, local, missingEntry } : undefined;
         // Only a broken link on this importer's path in this checkout counts.
         if (target === null) member = true;
-        else if (isInside(checkout, target.missingEntry)) missingEntry = true;
+        else if (here(target.missingEntry)) missingEntry = true;
         // An outer package can supply a subpath without an index. Only after
         // a local manifest did we come here looking just for the root entry.
         else if (!missingEntry)
@@ -324,7 +346,7 @@ function workspaceInstallations(
     }
   }
 
-  return { installedAt, firstPackage };
+  return { installedAt, firstPackage, here };
 }
 
 function installAdvice(manager: ReturnType<typeof classifyPackageManager>) {
@@ -382,7 +404,7 @@ async function checkNode(
     for (const name of declared.keys()) candidates.add(name);
     return { folder, declared };
   });
-  const { installedAt, firstPackage } = workspaceInstallations(
+  const { installedAt, firstPackage, here } = workspaceInstallations(
     checkout,
     candidates,
     members,
@@ -400,9 +422,10 @@ async function checkNode(
       const first = await firstPackage(from, name, names.has(name) || source === 'workspace');
       if (!first) continue;
       const { target, local, dir } = first;
-      if (target === checkout || isInside(checkout, target)) continue;
+      if (target === checkout || here(target)) continue;
       // A shared store is fine only through this checkout's own installation.
-      if (local && target.split(sep).includes('node_modules')) continue;
+      if (local && !isInside(checkout, target) && target.split(sep).includes('node_modules'))
+        continue;
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const found = relative(checkout, dir).split(sep).join('/') || '.';
       const problem = `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(found)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout.`;

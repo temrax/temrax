@@ -287,6 +287,93 @@ test('a partial pnpm install can leave another importer using the checkout above
   await check();
 });
 
+function shopWithInnerCheckout(t: TestContext, files: Record<string, string> = {}) {
+  const world = shop(t, files);
+  const inner = join(world.repository, '.claude', 'worktrees', 'x');
+  git(world.repository, ['worktree', 'add', '--quiet', '--detach', inner, 'HEAD']);
+  return { ...world, inner };
+}
+
+for (const submodule of [false, true]) {
+  test(
+    'a workspace member under a local ' + (submodule ? 'submodule' : 'folder') + ' stays usable',
+    async (t) => {
+      const { repository, link, check } = shop(t);
+      const shared = join(repository, 'shared');
+      const member = join(shared, 'packages/price');
+      mkdirSync(member, { recursive: true });
+      writeFileSync(join(member, 'package.json'), JSON.stringify({ name: pkg }));
+      writeFileSync(join(member, 'index.js'), 'module.exports = 7;');
+      if (submodule) {
+        git(shared, ['init', '--quiet', '-b', 'main']);
+        git(shared, ['add', 'packages']);
+        git(shared, ['commit', '-qm', 'Record shared package']);
+        writeFileSync(
+          join(repository, '.gitmodules'),
+          '[submodule "worktrees/shared"]\n path = shared\n url = https://example.invalid/shared.git\n',
+        );
+        git(repository, ['add', 'shared', '.gitmodules']);
+        git(repository, ['commit', '-qm', 'Pin shared package']);
+        git(repository, ['submodule', 'absorbgitdirs', '--', 'shared']);
+      }
+      link(join(repository, 'node_modules', pkg), member);
+      assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 7);
+      await check();
+    },
+  );
+}
+
+for (const path of ['index.js', 'part.js']) {
+  test('the outer checkout refuses a link to a nested worktree member with ' + path, async (t) => {
+    const { repository, inner, link, check } = shopWithInnerCheckout(t, {
+      ['packages/price/' + path]: 'module.exports = "outer";',
+    });
+    const member = join(inner, 'packages/price');
+    writeFileSync(join(member, path), 'module.exports = "inner";');
+    const load = createRequire(join(repository, 'packages/cart/test.cjs'));
+    const name = path === 'index.js' ? pkg : pkg + '/part.js';
+    link(join(repository, 'node_modules', pkg), member);
+    assert.equal(load(name), 'inner');
+    await assert.rejects(check(), /shop\/price.*outside this checkout.*npm install/u);
+    unlinkSync(join(repository, 'node_modules', pkg));
+    link(join(repository, 'node_modules', pkg), join(repository, 'packages/price'));
+    await check();
+  });
+}
+
+test('the outer checkout refuses the nested worktree vendor but accepts its own', async (t) => {
+  const { repository, inner, link } = shopWithInnerCheckout(t, {
+    'composer.json': '{"autoload":{"classmap":["src/"]}}',
+  });
+  const check = (folder: string) =>
+    checkWorkspaceSources({ repository: folder, git: gitPath() }, [
+      { name: 'cart', tool: 'composer', args: ['test'], format: 'exit-code', reports: 'stdout' },
+    ]);
+  const vendor = join(inner, 'vendor');
+  mkdirSync(vendor);
+  writeFileSync(join(vendor, 'autoload.php'), '<?php');
+  link(join(repository, 'vendor'), vendor);
+  await assert.rejects(check(repository), /Composer.*outside this checkout.*composer install/u);
+  await check(inner);
+});
+
+test('the outer checkout refuses a go.work pointing into a nested worktree', async (t) => {
+  const { repository } = shopWithInnerCheckout(t, {
+    'package.json': '{}',
+    'cart/go.mod': 'module example.org/cart\n',
+    'price/go.mod': 'module example.org/price\n',
+  });
+  const check = () =>
+    checkWorkspaceSources({ repository, git: gitPath() }, [
+      { name: 'cart', tool: 'go', cwd: 'cart', format: 'go-json', reports: 'stdout' },
+    ]);
+  const work = join(repository, 'go.work');
+  writeFileSync(work, 'go 1.25\nuse ./cart\nuse ./.claude/worktrees/x/price\n');
+  await assert.rejects(check(), /example.org\/price.*outside this checkout.*go.work/u);
+  writeFileSync(work, 'go 1.25\nuse ./cart\nuse ./price\n');
+  await check();
+});
+
 function nestedShop(
   t: TestContext,
   files: Record<string, string> = {},
