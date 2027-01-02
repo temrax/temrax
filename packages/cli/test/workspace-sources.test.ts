@@ -329,18 +329,88 @@ function nestedShop(
   return { local, outer, load, check: () => check(nested) };
 }
 
+for (const scheme of ['file', 'link'])
+  test(
+    'a path to a local member must not silently select the other checkout via ' + scheme + ':',
+    async (t) => {
+      const { repository, root, link, other, check } = shop(t, {
+        'packages/cart/package.json': JSON.stringify({
+          name: 'cart',
+          dependencies: { [pkg]: scheme + ':../price' },
+        }),
+        'packages/price/index.js': 'module.exports = 4;',
+      });
+      const shared = join(root, 'other/node_modules');
+      const modules = join(repository, 'packages/cart/node_modules');
+      link(join(shared, pkg), other);
+      link(modules, shared);
+      assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
+      await assert.rejects(check(), /shop\/price.*outside this checkout/u);
+      unlinkSync(modules);
+      link(join(modules, pkg), join(repository, 'packages/price'));
+      await check();
+    },
+  );
+
+test('a peer marked optional does not need an installation in a pnpm workspace', async (t) => {
+  const { repository, root, link, other, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n- 'packages/*'\nautoInstallPeers: false\n",
+    'packages/cart/package.json': JSON.stringify({
+      name: 'cart',
+      peerDependencies: { [pkg]: '*' },
+      peerDependenciesMeta: { [pkg]: { optional: true } },
+    }),
+  });
+  const modules = join(repository, 'packages/cart/node_modules');
+  mkdirSync(modules, { recursive: true });
+  link(join(root, 'node_modules', pkg), other);
+  await check();
+  link(join(modules, pkg), other);
+  await assert.rejects(check(), /shop\/price.*outside this checkout/u);
+  unlinkSync(join(modules, pkg));
+  writeFileSync(
+    join(repository, 'packages/cart/package.json'),
+    JSON.stringify({
+      name: 'cart',
+      dependencies: { [pkg]: '*' },
+      peerDependencies: { [pkg]: '*' },
+      peerDependenciesMeta: { [pkg]: { optional: true } },
+    }),
+  );
+  await assert.rejects(check(), /shop\/price.*outside this checkout/u);
+});
+
+test('an unrequested app can move its start file even if the enclosing checkout still has an index', async (t) => {
+  const { local, outer, load, check } = nestedShop(t, {
+    'packages/cart/package.json': '{"name":"cart"}',
+    'packages/price/src/start.js': 'module.exports = 4;',
+  });
+  writeFileSync(join(outer, 'index.js'), 'module.exports = 5;');
+  assert.equal(load(pkg + '/src/start'), 4);
+  await check();
+  writeFileSync(
+    join(dirname(local), 'cart/package.json'),
+    JSON.stringify({ name: 'cart', dependencies: { [pkg]: '*' } }),
+  );
+  assert.equal(load(pkg), 5);
+  await assert.rejects(check(), /shop\/price.*outside this checkout.*[Bb]uild/u);
+});
+
 test('an unrelated registry package above a private app has only its name in common', async (t) => {
   const { repository, root, link, check } = shop(t, {
     'packages/server/package.json': '{"name":"server","private":true}',
     'packages/server/app.js': 'module.exports = 4;',
   });
   const app = join(repository, 'packages/server');
-  link(join(repository, 'node_modules/server'), app);
+  const installed = join(repository, 'node_modules/server');
   const registry = join(root, 'node_modules/server');
   mkdirSync(registry, { recursive: true });
   writeFileSync(join(registry, 'package.json'), '{"name":"server","version":"1.0.0"}');
   writeFileSync(join(registry, 'index.js'), 'module.exports = 5;');
   const load = createRequire(join(repository, 'test.cjs'));
+  await check();
+  link(installed, app);
   assert.equal(load('server/app'), 4);
   assert.equal(load('server'), 5);
   await check();
@@ -685,7 +755,7 @@ test('pnpm checks declarations at the root and in members before using an ancest
   }
 });
 
-test('pnpm accepts a registry version of a member in the global virtual store', async (t) => {
+test('pnpm accepts registry and injected versions in its global virtual store', async (t) => {
   const { repository, root, link, check } = shop(t, {
     'package.json': '{}',
     'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\nenableGlobalVirtualStore: true\n",
@@ -698,14 +768,21 @@ test('pnpm accepts a registry version of a member in the global virtual store', 
   mkdirSync(installed, { recursive: true });
   writeFileSync(join(installed, 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }));
   writeFileSync(join(installed, 'index.js'), 'module.exports = 5;');
-  link(join(repository, 'packages/cart/node_modules', pkg), installed);
+  const member = join(repository, 'packages/cart/node_modules', pkg);
+  link(member, installed);
   await check();
-  // A workspace: request must never be supplied by the registry.
+  // pnpm also injects workspace members into the global virtual store.
   writeFileSync(
     join(repository, 'packages/cart/package.json'),
     JSON.stringify({ name: 'cart', dependencies: { [pkg]: 'workspace:*' } }),
   );
   assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 5);
+  await check();
+  const foreign = join(root, 'other/node_modules/.pnpm/price/node_modules', pkg);
+  mkdirSync(foreign, { recursive: true });
+  writeFileSync(join(foreign, 'index.js'), 'module.exports = 6;');
+  unlinkSync(member);
+  link(member, foreign);
   await assert.rejects(check(), /shop\/price.*outside this checkout.*pnpm install/u);
 });
 

@@ -64,15 +64,23 @@ const dependencyFields = [
   'peerDependencies',
 ];
 
-function declarations(manifest: Manifest | null) {
-  const declared = new Map<string, 'path' | 'workspace' | 'other'>();
+function declarations(manifest: Manifest | null, checkout: string, from: string) {
+  const declared = new Map<string, 'path' | 'workspace' | 'optional' | 'other'>();
+  const peers = manifest?.['peerDependenciesMeta'];
   for (const field of dependencyFields) {
     const deps = manifest?.[field];
     if (!isRecord(deps)) continue;
     for (const [name, version] of Object.entries(deps)) {
-      if (typeof version === 'string' && /^(?:file|link):/u.test(version))
-        declared.set(name, 'path');
-      else if (
+      const peer = field === 'peerDependencies' && isRecord(peers) && peers[name];
+      if (isRecord(peer) && peer['optional'] === true) {
+        if (!declared.has(name)) declared.set(name, 'optional');
+        continue;
+      }
+      if (typeof version === 'string' && /^(?:file|link):/u.test(version)) {
+        const path = resolve(from, version.slice(5));
+        if (path !== checkout && !isInside(checkout, path)) declared.set(name, 'path');
+        else if (!declared.has(name)) declared.set(name, 'other');
+      } else if (
         typeof version === 'string' &&
         version.startsWith('workspace:') &&
         declared.get(name) !== 'path'
@@ -295,9 +303,8 @@ function installAdvice(manager: ReturnType<typeof classifyPackageManager>) {
   return `run "${manager.pm === 'yarn4' ? 'yarn' : manager.pm} install"`;
 }
 
-// A plain registry package in e.g. the user's home is not another checkout's
-// copy of a private app. A link to a source folder or an enclosing Git
-// installation still matters when require skips the local manifest.
+// A plain registry package above the checkout can share a member's name.
+// A link to source or an enclosing Git installation still matters.
 function standalonePackage(dir: string, name: string, target: string) {
   if (relative(join(dir, 'node_modules', name), target) !== '') return false;
   for (let folder = dir; ; folder = dirname(folder)) {
@@ -348,12 +355,19 @@ async function checkNode(
       }
     });
   const candidates = new Set(names);
+  const requested = new Set<string>();
+  const optionalPeers = new Set<string>();
   const members = new Map<string, Manifest>();
   const importers = [...manifests].map(([folder, manifest]) => {
-    if (manifest) members.set(join(checkout, base, folder), manifest);
-    const declared = declarations(manifest);
-    for (const name of declared.keys()) candidates.add(name);
-    return { folder, declared };
+    const from = join(checkout, base, folder);
+    if (manifest) members.set(from, manifest);
+    const declared = declarations(manifest, checkout, from);
+    for (const [name, source] of declared) {
+      candidates.add(name);
+      if (source === 'optional') optionalPeers.add(name);
+      else if (source !== 'path') requested.add(name);
+    }
+    return { folder, from, declared };
   });
   const { installedAt, firstPackage, here } = workspaceInstallations(
     checkout,
@@ -361,8 +375,7 @@ async function checkNode(
     members,
     entries,
   );
-  for (const { folder, declared } of importers) {
-    const from = join(checkout, base, folder);
+  for (const { folder, from, declared } of importers) {
     const wanted = new Set(declared.keys());
     // Every path to an ancestor goes through the root. Check all names there once.
     if (folder === '.' && checkAll) for (const name of names) wanted.add(name);
@@ -374,13 +387,17 @@ async function checkNode(
       if (!first) continue;
       const { target, local, dir } = first;
       if (target === checkout || here(target)) continue;
-      if (first.missingEntry && isInside(dir, checkout) && standalonePackage(dir, name, target))
-        continue;
-      // An injected member in a different installation's .pnpm directory is
-      // not a registry package in a shared store, even through a local link.
+      // An unrequested app need not expose a root entry. An optional peer
+      // need not be installed at all. Still inspect links installed here.
+      if (first.missingEntry && !requested.has(name)) continue;
+      if (isInside(dir, checkout)) {
+        if (source === 'optional' || (optionalPeers.has(name) && !requested.has(name))) continue;
+        if (standalonePackage(dir, name, target)) continue;
+      }
+      // pnpm's global store can hold registry packages and injected members.
+      // A different checkout's node_modules/.pnpm belongs to its installation.
       if (
         local &&
-        source !== 'workspace' &&
         !isInside(checkout, target) &&
         target.split(sep).includes('node_modules') &&
         !target.includes(sep + join('node_modules', '.pnpm') + sep)
