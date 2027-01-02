@@ -13,6 +13,7 @@ import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
 import type { Host } from './host.ts';
 import { hostCommand } from './host-mark.ts';
+import { formatHumanAnswer, isHumanAnswerTarget } from './human-answer.ts';
 import { init } from './init.ts';
 import { keys, KEYS_WORDS } from './keys-command.ts';
 import { observe } from './observe.ts';
@@ -326,6 +327,9 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       return EXIT.passed;
     }
   }
+  const outputHost: Host = isHumanAnswerTarget(host, name, rest)
+    ? { ...host, write: (line) => host.write(formatHumanAnswer(line)) }
+    : host;
   try {
     if (showVersion) {
       // Locate the same package from src in a checkout and dist/src in an installation.
@@ -338,17 +342,18 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     const stop = progress(host, name, rest);
     try {
       if (showsWork(argv)) await markCaller(host, argv);
-      const dispatch = () => withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
+      const dispatch = () =>
+        withFolderChecks(() => COMMANDS[name as CommandName](rest, outputHost));
       // The live page serves for hours, and the project changes meanwhile: it remembers nothing.
       return await (name === 'ui' ? dispatch() : inCommand(dispatch));
     } finally {
       stop?.();
     }
   } catch (error) {
-    if (error instanceof CliRefusal) return refusal(host, error, name);
+    if (error instanceof CliRefusal) return refusal(outputHost, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.
     const code = heldCode(error);
-    host.write(
+    outputHost.write(
       JSON.stringify({
         command: name,
         exit: EXIT.failed,
