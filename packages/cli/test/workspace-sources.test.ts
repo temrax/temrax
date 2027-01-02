@@ -323,6 +323,39 @@ for (const submodule of [false, true]) {
   );
 }
 
+test('a worktree of a pinned submodule cannot supply a workspace member', async (t) => {
+  const { repository, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'shared/packages/*'\n",
+  });
+  const shared = join(repository, 'shared');
+  const member = join(shared, 'packages/price');
+  mkdirSync(member, { recursive: true });
+  git(shared, ['init', '--quiet', '-b', 'main']);
+  writeFileSync(join(member, 'package.json'), JSON.stringify({ name: pkg }));
+  writeFileSync(join(member, 'index.js'), 'module.exports = 18;');
+  git(shared, ['add', 'packages']);
+  git(shared, ['commit', '-qm', 'Old price']);
+  writeFileSync(join(member, 'index.js'), 'module.exports = 99;');
+  git(shared, ['commit', '-qam', 'Current price']);
+  writeFileSync(
+    join(repository, '.gitmodules'),
+    '[submodule "shared"]\n path = shared\n url = https://example.invalid/shared.git\n',
+  );
+  git(repository, ['add', 'shared', '.gitmodules']);
+  git(repository, ['commit', '-qm', 'Pin current price']);
+  git(repository, ['submodule', 'absorbgitdirs', '--', 'shared']);
+  const other = join(repository, '.claude', 'worktrees', 'x');
+  git(shared, ['worktree', 'add', '--quiet', '--detach', other, 'HEAD~1']);
+  const installed = join(repository, 'node_modules', pkg);
+  link(installed, join(other, 'packages/price'));
+  assert.equal(createRequire(join(repository, 'packages/cart/test.cjs'))(pkg), 18);
+  await assert.rejects(check(), /shop\/price.*outside this checkout.*pnpm install/u);
+  unlinkSync(installed);
+  link(installed, member);
+  await check();
+});
+
 for (const path of ['index.js', 'part.js']) {
   test('the outer checkout refuses a link to a nested worktree member with ' + path, async (t) => {
     const { repository, inner, link, check } = shopWithInnerCheckout(t, {

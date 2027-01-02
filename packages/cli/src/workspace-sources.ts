@@ -82,8 +82,8 @@ function declarations(manifest: Manifest | null) {
   return declared;
 }
 
-// A linked worktree points at <common git dir>/worktrees/<id>. A submodule's
-// .git file points into modules instead. Never follow the pointer.
+// A linked worktree has a commondir file in its Git directory, even when
+// the worktree belongs to a submodule. The pinned submodule itself has none.
 function inCheckout(root: string, target: string, cache = new Map<string, boolean>()) {
   if (!isInside(root, target)) return false;
   for (let folder = target; relative(root, folder) !== ''; folder = dirname(folder)) {
@@ -91,10 +91,14 @@ function inCheckout(root: string, target: string, cache = new Map<string, boolea
     if (linked === undefined) {
       const pointer = reader(folder)('.git');
       const gitdir = pointer && /^gitdir: (.+)/u.exec(pointer)?.[1];
-      const parts = gitdir ? resolve(folder, gitdir).split(sep) : [];
-      const admin = parts.lastIndexOf('.git');
-      // A submodule can itself be named worktrees/price.
-      linked = parts.at(-2) === 'worktrees' && (admin < 0 || admin === parts.length - 3);
+      try {
+        linked =
+          !!gitdir &&
+          lstatSync(resolve(folder, gitdir, 'commondir'), { throwIfNoEntry: false })?.isFile() ===
+            true;
+      } catch {
+        linked = false;
+      }
       cache.set(folder, linked);
     }
     if (linked) return false;
