@@ -986,7 +986,7 @@ test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, an
 test('V1.127 Part A: redTest wording stays focused and names no environment guess', () => {
   assert.equal(
     cures.redTest,
-    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+    'A test failed; its name stands under "failures". Nothing was merged. Its message starts under "reasons" there and stands whole in the file under "details", where the answer has them. Repair the cause, commit, push and run Temrax again.',
   );
   assert.doesNotMatch(cures.redTest, /variable|evidence\.stack|environment/iu);
   assert.doesNotMatch(cures.redTestOfCommand, /variable|evidence\.stack|environment/iu);

@@ -416,7 +416,7 @@ export const cures = {
     return ended.replaceAll(/\p{Cc}/gu, '?');
   },
   deliveryStartNotice: 'Delivering this change. The answer will appear at the end.',
-  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
+  redTest: `A test failed; its name stands under "failures". Nothing was merged. Its message starts under "reasons" there and stands whole in the file under "details", where the answer has them. ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed". Its message starts under "reasons" and stands whole in the files under "reports", where the answer has them; the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,

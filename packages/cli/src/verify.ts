@@ -772,7 +772,12 @@ async function causeView(
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
   });
-  const red = await redSteps(verification, basePlan.steps, places.evidence);
+  const red = await redSteps(
+    verification,
+    basePlan.steps,
+    places.evidence,
+    join(places.results, verification.result.run),
+  );
   const { reason, candidate } = verification.result;
   // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing

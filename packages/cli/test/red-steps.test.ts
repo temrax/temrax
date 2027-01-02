@@ -66,6 +66,32 @@ test('a red step names its first twenty failed tests and the report with their m
   assert.match(readFileSync(details, 'utf8'), /why case 20/u);
 });
 
+test('a red Node answer shows how each message begins and names a report that can be opened', async (t) => {
+  const source = [
+    "import assert from 'node:assert/strict';",
+    "import test from 'node:test';",
+    "test('compares', () => assert.equal('25.00 EUR', '99.99 EUR'));",
+    "test('throws', () => { throw new Error('\\u009b31mno answer\\u009b0m from the service'); });",
+    "test('holds', () => {});",
+  ].join('\n');
+  const { line } = await verified(t, {}, { 'red.test.mjs': source });
+  const [{ failed, reasons, details }] = line.failures;
+  assert.deepEqual(failed, ['compares', 'throws']);
+  assert.deepEqual(
+    reasons.map(({ index, name }: { index: number; name: string }) => [index, name]),
+    [
+      [0, 'compares'],
+      [1, 'throws'],
+    ],
+  );
+  assert.match(reasons[0].reason, /\+ '25\.00 EUR'\n- '99\.99 EUR'/u);
+  assert.match(reasons[1].reason, /no answer from the service/u);
+  assert.doesNotMatch(reasons[1].reason, /\p{Cc}(?<!\n)/u);
+  assert.ok(reasons[0].reason.length <= 1000 && reasons[0].reason.split('\n').length <= 16);
+  assert.match(details, /report-node-1\.xml$/u);
+  assert.match(readFileSync(details, 'utf8'), /^<\?xml[\s\S]*no answer/u);
+});
+
 test('a run that found no test result says so', async (t) => {
   const skipped = "import test from 'node:test';\ntest.skip('adds', () => {});\n";
   const { exit, line } = await verified(t, {}, { 'sum.test.mjs': skipped });
