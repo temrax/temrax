@@ -1,6 +1,6 @@
 // A plain setup outside GitHub needs no platform client. A failed read is never a fresh tip.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
@@ -15,6 +15,7 @@ import {
   pushTransportArgs,
   pushTransportEnvironment,
   readUserSshCommand,
+  removeDisposableFolder,
   resolveSshConfigHost,
   type PushOrigin,
 } from './git-push.ts';
@@ -149,7 +150,7 @@ async function remoteBranchTip(
   } catch {
     return { kind: 'unchecked' };
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeDisposableFolder(home);
   }
 }
 

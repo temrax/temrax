@@ -522,6 +522,37 @@ export function pushTransportArgs(
   ];
 }
 
+const WINDOWS_REMOVE_RETRIES = 5;
+const WINDOWS_REMOVE_RETRY_MS = 50;
+const TRANSIENT_REMOVE_CODES: ReadonlySet<string> = new Set([
+  'EBUSY',
+  'EPERM',
+  'ENOTEMPTY',
+  'EACCES',
+]);
+
+/**
+ * Best-effort cleanup of a disposable transport folder. On Windows, a timed-out Git/SSH child or
+ * brief kernel handle rundown can transiently hold the temporary folder and raise EPERM/EBUSY.
+ */
+export function removeDisposableFolder(folder: string): void {
+  const retries = process.platform === 'win32' ? WINDOWS_REMOVE_RETRIES : 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(folder, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (attempt < retries && typeof code === 'string' && TRANSIENT_REMOVE_CODES.has(code)) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, WINDOWS_REMOVE_RETRY_MS);
+        continue;
+      }
+      if (typeof code === 'string' && TRANSIENT_REMOVE_CODES.has(code)) return;
+      throw error;
+    }
+  }
+}
+
 /** Default production runner invoking the validated `git` executable with closed stdin. */
 export function gitPushCommand(git: string): GitPushRunner {
   return {
@@ -602,7 +633,7 @@ export async function withBareRoom<T>(
     writeFileSync(join(room, 'objects', 'info', 'alternates'), `${objectsDir}\n`, 'utf8');
     return await action(room);
   } finally {
-    rmSync(parent, { recursive: true, force: true });
+    removeDisposableFolder(parent);
   }
 }
 

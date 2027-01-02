@@ -228,14 +228,34 @@ export function hostedProject(address: string): HostedProject | null {
   return { host, port, path };
 }
 
+function githubNameOf(address: string | null): string | null {
+  const path = address === null ? null : githubPath(address);
+  const name =
+    path && /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u.exec(path)?.[1];
+  return name && !/\/\.{1,2}$/u.test(name) ? name : null;
+}
+
+function hostedOriginOf(address: string | null): HostedProject | null {
+  const project = address && hostedProject(address);
+  return project && (project.host !== GITHUB || project.port !== null) ? project : null;
+}
+
 /** Hosted non-GitHub project including optional port and case-sensitive nested path. */
 export async function hostedOrigin(
   repository: string,
   git?: string,
 ): Promise<HostedProject | null> {
+  return hostedOriginOf(await onlyOrigin(repository, git));
+}
+
+/** Reads `remote.origin.url` once to classify either a GitHub name or another hosted project. */
+export async function originProject(
+  repository: string,
+  git?: string,
+): Promise<{ readonly github: string | null; readonly hosted: HostedProject | null }> {
   const address = await onlyOrigin(repository, git);
-  const project = address && hostedProject(address);
-  return project && (project.host !== GITHUB || project.port !== null) ? project : null;
+  const github = githubNameOf(address);
+  return { github, hosted: github === null ? hostedOriginOf(address) : null };
 }
 
 const HOST = /^(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
@@ -267,11 +287,7 @@ export async function otherOrigin(
 
 /** `owner/name` when the project's only origin is on GitHub. Nothing else of the address is kept. */
 export async function githubOrigin(repository: string, git?: string): Promise<string | null> {
-  const address = await onlyOrigin(repository, git);
-  const path = address === null ? null : githubPath(address);
-  const name =
-    path && /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/u.exec(path)?.[1];
-  return name && !/\/\.{1,2}$/u.test(name) ? name : null;
+  return githubNameOf(await onlyOrigin(repository, git));
 }
 
 /** The Git folder that all worktrees of the project share. */
@@ -316,12 +332,28 @@ export async function mainWithoutPlan(
 export async function checkedOutCommit(
   checkout: string,
   git: string,
-  timeout: number,
+  timeout = SETTINGS_MS,
 ): Promise<string | null> {
   checked(isGitPath(git));
   const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'];
   const head = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
   return fullId.test(head.trim()) ? head.trim() : null;
+}
+
+/** The common Git folder and checked-out commit in one Git call, or `null` when HEAD is unborn. */
+export async function checkedOutPlace(
+  checkout: string,
+  git: string,
+  timeout = SETTINGS_MS,
+): Promise<{ readonly commonDir: string; readonly head: string } | null> {
+  checked(isGitPath(git));
+  const args = ['rev-parse', '--path-format=absolute', '--git-common-dir', 'HEAD^{commit}'];
+  const answer = await run(checkout, 'checked-out', args, timeout, git).catch(() => '');
+  const lines = answer.replace(/\r?\n$/u, '').split(/\r?\n/u);
+  const [commonDir, head] = lines;
+  if (lines.length !== 2 || !commonDir || !isAbsolute(commonDir) || !head || !fullId.test(head))
+    return null;
+  return { commonDir, head };
 }
 
 const COMMIT_LINE = ['--no-show-signature', '--format=%H%x00%T%x00%cI%x00%s%x00%P'];

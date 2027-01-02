@@ -10,8 +10,6 @@ import {
 } from '@temrax/observer';
 import type { GitHubObservation } from './observe-github.ts';
 
-const GIT_TIMEOUT_MS = 2000;
-
 export interface Refused extends Attempt {
   /** Why, by the codes of the test run or of the gate. */
   readonly reasons: readonly string[];
@@ -42,7 +40,7 @@ export async function attemptOf(
 ): Promise<readonly Attempt[]> {
   if (!github?.pullRequest) return [];
   const { pullRequest, git } = github;
-  const head = await checkedOutCommit(repository, git, GIT_TIMEOUT_MS);
+  const head = await checkedOutCommit(repository, git);
   const others = decisions.some((item) => item.head === head && item.pullRequest !== pullRequest);
   return head === null || others ? [] : [{ pullRequest, head, at }];
 }

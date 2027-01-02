@@ -3,7 +3,7 @@
 // never needed: whatever fails here, the command runs as if there were none (REQ-OBS-001).
 import { readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { checkedOutCommit, madeIn, reflog } from '@temrax/observer';
+import { checkedOutPlace, madeIn, reflog } from '@temrax/observer';
 import {
   callingSession,
   hookWorktree,
@@ -33,7 +33,8 @@ type Named = Required<Pick<SessionMark, 'role' | 'pullRequest'>>;
 const UNNAMED: Named = { role: null, pullRequest: null };
 
 export const MARK_SOURCE = 'session-mark';
-const GIT_TIMEOUT_MS = 2000;
+/** Matches observer's SETTINGS_MS so head/reflog are never cut short while projectIdentity still runs. */
+const REFLOG_TIMEOUT_MS = 10_000;
 const MARK_FILE = /^[0-9a-f]{64}\.json$/u;
 
 const marksOf = (host: MarkHost) => placesOf(realpathSync.native(host.home)).sessionMarks;
@@ -63,12 +64,13 @@ export async function markSession(
     const checkout = checkoutOf(realpathSync.native(resolve(folder)));
     if (checkout === null) return 'not_marked';
     const git = gitExecutable(host, parseOptions([], {}));
-    const [head, project, history] = await Promise.all([
-      checkedOutCommit(checkout, git, GIT_TIMEOUT_MS),
-      projectIdentity(host.platform, checkout, null, git),
-      reflog(checkout, GIT_TIMEOUT_MS, git).catch(() => ''),
-    ]);
-    if (head === null) return 'not_marked';
+    // Read HEAD and common Git dir in one call first so an unborn repo or loaded Windows host does
+    // not race several Git spawns against a shorter timeout than projectIdentity uses.
+    const checked = await checkedOutPlace(checkout, git);
+    if (checked === null) return 'not_marked';
+    const { head, commonDir } = checked;
+    const project = await projectIdentity(host.platform, checkout, null, git, undefined, commonDir);
+    const history = await reflog(checkout, REFLOG_TIMEOUT_MS, git).catch(() => '');
     const worktree = hookWorktree(host.platform, checkout, realpathSync.native);
     const place = { worktree, head, at, project };
     // An agent removes its worktree after the landing, and the history of the folder goes with it.

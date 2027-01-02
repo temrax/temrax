@@ -2,12 +2,21 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import childProcess, { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
   analyze,
+  checkedOutPlace,
   readJournal,
   streamLayout,
   fileDestination,
@@ -344,6 +353,14 @@ test('a Codex session that began elsewhere counts for the change of its mark', a
   assert.deepEqual(
     delivery?.process.roles?.map(({ role, client }) => [role, client]),
     [['author', 'codex']],
+    JSON.stringify({
+      delivery: delivery?.delivery,
+      roles: delivery?.process.roles,
+      gaps: report.gaps,
+      marks: existsSync(placesOf(world.home).sessionMarks)
+        ? readdirSync(placesOf(world.home).sessionMarks)
+        : [],
+    }),
   );
   // 2,500 tokens in, 1,800 of them cached, and 90 out, at 2, 0.10 and 10 USD per million.
   const listed = (700 * 2 + 1800 * 0.1 + 90 * 10) / 1e6;
@@ -818,4 +835,80 @@ test('an existing 1.4.0 journal keeps every delivery cost to the cent while leav
   const pageData = dataOf(html);
   assert.deepEqual(pageData.cost?.unbound, []);
   assert.equal(pageData.cost?.undecidableSharedUsage, 4);
+});
+
+test('checkedOutPlace reads HEAD and common Git dir together and refuses unborn checkouts', async (t) => {
+  const { world, repository, worktree } = project(t, 'tests', false);
+  const { gitExecutable } = await import('../src/settings.ts');
+  const { parseOptions } = await import('../src/options.ts');
+  const gitProgram = gitExecutable(world.host, parseOptions([], {}));
+
+  const place = await checkedOutPlace(worktree, gitProgram);
+  assert.ok(place !== null);
+  assert.equal(place.head, git(worktree, null, 'rev-parse', 'HEAD'));
+  assert.equal(
+    place.commonDir.replaceAll('\\', '/').toLowerCase(),
+    join(repository, '.git').replaceAll('\\', '/').toLowerCase(),
+  );
+
+  // Refusal twin: an unborn repository has no HEAD commit and returns null.
+  const unborn = join(world.root, 'unborn');
+  mkdirSync(unborn);
+  git(unborn, null, 'init', '--quiet', '--initial-branch=main');
+  assert.equal(await checkedOutPlace(unborn, gitProgram), null);
+});
+
+test('session mark matches projectIdentity on a non-GitHub origin when local site lookup fails', async (t) => {
+  const { namesProject, observedSite, projectIdentity } =
+    await import('../src/project-identity.ts');
+  const { markSession } = await import('../src/session-mark.ts');
+  const { gitExecutable } = await import('../src/settings.ts');
+  const { parseOptions } = await import('../src/options.ts');
+
+  for (const fault of ['stale-origin-head', 'invalid-main-config'] as const) {
+    const { world, repository, worktree } = project(t, 'tests', false);
+    const gitProgram = gitExecutable(world.host, parseOptions([], {}));
+    git(repository, null, 'remote', 'add', 'origin', 'https://forge.example/team/cart.git');
+    if (fault === 'stale-origin-head') {
+      git(repository, null, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/gone');
+    } else {
+      put(join(repository, 'temrax.config.json'), '[]\n');
+      git(repository, null, 'add', 'temrax.config.json');
+      git(repository, '2030-01-02T01:30:00Z', 'commit', '-m', 'Invalid config on main');
+    }
+    const environment = {
+      ...world.host.environment,
+      CODEX_THREAD_ID: `01a2c3d4-0000-7000-8000-00000000009${fault === 'stale-origin-head' ? '1' : '2'}`,
+    };
+    const outcome = await markSession({ ...world.host, environment }, worktree);
+    assert.equal(outcome, 'marked', fault);
+
+    const marksFolder = placesOf(realpathSync.native(world.home)).sessionMarks;
+    const [markFile] = readdirSync(marksFolder);
+    const mark = JSON.parse(readFileSync(join(marksFolder, markFile!), 'utf8')) as {
+      project: unknown;
+    };
+    const site = await observedSite(repository, gitProgram);
+    const observed = await projectIdentity(process.platform, repository, null, gitProgram, site);
+    assert.equal(
+      namesProject(JSON.stringify(mark.project), observed),
+      true,
+      `${fault}: mark project must match observed projectIdentity`,
+    );
+
+    // Refusal twin: a different non-GitHub project must not match the mark.
+    const foreign = join(world.root, `foreign-${fault}`);
+    mkdirSync(foreign);
+    git(foreign, null, 'init', '--quiet', '--initial-branch=main');
+    git(foreign, null, 'remote', 'add', 'origin', 'https://forge.example/other/repo.git');
+    const foreignSite = await observedSite(foreign, gitProgram);
+    const foreignId = await projectIdentity(
+      process.platform,
+      foreign,
+      null,
+      gitProgram,
+      foreignSite,
+    );
+    assert.equal(namesProject(JSON.stringify(mark.project), foreignId), false, fault);
+  }
 });

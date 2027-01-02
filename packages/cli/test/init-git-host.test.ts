@@ -812,3 +812,111 @@ test('non-GitHub init names <home>/.temrax when state/tmp is a link and the refu
   assert.equal(valid.result.hostChecked, true);
   assert.doesNotMatch(valid.result.note, /could not secure/iu);
 });
+
+test('plain setup on another host finishes cleanly when SSH exceeds the probe timeout and keeps user helpers alive', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repo = join(root, 'slow-ssh-cart');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(repo, {
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'cart.test.js': "import 'node:test';\n",
+  });
+  git(repo, ['config', 'remote.origin.url', 'git@forge.example:group/sub/cart.git']);
+
+  // The user's SSH command starts an independent helper with closed stdio (writing after the 5 s
+  // probe timeout while holding the disposable probe cwd open) and then outlives the probe.
+  const helperStarted = join(root, 'helper-started');
+  const helperDone = join(root, 'helper-done');
+  const helperScript = join(root, 'ssh-helper.mjs');
+  writeFileSync(
+    helperScript,
+    `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(helperStarted)}, 'started');
+setTimeout(() => {
+  writeFileSync(${JSON.stringify(helperDone)}, 'done');
+  process.exit(0);
+}, 5800);
+`,
+  );
+  const sshScript = join(root, 'slow-ssh.mjs');
+  writeFileSync(
+    sshScript,
+    `import { spawn } from 'node:child_process';
+const helper = spawn(process.execPath, [${JSON.stringify(helperScript)}], {
+  detached: true,
+  stdio: 'ignore',
+  windowsHide: true,
+});
+helper.unref();
+setTimeout(() => process.exit(255), 5400);
+`,
+  );
+  const sshCommand = `"${process.execPath.replaceAll('\\', '/')}" "${sshScript.replaceAll('\\', '/')}"`;
+  const shown: string[] = [];
+  const before = process.cwd();
+  let exit: number;
+  try {
+    process.chdir(repo);
+    exit = await run(['init'], {
+      ...host,
+      environment: { ...host.environment, GIT_SSH_COMMAND: sshCommand },
+      terminal: () => ({ show: (line) => shown.push(line), ask: async () => '' }),
+      github: () => assert.fail('local setup needs no platform API'),
+    });
+  } finally {
+    process.chdir(before);
+  }
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify({ result, shown }));
+  assert.equal(result.hostChecked, false);
+  assert.match(result.note, /main.*not checked/iu);
+  assert.equal(existsSync(helperStarted), true);
+  // Wait past the independent helper's scheduled completion time: it must not have been killed.
+  const deadline = Date.now() + 4000;
+  while (!existsSync(helperDone) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(existsSync(helperDone), true);
+});
+
+test('gitPushCommand preserves exit 0 and keeps a detached helper alive when it holds stdio past timeout', async (t) => {
+  const { root } = makeHost(t);
+  const { gitPushCommand } = await import('../src/git-push.ts');
+  const helperDone = join(root, 'stdio-helper-done');
+  const helperScript = join(root, 'stdio-helper.mjs');
+  writeFileSync(
+    helperScript,
+    `import { writeFileSync } from 'node:fs';
+setTimeout(() => {
+  writeFileSync(${JSON.stringify(helperDone)}, 'done');
+  process.exit(0);
+}, 1200);
+`,
+  );
+  const launcher = join(root, 'launcher.mjs');
+  writeFileSync(
+    launcher,
+    `import { spawn } from 'node:child_process';
+const helper = spawn(process.execPath, [${JSON.stringify(helperScript)}], {
+  detached: true,
+  stdio: ['ignore', process.stdout, process.stderr],
+  windowsHide: true,
+});
+helper.unref();
+process.exit(0);
+`,
+  );
+  const answer = await gitPushCommand(process.execPath).run({
+    args: [launcher],
+    cwd: root,
+    env: process.env,
+    timeoutMs: 400,
+  });
+  assert.equal(answer.exit, 0);
+  const deadline = Date.now() + 3000;
+  while (!existsSync(helperDone) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(existsSync(helperDone), true);
+});
