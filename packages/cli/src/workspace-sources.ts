@@ -395,7 +395,8 @@ async function checkNode(
       if (first.missingEntry && !requested.has(name)) continue;
       if (isInside(dir, checkout)) {
         if (source === 'optional' || (optionalPeers.has(name) && !requested.has(name))) continue;
-        if (standalonePackage(dir, name, target)) continue;
+        if ((first.missingEntry || !requested.has(name)) && standalonePackage(dir, name, target))
+          continue;
       }
       // pnpm's global store can hold registry packages and injected members.
       // A different checkout's node_modules/.pnpm belongs to its installation.
