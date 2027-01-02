@@ -108,6 +108,7 @@ import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
+import { pythonFolders, pythonPath } from './python-checkout.ts';
 import {
   checkedPythonEnvironment,
   resolveOptionalPythonEnvironment,
@@ -1312,7 +1313,15 @@ async function profileOf(
           pythonEnvironment = checked.projectEnvironment ?? null;
         }
       }
-      const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
+      const python = tools.get('python');
+      const folders = python
+        ? pythonFolders(candidate, python.executable, given.profile.environment)
+        : [];
+      const environment = {
+        ...given.profile.environment,
+        ...pythonPath(given.profile.environment, folders),
+        PYTHONDONTWRITEBYTECODE: '1',
+      };
       const profile = { ...given.profile, environment, tools };
       return {
         configuration,
