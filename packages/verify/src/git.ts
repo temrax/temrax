@@ -389,13 +389,15 @@ function fixedOperand(tail: string, expected: string, bare: boolean) {
 // A quoted write can contain several name=value lines. Consume escaped backslashes
 // in pairs so that a literal backslash followed by n never starts a new entry.
 function* literalReports(line: string, name: string, expect: string, bare: boolean, ph: RegExp[]) {
-  const hasWord = writing.test(line);
+  const writes = writing.test(line);
   const strings = new RegExp(quotedString);
   for (let match: RegExpExecArray | null; (match = strings.exec(line));) {
     const quote = match[1]!;
     const body = match[2]!;
     if (!match[3]) strings.lastIndex = match.index + 1;
     if (!body.includes(name)) continue;
+    // In expect(print(x)).toBe("name=value"), only the comparison text is a weak literal.
+    const hasWord = writes && !/\)\s*\.\s*toBe\s*\(\s*$/u.test(line.slice(0, match.index));
     const before = line.slice(Math.max(0, match.index - 3), match.index);
     if (!match[3] && quote !== '`' && !before.endsWith('@') && !before.endsWith(quote + quote))
       continue;

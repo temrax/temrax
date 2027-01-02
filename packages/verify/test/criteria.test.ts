@@ -797,6 +797,28 @@ test('searches use a fixed Git operation and distinguish a report from a bare wo
   await assert.rejects(runGit(repo, ['grep', 'single']), TypeError);
 });
 
+test('the expected text of a print assertion is not a second report beside an annotation', async (t) => {
+  const repo = toyRepository(t, {
+    'cart.test.ts': [
+      'expect(print(cart)).toBe("total=5");',
+      'annotate("total", String(total));',
+      "expect( print(x) ).toBe( 'amount=5' ); annotate('amount', String(x));",
+      'expect(print(x)).toBe("cost=5"); print("cost=5");',
+      'annotate("cost", String(x));',
+      'expect(print("paid=5")).toBe("paid=5");',
+      'annotate("paid", String(x));',
+      'expect(print(x)).toBe("units=5");',
+      'annotate("5", "units");',
+      'expect(print(x)).toBe("bare=5");',
+    ].join('\n'),
+  });
+  const head = repo.run('rev-parse', 'HEAD');
+  for (const name of ['cost', 'paid', 'units', 'bare'])
+    assert.equal(await verify.reportsFixedValue(repo, head, name, '5'), true, name);
+  for (const name of ['total', 'amount'])
+    assert.equal(await verify.reportsFixedValue(repo, head, name, '5'), false, name);
+});
+
 test('only literal reports of the expected value count as fixed in the delivered tree', async (t) => {
   const { repo, base } = history(t);
   const head = repo.commit({
