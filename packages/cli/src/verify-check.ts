@@ -34,7 +34,7 @@ import { resolveConfiguredCommand } from './commands/profile.ts';
 import { searchFiles, trackedAmong } from './commands/report-files.ts';
 import { cleanupPatternsOf, indexedEntries, nestedRepositoryOf } from './commands/run-command.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
-import { worktreeSetup } from './worktree-setup.ts';
+import { unbuiltPackage, worktreeSetup } from './worktree-setup.ts';
 import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
@@ -369,7 +369,7 @@ function judgedRun(
     if (a?.reasons) res.reasons = a.reasons;
     if (a?.reports) res.reports = a.reports;
     const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
-    const setup = worktreeSetup(repo, cwd, a?.reasons);
+    const setup = unbuiltPackage(repo, a?.reasons) ?? worktreeSetup(repo, cwd, a?.reasons);
     const advice = setup
       ? '. ' + setup
       : ' — the command itself works; check whether they already fail today or need a local build, service, or fix.';
