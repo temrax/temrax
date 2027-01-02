@@ -19,6 +19,7 @@ import { createPrivateFolder, placesOf } from '../src/places.ts';
 import {
   queryWindowsJobObject,
   staleVerifyJobProof,
+  verifyUnconfirmedAdvice,
   WINDOWS_BOOT_MARGIN_MS,
   windowsFiletimeToMs,
   type StaleJobProbes,
@@ -303,9 +304,9 @@ test('doctor stays blocked when a verify job folder has unclear or unreadable re
   );
 });
 
-test('V1.493a: endUnconfirmedStep gives truthful next steps and never says restart where restart cannot clear doctor today', () => {
+test('V1.493a: endUnconfirmedStep gives truthful next steps and never says restart or safe-for-other-checkouts where untrue', () => {
   const base: JobDirectoryReport = {
-    jobDirectory: '/tmp/job',
+    jobDirectory: '/tmp/job/adapter',
     generation: 1,
     state: 'unconfirmed',
     reason: 'helper-failed',
@@ -318,11 +319,22 @@ test('V1.493a: endUnconfirmedStep gives truthful next steps and never says resta
   assert.match(noGen, /temrax doctor/u);
   assert.doesNotMatch(noGen, /restart|moving the job directory aside/iu);
 
-  // Known verify job with a reboot-clearable reason today: leave folder, restart, run doctor.
+  // Unreadable records even with a known generation (e.g. corrupt starter): ownership & write access, no restart.
+  const unreadable = endUnconfirmedStep(
+    'jobs.verify',
+    { ...base, reason: 'launch-undecided' },
+    'linux',
+    { advice: 'unreadable' },
+  );
+  assert.match(unreadable, /ownership and write access under the account that created it/u);
+  assert.doesNotMatch(unreadable, /restart|moving the job directory aside/iu);
+
+  // Known verify job with a reboot-clearable reason and readable records: leave folder, restart, run doctor.
   const restartable = endUnconfirmedStep(
     'jobs.verify',
     { ...base, reason: 'launch-undecided' },
     'win32',
+    { advice: 'restart' },
   );
   assert.match(
     restartable,
@@ -330,16 +342,121 @@ test('V1.493a: endUnconfirmedStep gives truthful next steps and never says resta
   );
   assert.doesNotMatch(restartable, /moving the job directory aside/iu);
 
-  // Known verify job with helper-failed (not cleared by restart today): no restart promise, notes other checkouts unaffected.
-  const helperFailed = endUnconfirmedStep('jobs.verify', base, 'win32');
+  // Known per-checkout verify job with helper-failed (not cleared by restart today): no restart promise, notes no shared slot.
+  const helperFailed = endUnconfirmedStep('jobs.verify', base, 'win32', {
+    advice: 'blocked',
+    sharedSlot: false,
+  });
   assert.match(helperFailed, /Leave the folder as it is/u);
-  assert.match(helperFailed, /does not stop deliveries in other checkouts/u);
+  assert.match(helperFailed, /deliveries in other checkouts are not blocked by it/u);
   assert.doesNotMatch(helperFailed, /restart|moving the job directory aside/iu);
+
+  // Shared-slot step marker (`step-<acquisition>-<stateDir>`): never promises other checkouts are unaffected.
+  const stepJob = endUnconfirmedStep(
+    'jobs.verify',
+    { ...base, jobDirectory: `/tmp/job/step-${'a'.repeat(32)}-default` },
+    'win32',
+    { advice: 'blocked', sharedSlot: true },
+  );
+  assert.match(stepJob, /Leave the folder as it is/u);
+  assert.match(stepJob, /shared verification slot/u);
+  assert.match(stepJob, /deadline_passed/u);
+  assert.doesNotMatch(
+    stepJob,
+    /not blocked|does not stop deliveries|restart|moving the job directory aside/iu,
+  );
 
   // Non-verify job (jobs.git): does not claim deliveries are unaffected and does not promise restart clears it.
   const gitJob = endUnconfirmedStep('jobs.git', { ...base, reason: 'launch-undecided' }, 'win32');
-  assert.doesNotMatch(gitJob, /restart|does not stop deliveries|moving the job directory aside/iu);
+  assert.doesNotMatch(
+    gitJob,
+    /restart|not blocked|does not stop deliveries|moving the job directory aside/iu,
+  );
   assert.match(gitJob, /temrax doctor/u);
+});
+
+test('V1.493a: doctor does not advise restart when a prior-boot verify job has an unreadable starter', async (t) => {
+  const { jobRoot, runDoctor } = makeTempWorld(t);
+  const runDir = join(jobRoot, RUN_FOLDER);
+  const adapterDir = join(runDir, 'adapter');
+  mkdirSync(adapterDir, { recursive: true });
+  const parent = priorBootIdentity(999_991);
+  writeInventedGeneration(adapterDir, { parent });
+  // Truncated JSON in `starter` makes `readGeneration` fail even though the parent is from a prior boot.
+  writeFileSync(join(runDir, 'starter'), '{');
+
+  const blocked = await runDoctor();
+  assert.equal(blocked.exit, EXIT.domainBlocked);
+  assert.equal(blocked.jobs.status, 'blocked');
+  assert.equal(blocked.jobs.reason, 'end_unconfirmed');
+  assert.ok(
+    blocked.report.operatorSteps.some(
+      (step) =>
+        step.includes(adapterDir) &&
+        /Cannot read the job records/u.test(step) &&
+        /ownership and write access under the account that created it/u.test(step) &&
+        !/restart|moving the job directory aside/iu.test(step),
+    ),
+    JSON.stringify(blocked.report.operatorSteps),
+  );
+
+  // Valid twin: fixing only `starter` lets doctor prove the prior-boot job is stale and pass.
+  writeFileSync(join(runDir, 'starter'), JSON.stringify(parent));
+  const passed = await runDoctor();
+  assert.equal(passed.exit, EXIT.passed);
+  assert.equal(passed.jobs.status, 'passed');
+  const stale = passed.jobs.detail['staleJobDirectories'] as readonly Record<string, unknown>[];
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0]?.['proof'], 'rebooted');
+});
+
+test('V1.493a: verifyUnconfirmedAdvice refuses restart when boot ID or identity probes are unavailable', (t) => {
+  const { root } = makeHost(t);
+  const records = join(root, 'probe-unavailable', RUN_FOLDER, 'adapter');
+  const gen = join(records, 'generation-1');
+  mkdirSync(gen, { recursive: true });
+  const token = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  writeFileSync(
+    join(gen, 'request'),
+    JSON.stringify({
+      id: '22222222-3333-4444-5555-666666666666',
+      token,
+      command: 'cmd',
+      parent: { pid: 1001, created: '11111111-2222-3333-4444-555555555555:10' },
+    }),
+  );
+  const report: JobDirectoryReport = {
+    jobDirectory: records,
+    generation: 1,
+    state: 'unconfirmed',
+    reason: 'launch-undecided',
+    root: null,
+    since: null,
+  };
+  assert.equal(
+    verifyUnconfirmedAdvice(
+      { jobDirectory: records, records, report, platform: 'linux' },
+      {
+        identityState: () => 'living',
+        currentBootId: () => null,
+        windowsBootTimeMs: () => null,
+        windowsJobObjectState: () => 'unknown',
+      },
+    ),
+    'blocked',
+  );
+  assert.equal(
+    verifyUnconfirmedAdvice(
+      { jobDirectory: records, records, report, platform: 'linux' },
+      {
+        identityState: () => 'living',
+        currentBootId: () => '11111111-2222-3333-4444-555555555555',
+        windowsBootTimeMs: () => null,
+        windowsJobObjectState: () => 'unknown',
+      },
+    ),
+    'restart',
+  );
 });
 
 test('doctor stays blocked when one leftover is unclear even if another is provably gone', async (t) => {
