@@ -1,5 +1,6 @@
 // Compare only files whose bytes differ from the blob. Git, in a private repository,
 // applies its check-in rules, including text=auto and binary detection.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -25,6 +26,15 @@ export function gitBlobDigest(bytes: Buffer, length: number): string {
 function blobHash(size: number, length: number) {
   if (length !== 40 && length !== 64) throw new VerifyRefusal('git_failed');
   return createHash(length === 64 ? 'sha256' : 'sha1').update('blob ' + size + '\0');
+}
+
+// Keep this observation local to one check. A busy read still makes the tree dirty.
+const busyRead = new AsyncLocalStorage<{ path?: string }>();
+
+export async function observeBusyFile<T>(check: () => Promise<T>) {
+  const observed: { path?: string } = {};
+  const result = process.platform === 'win32' ? await busyRead.run(observed, check) : await check();
+  return { result, busyFile: observed.path };
 }
 
 const READ_BYTES = 64 * 1024;
@@ -81,7 +91,9 @@ export async function fileBlobDigest(path: string, length: number): Promise<stri
       }
       return size === status.size ? hash.digest('hex') : null;
     });
-  } catch {
+  } catch (error) {
+    const observed = busyRead.getStore();
+    if (observed && (error as NodeJS.ErrnoException | null)?.code === 'EBUSY') observed.path = path;
     return null;
   }
 }

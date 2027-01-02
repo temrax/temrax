@@ -86,19 +86,19 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   }
 
   // 3. Per-test line cap and line-boundary char cut (never cuts mid-line when earlier lines fit).
-  const manyLines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}: detail text`).join('\n');
+  const manyLines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}: detail text`).join('\n');
   const cappedByLines = firstLinesBounded(manyLines);
   assert.equal(cappedByLines.split('\n').length, MAX_TEST_MESSAGE_LINES);
   assert.ok(cappedByLines.startsWith('line 1: detail text'));
-  assert.ok(!cappedByLines.includes('line 7:'));
+  assert.ok(!cappedByLines.includes('line 17:'));
 
   const boundaryLines = [
-    'a'.repeat(150),
-    'b'.repeat(150),
-    'c'.repeat(150), // 150 + 1 + 150 + 1 + 150 = 452 > 400 -> cut cleanly before line 3
+    'a'.repeat(400),
+    'b'.repeat(400),
+    'c'.repeat(400), // 400 + 1 + 400 + 1 + 400 = 1202 > 1000 -> cut cleanly before line 3
   ].join('\n');
   const cappedByChars = firstLinesBounded(boundaryLines);
-  assert.equal(cappedByChars, `${'a'.repeat(150)}\n${'b'.repeat(150)}`);
+  assert.equal(cappedByChars, `${'a'.repeat(400)}\n${'b'.repeat(400)}`);
   assert.ok(cappedByChars.length <= MAX_TEST_MESSAGE_CHARS);
 
   // Single oversized line truncates with ellipsis rather than returning empty.
@@ -115,9 +115,10 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
   const reasons = formatFailureReasons(manyFailures);
   const totalChars = reasons.reduce((sum, entry) => sum + entry.reason.length, 0);
   assert.ok(totalChars <= MAX_TOTAL_MESSAGE_CHARS, `totalChars ${totalChars} exceeded limit`);
+  assert.equal(reasons.length, 20, 'every shown failure keeps the beginning of its message');
   assert.ok(
-    reasons.length < manyFailures.length,
-    'total budget must stop before all 20 full entries',
+    reasons.some((entry) => entry.reason.length < 362),
+    'the total budget cannot hold all 20 in full',
   );
 
   // 5. lastLinesBounded keeps the end cut at a line boundary, strips ANSI, and withholds secrets.
@@ -871,7 +872,10 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
   const r4Text = `normal line\n${splitSk}\n${splitBearer}\n${splitPem}\nafter ok`;
   const r4Reason =
     formatFailureReasons([{ index: 0, name: 't', message: r4Text }])[0]?.reason ?? '';
-  assert.equal(r4Reason, 'normal line\n[withheld]\n[withheld]\n[withheld]\n[withheld]\n[withheld]');
+  assert.equal(
+    r4Reason,
+    'normal line\n[withheld]\n[withheld]\n[withheld]\n[withheld]\n[withheld]\nafter ok',
+  );
   const r4Tail = lastLinesBounded(Buffer.from(r4Text, 'utf8'));
   assert.equal(
     r4Tail,
@@ -881,39 +885,51 @@ test('trial QA R1-R6: 8-bit CSI, C1/DEL, strip-before-redact, straddling/unclose
     assert.ok(!r4Reason.includes(leak) && !r4Tail.includes(leak));
   }
 
-  // R5: exact-fit 6 lines / 400 chars twin, 5x100 char overflow, independent aggregate (2400) & tail (1600) bounds.
-  const exact6 = [
-    '1'.repeat(65),
-    '2'.repeat(65),
-    '3'.repeat(65),
-    '4'.repeat(65),
-    '5'.repeat(65),
-    '6'.repeat(70),
-  ].join('\n'); // 65*5 + 70 + 5 = 400
-  assert.equal(exact6.length, 400);
-  assert.equal(formatFailureReasons([{ index: 0, name: 't', message: exact6 }])[0]?.reason, exact6);
-  const five100 = Array.from({ length: 5 }, (_, i) => String(i).repeat(100)).join('\n');
-  const cutFive =
-    formatFailureReasons([{ index: 0, name: 't', message: five100 }])[0]?.reason ?? '';
-  assert.equal(cutFive.split('\n').length, 3);
-  assert.ok(cutFive.length <= 400);
-  // Independent aggregate cap check: six 400-character messages fill 2400 exactly; a 7th 1-char message is dropped.
-  const six400 = Array.from({ length: 6 }, (_, i) => ({
+  // R5: exact-fit 16 lines / 1000 chars twin, 12x100 char overflow, independent aggregate (6000) & tail (1600) bounds.
+  const exact16 = [
+    ...Array.from({ length: 15 }, (_, i) => String.fromCodePoint(97 + i).repeat(62)),
+    'z'.repeat(55),
+  ].join('\n'); // 62*15 + 55 + 15 = 1000
+  assert.equal(exact16.length, 1000);
+  assert.equal(
+    formatFailureReasons([{ index: 0, name: 't', message: exact16 }])[0]?.reason,
+    exact16,
+  );
+  const twelve100 = Array.from({ length: 12 }, (_, i) => String(i % 10).repeat(100)).join('\n');
+  const cutTwelve =
+    formatFailureReasons([{ index: 0, name: 't', message: twelve100 }])[0]?.reason ?? '';
+  assert.equal(cutTwelve.split('\n').length, 9);
+  assert.ok(cutTwelve.length <= 1000);
+  // Independent aggregate cap check: six 1000-character messages fill 6000; a 7th still gets its own.
+  const six1000 = Array.from({ length: 6 }, (_, i) => ({
     index: i,
     name: `T${i}`,
-    message: String(i).repeat(400),
+    message: String(i).repeat(1000),
   }));
-  const six400Out = formatFailureReasons(six400);
-  assert.equal(six400Out.length, 6);
+  const sixOut = formatFailureReasons(six1000);
+  assert.equal(sixOut.length, 6);
   assert.equal(
-    six400Out.reduce((n, e) => n + e.reason.length, 0),
-    2400,
+    sixOut.reduce((n, e) => n + e.reason.length, 0),
+    6000,
   );
-  const sevenPast2400 = formatFailureReasons([...six400, { index: 6, name: 'T6', message: 'z' }]);
-  assert.equal(sevenPast2400.length, 6);
-  assert.equal(
-    sevenPast2400.reduce((n, e) => n + e.reason.length, 0),
-    2400,
+  const short = { index: 6, name: 'T6', message: 'expected 12 got 3' };
+  const sevenPast = formatFailureReasons([...six1000, short]);
+  assert.deepEqual(
+    sevenPast.map((entry) => entry.reason.length),
+    [1000, 1000, 1000, 1000, 1000, 983, 17],
+  );
+  assert.equal(sevenPast[6]?.reason, 'expected 12 got 3');
+  // Twenty long ones, the most an answer shows: each begins, and the total still holds.
+  const twenty = Array.from({ length: 20 }, (_, i) => ({
+    index: i,
+    name: `T${i}`,
+    message: 'y'.repeat(5000),
+  }));
+  // The first six keep at least their earlier 400 characters, every later one 200; the rest goes
+  // to the front.
+  assert.deepEqual(
+    formatFailureReasons(twenty).map((entry) => entry.reason.length),
+    [1000, 600, 400, 400, 400, 400, ...Array.from({ length: 14 }, () => 200)],
   );
 
   // R6: compile-tail exact-fit 20 lines, 30-line overflow, 15x150 char overflow, independent 1600/1601 char twin, empty/ANSI-only.
@@ -1432,4 +1448,43 @@ test('V1.239: lastLinesBounded discards incomplete overlong fragments so split a
     'utf8',
   );
   assert.equal(lastLinesBounded(exactBoundary), firstInSlice);
+});
+
+test('a red answer leads to the failure: the message up to its error, and the whole report', async (t) => {
+  // The error of a wrapped command stands at the end of its message.
+  const wrapped = [
+    'the report service did not start:',
+    '',
+    'step 1: preparing the folder',
+    'step 2: writing the settings',
+    'step 3: loading the sample data',
+    'step 4: starting the service',
+    'A command failed (exit 1):',
+    'what it printed:',
+    '',
+    'its errors:',
+    'no answer on the port after 30 seconds',
+  ].join('\n');
+  const red = suite(
+    `<testcase name="restores"><failure message="${wrapped}"/></testcase><testcase name="adds"><failure message="expected 5, got 4"/></testcase>`,
+  );
+  const written = 'JUNIT report written to target/a.xml';
+  for (const print of [written, `${wrapped}\nexpected 5, got 4`]) {
+    const world = commandWorld(
+      t,
+      plan({ exit: 1, print, write: { 'target/a.xml': red } }),
+      configuration([command()]),
+    );
+    const { line } = await world.verify();
+    assert.equal(line.reason, 'red_evidence', JSON.stringify(line));
+    const [answer] = line.commands;
+    // XML reads a line break inside an attribute as a space; the error itself has to arrive.
+    assert.match(answer.reasons[0].reason, /no answer on the port after 30 seconds/u);
+    assert.equal(answer.reasons[1].reason, 'expected 5, got 4');
+    assert.equal(readFileSync(answer.reports[0], 'utf8'), red);
+    assert.equal(readFileSync(answer.output, 'utf8'), print);
+    assert.match(line.hint, /under "reasons"/u);
+    assert.match(line.hint, /files under "reports"/u);
+    assert.match(line.hint, /may still be running; Temrax does not end them\./u);
+  }
 });

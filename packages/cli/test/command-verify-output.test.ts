@@ -17,11 +17,15 @@ import {
   PASSED,
   suite,
   type ToolPlan,
+  writeFiles,
 } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
 const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
 const own = configuration([command()]);
+/** A red answer after a command ran: its own text, then what may still be running. */
+const thenLeft = (hint: string) =>
+  `${hint} Containers or background services that the tests started may still be running; Temrax does not end them.`;
 
 test('a red command names its first twenty failed cases in the order of the report', async (t) => {
   const names = Array.from({ length: 21 }, (_, at) => `case ${40 - at}`);
@@ -124,7 +128,7 @@ test('only a command that did not pass leaves its output, in one private file', 
     [EXIT.domainBlocked, 'no_results'],
     JSON.stringify(silent.line),
   );
-  assert.equal(silent.line.hint, cures.noReport);
+  assert.equal(silent.line.hint, thenLeft(cures.noReport));
   for (const { line, output, state } of [build, silent] as const) {
     assert.equal(output, join(dirname(line.resultFile), 'output-tests.log'));
     assert.equal(readFileSync(output, 'utf8'), PRINTED + COMPLAINT);
@@ -156,7 +160,7 @@ test('a command that is stopped leaves what it had printed until then', async (t
     [line.reason, line.hint],
     [
       'interrupted',
-      'The test command ended before its result could be read; the file under "output" holds what it printed.',
+      'The test command ended before its result could be read; the file under "output" holds what it printed. Containers or background services that the tests started may still be running; Temrax does not end them.',
     ],
   );
   const [{ output, ...answer }] = line.commands;
@@ -193,7 +197,7 @@ test('a command interrupted on its retry names the first attempt failure and out
   assert.equal(line.reason, 'interrupted');
   assert.equal(
     line.hint,
-    'The test command ended before its result could be read after "keeps" failed on the first attempt; the file under "output" holds what it printed.',
+    'The test command ended before its result could be read after "keeps" failed on the first attempt; the file under "output" holds what it printed. Containers or background services that the tests started may still be running; Temrax does not end them.',
   );
   const [{ output }] = line.commands;
   assert.equal(readFileSync(output, 'utf8'), 'Retrying\n');
@@ -242,7 +246,7 @@ test('Gradle report guard blocks overwritten or disabled XMLs and passes a split
   assert.equal(silentPartialGreen.line.outcome, 'blocked');
   assert.equal(silentPartialGreen.line.reason, 'no_results');
   assert.equal(silentPartialGreen.line.green, null);
-  assert.equal(silentPartialGreen.line.hint, cures.noReport);
+  assert.equal(silentPartialGreen.line.hint, thenLeft(cures.noReport));
   assert.match(
     silentPartialGreen.line.commands[0].problems[0],
     /Gradle ran 2 test tasks \(test, testNG\).*only 1 folder \(test\)/u,
@@ -270,7 +274,7 @@ test('Gradle report guard blocks overwritten or disabled XMLs and passes a split
   assert.equal(overwrittenRed.line.reason, 'red_evidence');
   assert.equal(overwrittenRed.line.green, null);
   assert.equal(overwrittenRed.line.obligations[0].cases, null);
-  assert.equal(overwrittenRed.line.hint, cures.redMissingReports);
+  assert.equal(overwrittenRed.line.hint, thenLeft(cures.redMissingReports));
   assert.match(
     overwrittenRed.line.commands[0].problems[0],
     /Gradle ran 2 test tasks \(test, testNG\).*only 1 folder \(test\)/u,
@@ -292,7 +296,7 @@ test('Gradle report guard blocks overwritten or disabled XMLs and passes a split
   assert.equal(silentDisabledRed.line.outcome, 'failed');
   assert.equal(silentDisabledRed.line.reason, 'red_evidence');
   assert.equal(silentDisabledRed.line.commands[0].output, undefined);
-  assert.equal(silentDisabledRed.line.hint, cures.silentMissingReports);
+  assert.equal(silentDisabledRed.line.hint, thenLeft(cures.silentMissingReports));
   assert.equal(
     silentDisabledRed.line.commands[0].problems[0],
     'The command ended with exit code 1 before writing any test report.',
@@ -323,7 +327,7 @@ test('Gradle report guard blocks overwritten or disabled XMLs and passes a split
   assert.equal(failedWithOverwrite.line.outcome, 'failed');
   assert.equal(failedWithOverwrite.line.reason, 'red_evidence');
   assert.deepEqual(failedWithOverwrite.line.commands[0].failed, ['keeps']);
-  assert.equal(failedWithOverwrite.line.hint, cures.redTestOfCommand);
+  assert.equal(failedWithOverwrite.line.hint, thenLeft(cures.redTestOfCommand));
   assert.match(
     failedWithOverwrite.line.commands[0].problems[0],
     /Gradle ran 2 test tasks \(test, testNG\).*only 1 folder \(test\)/u,
@@ -623,7 +627,7 @@ test('V1.239 (1): build-stop hint sanitizes control chars, redacts secrets, boun
   ).verify();
   assert.equal(exitZero.line.reason, 'no_results');
   assert.deepEqual(exitZero.line.commands[0].problems, ['No report at "target/*.xml".']);
-  assert.equal(exitZero.line.hint, cures.noReport);
+  assert.equal(exitZero.line.hint, thenLeft(cures.noReport));
 
   // Counterpart 2: a real failing test report keeps redTestOfCommand without echoing output in JSON.
   const redTest = await commandWorld(
@@ -632,7 +636,7 @@ test('V1.239 (1): build-stop hint sanitizes control chars, redacts secrets, boun
     own,
   ).verify();
   assert.equal(redTest.line.reason, 'red_evidence');
-  assert.equal(redTest.line.hint, cures.redTestOfCommand);
+  assert.equal(redTest.line.hint, thenLeft(cures.redTestOfCommand));
   assert.ok(!JSON.stringify(redTest.line).includes('trace line'));
 
   // Counterpart 3: exit 127 keeps missingCommandTool instead of hiding missing executable.
@@ -642,7 +646,7 @@ test('V1.239 (1): build-stop hint sanitizes control chars, redacts secrets, boun
     own,
   ).verify();
   assert.equal(missingTool.line.reason, 'red_evidence');
-  assert.equal(missingTool.line.hint, cures.missingCommandTool(true));
+  assert.equal(missingTool.line.hint, thenLeft(cures.missingCommandTool(true)));
 
   // Overlong (> 32 KiB) single line with an authenticated URL and no trailing newline:
   // the cut fragment must be discarded so the password never leaks into problems or hint.
@@ -695,6 +699,46 @@ test('V1.362: build-stop hint puts local environment prerequisite before branch 
   ).verify();
   assert.equal(failingTest.exit, EXIT.domainBlocked);
   assert.equal(failingTest.line.reason, 'red_evidence');
-  assert.equal(failingTest.line.hint, cures.redTestOfSilentCommand);
+  assert.equal(failingTest.line.hint, thenLeft(cures.redTestOfSilentCommand));
   assert.doesNotMatch(failingTest.line.hint, /If this computer lacks|no commit needed/u);
+});
+
+test('a run whose time was up says that it may be repeated and where a longer limit counts', async (t) => {
+  const limited = (runtimeLimitMs: number) => ({
+    ...own,
+    execution: { slots: { runtimeLimitMs, cancelWaitMs: 1000 } },
+  });
+  const world = commandWorld(t, plan({ hang: true }), limited(5000));
+  const timeUp = async () => {
+    const { line } = await world.verify();
+    assert.equal(line.reason, 'interrupted', JSON.stringify(line));
+    assert.match(
+      line.hint,
+      /one run may take 5 seconds\. Running the same command again is allowed/u,
+    );
+    assert.match(line.hint, /in a commit of its own on the default branch/u);
+    assert.match(line.hint, /may still be running; Temrax does not end them\./u);
+  };
+  await timeUp();
+  // What the hint says about a change that raises the limit: it is still held to the old one.
+  writeFiles(world.repository, { 'temrax.config.json': JSON.stringify(limited(600_000)) });
+  git(world.repository, ['commit', '--all', '--quiet', '--message', 'raise the limit']);
+  await timeUp();
+});
+
+test('a red answer says that something may still run, and only where a command ran', async (t) => {
+  const left =
+    /Containers or background services[^.]*may still be running; Temrax does not end them\./u;
+  // The command fails without naming a test: not one of the answers about a failed test. What it
+  // prints about a program of its own does not say that nothing ran.
+  const print = 'The command did not start: the service of this test\n';
+  const world = commandWorld(t, plan({ exit: 1, print }), own);
+  const ran = await world.verify();
+  assert.equal(ran.line.reason, 'red_evidence', JSON.stringify(ran.line));
+  assert.match(ran.line.hint, left);
+  // The same project with an uncommitted edit is refused before anything starts.
+  writeFiles(world.repository, { 'src/value.txt': 'not committed\n' });
+  const refused = await world.verify();
+  assert.equal(refused.line.reason, 'dirty_tree', JSON.stringify(refused.line));
+  assert.doesNotMatch(refused.line.hint, /may still be running/u);
 });

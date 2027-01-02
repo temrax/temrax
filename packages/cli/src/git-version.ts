@@ -4,6 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import type { ConfigIssue } from '@temrax/schema/config';
 import { gitEnvironment, VerifyRefusal } from '@temrax/verify';
+import { lockedFileCure } from './locked-file.ts';
 import { clientAdvice, type ClientHost } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
 import { projectOwnerAdvice } from './project-owner.ts';
@@ -56,8 +57,11 @@ function answerOf(git: string): string {
 }
 
 /** The sentence for a call of `git` that failed. */
-export const gitCure = (git: string): string =>
+export const gitCure = (git: string, repository?: string): string =>
   older(answerOf(git), git, TO_VERIFY) ??
+  (repository
+    ? (projectOwnerAdvice({ git, repository }) ?? lockedFileCure(repository, { git }))
+    : null) ??
   'Git ended with an error. Run "git fsck" in this repository to see why.';
 
 /** The refusal of a merge that Git did not compute. Its message is one of the fixed texts of that call. */
@@ -89,10 +93,7 @@ export const refusedBy = (
   repository?: string,
 ) =>
   code === 'git_failed'
-    ? new CliRefusal(
-        code,
-        (repository ? projectOwnerAdvice({ git, repository }) : null) ?? gitCure(git),
-      )
+    ? new CliRefusal(code, gitCure(git, repository))
     : new CliRefusal('verify_refused', `${what}: ${code}`, issue);
 
 export const isGitFailure = (error: unknown) =>

@@ -12,9 +12,15 @@ export interface FailedReason {
 }
 
 export const MAX_TEST_NAME_CHARS = 500;
-export const MAX_TEST_MESSAGE_LINES = 6;
-export const MAX_TEST_MESSAGE_CHARS = 400;
-export const MAX_TOTAL_MESSAGE_CHARS = 2400;
+export const MAX_TEST_MESSAGE_LINES = 16;
+export const MAX_TEST_MESSAGE_CHARS = 1000;
+export const MAX_TOTAL_MESSAGE_CHARS = 6000;
+// What every shown failure keeps whatever the others say, so that a longer limit for one takes
+// nothing from another: six lines and 400 characters while the first 2400 last, else 200.
+const KEPT_LINES = 6;
+const KEPT_CHARS = 400;
+const KEPT_EARLY_CHARS = 2400;
+const KEPT_LATER_CHARS = 200;
 export const MAX_COMPILE_TAIL_LINES = 20;
 export const MAX_COMPILE_TAIL_CHARS = 1600;
 const RAW_TAIL_BYTES = 32 * 1024;
@@ -188,14 +194,36 @@ export function formatFailureReasons(
   const maxEntries = options.maxEntries ?? 20;
   const maxLines = options.maxLinesPerTest ?? MAX_TEST_MESSAGE_LINES;
   const maxPerTest = options.maxCharsPerTest ?? MAX_TEST_MESSAGE_CHARS;
-  let remaining = options.maxTotalChars ?? MAX_TOTAL_MESSAGE_CHARS;
+  let free = options.maxTotalChars ?? MAX_TOTAL_MESSAGE_CHARS;
+  const told = entries
+    .filter(
+      ({ index, message }) =>
+        (index === undefined || (index >= 0 && index < maxEntries)) &&
+        firstLinesBounded(message, maxLines, maxPerTest).length > 0,
+    )
+    .slice(0, maxEntries);
+  let early = KEPT_EARLY_CHARS;
+  const kept = told.map(({ message }) => {
+    const first = firstLinesBounded(
+      message,
+      Math.min(maxLines, KEPT_LINES),
+      Math.min(maxPerTest, KEPT_CHARS, early, free),
+    );
+    early -= first.length;
+    const later = firstLinesBounded(
+      message,
+      maxLines,
+      Math.min(maxPerTest, KEPT_LATER_CHARS, free),
+    );
+    const length = Math.max(first.length, later.length);
+    free -= length;
+    return length;
+  });
   const out: FailedReason[] = [];
-  for (const { index, name, message } of entries) {
-    if (out.length >= maxEntries || remaining <= 0) break;
-    if (index !== undefined && (index < 0 || index >= maxEntries)) continue;
-    const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, remaining));
+  for (const [at, { index, name, message }] of told.entries()) {
+    const reason = firstLinesBounded(message, maxLines, Math.min(maxPerTest, kept[at]! + free));
     if (reason.length === 0) continue;
-    remaining -= reason.length;
+    free -= reason.length - kept[at]!;
     out.push({ ...(index === undefined ? {} : { index }), name: cleanName(name), reason });
   }
   return out;

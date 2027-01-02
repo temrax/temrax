@@ -38,6 +38,7 @@ import {
   gitSettings,
   isAncestor,
   workingTreeDifference,
+  observeBusyFile,
   changedPaths,
   mergeBase,
   repositoryHead,
@@ -83,6 +84,7 @@ import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
@@ -1053,17 +1055,24 @@ async function handleBranchAdvice(host: Host, repo: GitRepository, head: string,
 
 /** Refine an existing stop only. A failed lookup must leave the original refusal intact. */
 async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
-  const difference = await workingTreeDifference(repo, head).catch(() => null);
+  const { result: difference, busyFile } = await observeBusyFile(() =>
+    workingTreeDifference(repo, head).catch(() => null),
+  );
   if (difference === null) return false;
   let hint: string;
   if (difference === 'dirty_tree_line_endings') {
     hint = treeDifferenceHint(difference, null);
   } else {
     const dirty = await safeDirtyTreeStatus(repo);
+    const lockedHint = lockedFileCure(repo.repository, {
+      git: repo.git,
+      busyFile,
+      candidates: dirty?.trackedOrStaged,
+    });
     const onlyUntracked = (dirty?.trackedOrStaged.length ?? 0) === 0;
-    hint =
-      (onlyUntracked ? await untrackedCure(repo, head, host) : null) ??
-      treeDifferenceHint(difference, dirty);
+    const untrackedHint =
+      lockedHint === null && onlyUntracked ? await untrackedCure(repo, head, host) : null;
+    hint = lockedHint ?? untrackedHint ?? treeDifferenceHint(difference, dirty);
   }
   host.write(
     JSON.stringify({
@@ -1171,7 +1180,7 @@ async function deliverToRemote(
   if (localTarget === null) throw missingBaseRefusal(repo, remote.target, origin.displayHost);
 
   const configuration = await checkedBase(repo, remote.targetTip).catch((error: unknown) => {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git, repo.repository));
     if (
       error instanceof PlanStopped &&
       (error.stop === 'commands_unsupported' || error.stop === 'format_unknown')
@@ -1495,7 +1504,7 @@ async function decide(
   await fetchMovedMain(target, pull);
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
-    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
+    if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git, repo.repository));
     // Fetching the base again does not cure what it says about test commands.
     if (
       error instanceof PlanStopped &&

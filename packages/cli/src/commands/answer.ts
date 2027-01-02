@@ -96,7 +96,7 @@ function endOf(
   }
 }
 
-function keep(folder: string, name: string, bytes: Uint8Array): string {
+export function keep(folder: string, name: string, bytes: Uint8Array): string {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const file = join(folder, name);
   writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });

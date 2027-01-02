@@ -81,6 +81,7 @@ import {
   baseConfiguration,
   mergeTree,
   storedConfirmations,
+  observeBusyFile,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
@@ -88,7 +89,16 @@ import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
 import { commandProfile } from './commands/profile.ts';
 import { commandsOf } from './commands/settings.ts';
-import { baseCure, cures, passedOnSecond, runCure, staleBaseHint, untrackedCure } from './cures.ts';
+import {
+  baseCure,
+  cures,
+  passedOnSecond,
+  redTestHint,
+  runCure,
+  staleBaseHint,
+  untrackedCure,
+  withLeftRunning,
+} from './cures.ts';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -107,6 +117,7 @@ import {
   usesConda,
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
+import { lockedFileCure } from './locked-file.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { withSlotWaitNotice } from './slot-wait.ts';
 import {
@@ -696,6 +707,7 @@ function runView(
   verification: Verification,
   planned: PlannedChange,
   dirty: DirtyTreeStatus | null,
+  lockedHint: string | null,
 ) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
@@ -718,7 +730,7 @@ function runView(
     ...(verification.result.reason === 'dirty_tree_line_endings' ||
     verification.result.reason === 'dirty_tree'
       ? {
-          hint: treeDifferenceHint(verification.result.reason, dirty),
+          hint: lockedHint ?? treeDifferenceHint(verification.result.reason, dirty),
         }
       : {}),
     counts: verification.result.counts,
@@ -752,6 +764,7 @@ async function causeView(
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
   dirty: DirtyTreeStatus | null,
+  lockedHint: string | null,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -764,7 +777,12 @@ async function causeView(
     folder: join(places.results, verification.result.run),
     passed: new Set(basePlan.steps.filter(({ id }) => passed.has(id)).map(({ label }) => label)),
   });
-  const red = await redSteps(verification, basePlan.steps, places.evidence);
+  const red = await redSteps(
+    verification,
+    basePlan.steps,
+    places.evidence,
+    join(places.results, verification.result.run),
+  );
   const { reason, candidate } = verification.result;
   // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
@@ -784,37 +802,52 @@ async function causeView(
   const baseNotAncestor =
     verification.admission?.outcome === 'refused' &&
     verification.admission.reason === 'base_not_ancestor';
-  const cure = verification.gitFailed
-    ? gitCure(planned.candidate.git)
+  let cure = verification.gitFailed
+    ? gitCure(planned.candidate.git, planned.candidate.repository)
     : baseNotAncestor
       ? staleBaseHint(undefined, 'verify run')
-      : staleTracked !== null
-        ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
-        : // A command that leaves files behind makes its own plan stale.
-          onlyUntrackedDirty || reason === 'stale_plan'
-          ? await untrackedCure(planned.candidate, candidate)
-          : runCure(
-              reason,
-              launchers
-                .filter(({ outcome }) => outcome !== 'bound')
-                .map((entry) => entry.package ?? entry.tool),
-              answer.commands,
-              red.failures,
-              run?.outcome === 'executed' ? run.unread : [],
-              (await timeWasUp(verification, places.evidence))
-                ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-                : null,
-              reason === 'no_results'
-                ? await unmatchedPytestCase(
-                    verification,
-                    basePlan.steps,
-                    places.evidence,
-                    planned.reportRoot,
-                  )
-                : null,
-              process.platform,
-              commands.firstFailed,
-            );
+      : lockedHint !== null
+        ? lockedHint
+        : staleTracked !== null
+          ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
+          : // A command that leaves files behind makes its own plan stale.
+            onlyUntrackedDirty || reason === 'stale_plan'
+            ? await untrackedCure(planned.candidate, candidate)
+            : runCure(
+                reason,
+                launchers
+                  .filter(({ outcome }) => outcome !== 'bound')
+                  .map((entry) => entry.package ?? entry.tool),
+                answer.commands,
+                red.failures,
+                run?.outcome === 'executed' ? run.unread : [],
+                (await timeWasUp(verification, places.evidence))
+                  ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+                  : null,
+                reason === 'no_results'
+                  ? await unmatchedPytestCase(
+                      verification,
+                      basePlan.steps,
+                      places.evidence,
+                      planned.reportRoot,
+                    )
+                  : null,
+                process.platform,
+                commands.firstFailed,
+              );
+  const failed =
+    reason === 'red_evidence'
+      ? (answer.commands ?? red.failures)?.find((entry) => entry.reasons?.length)
+      : undefined;
+  if (failed && cure) {
+    const cwd =
+      'name' in failed
+        ? (commandsOf(planned.configuration.settings.stack).find(
+            (command) => command.name === failed.name,
+          )?.cwd ?? '.')
+        : basePlan.steps.find((step) => step.label === failed.step)?.command.cwd;
+    if (cwd !== undefined) cure = redTestHint(cure, planned.candidate, cwd, failed);
+  }
   return {
     ...(cure === null
       ? {}
@@ -1257,7 +1290,7 @@ async function confirmationStatus(host: Host, options: ParsedOptions): Promise<E
     return confirmed ? EXIT.passed : EXIT.domainBlocked;
   } catch (error) {
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw refusedBy(error, git, 'the confirmation was not read');
+      throw refusedBy(error, git, 'the confirmation was not read', repository);
     throw error;
   }
 }
@@ -1626,7 +1659,7 @@ async function operateIn(
       count = countCases(planned.basePlan, inventory);
     } catch (error) {
       if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-        throw refusedBy(error, candidate.git, 'verification refused');
+        throw refusedBy(error, candidate.git, 'verification refused', candidate.repository);
       throw error;
     }
     const view = planView(planned, request.contract);
@@ -1735,7 +1768,7 @@ async function operateIn(
         journal = await journalFolder(candidate, approvalStore(planned).ref, places);
       } catch (error) {
         if (error instanceof VerifyRefusal)
-          throw refusedBy(error, candidate.git, 'the plan was not stored');
+          throw refusedBy(error, candidate.git, 'the plan was not stored', candidate.repository);
         throw error;
       }
     }
@@ -1761,19 +1794,43 @@ async function operateIn(
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
-    const verification = await verifyWithSlots({
-      ...input,
-      execution: {
-        ...input.execution,
-        adapter: commands.keeping(input.execution.adapter),
-        ...(check ? { knownFailing: check } : {}),
-      },
-    });
+    const { result: verification, busyFile } = await observeBusyFile(() =>
+      verifyWithSlots({
+        ...input,
+        execution: {
+          ...input.execution,
+          adapter: commands.keeping(input.execution.adapter),
+          ...(check ? { knownFailing: check } : {}),
+        },
+      }),
+    );
     const dirty =
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
-    const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
+    const lockedHint =
+      !verification.gitFailed && verification.result.reason === 'dirty_tree'
+        ? lockedFileCure(request.repository, {
+            git: request.git,
+            busyFile,
+            candidates: dirty?.trackedOrStaged,
+          })
+        : null;
+    const cause = await causeView(
+      verification,
+      planned,
+      places,
+      bound.report,
+      commands,
+      dirty,
+      lockedHint,
+    );
+    const shown = runView(verification, planned, dirty, lockedHint);
+    // Said here for every red or stopped run in which a command of the project was dispatched.
+    const leftRunning =
+      verification.result.verdict !== 'passed' && hasDispatchedAttempt(verification.execution)
+        ? withLeftRunning(cause.hint ?? shown.hint)
+        : undefined;
     let imageChecks = 0;
     if (images) {
       images.invalidate();
@@ -1833,9 +1890,10 @@ async function operateIn(
         outcome: verification.result.verdict,
         submodules: planned.submodules,
         plan: view,
-        ...runView(verification, planned, dirty),
+        ...shown,
         imageChecks,
         ...cause,
+        ...(leftRunning === undefined ? {} : { hint: leftRunning }),
         ...omissions,
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),

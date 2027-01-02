@@ -34,7 +34,8 @@ import { resolveConfiguredCommand } from './commands/profile.ts';
 import { searchFiles, trackedAmong } from './commands/report-files.ts';
 import { cleanupPatternsOf, indexedEntries, nestedRepositoryOf } from './commands/run-command.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
-import { cures, runCure } from './cures.ts';
+import { worktreeSetup } from './worktree-setup.ts';
+import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -337,13 +338,23 @@ function notRunHint(
   return cure ? adapt(cure) : `Command "${name}" wrote no valid test report.`;
 }
 
-function judgeResult(
+function judgeResult(...run: Parameters<typeof judgedRun>): CheckResult {
+  const result = judgedRun(...run);
+  // A command that ran and did not pass may have left something running.
+  if (result.status !== 'passed' && result.reason !== 'launch_failed')
+    result.hint = withLeftRunning(result.hint);
+  return result;
+}
+
+function judgedRun(
   name: string,
   c: vc.ClassifiedRun,
   cases: Cases | null,
   a: CommandAnswer | undefined,
   ms: number,
   plat: NodeJS.Platform,
+  repo: vc.GitRepository,
+  cwd: string,
 ): CheckResult {
   const ended = c.outcome === 'ended' && c.cancel === null;
   const ok = cases && !cases.failed && cases.passed > 0 && (a?.exit ?? 0) === 0;
@@ -358,7 +369,11 @@ function judgeResult(
     if (a?.reasons) res.reasons = a.reasons;
     if (a?.reports) res.reports = a.reports;
     const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
-    res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
+    const setup = worktreeSetup(repo, cwd, a?.reasons);
+    const advice = setup
+      ? '. ' + setup
+      : ' — the command itself works; check whether they already fail today or need a local build, service, or fix.';
+    res.hint = `Command "${name}" ran and reported failing tests${advice} See ${where} in the JSON output.${gap}`;
     return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
   }
   const trackedProblem = (a?.problems ?? []).some((x) =>
@@ -546,7 +561,16 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
         folder: x.outputDir,
         passed: ok ? new Set([command.name]) : new Set(),
       }).commands?.[0];
-      return judgeResult(command.name, c, cases, ans, ms, x.host.platform);
+      return judgeResult(
+        command.name,
+        c,
+        cases,
+        ans,
+        ms,
+        x.host.platform,
+        x.repo,
+        command.cwd ?? '.',
+      );
     };
     targets.push(
       makeTarget(x, command.name, tool, x.repo.repository, req, { beforeRun, watch, judge }),
@@ -659,7 +683,7 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
         stillRunning: [],
         ...(output ? { output } : {}),
       };
-      return judgeResult(step.label, c, cases, ans, ms, x.host.platform);
+      return judgeResult(step.label, c, cases, ans, ms, x.host.platform, x.repo, step.command.cwd);
     };
     let listing: NonNullable<Target['run']>['listing'];
     if (entry.listing) {
@@ -800,7 +824,7 @@ export async function verifyCheck(
     if (keys.length) refuse('unsafe_git_configuration', cures.gitSettings(keys));
     head = await vc.resolveCommit(repo, 'HEAD');
   } catch (e) {
-    if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused');
+    if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused', repository);
     throw e;
   }
   const cfg = readWorkingConfig(repository);

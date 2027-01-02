@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import { cures } from '../src/cures.ts';
+import { cures, withLeftRunning } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
@@ -78,5 +78,5 @@ test('a project with its own test command goes into the merge queue of main, and
     assert.deepEqual(holding(store, text), [], text);
   assert.deepEqual(holding(home, 'PRINTED-MARK'), [output]);
   assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
-  assert.equal(stopped.hint, cures.redTestOfCommand);
+  assert.equal(stopped.hint, withLeftRunning(cures.redTestOfCommand));
 });
