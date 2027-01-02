@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -22,6 +22,7 @@ function trial(t: TestContext) {
   const win = process.platform === 'win32';
   const prefix = join(dir, 'shared');
   writeFiles(prefix, { [win ? 'Scripts/python.exe' : 'bin/python']: 'must not run' });
+  if (!win) chmodSync(join(prefix, 'bin/python'), 0o755);
   const site = join(prefix, win ? 'Lib' : 'lib/python3.13', 'site-packages');
   function planned() {
     const environment = { VIRTUAL_ENV: prefix, PATH: '' };

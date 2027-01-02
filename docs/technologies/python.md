@@ -84,6 +84,8 @@ When an editable installation points to a missing folder or to a copy with diffe
 Python ignores that path with `-I` or `-E`. A project's `conftest.py` can put another folder first, as can compiled editable builds with meson-python or scikit-build-core.
 A strict setuptools installation with sources under `src/python` can still use the other copy, as can imports of removed top-level packages or parts of namespace packages.
 
+Configured commands pass an absolute source path to child processes. With the built-in pytest adapter, a test that starts Python in another folder can still load the installed copy there.
+
 ## Discovery limits
 
 - Temrax runs what `pytest` alone runs in the project; test folders outside `testpaths` and tests

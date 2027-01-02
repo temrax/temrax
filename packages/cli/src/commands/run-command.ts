@@ -334,7 +334,15 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      env: command.pythonFolders ? { ...env, ...pythonPath(env, command.pythonFolders) } : env,
+      env: command.pythonFolders
+        ? {
+            ...env,
+            ...pythonPath(
+              env,
+              command.pythonFolders.map((path) => join(folder, path)),
+            ),
+          }
+        : env,
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
       stdio: ['ignore', output ?? log, log],
       windowsHide: true,

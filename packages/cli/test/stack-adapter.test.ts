@@ -686,3 +686,51 @@ test(
     );
   },
 );
+
+test(
+  'a configured command keeps local sources for Python children in another working directory',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+  async (t) => {
+    const cfg = configuration([
+      command({
+        tool: 'python',
+        args: ['-B', '-m', 'pytest', '--junitxml={reports}/result.xml'],
+        reports: [{ files: '{reports}/result.xml' }],
+      }),
+    ]);
+    const w = verifyWorld(t, cfg, {
+      ...pythonFiles,
+      [moduleFile]: 'value = 1\n',
+      'src/invented_kettle/__main__.py': 'from . import value\nprint(value)\n',
+      'tests/test_children.py': [
+        'import subprocess, sys',
+        'def test_child(tmp_path):',
+        '    from invented_kettle import value',
+        '    assert value == 1',
+        '    got = subprocess.check_output([sys.executable, "-m", "invented_kettle"], cwd=tmp_path)',
+        '    assert got.strip() == b"1"',
+      ].join('\n'),
+      '.gitignore': '__pycache__/\n.pytest_cache/\n',
+    });
+    const other = join(w.root, 'other');
+    git(w.repository, ['worktree', 'add', '--detach', other, 'HEAD']);
+    writeFileSync(join(other, moduleFile), 'value = 0\n');
+    const prefix = projectEnvironment(w.root);
+    pointEditable(prefix, other);
+    const host = {
+      ...w.host,
+      environment: { ...w.host.environment, VIRTUAL_ENV: prefix, TEMRAX_PYTHON: undefined },
+    };
+    const args = [
+      'verify',
+      'run',
+      '--repository',
+      w.repository,
+      '--base',
+      w.base,
+      '--git',
+      gitPath(),
+    ];
+    assert.equal(await run(args, host), 0, w.lines.at(-1));
+  },
+);
