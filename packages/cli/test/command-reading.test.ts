@@ -18,6 +18,71 @@ const xml = Buffer.from(
     '<testcase name="same" file="third.ts"><failure/></testcase></testsuite>',
 );
 
+function ctestCases(report: string) {
+  const reader = formats.reportReader('junit-xml')!;
+  const bytes = Buffer.from(report);
+  const result = formats.readReport(reader, bytes);
+  assert.equal(result.outcome, 'read');
+  const plain = formats.readReport(reader, bytes, false);
+  assert.equal(plain.outcome, 'read');
+  assert.deepEqual(
+    result.cases.map(({ outcome }) => outcome),
+    plain.cases.map(({ outcome }) => outcome),
+  );
+  return result.cases;
+}
+
+test('CTest gives each failed test its own comparison and leaves other cases alone', () => {
+  const cases = ctestCases(fixture('cpp', 'red.xml').toString());
+  assert.deepEqual(
+    cases.map(({ outcome }) => outcome),
+    ['failed', 'failed', 'skipped', 'skipped', 'passed'],
+  );
+  assert.match(cases[0]!.message!, /total\(3, 4\)\s+Which is: 7\s+12/u);
+  assert.match(cases[1]!.message!, /total\(3, 0\)\s+Which is: 3\s+0/u);
+  assert.ok(cases.slice(2).every(({ message }) => !message));
+});
+
+test('CTest shows the diagnostic after setup output and keeps the crash status', () => {
+  const setup = Array.from({ length: 40 }, (_, i) => 'preparing expected delivery ' + i);
+  const report = fixture('cpp', 'red.xml')
+    .toString()
+    .replace('<failure message="Failed"/>', '<failure message="Subprocess aborted"/>')
+    .replace(
+      /<system-out>[\s\S]*?<\/system-out>/u,
+      '<system-out>' +
+        [...setup, 'Assertion failed: fee == 50', 'Authorization: Bearer ' + 'z'.repeat(24)].join(
+          '\n',
+        ) +
+        '</system-out>',
+    );
+  const reason = ctestCases(report)[0]!.message!;
+  assert.match(reason, /Subprocess aborted[\s\S]*Assertion failed: fee == 50\n\[withheld\]/u);
+  assert.ok(reason.length <= 400);
+  assert.equal(
+    ctestCases(
+      report.replace('<failure message="Subprocess aborted"/>', '<failure>real cause</failure>'),
+    )[0]!.message,
+    'real cause',
+  );
+});
+
+test('CTest uses only available output for an empty failure and preserves a real message', () => {
+  const report = fixture('cpp', 'red.xml')
+    .toString()
+    .replace('<failure message="Failed"/>', '<failure/>')
+    .replace(/<system-out>[\s\S]*?<\/system-out>/u, '<system-out>Price differs</system-out>');
+  assert.equal(ctestCases(report)[0]!.message, 'Price differs');
+  assert.equal(
+    ctestCases(report.replace('<failure/>', '<failure message="wrong total"/>'))[0]!.message,
+    'wrong total',
+  );
+  const crash = ctestCases(fixture('cpp', 'kinds.xml').toString()).find(
+    ({ id }) => id === 'crash crash',
+  );
+  assert.equal(crash?.message, 'SEGFAULT');
+});
+
 function indexOf(bytes: Uint8Array): ReportIndex {
   return {
     schemaVersion: 1,
