@@ -113,18 +113,6 @@ function refuse(code: JUnitRefusalCode): never {
   throw new JUnitRefusal(code);
 }
 
-/**
- * Runners write colour codes and other output of a test into their reports as it is, and XML has no
- * place for a C0 control other than tab, line feed and carriage return. Each one is read as its
- * picture (ESC as U+241B): different names stay different, and a picture is neither markup nor
- * white space, so nothing broken becomes readable by it.
- */
-export function pictureControls(text: string): string {
-  return text.replaceAll(/[\x00-\x08\x0b\x0c\x0e-\x1f]/gu, (found) =>
-    String.fromCharCode(0x2400 + found.charCodeAt(0)),
-  );
-}
-
 /** XML 1.0 characters; a C0 control other than tab, line feed and carriage return is not one. */
 function isXmlCharacter(point: number): boolean {
   return (
@@ -146,10 +134,8 @@ function decodeReferences(raw: string): string {
     const numeric = characterReference.exec(reference);
     if (!numeric) refuse('invalid_xml');
     const point = numeric[1] !== undefined ? parseInt(numeric[1], 16) : Number(numeric[2]);
-    if (point > 0x10ffff) refuse('invalid_xml');
-    const character = pictureControls(String.fromCodePoint(point));
-    if (!isXmlCharacter(character.codePointAt(0)!)) refuse('invalid_xml');
-    return character;
+    if (!isXmlCharacter(point)) refuse('invalid_xml');
+    return String.fromCodePoint(point);
   });
 }
 
@@ -296,7 +282,6 @@ function decodeUtf8(bytes: Uint8Array): string {
   } catch {
     return refuse('invalid_xml');
   }
-  text = pictureControls(text);
   for (const character of text)
     if (!isXmlCharacter(character.codePointAt(0)!)) refuse('invalid_xml');
   return text;

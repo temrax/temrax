@@ -30,15 +30,12 @@ const ANSI_SEQUENCE =
   /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
 // Remaining C0/C1 control characters other than LF (`\n`).
 const CONTROL_CHAR = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
-// A report's reader turns a forbidden control into its picture; a message loses both alike.
-const CONTROL_PICTURE = /[\u2400-\u2408\u240b\u240c\u240e-\u241f]/gu;
 const BEGIN_PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 const END_PRIVATE_KEY = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/u;
 
 /** Removes ANSI escape sequences and control characters, preserving newlines. */
 export function stripControlSequences(text: string): string {
   return text
-    .replaceAll(CONTROL_PICTURE, (found) => String.fromCharCode(found.charCodeAt(0) - 0x2400))
     .replaceAll(ANSI_SEQUENCE, '')
     .replaceAll('\r\n', '\n')
     .replaceAll('\r', '\n')
