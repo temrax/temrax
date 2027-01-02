@@ -136,3 +136,27 @@ test('Composer can load external dependencies and use the worktree’s own vendo
     { name: 'cart', tool: 'php', format: 'junit-xml', reports: 'stdout' },
   ]);
 });
+
+test('Go uses the nearest go.work and distinguishes another module from a second copy', async (t) => {
+  const { root, repository } = shop(t, {
+    'package.json': '{}',
+    'cart/go.mod': 'module example.org/cart\n',
+    'price/go.mod': 'module example.org/price\n',
+  });
+  const outside = join(root, 'other');
+  const work = join(repository, 'go.work');
+  const other = join(outside, 'go.mod');
+  writeFileSync(other, 'module example.org/money\n');
+  writeFileSync(work, 'go 1.25\nuse (\n ./cart\n "../other" // shared\n)\n');
+  const check = () =>
+    checkWorkspaceSources({ repository, git: gitPath() }, [
+      { name: 'cart', tool: 'go', cwd: 'cart', format: 'go-json', reports: 'stdout' },
+    ]);
+  await check();
+  writeFileSync(other, 'module example.org/price\n');
+  await assert.rejects(check(), /example.org\/price.*other.*go.work.*price.*verify check/u);
+  writeFileSync(work, 'go 1.25\nuse ./cart\nreplace example.org/price => ../other\n');
+  await assert.rejects(check(), /example.org\/price.*verify check/u);
+  writeFileSync(join(repository, 'cart', 'go.work'), 'go 1.25\nuse .\nuse ../price\n');
+  await check();
+});

@@ -2,7 +2,7 @@
 // to an ordinary dependency says nothing about which checkout the tests import.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { GitRepository } from '@temrax/verify';
@@ -56,6 +56,58 @@ function explicitPath(manifest: Manifest | null, name: string) {
   );
 }
 
+// Go selects the nearest go.work, including one ignored by Git. An external module
+// is an ordinary dependency unless this checkout declares the same module path.
+function checkGo(repository: string, cwd: string, paths: readonly string[]) {
+  const read = reader(repository);
+  let dir = cwd;
+  let work = read(posix.join(dir, 'go.work'));
+  while (work === null && dir !== posix.dirname(dir)) {
+    dir = posix.dirname(dir);
+    work = read(posix.join(dir, 'go.work'));
+  }
+  if (!work) return;
+  const moduleName = (source: string | null) =>
+    /^\s*module\s+["`]?([^\s"`]+)/mu.exec(source ?? '')?.[1];
+  const root = realpathSync.native(repository);
+  let block = '';
+  for (const raw of work.split(/\r?\n/u)) {
+    const line = raw.replace(/\/\/.*$/u, '').trim();
+    if (line === ')') {
+      block = '';
+      continue;
+    }
+    const entry = block ? block + ' ' + line : line;
+    const open = /^(use|replace)\s+\($/u.exec(line);
+    if (open) {
+      block = open[1]!;
+      continue;
+    }
+    const match = /^(?:use|replace\s+.+?\s*=>)\s+("[^"]+"|`[^`]+`|\S+)$/u.exec(entry);
+    if (!match) continue;
+    let target: string;
+    try {
+      target = realpathSync.native(resolve(root, dir, match[1]!.replace(/^["`]|["`]$/gu, '')));
+    } catch {
+      continue;
+    }
+    if (target === root || isInside(root, target)) continue;
+    const name = moduleName(reader(target)('go.mod'));
+    if (!name) continue;
+    const local = paths.find(
+      (path) =>
+        posix.basename(path) === 'go.mod' &&
+        !/(^|\/)(vendor|testdata|node_modules)\//u.test(path) &&
+        moduleName(read(path)) === name,
+    );
+    if (local)
+      throw new CliRefusal(
+        'workspace_outside_checkout',
+        `Go module ${JSON.stringify(name)} resolves to ${JSON.stringify(target)}. In ${JSON.stringify(posix.join(dir, 'go.work'))} select ${JSON.stringify(posix.dirname(local))} from this checkout and run "temrax verify check".`,
+      );
+  }
+}
+
 // Composer builds the root package's autoload paths from the real vendor folder.
 function checkComposer(repository: string, folder: string) {
   const project = join(repository, folder);
@@ -92,13 +144,17 @@ export async function checkWorkspaceSources(
   for (const { tool, cwd } of commands) if (tool === 'php') checkComposer(repository, cwd ?? '.');
   const read = reader(repository);
   const root = readManifest(read, 'package.json');
-  if (!root?.['workspaces'] && read('pnpm-workspace.yaml') === null) return;
+  const go = commands.filter(({ tool }) => tool === 'go');
+  const node = root?.['workspaces'] || read('pnpm-workspace.yaml') !== null;
+  if (!node && !go.length) return;
   let paths: string[];
   try {
     paths = indexedEntries(repository, git).map((entry) => entry.path);
   } catch {
     return;
   }
+  for (const { cwd } of go) checkGo(repository, cwd ?? '.', paths);
+  if (!node) return;
   const folders = workspaceFolders(paths, read, root);
   if (typeof folders === 'string' || !folders.length) return;
   const manifests = new Map<string, Manifest | null>([['.', root]]);
