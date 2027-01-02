@@ -186,7 +186,8 @@ requirement stays open. Land the plan changes with `Criterion none: only the pla
 
 Once all packages have landed, run `/temrax-ship M1` in a fresh independent session. It replays
 only failed and unplayed cases and adds the new observations to the record. Both block acceptance
-until they hold or you explicitly drop them. When every required case holds, replace the open box with
+until they hold or you explicitly drop them. When every required case holds, replace the open box
+(or add it below the milestone title if an older plan has none) with
 `- [x] accepted: <provider>, <commit>, <n> of <m> played`.
 
 If other packages are still open, the bare command ships the first one. To check just a newly
