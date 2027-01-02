@@ -153,6 +153,7 @@ function bootIdOf(created: string): string | null {
 interface ParsedGeneration {
   readonly token: string;
   readonly requestMtimeMs: number;
+  readonly hasIntent: boolean;
   readonly parent: ProcessIdentity;
   readonly keeper: ProcessIdentity | 'retired' | null;
   readonly root: ProcessIdentity | null;
@@ -223,9 +224,13 @@ function readGeneration(
       }
     }
 
+    let hasIntent = false;
     if (platform === 'win32') {
       const rawIntent = readRegularFile(join(folder, 'intent'));
-      if (rawIntent !== undefined && rawIntent !== `${token}\nlaunch`) return null;
+      if (rawIntent !== undefined) {
+        if (rawIntent !== `${token}\nlaunch`) return null;
+        hasIntent = true;
+      }
     }
 
     let root: ProcessIdentity | null = null;
@@ -249,9 +254,56 @@ function readGeneration(
       }
     }
 
-    return { token, requestMtimeMs, parent, keeper, root, starter };
+    return { token, requestMtimeMs, hasIntent, parent, keeper, root, starter };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Checks Windows supervisor record invariants (`inspectWith` / `confirmed` in windows/index.ts)
+ * for `helper-failed`, where `inspectRecorded` may have stopped before `inspectWith` ran.
+ */
+function windowsRecordsConsistent(folder: string, parsed: ParsedGeneration): boolean {
+  try {
+    if (parsed.root !== null && !parsed.hasIntent) return false;
+    const rawReadError = readRegularFile(join(folder, 'read-error'));
+    if (rawReadError !== undefined) {
+      const lines = rawReadError.split('\n');
+      if (lines.length !== 2 || lines[0] !== parsed.token || !/^[0-9]+$/u.test(lines[1] ?? ''))
+        return false;
+    }
+    const rawEmpty = readRegularFile(join(folder, 'empty'));
+    if (rawEmpty !== undefined) {
+      const lines = rawEmpty.split('\n');
+      if (lines.length !== 2 || lines[0] !== parsed.token || lines[1] !== 'zero-members')
+        return false;
+    }
+    const rawReceipt = readRegularFile(join(folder, 'receipt'));
+    if (rawReceipt !== undefined) {
+      if (!parsed.hasIntent) return false;
+      const lines = rawReceipt.split('\n');
+      if (lines[0] !== parsed.token) return false;
+      if (lines.length === 2 && lines[1] === 'launch-failed' && parsed.root === null) return true;
+      const [, state, pid, born, code, output, lost] = lines;
+      if (
+        lines.length !== 7 ||
+        state !== 'confirmed-end' ||
+        parsed.root === null ||
+        pid !== String(parsed.root.pid) ||
+        born !== parsed.root.created ||
+        !/^(?:0|[1-9]\d*)$/u.test(code ?? '') ||
+        Number(code) > 0xffffffff ||
+        (output !== 'complete' && output !== 'incomplete') ||
+        !/^(?:0|[1-9]\d*)$/u.test(lost ?? '') ||
+        !Number.isSafeInteger(Number(lost)) ||
+        (output === 'complete' && lost !== '0')
+      )
+        return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -341,6 +393,8 @@ export function staleVerifyJobProof(
   // (old request time, old process timestamps, all identities independently ended, and an empty or
   // absent Windows Job Object). Never accept a same-boot shortcut here.
   if (helperFailedWindows) {
+    if (!windowsRecordsConsistent(join(records, `generation-${report.generation}`), parsed))
+      return null;
     const bootTimeMs = probes.windowsBootTimeMs();
     if (bootTimeMs === null || !Number.isFinite(bootTimeMs)) return null;
     const cutoff = bootTimeMs - WINDOWS_BOOT_MARGIN_MS;
@@ -438,6 +492,8 @@ export function verifyUnconfirmedAdvice(
     if (parsed.starter !== null) processes.push(parsed.starter);
     if (!processes.every((entry) => probes.identityState(entry) !== 'unknown')) return 'blocked';
     if (report.reason === 'helper-failed') {
+      if (!windowsRecordsConsistent(join(records, `generation-${report.generation}`), parsed))
+        return 'unreadable';
       if (!Number.isFinite(parsed.requestMtimeMs)) return 'blocked';
       if (
         report.since !== undefined &&

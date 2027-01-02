@@ -512,6 +512,8 @@ test('V1.493b: Windows helper-failed reboot proof requires every confirmation to
       readonly corruptRequest?: boolean;
       readonly corruptKeeper?: boolean;
       readonly corruptIntent?: boolean;
+      readonly omitIntent?: boolean;
+      readonly receiptText?: string;
       readonly corruptStarter?: boolean;
     } = {},
   ) => {
@@ -540,11 +542,13 @@ test('V1.493b: Windows helper-failed reboot proof requires every confirmation to
         ? 'broken-keeper'
         : `${token}\n4243\n${windowsFiletime(options.keeperMs ?? oldMs)}`,
     );
-    writeFileSync(
-      join(gen, 'intent'),
-      options.corruptIntent ? 'broken-intent' : `${token}\nlaunch`,
-    );
+    if (!options.omitIntent)
+      writeFileSync(
+        join(gen, 'intent'),
+        options.corruptIntent ? 'broken-intent' : `${token}\nlaunch`,
+      );
     writeFileSync(join(gen, 'root'), `${token}\n4244\n${windowsFiletime(options.rootMs ?? oldMs)}`);
+    if (options.receiptText !== undefined) writeFileSync(join(gen, 'receipt'), options.receiptText);
     writeFileSync(
       join(runDir, 'starter'),
       options.corruptStarter
@@ -599,6 +603,31 @@ test('V1.493b: Windows helper-failed reboot proof requires every confirmation to
       baseProbes(),
     ),
     null,
+  );
+  // Contradictory Windows records block (root without intent; receipt disagreeing with root).
+  assert.equal(
+    staleVerifyJobProof(makeHelperFailedCase('root-no-intent', { omitIntent: true }), baseProbes()),
+    null,
+  );
+  const rootCreated = windowsFiletime(oldMs);
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('receipt-wrong-pid', {
+        receiptText: `${token}\nconfirmed-end\n4245\n${rootCreated}\n0\ncomplete\n0`,
+      }),
+      baseProbes(),
+    ),
+    null,
+  );
+  // Valid twin: matching receipt PID and created timestamp with intent still passes.
+  assert.equal(
+    staleVerifyJobProof(
+      makeHelperFailedCase('receipt-matching', {
+        receiptText: `${token}\nconfirmed-end\n4244\n${rootCreated}\n0\ncomplete\n0`,
+      }),
+      baseProbes(),
+    ),
+    'rebooted',
   );
 
   // Recent request time (at exact margin or after boot) or recent/invalid `since` blocks.
