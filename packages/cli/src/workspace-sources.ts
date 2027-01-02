@@ -65,7 +65,7 @@ const dependencyFields = [
 ];
 
 function declarations(manifest: Manifest | null, checkout: string, from: string) {
-  const declared = new Map<string, 'path' | 'workspace' | 'optional' | 'other'>();
+  const declared = new Map<string, 'path' | 'local' | 'workspace' | 'optional' | 'other'>();
   const peers = manifest?.['peerDependenciesMeta'];
   for (const field of dependencyFields) {
     const deps = manifest?.[field];
@@ -79,7 +79,9 @@ function declarations(manifest: Manifest | null, checkout: string, from: string)
       if (typeof version === 'string' && /^(?:file|link):/u.test(version)) {
         const path = resolve(from, version.slice(5));
         if (path !== checkout && !isInside(checkout, path)) declared.set(name, 'path');
-        else if (!declared.has(name)) declared.set(name, 'other');
+        // A local path can name a package in a pinned submodule that Git
+        // lists only as a directory, even outside the workspace patterns.
+        else if (declared.get(name) !== 'path') declared.set(name, 'local');
       } else if (
         typeof version === 'string' &&
         version.startsWith('workspace:') &&
@@ -383,7 +385,8 @@ async function checkNode(
     for (const name of wanted) {
       const source = declared.get(name);
       if (source === 'path') continue;
-      const first = await firstPackage(from, name, names.has(name) || source === 'workspace');
+      const member = names.has(name) || source === 'local';
+      const first = await firstPackage(from, name, member || source === 'workspace');
       if (!first) continue;
       const { target, local, dir } = first;
       if (target === checkout || here(target)) continue;
@@ -411,7 +414,7 @@ async function checkNode(
           'workspace_outside_checkout',
           `${problem} The local package has no index.js, index.json or index.node. Build the package or set "main" in its package.json to the entry file.`,
         );
-      const restore = names.has(name)
+      const restore = member
         ? ''
         : 'Restore the missing member or correct its dependency declaration. ';
       throw new CliRefusal(
