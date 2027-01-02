@@ -2,7 +2,10 @@
 // would have run or has found. The projects and the expected names were written before the code.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import { commandWords } from '../src/commands/command-line.ts';
+import { folderExamples, goFiles, modules } from './support/init-advice-examples.ts';
 import { project } from './support/init-project.ts';
 import { commitAll, type Files } from './support/test-command.ts';
 
@@ -300,6 +303,88 @@ const cases: readonly {
     replaced: [['the script "test"', '.']],
   },
 ];
+
+// Compare saved checks as a multiset. An extra suite may move the other generated names.
+function missingChecks(before: readonly TestCommandConfig[], after: readonly TestCommandConfig[]) {
+  const check = ({ name: _name, cwd = '.', ...rest }: TestCommandConfig) => ({ cwd, ...rest });
+  const remaining = after.map(check);
+  return before.filter((command) => {
+    const index = remaining.findIndex((candidate) => isDeepStrictEqual(candidate, check(command)));
+    if (index < 0) return true;
+    remaining.splice(index, 1);
+    return false;
+  });
+}
+
+// One suggestion can contain several --test-command options. Replay them together, without a shell.
+function printedOptions(text: string) {
+  const group = /(?:--test-[a-z]+[ \t]+(?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w@./-]*[\w/-]|\.)[ \t]*)+/gu;
+  return [...text.matchAll(group)]
+    .map((match) => match[0].trim())
+    .filter((options) => /--test-command[ \t]+["']/u.test(options));
+}
+
+test('following each printed setup in a fresh copy keeps every previously planned check', async (t) => {
+  const examples = [
+    ...cases,
+    ...folderExamples.map(([folder, tool, files]) => ({ name: tool + ' in ' + folder, files })),
+    { name: 'nested Go', files: goFiles },
+    { name: 'Go with two modules', files: modules },
+  ];
+  const followed: string[] = [];
+  for (const { name, files } of examples) {
+    const initial = project(t, files);
+    const { exit, answer } = await initial.init();
+    assert.ok(exit === 0 || exit === 3, name);
+    const before = exit === 0 ? initial.commands() : [];
+    // A missing baseline must not make the comparison pass vacuously.
+    if (files === goFiles)
+      assert.deepEqual(
+        before.map((c) => c.cwd),
+        ['svc'],
+      );
+    if (files === modules)
+      assert.deepEqual(
+        before.map((c) => c.args?.at(-1)),
+        ['./unit/...', './...'],
+      );
+    const notes: string[] = [
+      initial.shown(),
+      answer.message ?? '',
+      ...(answer.notRun ?? []).map((item: { reason: string }) => item.reason),
+    ];
+    const advice = new Set(notes.flatMap(printedOptions));
+    if (name === '8 Bazel beside Node') {
+      const negative = project(t, files);
+      const replaced = await negative.init(...commandWords(wrapper)!);
+      assert.equal(replaced.exit, 0);
+      assert.deepEqual(
+        missingChecks(before, negative.commands()).map((c) => [c.cwd, c.tool]),
+        [['web', 'npm']],
+      );
+    }
+    for (const line of advice) {
+      const words = commandWords(line);
+      assert.ok(words, line);
+      const copy = project(t, files);
+      const applied = await copy.init(...words);
+      assert.equal(applied.exit, 0, name + ' ' + line + ' ' + applied.answer.message);
+      const after = copy.commands();
+      assert.ok(after.length > 0, name);
+      assert.deepEqual(missingChecks(before, after), [], name + ' ' + line);
+      followed.push(name);
+    }
+  }
+  assert.deepEqual(followed, [
+    '10 Bazel alone, which recognition refuses',
+    'npx in web',
+    'npx in web',
+    'go in svc',
+    'dotnet in my app',
+    'nested Go',
+    'Go with two modules',
+  ]);
+});
 
 for (const { name, files, options, replaced, found = [], covered } of cases)
   test(`V1.471: ${name}`, async (t) => {
