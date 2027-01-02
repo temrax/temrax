@@ -338,14 +338,22 @@ function outcomeOf(testcase: Element): JUnitOutcome {
   return kinds.has('error') ? 'errored' : junitOutcome(kinds);
 }
 
-/** What a case's failure says. A case may write it as an attribute of its own instead. */
+/**
+ * What a case's failure says: from its first failure or error that says something, by message, body
+ * or type, else from the attribute of the case itself.
+ */
 function failureOf(testcase: Element): JUnitCase['failure'] {
-  const child = testcase.children.find(({ name }) => name === 'failure' || name === 'error');
-  const message = child ? attribute(child, 'message') : null;
-  const text = child?.text ?? '';
+  const marks = testcase.children.filter(({ name }) => name === 'failure' || name === 'error');
+  for (const mark of marks) {
+    const message = attribute(mark, 'message');
+    const { text } = mark;
+    if (message?.trim() || text.trim()) return { message, text };
+    const type = attribute(mark, 'type')?.trim();
+    if (type) return { message: type, text };
+  }
   const own = attribute(testcase, 'failure');
-  if (own !== null && !message?.trim() && !text.trim()) return { message: own, text: '' };
-  return child && { message, text };
+  if (own?.trim()) return { message: own, text: '' };
+  return marks[0] && { message: attribute(marks[0], 'message'), text: marks[0].text };
 }
 
 function caseOf(

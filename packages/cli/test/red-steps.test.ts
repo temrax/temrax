@@ -21,7 +21,14 @@ import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/ve
 import { run } from '../src/cli.ts';
 import { cures, withLeftRunning } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
-import { failedCases, redSteps, unmatchedPytestCase, unnamedParent } from '../src/red-steps.ts';
+import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import {
+  failedCases,
+  redSteps,
+  reportedFailures,
+  unmatchedPytestCase,
+  unnamedParent,
+} from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
@@ -406,4 +413,46 @@ test('a Playwright test that threw something else than an error keeps what it th
     reasons?.map(({ reason }) => reason),
     [thrown.value, thrown.value],
   );
+});
+
+test('the strict reader tells what the command reader tells, whatever marks a case has', () => {
+  // One mark: its kind, and what it says in its message, its body and its type.
+  const marks = ['failure', 'error'].flatMap((kind) =>
+    [null, '', '   ', 'why'].flatMap((message) =>
+      ['', '<![CDATA[trace]]>', 'body'].flatMap((body) =>
+        [null, 'Type'].map((type) => ({ kind, message, body, type })),
+      ),
+    ),
+  );
+  const written = ({ kind, message, body, type }: (typeof marks)[number], n: number) =>
+    `<${kind}${message === null ? '' : ` message="${message.replace('why', `why${n}`)}"`}` +
+    `${type === null ? '' : ` type="${type}${n}"`}>` +
+    `${body.replace(/trace|body/u, `$&${n}`)}</${kind}>`;
+  const children = [
+    '',
+    ...marks.map((mark) => written(mark, 1)),
+    ...marks.flatMap((first) => marks.map((second) => written(first, 1) + written(second, 2))),
+  ];
+  let compared = 0;
+  const differing: string[] = [];
+  for (const own of ['', ' failure="own"'])
+    for (const inner of children) {
+      const report = Buffer.from(junit(`<testcase name="x"${own}>${inner}</testcase>`));
+      const strict: string[] = [];
+      const { failed } = reportedFailures('node', report, strict);
+      const told: string[] = [];
+      junitXml(report, (_, message) => told.push(message));
+      // The strict reader refuses a report whose case has both kinds, an attribute being a failure.
+      const kinds = new Set([...inner.matchAll(/<(failure|error)/gu)].map(([, kind]) => kind));
+      if (own !== '') kinds.add('failure');
+      if (kinds.size > 1) {
+        assert.deepEqual(failed, [], inner);
+        continue;
+      }
+      // The command reader writes the type before a message that stands alone.
+      const expected = (told[0] ?? '').replace(/^Type(\d): (?=why\1$)/u, '');
+      compared += 1;
+      if ((strict[0] ?? '') !== expected) differing.push(own + inner);
+    }
+  assert.deepEqual([differing.length, differing.slice(0, 3)], [0, []], `of ${compared}`);
 });
