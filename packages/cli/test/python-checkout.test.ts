@@ -1,3 +1,5 @@
+import { installFixturePytest } from './support/conda.ts';
+import { gitPath } from './support/world.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -173,5 +175,143 @@ test('a distribution can omit checkout-only development modules', (t) => {
   put(join(root, 'src/water_meter/devtools/__init__.py'), '');
   put(join(site, 'water_meter/__init__.py'), 'value = 0');
   direct(root, false);
+  check();
+});
+
+for (const [manager, variable] of [
+  ['uv', 'UV_PROJECT_ENVIRONMENT'],
+  ['poetry', 'VIRTUAL_ENV'],
+  ['hatch', 'HATCH_ENV_TYPE_VIRTUAL_PATH'],
+] as const)
+  test(
+    manager + ' run pytest checks the environment without assuming the working directory is first',
+    (t) => {
+      const { root, old, prefix, python, direct } = trial(t);
+      put(join(root, 'water_meter/__init__.py'), 'local');
+      const check = () =>
+        checkPythonCheckout(root, python, { [variable]: prefix }, ['run', 'pytest', '-q'], manager);
+      direct(old);
+      assert.throws(check, mismatch);
+      direct(root);
+      check();
+    },
+  );
+
+test('a script starts with its own directory, while -m and -c start here', (t) => {
+  const { root, old, python, direct } = trial(t);
+  put(join(root, 'water_meter/__init__.py'), 'local');
+  const check = (...command: string[]) => checkPythonCheckout(root, python, {}, command);
+  direct(old);
+  assert.throws(() => check('scripts/run_tests.py'), mismatch);
+  check('-c', 'import water_meter');
+  check('-m', 'pytest');
+  assert.throws(() => check('-P', '-m', 'pytest'), mismatch);
+  direct(root);
+  check('scripts/run_tests.py');
+});
+
+for (const second of [false, true])
+  test(
+    'RECORD identifies ' +
+      (second ? 'a second package' : 'a differently named package') +
+      ' without top_level.txt',
+    (t) => {
+      const { root, site, direct, check } = trial(t);
+      const name = second ? 'water_meter' : 'acme_billing';
+      if (!second) put(join(root, 'pyproject.toml'), '[project]\nname="acme-billing"');
+      direct(root, false, name);
+      const file = 'billing/__init__.py';
+      put(
+        join(site, name + '-1.0.dist-info/RECORD'),
+        (second ? 'water_meter/__init__.py,,\n' : '') + file + ',,\n',
+      );
+      if (second) put(join(site, 'water_meter/__init__.py'), 'value = 0');
+      put(join(site, file), 'total = 1');
+      put(join(root, 'src', file), 'total = 2');
+      assert.throws(check, mismatch);
+      put(join(root, 'src', file), 'total = 1');
+      check();
+    },
+  );
+
+test('a flat import under a different distribution name wins with python -m', (t) => {
+  const { root, site, old, direct, check, python } = trial(t);
+  put(join(root, 'pyproject.toml'), '[project]\nname="acme-billing"');
+  put(join(root, 'billing/__init__.py'), 'local');
+  put(join(root, 'tests/test_totals.py'), 'def test_total(): pass');
+  put(join(site, '_editable.pth'), old + '\n');
+  put(join(old, 'billing/__init__.py'), 'old');
+  direct(old, true, 'acme_billing');
+  put(join(site, 'acme_billing-1.0.dist-info/RECORD'), '_editable.pth,,\n');
+  check();
+  assert.throws(() => checkPythonCheckout(root, python, {}, ['scripts/tests.py']), mismatch);
+});
+
+test('uv checks installed workspace members even when the root has no distribution', (t) => {
+  const { root, old, python, prefix, direct } = trial(t);
+  put(
+    join(root, 'pyproject.toml'),
+    '[tool.uv.workspace]\nmembers=[\n "libs/*",\n]\nexclude=["libs/other"]',
+  );
+  const member = join(root, 'libs/meter');
+  put(join(member, 'pyproject.toml'), project);
+  put(join(member, 'src/water_meter/__init__.py'), 'local');
+  put(join(root, 'libs/other/pyproject.toml'), '[project]\nname="other"');
+  direct(old, true, 'other');
+  const run = () =>
+    checkPythonCheckout(
+      root,
+      python,
+      { UV_PROJECT_ENVIRONMENT: prefix },
+      ['run', '--offline', '--no-sync', 'python', '-m', 'pytest'],
+      'uv',
+    );
+  direct(join(old, 'libs/meter'));
+  assert.throws(run, mismatch);
+  direct(member);
+  run();
+});
+
+test('the suggested Conda environment is accepted outside this checkout', (t) => {
+  const { root, old, prefix, direct } = trial(t);
+  const candidate = { repository: root, git: gitPath() };
+  const select = (folder: string) => {
+    put(join(folder, win ? 'python.exe' : 'bin/python'), 'not executed');
+    installFixturePytest(folder);
+    const env = { CONDA_PREFIX: folder };
+    const python = resolvePythonEnvironment(candidate, env, process.platform);
+    return () => checkPythonCheckout(root, python.executable, env);
+  };
+  assert.throws(() => select(join(root, 'inside')), { code: 'missing_python' });
+  const check = select(prefix);
+  direct(old);
+  assert.throws(check, { ...mismatch, message: /outside this checkout.*conda create -n/u });
+  direct(root);
+  check();
+});
+
+test('RECORD sees changed code in a namespace package without an initializer', (t) => {
+  const { root, site, direct, check } = trial(t);
+  const file = 'shared/billing/invoice.py';
+  direct(root, false);
+  put(join(site, 'water_meter-1.0.dist-info/RECORD'), '../../../outside.py,,\n' + file + ',,\n');
+  put(join(site, file), 'total = 1');
+  put(join(root, 'src', file), 'total = 2');
+  assert.throws(check, mismatch);
+  put(join(root, 'src', file), 'total = 1');
+  check();
+});
+
+test('a shared tests package cannot hide the foreign editable source', (t) => {
+  const { root, site, old, direct, check } = trial(t);
+  put(join(root, 'pyproject.toml'), '[project]\nname="acme-billing"');
+  for (const folder of [root, old]) {
+    put(join(folder, 'tests/__init__.py'), '');
+    put(join(folder, 'src/billing/__init__.py'), 'pass');
+  }
+  direct(old, true, 'acme_billing');
+  put(join(site, '_editable.pth'), join(old, 'src') + '\n');
+  assert.throws(check, mismatch);
+  put(join(root, 'pytest.ini'), '[pytest]\npythonpath = src\n');
   check();
 });

@@ -554,6 +554,15 @@ function parseListOption(raw: string | undefined, isToml: boolean): readonly str
   return (isToml ? unquoteTomlString(trimmed) : trimmed).split(/\s+/u).filter(Boolean);
 }
 
+/** The same TOML array rules as the Python preset, including multiline member lists. */
+export function uvWorkspace(manifest: string) {
+  const table = extractTomlSection(manifest, ['tool.uv.workspace']);
+  return {
+    members: parseListOption(table?.get('members'), true),
+    exclude: parseListOption(table?.get('exclude'), true),
+  };
+}
+
 function parseAddoptsOption(raw: string | undefined, isToml: boolean): readonly string[] {
   if (raw === undefined || raw.trim().length === 0) return [];
   const trimmed = raw.trim();

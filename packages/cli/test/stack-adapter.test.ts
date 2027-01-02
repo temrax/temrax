@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 import { run } from '../src/cli.ts';
@@ -486,5 +487,49 @@ test(
       );
       assert.doesNotMatch(state, /__pycache__|\?\?|\.temrax/u);
     }
+  },
+);
+
+test(
+  'delivery refuses another checkout before reusing its earlier Python green',
+  {
+    skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
+  },
+  async (t) => {
+    const { world, row, hostFor, service, target } = await delivery(t, 'python');
+    const host = hostFor([row]);
+    const prefix = projectEnvironment(world.world.root);
+    const deliver = async () => {
+      await deliverProject(
+        {
+          ...host,
+          environment: { ...host.environment, TEMRAX_PYTHON: undefined, VIRTUAL_ENV: prefix },
+        },
+        target,
+      );
+      return JSON.parse(world.world.lines.at(-1)!);
+    };
+    const first = await deliver();
+    assert.match(first.green, /^[a-f0-9]{64}$/u);
+    assert.equal((await deliver()).green, first.green);
+    const lib = join(prefix, process.platform === 'win32' ? 'Lib' : 'lib');
+    const version =
+      process.platform === 'win32'
+        ? ''
+        : readdirSync(lib).find((name) => name.startsWith('python3.'))!;
+    const info = join(lib, version, 'site-packages/example-0.0.0.dist-info');
+    mkdirSync(info, { recursive: true });
+    writeFileSync(
+      join(info, 'direct_url.json'),
+      JSON.stringify({
+        url: pathToFileURL(join(world.world.root, 'other')).href,
+        dir_info: { editable: true },
+      }),
+    );
+    const before = service.advances().length;
+    const answers = world.world.lines.length;
+    await assert.rejects(deliver, { code: 'python_checkout_mismatch' });
+    assert.equal(world.world.lines.length, answers);
+    assert.equal(service.advances().length, before);
   },
 );
