@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "passages": [
+    {
+      "pullRequest": 749,
+      "head": "1dbe0b0db5d6c1655a605c99728a3ed2d542fa36",
+      "branch": "codex/v1-241-weight-3",
+      "handedOver": true,
+      "readyAt": "2026-12-28T14:41:40Z",
+      "queuedAt": "2026-12-28T14:44:02Z",
+      "startedAt": "2026-12-28T14:58:07Z",
+      "commit": "a50b66878e212120d0dba7b9df2959fe877be707",
+      "endedAt": "2026-12-28T15:08:46Z",
+      "end": "landed",
+      "auditedAt": "2026-12-28T15:10:27Z",
+      "audit": "green"
+    },
+    {
+      "pullRequest": 750,
+      "head": "8f517c77271930572b761389791eccb50565fc04",
+      "branch": "codex/readme-1-2-0",
+      "handedOver": true,
+      "readyAt": "2026-12-28T14:43:47Z",
+      "queuedAt": "2026-12-28T14:45:35Z",
+      "startedAt": "2026-12-28T15:08:49Z",
+      "commit": "ea15fc3a3e793de163e85e08d67c315e9791d489",
+      "endedAt": "2026-12-28T15:18:43Z",
+      "end": "landed",
+      "auditedAt": "2026-12-28T15:20:25Z",
+      "audit": "green"
+    },
+    {
+      "pullRequest": 742,
+      "head": "02942eef7e63582b9a7b3d9f39acc693b0fa30cc",
+      "branch": "codex/w3-verify",
+      "handedOver": true,
+      "readyAt": "2026-12-28T14:44:28Z",
+      "queuedAt": "2026-12-28T14:46:07Z",
+      "startedAt": "2026-12-28T15:18:46Z",
+      "commit": "a81c71429c1bddce38c5a32b5c0f8c6a46a128ea",
+      "endedAt": "2026-12-28T15:28:15Z",
+      "end": "landed",
+      "auditedAt": "2026-12-28T15:29:47Z",
+      "audit": "green"
+    },
+    {
+      "pullRequest": 751,
+      "head": "adc940cad89890f78774936bf632d7411357d4b9",
+      "branch": "claude/v1-243-base-audit",
+      "handedOver": true,
+      "readyAt": "2026-12-28T14:53:15Z",
+      "queuedAt": "2026-12-28T14:56:15Z",
+      "startedAt": "2026-12-28T15:28:18Z",
+      "commit": "5c9d4a522e574f73a90df67d0d2d7b472d5472c5",
+      "endedAt": null,
+      "end": null,
+      "auditedAt": null,
+      "audit": null
+    }
+  ]
+}
