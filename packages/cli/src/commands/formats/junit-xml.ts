@@ -3,8 +3,8 @@
 // everything else and counts the cases itself. Whatever could hide a failure makes the file
 // unreadable. The strict reader of the Node and Python runners is another one.
 import { junitOutcome } from '@temrax/schema/junit';
-import { failureMessage } from '../failure-text.ts';
-import { reportFormat, UnreadableReport, type ReportCase } from './types.ts';
+import { failureMessage, parentCancellation } from '../failure-text.ts';
+import { reportFormat, UnreadableReport, type ReportCase, type ReportReader } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
 type Case = { -readonly [K in keyof ReportCase]: ReportCase[K] };
@@ -52,6 +52,8 @@ function failureMessageOf(element: XmlElement): string | null {
       const messageAttr = child.attributes.get('message')?.trim() ?? '';
       const typeAttr = child.attributes.get('type')?.trim() ?? '';
       const body = child.text.trim();
+      if (mark === 'failure' && child.attributes.get('type') === 'cancelledByParent')
+        return parentCancellation(failureMessage(messageAttr, body));
       if (body) return failureMessage(messageAttr, body);
       if (messageAttr) {
         return typeAttr && !messageAttr.includes(typeAttr)
@@ -152,7 +154,13 @@ function caseValues(element: XmlElement, testCase: Case, nodeReport: boolean): v
   if (values.length) testCase.values = values;
 }
 
-export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) => {
+export const junitXml = reportFormat((...args) => decode(false, ...args));
+export const junitAnswer = reportFormat((...args) => decode(true, ...args));
+
+function decode(
+  forAnswer: boolean,
+  ...[bytes, onFailure, sources, collectValues]: Parameters<ReportReader>
+) {
   const root = readXml(bytes);
   if (root.name !== 'testsuites' && root.name !== 'testsuite')
     throw new UnreadableReport('no JUnit report');
@@ -242,9 +250,24 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
       (claimed > 0 && !failed)
     )
       contradiction = true;
+    // Mocha xunit writes a failed hook as an extra case and subtracts it from skipped.
+    // Only the local answer may show it. The evidence reader still refuses the report.
+    const failedHook =
+      forAnswer &&
+      suite === root &&
+      root.name === 'testsuite' &&
+      suite.attributes.get('skipped') === '-1' &&
+      suite.attributes.has('tests') &&
+      tests + 1 === own.length &&
+      markedFailed > 0 &&
+      claimed === markedFailed;
     let idle =
-      Math.max(...['skipped', 'disabled', 'skip', 'ignored'].map((name) => total(suite, name))) -
-      own.filter((entry) => entry.outcome === 'skipped').length;
+      Math.max(
+        failedHook ? 0 : total(suite, 'skipped'),
+        total(suite, 'disabled'),
+        total(suite, 'skip'),
+        total(suite, 'ignored'),
+      ) - markedSkipped;
     if (idle <= 0) return;
     // The total tells us how many cases to skip, but not which values came from a pass.
     for (const entry of own.reverse()) {
@@ -262,4 +285,4 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
   if (contradiction && !cases.some((entry) => entry.outcome === 'failed'))
     throw new UnreadableReport('its totals name more than its cases show');
   return cases;
-});
+}

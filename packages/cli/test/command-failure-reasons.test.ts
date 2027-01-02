@@ -22,7 +22,7 @@ import {
 import { goJson } from '../src/commands/formats/go-json.ts';
 import { reportReader } from '../src/commands/formats/index.ts';
 import { jestJson } from '../src/commands/formats/jest-json.ts';
-import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { junitAnswer, junitXml } from '../src/commands/formats/junit-xml.ts';
 import { trx } from '../src/commands/formats/trx.ts';
 import { UnreadableReport } from '../src/commands/formats/types.ts';
 import { readXml } from '../src/commands/formats/xml.ts';
@@ -143,6 +143,45 @@ test('failure-text strips ANSI/control sequences, redacts secret lines individua
     ['TestA: expected 1, got 2', 'TestB'],
   );
   assert.deepEqual(formatFailedLines(['TestA'], undefined), ['TestA']);
+});
+
+test('Mocha xunit shows the failed hook locally without accepting its negative total as evidence', async (t) => {
+  const hook = '<testcase name="before all"><failure>setup broke</failure></testcase>';
+  const xml =
+    '<testsuite name="Mocha Tests" tests="0" failures="0" errors="1" skipped="-1">' +
+    hook +
+    '</testsuite>';
+  const red = await runOnce(t, command(), plan({ exit: 1, write: { 'target/a.xml': xml } }));
+  assert.equal(red.evidence, 'tool_failed');
+  using watch = watchCommands(
+    red.reports,
+    [command()],
+    () => undefined,
+    () => null,
+  );
+  const answer = watch.answer({ folder: join(red.reports, 'kept'), passed: new Set() })
+    .commands![0]!;
+  assert.deepEqual(answer.failed, ['before all']);
+  assert.deepEqual(answer.reasons, [{ index: 0, name: 'before all', reason: 'setup broke' }]);
+
+  for (const bad of [
+    xml.replace('-1', '-2'),
+    xml.replace('-1', '-01'),
+    xml.replace(hook, '<testcase name="pass"/>').replace('errors="1"', 'errors="0"'),
+    xml.replace('errors="1"', 'errors="-1"'),
+    xml.replace('tests="0"', 'tests="3"'),
+    xml.replace('skipped=', 'disabled="-1" skipped='),
+    xml.replace('</testsuite>', '<failure/></testsuite>'),
+  ]) {
+    const messages: string[] = [];
+    assert.throws(
+      () => junitAnswer(Buffer.from(bad), (_, msg) => messages.push(msg)),
+      UnreadableReport,
+    );
+    assert.deepEqual(messages, []);
+  }
+  for (const valid of [PASSED, FAILED, xml.replace('-1', '0')])
+    assert.deepEqual(junitAnswer(Buffer.from(valid)), junitXml(Buffer.from(valid)));
 });
 
 test('watchCommands attaches sanitized failure reasons and compile-error output tails without modules advice', async (t) => {

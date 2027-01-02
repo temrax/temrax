@@ -22,6 +22,7 @@ import {
 import { keep, shown } from './commands/answer.ts';
 import {
   failureMessage,
+  parentCancellation,
   firstLinesBounded,
   formatFailureReasons,
   type FailedReason,
@@ -170,8 +171,10 @@ const records = (value: unknown): Record<string, unknown>[] =>
 
 type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof programNotFound>;
 
-const junitMessage = ({ failure }: JUnitCase): string =>
-  failureMessage(failure?.message?.trim() ?? '', failure?.text.trim() ?? '');
+function junitMessage({ failure }: JUnitCase): string {
+  const message = failureMessage(failure?.message?.trim() ?? '', failure?.text.trim() ?? '');
+  return failure?.cancelledByParent ? parentCancellation(message) : message;
+}
 
 function failureSummary<T>(
   cases: readonly T[],

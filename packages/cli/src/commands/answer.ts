@@ -15,6 +15,7 @@ import { extname, join } from 'node:path';
 import type { StackAdapter } from '@temrax/core/evidence';
 import { formatFailureReasons, lastLinesBounded, type FailedReason } from './failure-text.ts';
 import { reportReader } from './formats/index.ts';
+import { junitAnswer, junitXml } from './formats/junit-xml.ts';
 import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
 import {
@@ -298,7 +299,7 @@ export function watchCommands(
               ? judgeCheck(index)
               : judgeReports(
                   index,
-                  reader!,
+                  !team && reader === junitXml ? junitAnswer : reader!,
                   read,
                   team
                     ? undefined
