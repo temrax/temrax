@@ -194,3 +194,90 @@ test('a command below a workspace root checks that installation, including its m
   link(installed, join(repository, 'web/packages/price'));
   await check();
 });
+
+test('pnpm resolves a member at the importer before looking above the checkout', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+  });
+  link(join(root, 'node_modules', pkg), other);
+  await assert.rejects(check(), /shop\/price.*outside this checkout.*pnpm install/u);
+  link(join(repository, 'packages/cart/node_modules', pkg), join(repository, 'packages/price'));
+  await check();
+});
+
+for (const nested of [false, true]) {
+  test(`Yarn checks installed packages even without an install command (${nested ? 'nested' : 'pnpm linker'})`, async (t) => {
+    const base = nested ? 'web/' : '';
+    const { repository, other, link } = shop(t, {
+      'package.json': '{}',
+      [base + 'package.json']: JSON.stringify({
+        packageManager: 'yarn@4.0.0',
+        workspaces: ['packages/*'],
+      }),
+      [base + 'packages/price/package.json']: JSON.stringify({ name: pkg }),
+      '.yarnrc.yml': nested ? 'nodeLinker: node-modules\n' : 'nodeLinker: pnpm\n',
+    });
+    const check = () =>
+      checkWorkspaceSources({ repository, git: gitPath() }, [
+        {
+          name: 'cart',
+          tool: 'yarn',
+          cwd: nested ? 'web' : '.',
+          format: 'exit-code',
+          reports: 'stdout',
+        },
+      ]);
+    const installed = join(repository, base, 'node_modules', pkg);
+    link(installed, other);
+    await assert.rejects(check(), /shop\/price.*outside this checkout.*package manager/u);
+    unlinkSync(installed);
+    link(installed, join(repository, base, 'packages/price'));
+    await check();
+  });
+}
+
+test('Yarn Plug and Play does not use a neighbouring node_modules', async (t) => {
+  const { root, other, link, check } = shop(t, {
+    'package.json': JSON.stringify({ packageManager: 'yarn@4.0.0', workspaces: ['packages/*'] }),
+    '.yarnrc.yml': 'nodeLinker: pnp\n',
+  });
+  link(join(root, 'node_modules', pkg), other);
+  await check();
+});
+
+test('pnpm accepts a list in column one and stops at the next setting', async (t) => {
+  const { repository, other, link, check } = shop(t, {
+    'package.json': '{}',
+    'pnpm-workspace.yaml':
+      "packages:\n- 'apps/*'\n- 'packages/*'\nonlyBuiltDependencies:\n- 'tools'\n",
+    'tools/package.json': '{"name":"tools"}',
+  });
+  link(join(repository, 'node_modules/tools'), other);
+  const installed = join(repository, 'node_modules', pkg);
+  link(installed, other);
+  await assert.rejects(check(), /shop\/price.*pnpm install/u);
+  unlinkSync(installed);
+  link(installed, join(repository, 'packages/price'));
+  await check();
+});
+
+test('composer test uses the vendor folder of the application', async (t) => {
+  const { repository, root, link } = shop(t, {
+    'composer.json': '{"autoload":{"classmap":["src/"]}}',
+  });
+  const shared = join(root, 'other', 'vendor');
+  mkdirSync(shared);
+  writeFileSync(join(shared, 'autoload.php'), '<?php');
+  const check = () =>
+    checkWorkspaceSources({ repository, git: gitPath() }, [
+      { name: 'cart', tool: 'composer', args: ['test'], format: 'exit-code', reports: 'stdout' },
+    ]);
+  const vendor = join(repository, 'vendor');
+  link(vendor, shared);
+  await assert.rejects(check(), /Composer.*other.*composer install/u);
+  unlinkSync(vendor);
+  mkdirSync(vendor);
+  writeFileSync(join(vendor, 'autoload.php'), '<?php');
+  await check();
+});

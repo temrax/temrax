@@ -1,6 +1,6 @@
 // Only the installation of a named workspace member matters. A shared cache or a link
 // to an ordinary dependency says nothing about which checkout the tests import.
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
@@ -14,6 +14,7 @@ import {
   manifestPath,
   readManifest,
   workspaceFolders,
+  yarnNodeLinker,
   type Manifest,
 } from './presets/javascript-project.ts';
 
@@ -141,7 +142,8 @@ export async function checkWorkspaceSources(
   { repository, git }: GitRepository,
   commands: readonly TestCommandConfig[] = [],
 ): Promise<void> {
-  for (const { tool, cwd } of commands) if (tool === 'php') checkComposer(repository, cwd ?? '.');
+  for (const { tool, cwd } of commands)
+    if (tool === 'php' || tool === 'composer') checkComposer(repository, cwd ?? '.');
   const read = reader(repository);
   const go = commands.filter(({ tool }) => tool === 'go');
   // A command can run in a member below the directory declaring the workspaces.
@@ -168,6 +170,18 @@ export async function checkWorkspaceSources(
         ? paths
         : paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
     await checkNode(repository, base, local);
+  }
+}
+
+// A nested workspace can inherit the link mode from the checkout root.
+function usesPlugAndPlay(repository: string, base: string) {
+  const read = reader(repository);
+  for (let dir = base; ; dir = posix.dirname(dir)) {
+    const linker = yarnNodeLinker(read(posix.join(dir, '.yarnrc.yml')));
+    if (linker) return linker === 'pnp';
+    if (['.pnp.cjs', '.pnp.mjs'].some((file) => existsSync(join(repository, dir, file))))
+      return true;
+    if (dir === posix.dirname(dir)) return false;
   }
 }
 
@@ -216,7 +230,7 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     );
     const wanted = above ? missing : names;
     const members = installed.filter((name) => wanted.has(name) && !explicitPath(manifest, name));
-    if (folder === base) for (const name of installed) missing.delete(name);
+    for (const name of installed) missing.delete(name);
     if (!members.length) continue;
     const links = await Promise.all(
       members.map(async (name) => ({
@@ -227,11 +241,14 @@ async function checkNode(repository: string, base: string, paths: readonly strin
     for (const { name, target } of links) {
       if (!target || target === checkout || isInside(checkout, target)) continue;
       const manager = classifyPackageManager(paths, read, root, folders);
-      if (typeof manager === 'string') return;
-      const tool = manager.pm.startsWith('yarn') ? 'yarn' : manager.pm;
+      if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
+      const install =
+        typeof manager === 'string'
+          ? "install dependencies with the project's package manager"
+          : `run "${manager.pm.startsWith('yarn') ? 'yarn' : manager.pm} install"`;
       throw new CliRefusal(
         'workspace_outside_checkout',
-        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and run "${tool} install" in ${JSON.stringify(base)}.`,
+        `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(folder)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout. Give this worktree its own node_modules and ${install} in ${JSON.stringify(base)}.`,
       );
     }
   }
