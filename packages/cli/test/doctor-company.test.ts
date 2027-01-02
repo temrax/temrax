@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
+import { HelperFailure } from '@temrax/supervisor/execution';
+import { createOwnedFolder } from '@temrax/supervisor/host';
 import { run } from '../src/cli.ts';
 import { helperDiagnosis } from '../src/doctor.ts';
 import { checkRepositoryRoot } from '../src/init-advice.ts';
@@ -164,3 +166,47 @@ test('a missing Git is named in both setup and doctor', async (t) => {
     syncBuiltinESMExports();
   }
 });
+
+for (const existing of [false, true]) {
+  test(
+    'doctor explains the network drive reported by the folder check (' +
+      (existing ? 'existing' : 'new') +
+      ')',
+    { skip: process.platform !== 'win32' },
+    (t) => {
+      const { home } = makeHost(t);
+      const folder = join(home, existing ? '.temrax' : 'work');
+      const { execFileSync } = childProcess;
+      t.mock.method(
+        childProcess,
+        'execFileSync',
+        (file: string, args: string[], options: object) => {
+          if (args[1] === '//E:JScript' && (existing ? args[3] === folder : args[5] === 'publish'))
+            throw Object.assign(new Error('remote'), {
+              status: 1,
+              stdout: 'network 1\r\n',
+              stderr: '',
+            });
+          return execFileSync(file, args, options);
+        },
+      );
+      syncBuiltinESMExports();
+      t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+      assert.throws(
+        () => createOwnedFolder(folder),
+        (error) => {
+          assert.ok(error instanceof HelperFailure);
+          const step = first(error.record);
+          assert.ok(step.includes(folder));
+          assert.match(step, /network drive.*local disk/u);
+          assert.doesNotMatch(step, /Check write access|refused 1|network 1|\.temrax-/u);
+          return true;
+        },
+      );
+      assert.equal(fs.existsSync(folder), existing);
+    },
+  );
+}
