@@ -1,14 +1,28 @@
 import { installFixturePytest } from './support/conda.ts';
 import { gitPath } from './support/world.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
 import { resolvePythonEnvironment } from '../src/python-env.ts';
-import { checkPythonCheckout } from '../src/python-checkout.ts';
+import { checkPythonCheckout as checkTracked } from '../src/python-checkout.ts';
+
+function checkPythonCheckout(
+  root: string,
+  python: string,
+  env: Record<string, string>,
+  args?: readonly string[],
+  tool?: string,
+) {
+  const tracked = () =>
+    readdirSync(root, { recursive: true, encoding: 'utf8' }).map((path) =>
+      path.replaceAll('\\', '/'),
+    );
+  checkTracked(root, python, env, tracked, args, tool);
+}
 
 test('an empty worktree names the installation of the checkout and tests for its manager', (t) => {
   const { root } = trial(t);
@@ -39,7 +53,7 @@ function put(file: string, content: string) {
   writeFileSync(file, content, { mode: 0o755 });
 }
 
-function trial(t: TestContext) {
+function trial(t: TestContext, layout = 'src') {
   const dir = mkdtempSync(join(tmpdir(), 'temrax-python-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, 'change');
@@ -49,7 +63,7 @@ function trial(t: TestContext) {
   const python = join(prefix, win ? 'Scripts/python.exe' : 'bin/python');
   put(python, 'must not run');
   put(join(root, 'pyproject.toml'), project);
-  put(join(root, 'src/water_meter/__init__.py'), 'value = 0');
+  if (layout === 'src') put(join(root, 'src/water_meter/__init__.py'), 'value = 0');
   const direct = (path: string, editable = true, name = 'water_meter') =>
     put(
       join(site, name + '-1.0.dist-info/direct_url.json'),
@@ -187,7 +201,6 @@ for (const [manager, variable] of [
     manager + ' run pytest checks the environment without assuming the working directory is first',
     (t) => {
       const { root, old, prefix, python, direct } = trial(t);
-      put(join(root, 'water_meter/__init__.py'), 'local');
       const check = () =>
         checkPythonCheckout(root, python, { [variable]: prefix }, ['run', 'pytest', '-q'], manager);
       direct(old);
@@ -197,17 +210,29 @@ for (const [manager, variable] of [
     },
   );
 
-test('a script starts with its own directory, while -m and -c start here', (t) => {
-  const { root, old, python, direct } = trial(t);
-  put(join(root, 'water_meter/__init__.py'), 'local');
-  const check = (...command: string[]) => checkPythonCheckout(root, python, {}, command);
+test('a script, step PYTHONPATH or a root conftest leaves import selection to the project', (t) => {
+  const { root, old, python, direct, check } = trial(t);
   direct(old);
-  assert.throws(() => check('scripts/run_tests.py'), mismatch);
-  check('-c', 'import water_meter');
-  check('-m', 'pytest');
-  assert.throws(() => check('-P', '-m', 'pytest'), mismatch);
-  direct(root);
-  check('scripts/run_tests.py');
+  assert.throws(check, mismatch);
+  checkPythonCheckout(root, python, {}, ['scripts/run_tests.py']);
+  checkPythonCheckout(root, python, { PYTHONPATH: join(root, 'src') });
+  put(join(root, 'conftest.py'), '');
+  check();
+});
+
+test('the tracked data and all Python modules decide whether an editable copy agrees', (t) => {
+  const { root, old, direct, check } = trial(t);
+  direct(old);
+  for (const dir of [root, old]) {
+    put(join(dir, 'src/water_meter/__init__.py'), 'value = 0');
+    put(join(dir, 'src/water_meter/rate.dat'), '1');
+  }
+  check();
+  put(join(old, 'src/water_meter/rate.dat'), '2');
+  assert.throws(check, mismatch);
+  put(join(old, 'src/water_meter/rate.dat'), '1');
+  put(join(old, 'src/water_meter/removed.py'), 'stale');
+  assert.throws(check, mismatch);
 });
 
 for (const second of [false, true])
@@ -235,7 +260,7 @@ for (const second of [false, true])
   );
 
 test('a flat import under a different distribution name wins with python -m', (t) => {
-  const { root, site, old, direct, check, python } = trial(t);
+  const { root, site, old, direct, check, python } = trial(t, 'flat');
   put(join(root, 'pyproject.toml'), '[project]\nname="acme-billing"');
   put(join(root, 'billing/__init__.py'), 'local');
   put(join(root, 'tests/test_totals.py'), 'def test_total(): pass');
@@ -244,7 +269,7 @@ test('a flat import under a different distribution name wins with python -m', (t
   direct(old, true, 'acme_billing');
   put(join(site, 'acme_billing-1.0.dist-info/RECORD'), '_editable.pth,,\n');
   check();
-  assert.throws(() => checkPythonCheckout(root, python, {}, ['scripts/tests.py']), mismatch);
+  checkPythonCheckout(root, python, {}, ['scripts/tests.py']);
 });
 
 test('uv checks installed workspace members even when the root has no distribution', (t) => {
@@ -267,7 +292,7 @@ test('uv checks installed workspace members even when the root has no distributi
       'uv',
     );
   direct(join(old, 'libs/meter'));
-  assert.throws(run, mismatch);
+  assert.throws(run, { ...mismatch, message: /uv sync --all-packages/u });
   direct(member);
   run();
 });
@@ -285,7 +310,10 @@ test('the suggested Conda environment is accepted outside this checkout', (t) =>
   assert.throws(() => select(join(root, 'inside')), { code: 'missing_python' });
   const check = select(prefix);
   direct(old);
-  assert.throws(check, { ...mismatch, message: /outside this checkout.*conda create -n/u });
+  assert.throws(check, {
+    ...mismatch,
+    message: /outside this checkout.*conda create -p <new-folder>/u,
+  });
   direct(root);
   check();
 });

@@ -573,7 +573,12 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
         const files = py.files.length ? { files: py.files } : {};
         tools.set('python', { executable: py.executable, args: [], ...files });
       }
-      checkPythonCheckout(x.repo.repository, tools.get('python')!.executable, x.host.environment);
+      checkPythonCheckout(
+        x.repo.repository,
+        tools.get('python')!.executable,
+        { ...x.host.environment, PYTHONPATH: x.profile.environment['PYTHONPATH'] },
+        () => indexedEntries(x.repo.repository, x.repo.git).map((entry) => entry.path),
+      );
     } catch (e) {
       if (e instanceof CliRefusal) return [blocked('pytest', e.code, adapt(e.message))];
       throw e;

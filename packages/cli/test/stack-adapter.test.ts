@@ -1,5 +1,8 @@
 import { pathToFileURL } from 'node:url';
-import { verifyWorld } from './support/verify.ts';
+import { projectText } from '../../gate/test/support/world.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { git } from './support/gate-world.ts';
+import { APPROVE, verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 import { run } from '../src/cli.ts';
 // The installed `node` stack adapter run as its own process through the supervisor, and the test
@@ -496,7 +499,18 @@ test(
     skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
   },
   async (t) => {
-    const { world, row, hostFor, service, target } = await delivery(t, 'python');
+    const { world, row, hostFor, service, target } = await delivery(t, 'python', false, {
+      configText: projectText({
+        required: [],
+        gateEffect: 'required',
+        extra: { evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } } },
+      }),
+      files: {
+        ...pythonFiles,
+        'src/invented_kettle/__init__.py': 'value = 1',
+        '.gitignore': '.temrax/\n__pycache__/\n.pytest_cache/\n',
+      },
+    });
     const host = hostFor([row]);
     const prefix = projectEnvironment(world.world.root);
     const deliver = async () => {
@@ -512,24 +526,72 @@ test(
     const first = await deliver();
     assert.match(first.green, /^[a-f0-9]{64}$/u);
     assert.equal((await deliver()).green, first.green);
-    const lib = join(prefix, process.platform === 'win32' ? 'Lib' : 'lib');
-    const version =
-      process.platform === 'win32'
-        ? ''
-        : readdirSync(lib).find((name) => name.startsWith('python3.'))!;
-    const info = join(lib, version, 'site-packages/example-0.0.0.dist-info');
-    mkdirSync(info, { recursive: true });
-    writeFileSync(
-      join(info, 'direct_url.json'),
-      JSON.stringify({
-        url: pathToFileURL(join(world.world.root, 'other')).href,
-        dir_info: { editable: true },
-      }),
-    );
+    pointEditable(prefix, join(world.world.root, 'other'));
     const before = service.advances().length;
     const answers = world.world.lines.length;
     await assert.rejects(deliver, { code: 'python_checkout_mismatch' });
     assert.equal(world.world.lines.length, answers);
     assert.equal(service.advances().length, before);
+  },
+);
+
+function pointEditable(prefix: string, checkout: string) {
+  const lib = join(prefix, process.platform === 'win32' ? 'Lib' : 'lib');
+  const version =
+    process.platform === 'win32'
+      ? ''
+      : readdirSync(lib).find((name) => name.startsWith('python3.'))!;
+  const info = join(lib, version, 'site-packages/invented_kettle-0.0.0.dist-info');
+  mkdirSync(info, { recursive: true });
+  writeFileSync(
+    join(info, 'direct_url.json'),
+    JSON.stringify({
+      url: pathToFileURL(checkout).href,
+      dir_info: { editable: true },
+    }),
+  );
+}
+test(
+  'confirmation compares the temporary merge with the editable source, including tracked data',
+  {
+    skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
+  },
+  async (t) => {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        ...teamProject,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      {
+        ...pythonFiles,
+        'src/invented_kettle/__init__.py': 'value = 1',
+        'src/invented_kettle/rate.txt': '10',
+      },
+    );
+    git(w.repository, ['config', '--local', 'temrax.account', 'toy-owner']);
+    const prefix = projectEnvironment(w.root);
+    const host = {
+      ...w.host,
+      environment: { ...w.host.environment, VIRTUAL_ENV: prefix, TEMRAX_PYTHON: undefined },
+    };
+    pointEditable(prefix, w.repository);
+    const args = [
+      'verify',
+      'confirm',
+      ...w.shared(),
+      '--head',
+      git(w.repository, ['rev-parse', 'HEAD']),
+      ...APPROVE.slice(0, -1),
+      'pyproject.toml:1',
+    ];
+    assert.equal(await run(args, host), 0, w.lines.at(-1));
+    assert.equal(w.line().outcome, 'confirmed');
+    writeFileSync(join(w.repository, 'src/invented_kettle/rate.txt'), '20');
+    assert.equal(await run(args, host), EXIT.refused, w.lines.at(-1));
+    assert.equal(w.line().refusal, 'python_checkout_mismatch');
+    assert.ok(w.line().message.includes('pythonpath = ["src"]'));
+    assert.equal(w.line().approval, undefined);
   },
 );

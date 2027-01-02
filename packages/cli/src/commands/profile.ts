@@ -303,7 +303,8 @@ export function resolveConfiguredCommand(input: {
     checkPythonCheckout(
       join(candidate.repository, cwd),
       start,
-      pythonTool ? host.environment : environment,
+      pythonTool ? { ...host.environment, PYTHONPATH: environment['PYTHONPATH'] } : environment,
+      () => own,
       args,
       pythonTool ? 'python' : tool,
     );

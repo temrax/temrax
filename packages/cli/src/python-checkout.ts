@@ -57,7 +57,7 @@ export function installationHint(root: string): string {
   if (found.outcome !== 'found')
     return ' Install this checkout and its test dependencies in that environment.';
   const command = {
-    uv: 'uv sync',
+    uv: workspace(root).members.length ? 'uv sync --all-packages' : 'uv sync',
     poetry: 'poetry install',
     hatch: 'hatch env create',
     pip: 'python -m pip install -e . pytest',
@@ -69,63 +69,31 @@ export function installationHint(root: string): string {
   );
 }
 
-// A Python script and the pytest console entry point do not start with the
-// working directory on sys.path. A module or -c does, unless safe path is on.
-function importRoots(root: string, args: readonly string[]) {
-  const roots: string[] = [];
-  for (const arg of args) {
-    if (!arg.startsWith('-') || /^-[a-zA-Z]*[IP]/u.test(arg)) break;
-    if (arg.startsWith('-m') || arg.startsWith('-c')) {
-      roots.push(root);
-      break;
-    }
-  }
-  const pytest = args.findIndex(
-    (arg, i) => arg === '-mpytest' || (arg === 'pytest' && (i === 0 || args[i - 1] === '-m')),
-  );
-  if (pytest < 0) return roots;
-  const options = args.slice(pytest + 1);
-  const at = options.indexOf('-c');
-  const override = options.findLast(
-    (arg, i) =>
-      arg.startsWith('pythonpath=') && ['-o', '--override-ini'].includes(options[i - 1] ?? ''),
-  );
-  const paths = override
-    ? override.slice('pythonpath='.length).split(/\s+/u)
-    : pytestPythonPath((file) => text(join(root, file)), at < 0 ? undefined : options[at + 1]);
-  return [...roots, ...paths.map((path) => resolve(root, path))];
+function workspace(root: string) {
+  return uvWorkspace(text(join(root, 'pyproject.toml')) ?? '');
 }
 
-function workspaceMembers(root: string) {
-  const manifest = text(join(root, 'pyproject.toml'));
-  if (!manifest) return [];
-  const { members, exclude } = uvWorkspace(manifest);
-  const selected = new Set<string>();
-  let left = 2000;
-  // Match one directory at a time so a member pattern cannot follow a link outside the checkout.
-  for (const pattern of members) {
-    let folders = [''];
-    for (const segment of pattern.replace(/^\.\//u, '').replace(/\/$/u, '').split('/')) {
-      const matched: string[] = [];
-      for (const folder of folders) {
-        for (const entry of readdirSync(join(root, folder), { withFileTypes: true })) {
-          if (--left < 0) return [];
-          if (
-            !entry.isDirectory() ||
-            entry.name.startsWith('.') ||
-            !matchesGlob(entry.name, segment)
-          )
-            continue;
-          matched.push(folder ? folder + '/' + entry.name : entry.name);
-        }
-      }
-      folders = matched;
-    }
-    for (const folder of folders)
-      if (!exclude.some((pattern) => matchesGlob(folder, pattern)))
-        selected.add(join(root, folder));
-  }
-  return [...selected];
+function projects(root: string, tracked: readonly string[]) {
+  const { members, exclude } = workspace(root);
+  const matches = (folder: string, pattern: string) =>
+    matchesGlob(folder, pattern.replace(/^\.\//u, '').replace(/\/$/u, ''));
+  const paths = tracked
+    .filter((path) => path.endsWith('/pyproject.toml'))
+    .map((path) => path.slice(0, -'/pyproject.toml'.length));
+  return [
+    '',
+    ...paths.filter(
+      (folder) =>
+        members.some((p) => matches(folder, p)) && !exclude.some((p) => matches(folder, p)),
+    ),
+  ];
+}
+
+function localImports(root: string) {
+  return (
+    existsSync(join(root, 'conftest.py')) ||
+    pytestPythonPath((file) => text(join(root, file))).length > 0
+  );
 }
 
 function location(info: string): { folder: string; editable: boolean } | undefined {
@@ -176,29 +144,18 @@ function modules(folder: string): Set<string> | undefined {
   return files;
 }
 
-function changedFile(source: string, installed: string): boolean {
-  const a = text(source);
-  const b = text(installed);
+function changedFile(local: string, copy: string) {
+  const a = lstatSync(local, { throwIfNoEntry: false });
+  const b = lstatSync(copy, { throwIfNoEntry: false });
+  if (!a || !b) return true;
+  if (!a.isFile() || !b.isFile()) return false;
+  if (a.size !== b.size && !local.endsWith('.py')) return true;
+  const left = readFileSync(local),
+    right = readFileSync(copy);
   return (
-    a !== undefined && b !== undefined && a.replaceAll('\r\n', '\n') !== b.replaceAll('\r\n', '\n')
-  );
-}
-
-function differs(source: string, installed: string): boolean {
-  const local = modules(source);
-  const copy = modules(installed);
-  if (!local || !copy) return false;
-  // A distribution can omit development modules. Only installed files can mask a change.
-  for (const path of copy) {
-    if (!local.has(path) || changedFile(join(source, path), join(installed, path))) return true;
-  }
-  return false;
-}
-
-function packageAt(root: string, name: string): boolean {
-  return (
-    lstatSync(join(root, name, '__init__.py'), { throwIfNoEntry: false })?.isFile() === true ||
-    lstatSync(join(root, name + '.py'), { throwIfNoEntry: false })?.isFile() === true
+    !left.equals(right) &&
+    (!local.endsWith('.py') ||
+      left.toString().replaceAll('\r\n', '\n') !== right.toString().replaceAll('\r\n', '\n'))
   );
 }
 
@@ -212,44 +169,13 @@ function recordedModules(info: string) {
   });
 }
 
-function installedDiffers(
-  root: string,
-  site: string,
-  paths: readonly string[],
-  first: readonly string[],
-) {
-  for (const path of paths) {
-    const top = path.split('/')[0]!;
-    const installed = join(site, path);
-    if (!lstatSync(installed, { throwIfNoEntry: false })?.isFile()) continue;
-    for (const source of [join(root, 'src'), root]) {
-      if (!existsSync(join(source, top))) continue;
-      const local = join(source, path);
-      if (first.some((folder) => same(folder, source)) && existsSync(local)) break;
-      if (!existsSync(local) || changedFile(local, installed)) return true;
-      break;
-    }
-  }
-  return false;
-}
-
-// An editable can have only a path row and no import names (Hatchling).
-// A shared tests folder or setup.py is not evidence that the source wins.
-function sharedPackages(root: string, folder: string) {
-  const names = new Set<string>();
-  for (const source of [join(root, 'src'), root]) {
-    if (!existsSync(source)) continue;
-    for (const file of readdirSync(source)) {
-      const pkg = file.replace(/\.py$/u, '');
-      if (!/^\w+$/u.test(pkg) || ['tests', 'test', 'setup', 'conftest'].includes(pkg)) continue;
-      if (packageAt(source, pkg) && (packageAt(folder, pkg) || packageAt(join(folder, 'src'), pkg)))
-        names.add(pkg);
-    }
-  }
-  return [...names];
-}
-
-function mismatch(root: string, site: string, files: string[], first: readonly string[]) {
+function mismatch(root: string, tracked: readonly string[], site: string, files: string[]) {
+  const src = join(root, 'src');
+  const paths = tracked.filter((path) => path.startsWith('src/')).map((path) => path.slice(4));
+  const code = paths.filter((path) => path.endsWith('.py'));
+  if (!code.length || localImports(root)) return;
+  const tops = new Set(code.map((path) => path.split('/')[0]!));
+  if ([...tops].some((top) => existsSync(join(root, top)))) return;
   const name = projectName(root);
   if (!name) return;
   const dist = files.find(
@@ -260,36 +186,33 @@ function mismatch(root: string, site: string, files: string[], first: readonly s
   const info = dist && join(site, dist);
   const link = info ? location(info) : undefined;
   const folder = link?.editable ? link.folder : legacy(site, files, name);
-  if (folder && same(root, folder)) return;
-  const src = join(root, 'src');
-  const names = info
-    ? (text(join(info, 'top_level.txt'))
-        ?.split(/\r?\n/u)
-        .filter((value) => /^\w+$/u.test(value)) ?? [])
-    : [];
-  if (!folder && info) {
-    const paths = recordedModules(info);
-    if (paths.length)
-      return installedDiffers(root, site, paths, first)
-        ? { folder: site, editable: false }
-        : undefined;
+
+  if (folder) {
+    if (same(root, folder)) return;
+    const copy = join(folder, 'src');
+    if (
+      paths.some((path) => changedFile(join(src, path), join(copy, path))) ||
+      [...(modules(copy) ?? [])].some((path) => !existsSync(join(src, path)))
+    )
+      return { folder, editable: true };
+    return;
   }
-  if (!names.length && (packageAt(root, name) || packageAt(src, name))) names.push(name);
-  if (folder && !names.length) names.push(...sharedPackages(root, folder));
-  if (folder && !names.length) return { folder, editable: true };
-  for (const pkg of names) {
-    if (first.some((path) => (same(path, root) || same(path, src)) && packageAt(path, pkg)))
-      continue;
-    if (folder) return { folder, editable: true };
-    if (!info || !packageAt(site, pkg)) continue;
-    const source = [src, root].find((base) => packageAt(base, pkg));
-    if (!source) continue;
-    const module = pkg + '.py';
-    const changed = existsSync(join(source, module))
-      ? changedFile(join(source, module), join(site, module))
-      : differs(join(source, pkg), join(site, pkg));
-    if (changed) return { folder: site, editable: false };
-  }
+  if (!info) return;
+  const recorded = recordedModules(info);
+  // Old installers may only have written top_level.txt.
+  const installed = recorded.length
+    ? recorded
+    : [...tops].flatMap((top) => {
+        if (!existsSync(join(site, top))) return [];
+        if (top.endsWith('.py')) return [top];
+        return [...(modules(join(site, top)) ?? [])].map((path) => join(top, path));
+      });
+  if (
+    installed.some(
+      (path) => existsSync(join(site, path)) && changedFile(join(src, path), join(site, path)),
+    )
+  )
+    return { folder: site, editable: false };
 }
 
 // Keep the venv launcher path: resolving its symlink would select the base installation.
@@ -297,20 +220,24 @@ export function checkPythonCheckout(
   root: string,
   executable: string,
   env: Environment,
+  tracked: () => readonly string[],
   args: readonly string[] = ['-m', 'pytest'],
   tool = 'python',
 ): void {
+  if (env['PYTHONPATH'] || args.some((arg) => arg.endsWith('.py') || arg.includes('pythonpath=')))
+    return;
   let prefix: string | undefined;
   let cure: string;
   const win = process.platform === 'win32';
   const venv = win ? '.venv\\Scripts\\python.exe' : '.venv/bin/python';
   if (tool === 'uv' || tool === 'poetry' || tool === 'hatch') {
-    const at = args.findIndex((arg) => arg === 'python' || arg === 'python3' || arg === 'pytest');
-    if (args[0] !== 'run' || at < 1) return;
-    args = args.slice(args[at] === 'pytest' ? at : at + 1);
+    if (args[0] !== 'run' || !args.includes('pytest')) return;
     if (tool === 'uv') {
       prefix = resolve(root, env['UV_PROJECT_ENVIRONMENT'] || '.venv');
-      cure = 'unset UV_PROJECT_ENVIRONMENT and run "uv sync" in this checkout';
+      cure =
+        'unset UV_PROJECT_ENVIRONMENT and run "' +
+        (workspace(root).members.length ? 'uv sync --all-packages' : 'uv sync') +
+        '" in this checkout';
     } else if (tool === 'poetry') {
       prefix = env['VIRTUAL_ENV'] || join(root, '.venv');
       cure = 'deactivate the shared environment and run "poetry install" in this checkout';
@@ -323,7 +250,7 @@ export function checkPythonCheckout(
     prefix = /^(?:scripts|bin)$/iu.test(basename(bin)) ? dirname(bin) : bin;
     cure =
       env['CONDA_PREFIX'] && same(env['CONDA_PREFIX'], prefix)
-        ? 'create an environment outside this checkout with "conda create -n temrax-tests python pytest pip", run "conda activate temrax-tests" and then "python -m pip install -e ."'
+        ? 'create a separate environment outside this checkout with "conda create -p <new-folder> python pytest pip", activate it and run "python -m pip install -e ."'
         : 'run "' +
           (win ? 'python' : 'python3') +
           ' -m venv .venv", then "' +
@@ -342,16 +269,22 @@ export function checkPythonCheckout(
     }
     const site = join(lib, 'site-packages');
     const files = readdirSync(site);
-    const first = importRoots(root, args);
-    for (const project of [root, ...workspaceMembers(root)]) {
-      problem = mismatch(project, site, files, first);
+    if (localImports(root)) return;
+    const tree = tracked();
+    for (const member of projects(root, tree)) {
+      const own = member
+        ? tree
+            .filter((file) => file.startsWith(member + '/'))
+            .map((file) => file.slice(member.length + 1))
+        : tree;
+      problem = mismatch(join(root, member), own, site, files);
       if (problem) break;
     }
   } catch {
     return;
   } // Unknown layouts retain their normal test command.
   if (!problem) return;
-  if (!problem.editable && tool === 'python')
+  if (!problem.editable && tool === 'python' && !env['CONDA_PREFIX'])
     cure =
       'activate a dedicated environment for this checkout and run "python -m pip install -e ." here';
   const place = JSON.stringify(basename(problem.folder));

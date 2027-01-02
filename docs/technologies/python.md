@@ -24,6 +24,8 @@ enables coverage (`--cov`), collects doctests or filters individual tests with a
 as `-k`. A single negative marker such as `-m "not slow"` can still use the Python adapter when
 there is only one pytest configuration file.
 
+For a package beside the tests, start them with `python -m pytest` so Python looks in this folder first.
+
 On repeat setup, an existing Python adapter keeps running pytest at the repository root.
 Check the setup notes for commands left out of that configuration, including other languages
 such as Ruby. The `notCovered` list identifies their project folders.
