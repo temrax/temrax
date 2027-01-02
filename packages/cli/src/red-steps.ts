@@ -20,7 +20,12 @@ import {
   type Verification,
 } from '@temrax/verify';
 import { keep, shown } from './commands/answer.ts';
-import { formatFailureReasons, type FailedReason } from './commands/failure-text.ts';
+import {
+  failureMessage,
+  firstLinesBounded,
+  formatFailureReasons,
+  type FailedReason,
+} from './commands/failure-text.ts';
 import { readReport, reportReader } from './commands/formats/index.ts';
 import { readIndex } from './commands/judge.ts';
 
@@ -165,13 +170,8 @@ const records = (value: unknown): Record<string, unknown>[] =>
 
 type ReportedFailures = Pick<RedStep, 'failed' | 'globalSetup' | typeof programNotFound>;
 
-/** The same choice as for a test command: the body of the failure, after its short message. */
-function junitMessage({ failure }: JUnitCase): string {
-  const short = failure?.message?.trim() ?? '';
-  const body = failure?.text.trim() ?? '';
-  if (short && body) return body.includes(short) ? body : `${short}\n${body}`;
-  return body || short;
-}
+const junitMessage = ({ failure }: JUnitCase): string =>
+  failureMessage(failure?.message?.trim() ?? '', failure?.text.trim() ?? '');
 
 function failureSummary<T>(
   cases: readonly T[],
@@ -207,11 +207,12 @@ function playwrightFailures(report: Uint8Array, messages: string[]): ReportedFai
           if (status !== 'unexpected') continue;
           const last = records(results).at(-1);
           let told = '';
-          for (const { message } of records([last?.error, ...records(last?.errors)]))
-            if (typeof message === 'string') {
-              missing ??= missingProgram(message);
-              told ||= message;
-            }
+          for (const { message, value } of records([last?.error, ...records(last?.errors)])) {
+            if (typeof message === 'string') missing ??= missingProgram(message);
+            // What a test threw that is no Error stands under `value`.
+            for (const said of [message, value])
+              if (typeof said === 'string' && firstLinesBounded(said)) told ||= said;
+          }
           messages.push(told);
           const prefix =
             typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';
@@ -350,6 +351,8 @@ function openable(folder: string, name: string, report: Uint8Array): string | un
   const json = report.find((byte) => byte > 32 && byte < 128) === '{'.charCodeAt(0);
   const safe = name.replaceAll(/[^A-Za-z0-9._-]+/gu, '-');
   try {
+    // The copy belongs into the run's own folder, never through a link that stands in its place.
+    if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === false) return undefined;
     return keep(folder, `report-${safe}.${json ? 'json' : 'xml'}`, report);
   } catch {
     return undefined;
