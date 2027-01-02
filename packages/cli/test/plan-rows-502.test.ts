@@ -37,6 +37,7 @@ import { createPrivateFolder, placesOf } from '../src/places.ts';
 import { setup } from './support/delivery.ts';
 import { gateWorld, git, type GateWorld } from './support/gate-world.ts';
 import { onPlatform } from './support/review-platform.ts';
+import { EARLIER_GREEN } from './support/earlier-run.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 import { usePlainSupervisor } from './support/plain-supervisor.ts';
 
@@ -102,7 +103,9 @@ test('row F8: the start notice comes once before the first execution; without a 
   passedOn.length = 0;
   const quiet = { ...watched, terminal: () => null };
   assert.equal(await deliverProject(quiet, target), EXIT.passed, written.at(-1));
-  assert.deepEqual(passedOn, []);
+  // Standard error has only how the earlier run ended; standard output stays one line.
+  assert.equal(passedOn.length, 1);
+  assert.match(passedOn[0]!, EARLIER_GREEN);
   assert.equal(written.length, 1);
   assert.ok(!written[0]!.includes('\n'));
   assert.equal(JSON.parse(written[0]!).outcome, 'merged');

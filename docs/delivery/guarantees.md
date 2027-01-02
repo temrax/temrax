@@ -71,7 +71,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 | Client trials | Trial | Assisted client runs and installation runs cover specific deliveries; interruption, resumption, and STOP have separate offline tests. | [Clients and replay](client-runs.md), [installation runs](#installation-runs) |
 | Effectiveness | Measurement | Independent acceptance, refusal quality, and efficiency need a separate experiment. | [Measurement setup](../../packages/bench/test/evaluation-window.test.ts) |
 | Order fidelity | Mechanics + text rule | For each named criterion, Temrax compares the expected text against the value reported by tests (or a newly added file line) on the delivered commit; a differing value blocks delivery like a failing test. Without review, the building agent still chooses what to name and report. In a single-user project with review enabled and `--request-file` supplied, a second model compares the criteria and test code against that request (Temrax compares the reported values itself), and changing any criterion invalidates an earlier approval. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
-| Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
+| Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. A passing command does not establish that the runner collected every test file. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
 | Credentials and billing | Mechanics | Missing credentials stop paid calls; `subscription-only` excludes paid API calls; billing fallback requires an eligible failure and restoration before retrying writes. | [Attempt order](../../packages/router/test/claim-19-oracle.test.ts) |
 | Privacy | Mechanics | Observer records exclude prompts and answers, and team exports admit only listed fields. Local reports still need host protection. | [Privacy cases](../../packages/observer/test/claim-20-oracle.test.ts) |
 | Local page | Mechanics | Only an interactive `temrax ui` session started by a person can listen on `127.0.0.1`. The temporary service ends after the tab closes or on Ctrl+C. `--file`, `--no-open` and `TEMRAX_UI=file` open no port. | [UI command](../../packages/cli/test/ui-command.test.ts), [live service](../../packages/cli/test/ui-live.test.ts), [shutdown](../../packages/cli/test/ui-live-close.test.ts) |
@@ -111,7 +111,14 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
   `open`, `none`, or a review without `--request-file`—shows as **Checks passed, proof open** and
   never counts as **Verified**. Any dropped criterion, changed expected value, or result proven by
   a file line instead of a test appears in the same sentence as the word **Verified**. See
-  [Criteria and Verified](criteria.md).
+  [Criteria and Verified](criteria.md). An ordinary clone does not bring over these local records.
+  [`temrax verify check`](first-check.md) tries the current checkout and writes no delivery proof.
+- **Milestone acceptance (text rule).** `Verified` applies to a package. Even if every package is
+  verified, its criteria may miss a requirement. For example, a report and its export may disagree.
+  [Milestone acceptance](plan-a-larger-request.md#when-a-milestone-is-finished) calls for a fresh
+  session of a provider that built none of the packages to check the running program against the
+  original request and later changes. If you have only one provider, a fresh session of that one
+  does it, and the record says so.
 
 ## Platform evidence
 

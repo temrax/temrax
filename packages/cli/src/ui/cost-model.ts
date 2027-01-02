@@ -1092,6 +1092,15 @@ export function costModel(
   }
   const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
   const refusals = new Map(view.refused.map((item) => [String(item.pullRequest), item]));
+  // Unattributed attribution gaps mean a session's work could not be tied to any delivery; a plan
+  // landing at or after such work cannot claim a complete cost.
+  const untiedAttributionGaps = only(events, 'gap').filter(
+    (event) =>
+      event.context.delivery === undefined &&
+      event.payload.dimension === 'attribution' &&
+      event.payload.reason === 'missing_source' &&
+      event.payload.records > 0,
+  );
   const proofs = deliveryProofs(view);
   const outcomes = view.analysis.deliveries.map((item): Outcome => {
     const id = item.delivery;
@@ -1122,6 +1131,19 @@ export function costModel(
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
     const missing = missingOf(item, unpaid);
+    const landedAt = latest(landed.map((merge) => merge.mergedAt));
+    if (plans.has(id) && untiedAttributionGaps.length > 0) {
+      const landedMs = landedAt === null ? Number.POSITIVE_INFINITY : Date.parse(landedAt);
+      const untied = untiedAttributionGaps
+        .filter((gap) => gap.occurredAt === null || Date.parse(gap.occurredAt) <= landedMs)
+        .reduce((sum, gap) => sum + gap.payload.records, 0);
+      if (untied > 0) {
+        missing.set(
+          'attribution/missing_source',
+          (missing.get('attribution/missing_source') ?? 0) + untied,
+        );
+      }
+    }
     // Work that was left out may have been the implementer's, whatever the files say.
     const leftOut = missing.has('attribution/missing_source');
     const implementer = implementerOf(usages, plans.has(id) && !leftOut);
@@ -1159,7 +1181,7 @@ export function costModel(
       direct:
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
       reasons: [...(refusal?.reasons ?? reasons)],
-      landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      landedAt,
       ...(landed.some((merge) => merge.estimated) ? { estimatedLanding: true as const } : {}),
       refusedAt: refusal?.at ?? null,
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),

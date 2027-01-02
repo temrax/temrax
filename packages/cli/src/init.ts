@@ -170,8 +170,9 @@ const wordsOf = (text: string) =>
     .map((line) => line.trimEnd())
     .filter((line) => line !== '')
     .join('\n');
+const currentProcedureWords = wordsOf(procedure);
 const earlier = previousProcedures.map(wordsOf);
-const known = [wordsOf(procedure), ...earlier];
+const markdownSkillFiles = skillFilesFor().filter(({ name }) => name.endsWith('.md'));
 const editedAdvice = () =>
   `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run ${temraxCommand('init')} again`;
 const previousShip = new Map([
@@ -243,7 +244,68 @@ function sectionOf(previous: string): Section | null {
 export function procedureState(previous: string) {
   if (!previous.includes(start) && !previous.includes(end)) return 'missing';
   const section = sectionOf(previous);
-  return section !== null && known.includes(section.words) ? 'current' : 'changed';
+  if (section === null) return 'changed';
+  if (section.words === currentProcedureWords) return 'current';
+  return earlier.includes(section.words) ? 'earlier' : 'changed';
+}
+
+function readRegularProjectFile(root: string, name: string): string | null | undefined {
+  for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
+    const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
+    if (!folder) return undefined;
+    if (!folder.isDirectory()) return null;
+  }
+  const file = join(root, name);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  if (!stat.isFile() || stat.nlink !== 1) return null;
+  try {
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = fstatSync(fd);
+      if (stat.dev !== current.dev || stat.ino !== current.ino || current.nlink !== 1) return null;
+      return readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One sentence when this project carries untouched instructions or skill files from an earlier
+ * Temrax version; null when current, absent, or edited by the user (whose changes stay untouched).
+ */
+export function earlierProjectTextsNotice(
+  directory: string,
+  procedureStatus: ReturnType<typeof procedureState> | 'unreadable',
+): string | null {
+  if (procedureStatus === 'changed') return null;
+  let hasEarlier = procedureStatus === 'earlier';
+  for (const { name, text, previous } of markdownSkillFiles) {
+    const existing = readRegularProjectFile(directory, name);
+    if (existing === undefined || existing === null) continue;
+    const prevLines = lines(existing);
+    const strippedPrev = stripLeadingLicenceHeader(prevLines);
+    const nextLines = lines(text);
+    if (
+      prevLines === nextLines ||
+      strippedPrev === nextLines ||
+      previousShip.get(name) === sha256(prevLines)
+    )
+      continue;
+    const matchesEarlier =
+      previous.some((old) => {
+        const oldLines = lines(old);
+        return prevLines === oldLines || strippedPrev === oldLines;
+      }) || isEarlierSkill(name, existing);
+    if (!matchesEarlier) return null;
+    hasEarlier = true;
+  }
+  return hasEarlier
+    ? `The Temrax instructions or skill files in this project are from an older version. Run "${temraxCommand('init')}" on the default branch to renew them.`
+    : null;
 }
 
 /** The text with the section of an earlier version replaced by today's, in the line ends it has. */
@@ -2086,6 +2148,11 @@ export async function init(
     style.rewrapsMarkdown && markdown.length > 0
       ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
       : null;
+  const agentsOverrideStat = lstatSync(join(root, 'AGENTS.override.md'), { throwIfNoEntry: false });
+  const agentsOverrideNote =
+    agentsOverrideStat !== undefined && !agentsOverrideStat.isDirectory()
+      ? 'AGENTS.override.md takes precedence over AGENTS.md in Codex, so Codex will not read the Temrax rules in AGENTS.md until you remove AGENTS.override.md or move the Temrax section there.'
+      : null;
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
   // A first check needs no commit. Keep advice about running the commands apart
   // from how to share setup, format files or troubleshoot a later test result.
@@ -2102,7 +2169,12 @@ export async function init(
     commandNotes.length === 0 &&
     presetNotes.length === 0 &&
     total === allNotRun.filter((item) => onlyNames.has(item)).length;
-  const firstCheck = readyToCheck ? cures.checkSetup : null;
+  const renewed = changes.filter(({ whole, name }) => whole && name !== CONFIGURATION);
+  const renewalNext =
+    renewed.length > 0
+      ? `Review and commit the renewed files on the default branch${readyToCheck ? `, then run "${temraxCommand('verify check')}"` : ''}.`
+      : null;
+  const firstCheck = renewalNext ?? (readyToCheck ? cures.checkSetup : null);
   const advice = [
     ignoredNew.length > 0 ? ignoredNote(ignoredNew, needed) : null,
     ...ignored
@@ -2111,6 +2183,7 @@ export async function init(
         ({ name }) =>
           `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
       ),
+    agentsOverrideNote,
     rustNote,
     upgradeSetupNote,
     unreadNote,

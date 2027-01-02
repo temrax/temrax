@@ -9,6 +9,7 @@ import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import { deliverProject } from './support/deliver-command.ts';
 import { EXIT } from '../src/outcome.ts';
+import { EARLIER_GREEN } from './support/earlier-run.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
@@ -84,7 +85,8 @@ test('V1.127 Part A: merged delivery starts with message, red delivery names no 
   });
   assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
 
-  // Second delivery without a terminal (`terminal: () => null` and `terminal: undefined`): quiet stderr.
+  // Second delivery without a terminal (`terminal: () => null` and `terminal: undefined`): standard
+  // error has only how the earlier run ended.
   for (const terminal of [() => null, undefined] as const) {
     const silentStderr: string[] = [];
     const silentHost = {
@@ -106,7 +108,8 @@ test('V1.127 Part A: merged delivery starts with message, red delivery names no 
       status: 'repeated',
       where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
     });
-    assert.deepEqual(silentStderr, []);
+    assert.equal(silentStderr.length, 1);
+    assert.match(silentStderr[0]!, EARLIER_GREEN);
   }
 
   // 2. Red delivery gives cures.redTest without guessing about the environment and never says merged.

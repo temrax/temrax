@@ -289,6 +289,29 @@ export function deferred<T = void>(t?: TestContext) {
   return { promise, resolve, reject };
 }
 
+/** Waits for `entered`, or fails immediately with the printed reason if `pending` settles first. */
+export async function waitForEntry(
+  entered: Promise<void>,
+  pending: Promise<number>,
+  stage: string,
+  detail: () => string,
+): Promise<void> {
+  const outcome = await Promise.race([
+    entered.then(() => ({ kind: 'entered' as const })),
+    pending.then(
+      (exit) => ({ kind: 'exited' as const, exit }),
+      (error: unknown) => ({ kind: 'rejected' as const, error }),
+    ),
+  ]);
+  if (outcome.kind === 'entered') return;
+  if (outcome.kind === 'rejected') {
+    assert.fail(`run rejected before reaching ${stage}: ${String(outcome.error)}`);
+  }
+  assert.fail(
+    `run exited (${outcome.exit}) before reaching ${stage}: ${detail() || '(no output)'}`,
+  );
+}
+
 /** Observes 55 s progress intervals independently of 1 s command-watch intervals. */
 export function trackProgressTimers(t: TestContext) {
   t.mock.timers.enable({ apis: ['setInterval'] });
