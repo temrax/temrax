@@ -42,6 +42,7 @@ import {
   partialSetupSandboxAdvice,
 } from './mac-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { detectedCommands } from './changed-package-manager.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
 import { githubSite, initSite, publicHost, refuseTeamHost } from './github-site.ts';
@@ -1887,6 +1888,7 @@ export async function init(
   const notRun = allNotRun.filter((item) => isLockNotice(item) || remaining-- > 0);
   const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
+  const detected = full ? detectedCommands(root, commands, coverageNote?.missing ?? []) : [];
   const replacedNote = 'replacedNote' in selected ? selected.replacedNote : null;
   const style = detectProjectStyle(host, root, files);
   const clients = installedClients(host);
@@ -2154,7 +2156,15 @@ export async function init(
         })
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
-  const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
+  const topHint = [
+    hint ?? coverageNote?.hint,
+    detected.length
+      ? 'Compare the saved commands with detectedCommands. Update the affected entries in evidence.stack.commands in temrax.config.json and keep all other checks and settings.'
+      : null,
+    submoduleAdviceNote,
+  ]
+    .filter(Boolean)
+    .join(' ');
   const planningNote = planningOnly
     ? planningAdvice(
         changes.length > 0,
@@ -2231,6 +2241,7 @@ export async function init(
       ...(team ? { teamCheck: team.mode } : {}),
       ...(teamWarning ? { warning: teamWarning } : {}),
       ...(commands.length > 0 ? { commands } : {}),
+      ...(detected.length > 0 ? { detectedCommands: detected } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(omitted > 0 ? { omitted } : {}),

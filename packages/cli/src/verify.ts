@@ -20,6 +20,7 @@ import { ghCommand } from '@temrax/core';
 import { githubSite, singleUserOnly } from './github-site.ts';
 import { checkoutOf } from '@temrax/core/project-files';
 import { diagnoseMissingOrigin, missingOriginNextStep, originDefault } from './origin-default.ts';
+import { reportPackageManagerChange } from './changed-package-manager.ts';
 import { temraxCommand } from './cli-name.ts';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
@@ -1292,7 +1293,9 @@ async function profileOf(
 }> {
   const candidate = { repository: request.repository, git: request.git };
   const configuration = await checkedBase(candidate, request.base);
-  if (commandsOf(configuration.settings.stack).length === 0) {
+  const commands = commandsOf(configuration.settings.stack);
+  if (request.operation === 'run') reportPackageManagerChange(host, request.repository, commands);
+  if (commands.length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
       const tools = new Map(given.profile.tools);
       let pythonEnvironment: string | null = null;

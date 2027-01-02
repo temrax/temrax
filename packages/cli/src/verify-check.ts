@@ -22,6 +22,7 @@ import type { TestCommandConfig } from '@temrax/schema/config';
 import type { BasePlan } from '@temrax/schema/verify';
 import { openSlots, type Slots } from '@temrax/slots';
 import * as vc from '@temrax/verify';
+import { reportPackageManagerChange } from './changed-package-manager.ts';
 import { temraxCommand } from './cli-name.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { commandStack } from './commands/adapter.ts';
@@ -490,6 +491,7 @@ function makeTarget(
 
 async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
   const cmds = pickSelected(commandsOf(x.cfg.settings.stack), x.selected, (c) => c.name);
+  reportPackageManagerChange(x.host, x.repo.repository, cmds);
   const state = await trackedAndStaged(x.repo, x.head);
   const evHead = {
     protocol: 'temrax-stack' as const,

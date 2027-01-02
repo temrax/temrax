@@ -19,6 +19,18 @@ Single-package npm (`package-lock.json` v3) and pnpm (`pnpm-lock.yaml` v9, witho
 [Node adapter](../../packages/stack-node/README.md) (projects declaring pnpm 10 or newer use
 explicit commands so pnpm's version-management and dependency-verification flags can be passed).
 
+## Changing the package manager
+
+When the `packageManager` field and lockfile in a command's folder agree on npm, pnpm or Yarn
+and the saved command uses another of these tools, `temrax verify check` and `temrax verify run`
+print a notice on standard error. Both still use the configured commands.
+
+On the default branch with the new package files, run `temrax init --json`. Compare the saved
+`commands` with `detectedCommands` when setup recognises new invocations. Check the arguments
+as well as the tool, especially workspace selectors and report destinations. Edit the affected
+entries in `evidence.stack.commands` in `temrax.config.json`, preserving custom checks and other
+settings. Run `temrax verify check` and compare the tests before committing the updated plan.
+
 ## Running project scripts through the package manager
 
 When a `package.json` defines a test script, `temrax init` runs that script through the project's
