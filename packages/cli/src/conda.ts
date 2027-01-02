@@ -14,7 +14,11 @@ export function ownsCondaFolder(folder: string): boolean | 'timeout' {
   return once(
     'lasting',
     ['conda-owner', path, String(dev), String(ino), String(ctimeNs)],
-    () => windowsOwner(path),
+    () => {
+      // A cold PowerShell start can use the whole limit. Retry only a timeout, once.
+      const first = windowsOwner(path);
+      return first === 'timeout' ? windowsOwner(path) : first;
+    },
     () => true,
   );
 }
