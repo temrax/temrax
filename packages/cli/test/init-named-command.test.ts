@@ -31,6 +31,117 @@ const go: Files = {
   'math_test.go': 'package demo\nimport "testing"\nfunc TestAdd(t *testing.T) {}\n',
 };
 
+test('setup examples are for projects with no planned checks', async (t) => {
+  const omitted: [string, Files, string, string][] = [
+    ['Bazel', bazel('demo'), 'bazel-testlogs', './test.sh'],
+    [
+      'Elixir',
+      {
+        'mix.exs': 'defmodule A.MixProject do\nend\n',
+        'test/a_test.exs': 'defmodule ATest do\nend\n',
+      },
+      'junit_formatter',
+      'mix test',
+    ],
+    [
+      'Dart or Flutter',
+      { 'pubspec.yaml': 'name: app\n', 'test/sum_test.dart': 'void main() {}\n' },
+      'test_junit.dart',
+      'dart run',
+    ],
+    [
+      'C or C++',
+      { 'CMakeLists.txt': 'project(math)\n', 'tests/test_math.cpp': 'int main() { return 0; }\n' },
+      'CTest',
+      'ctest',
+    ],
+    [
+      '.NET',
+      {
+        'Demo.Tests.csproj': dotnet.replace(
+          '<IsTestProject>',
+          "<IsTestProject Condition=\"'$(Run)' == 'true'\">",
+        ),
+        'Test.cs': 'class Test {}',
+      },
+      'IsTestProject',
+      'dotnet test',
+    ],
+    [
+      'Rust',
+      {
+        'Cargo.toml':
+          'cargo-features = ["edition2024"]\n[package]\nname = "demo"\nversion = "1.0.0"\n',
+        'src/lib.rs': '#[test]\nfn x() {}\n',
+      },
+      'cargo-features',
+      'cargo +nightly',
+    ],
+    [
+      'Python',
+      {
+        'manage.py': 'from django.core.management import execute_from_command_line\n',
+        'tests/test_demo.py': 'def test_x(): pass\n',
+        'pyproject.toml': '[project]\nname="demo"\ndependencies=["Django"]\n',
+      },
+      'Django',
+      'python -m pytest',
+    ],
+    [
+      'JavaScript',
+      {
+        'app/package.json': JSON.stringify({
+          name: 'app',
+          scripts: { test: 'FOO=$BAR jest' },
+          devDependencies: { jest: '29.0.0' },
+        }),
+        'app/package-lock.json': '{"lockfileVersion":3}',
+        'app/test/app.test.js': "test('ok', () => {});\n",
+      },
+      'shell syntax',
+      'npx --no-install jest',
+    ],
+  ];
+  const service = Object.fromEntries(
+    Object.entries(go).map(([file, text]) => ['svc/' + file, text]),
+  );
+  for (const [technology, files, step, command] of omitted) {
+    const javascript = technology === 'JavaScript';
+    const folder = javascript ? 'app' : '.';
+    const mixed = project(t, { ...files, ...(javascript ? service : web) });
+    const { exit, answer } = await mixed.init('--json');
+    assert.equal(exit, 0, technology);
+    assert.deepEqual(
+      mixed.commands().map(({ cwd, tool }) => [cwd, tool]),
+      [javascript ? ['svc', 'go'] : ['web', 'npm']],
+    );
+    const [left] = answer.notRun;
+    assert.equal(left.technology, technology);
+    assert.equal(left.folder, folder);
+    assert.ok(left.reason.includes(step), left.reason);
+    assert.match(left.reason, /every check/u);
+    assert.doesNotMatch(JSON.stringify(answer), /--test-command "/u);
+    mixed.shown();
+    assert.equal((await mixed.init()).exit, 0, technology);
+    const text = mixed.shown();
+    assert.ok(text.includes(`${technology} tests in "${folder}" do not run`), text);
+    assert.ok(text.includes(step), text);
+    assert.match(text, /every check/u);
+    assert.doesNotMatch(text, /--test-command "/u);
+
+    const refused = await project(t, files).init();
+    assert.equal(refused.exit, 3, technology);
+    assert.ok(
+      refused.answer.message.includes(
+        (javascript ? '' : 'temrax init ') + '--test-command "' + command,
+      ),
+      refused.answer.message,
+    );
+    if (technology === 'Bazel')
+      assert.ok(refused.answer.message.includes('temrax init ' + wrapper));
+  }
+});
+
 const cases: readonly {
   readonly name: string;
   readonly files: Files;
