@@ -66,7 +66,13 @@ function wrapperScript(
   const { platform } = host;
   const prefix = command.cwd === undefined || command.cwd === '.' ? '' : `${command.cwd}/`;
   const names = toolNames(platform, command.tool.slice(2));
-  const script = names.find((name) => own.includes(name));
+  const script =
+    names.find((name) => own.includes(name)) ??
+    (platform === 'win32'
+      ? names
+          .map((name) => own.find((file) => file.toLowerCase() === name.toLowerCase()))
+          .find((file) => file !== undefined)
+      : undefined);
   const missing = (hint: string) =>
     new PlanStopped('tool_missing', { command: command.name, tool: command.tool, hint }, skipped);
   if (script === undefined) throw missing(`Git tracks no "${prefix}${names.join('" or "')}".`);

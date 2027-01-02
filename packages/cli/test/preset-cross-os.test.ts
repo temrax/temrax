@@ -1,6 +1,6 @@
 // V1.155 cross-OS preset checks:
 // 1. `.NET` Framework (`net462..net481`) setup notes name Windows-only target frameworks.
-// 2. Java/Kotlin setup notes warn when `./gradlew` or `./mvnw` lacks its lowercase Windows twin.
+// 2. Java/Kotlin setup notes warn when `./gradlew` or `./mvnw` lacks a Windows twin.
 // 3. Swift packages declaring only Apple device platforms (`.iOS`/`.tvOS`/`.watchOS`/`.visionOS`/`.macCatalyst`)
 //    move to `notRun` rather than emitting a broken host `swift test` command.
 import assert from 'node:assert/strict';
@@ -137,8 +137,8 @@ test('dotnetSetupNotes warns on net462..net481 Windows-only targets and stays si
   }
 });
 
-test('javaSetupNotes warns when tracked ./gradlew or ./mvnw lacks a lowercase Windows twin', async (t) => {
-  // Missing Windows twin at subfolder (firecrawl/firecrawl pattern) and uppercase twin.
+test('javaSetupNotes warns when tracked ./gradlew or ./mvnw lacks a Windows twin and accepts uppercase twins', async (t) => {
+  // Missing Windows twin at subfolder (firecrawl/firecrawl pattern).
   const missingGradle = javaSetupNotes(
     [
       {
@@ -155,9 +155,10 @@ test('javaSetupNotes warns when tracked ./gradlew or ./mvnw lacks a lowercase Wi
     () => null,
   );
   assert.deepEqual(missingGradle, [
-    'Tracked wrapper "apps/java-sdk/gradlew" has no lowercase Windows twin ("apps/java-sdk/gradlew.bat"); verification on Windows stops with tool_missing until it is committed.',
+    'Tracked wrapper "apps/java-sdk/gradlew" has no Windows twin ("apps/java-sdk/gradlew.bat"); verification on Windows stops with tool_missing until it is committed.',
   ]);
 
+  // Uppercase Windows twin (`mvnw.CMD`) now works on Windows and stays quiet.
   const uppercaseTwin = javaSetupNotes(
     [
       {
@@ -172,9 +173,7 @@ test('javaSetupNotes warns when tracked ./gradlew or ./mvnw lacks a lowercase Wi
     ['mvnw', 'mvnw.CMD', 'pom.xml'],
     () => null,
   );
-  assert.deepEqual(uppercaseTwin, [
-    'Tracked wrapper "mvnw" has no lowercase Windows twin ("mvnw.cmd"); verification on Windows stops with tool_missing until it is committed.',
-  ]);
+  assert.deepEqual(uppercaseTwin, []);
 
   // Valid cross-OS twin: both POSIX and lowercase Windows wrappers stay quiet.
   assert.deepEqual(

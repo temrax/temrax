@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { project } from './support/init-project.ts';
 
@@ -8,6 +10,7 @@ for (const [runner, script, path] of [
 ] as const) {
   test(runner + ' setup warns about an empty suite and stays quiet with a test', async (t) => {
     const files = {
+      '.gitignore': 'node_modules/\n',
       'package.json': JSON.stringify({
         name: 'shop',
         scripts: { test: script },
@@ -25,6 +28,13 @@ for (const [runner, script, path] of [
     assert.equal(repeated.exit, 0);
     assert.equal(repeated.answer.hint, first.answer.hint);
     const ready = project(t, { ...files, [path]: "test('cart', () => {});" });
+    if (runner === 'Vitest') {
+      mkdirSync(join(ready.folder, 'node_modules', 'vitest'), { recursive: true });
+      writeFileSync(
+        join(ready.folder, 'node_modules', 'vitest', 'package.json'),
+        '{"name":"vitest"}\n',
+      );
+    }
     const result = await ready.init();
     assert.equal(result.exit, 0, JSON.stringify(result.answer));
     assert.equal(result.answer.hint, undefined);
