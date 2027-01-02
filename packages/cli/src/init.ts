@@ -109,6 +109,7 @@ import {
   inFolder,
   keepPlannedChecks,
   notingNotRun,
+  savedPlanOmissions,
   type TestsNotRun,
 } from './presets/index.ts';
 import { goSetupNotes } from './presets/go.ts';
@@ -180,7 +181,7 @@ const currentProcedureWords = wordsOf(procedure);
 const earlier = previousProcedures.map(wordsOf);
 const markdownSkillFiles = skillFilesFor().filter(({ name }) => name.endsWith('.md'));
 const editedAdvice = () =>
-  `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run ${temraxCommand('init')} again`;
+  `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark and commit the removal. Then run ${temraxCommand('init')} again`;
 const previousShip = new Map([
   [
     '.claude/skills/temrax-ship/SKILL.md',
@@ -1190,6 +1191,7 @@ function recognized(
   host: Host,
   /** What the presets answer. A caller that gets a refusal still sees what was found. */
   observed: Observation[] = [],
+  configured?: readonly TestCommandConfig[],
 ) {
   const notRun: TestsNotRun[] = [];
   const realRoot = realpathSync.native(root);
@@ -1249,16 +1251,20 @@ function recognized(
             item.folder === extra.folder ||
             item.folder.startsWith(`${extra.folder}/`)),
       );
+    // A refusal can explain an inferred gap, but a selected suite still needs its own filter notice.
+    const omissions = [
+      ...notRun.filter((item) => !inferred.has(item) || !coveredByExtra(item)),
+      ...extraNotRun,
+    ];
     return {
       setup: result.setup,
       ...(result.setup ? { observed } : {}),
       notCovered: result.notCovered,
       notes: result.notes,
-      // A refusal can explain an inferred gap, but a selected suite still needs its own filter notice.
-      notRun: [
-        ...notRun.filter((item) => !inferred.has(item) || !coveredByExtra(item)),
-        ...extraNotRun,
-      ],
+      notRun:
+        configured && !isDeepStrictEqual(configured, result.setup?.commands)
+          ? savedPlanOmissions(omissions, inferred, configured, paths, readMarker)
+          : omissions,
       ...(adapter === 'python' && result.setup
         ? { retained: retainedPython(observed, result.setup) }
         : {}),
@@ -1616,15 +1622,14 @@ async function stackSettings(
         notes: presetNotes,
         notRun,
         observed = [],
-      } = recognize(root, paths, adapter, host);
+      } = recognize(root, paths, adapter, host, [], configured);
       const extraNotes = unconfiguredCommands(observed, configured);
-      const existing = { ...saved, presetNotes: extraNotes };
+      const existing = { ...saved, presetNotes: extraNotes, notRun };
       if (setup && isDeepStrictEqual(configured, setup.commands)) {
         return {
           ...existing,
           presetNotes: [...new Set([...extraNotes, ...presetNotes])],
           notCovered: setup.withoutTests ?? [],
-          notRun,
           coverageNote: unmatchedSuites(setup, configured),
         };
       }
