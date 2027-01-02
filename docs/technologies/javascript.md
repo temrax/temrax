@@ -4,6 +4,8 @@
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
+Give each worktree its own workspace installation. Before running tests or reusing a result, Temrax checks that installed workspace packages resolve inside this checkout. The package manager can still share its download cache.
+
 ## What Temrax configures
 
 `npx temrax init` automatically configures Jest, Vitest, Mocha, Playwright, `bun test`, and
