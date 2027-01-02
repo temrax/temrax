@@ -26,10 +26,11 @@ import { once, whileChanging, type AnswerKind } from '@temrax/core';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
 import {
+  BusyProjectFileError,
+  busyProjectFile,
   checkoutDifference,
   fileBlobDigest,
   gitBlobDigest,
-  noteWindowsBusy,
   retryWindowsBusy,
   type TreeDifference,
 } from './checkout.ts';
@@ -873,7 +874,8 @@ async function treeDifference(
         try {
           if (!(await retryWindowsBusy(() => lstat(path))).isDirectory()) dirty = true;
         } catch (error) {
-          noteWindowsBusy(named(entry.path), error);
+          const busy = busyProjectFile(named(entry.path), error);
+          if (busy !== null) throw busy;
           dirty = true;
         }
       },
@@ -894,7 +896,8 @@ async function treeDifference(
       try {
         status = await retryWindowsBusy(() => lstat(path));
       } catch (error) {
-        noteWindowsBusy(named(entry.path), error);
+        const busy = busyProjectFile(named(entry.path), error);
+        if (busy !== null) throw busy;
         dirty = true;
         return;
       }
@@ -915,7 +918,8 @@ async function treeDifference(
             try {
               bytes = await retryWindowsBusy(() => readFile(path));
             } catch (error) {
-              noteWindowsBusy(named(entry.path), error);
+              const busy = busyProjectFile(named(entry.path), error);
+              if (busy !== null) throw busy;
               bytes = null;
             }
             if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
@@ -962,18 +966,31 @@ async function treeDifference(
   return (await checkDirectoryEntries(target, entries, forbidGit)) ? difference : 'dirty_tree';
 }
 
+/** Inspect the index, the tracked entries on disk and untracked names, carrying the checkout-relative
+ * path when a final Windows `EBUSY` stopped our read. */
+export async function workingTreeStatus(
+  target: GitRepository,
+  commit: string,
+): Promise<{ readonly difference: TreeDifference; readonly busyFile?: string }> {
+  const index = commitIndex(target, commit);
+  try {
+    return { difference: await cleanDifference(index) };
+  } catch (error) {
+    if (error instanceof BusyProjectFileError)
+      return { difference: 'dirty_tree', busyFile: error.file };
+    throw error;
+  } finally {
+    await index.close();
+  }
+}
+
 /** Inspect the index, the tracked entries on disk and untracked names. A staged
  * change or untracked addition takes precedence over a line-ending diagnosis. */
 export async function workingTreeDifference(
   target: GitRepository,
   commit: string,
 ): Promise<TreeDifference> {
-  const index = commitIndex(target, commit);
-  try {
-    return await cleanDifference(index);
-  } finally {
-    await index.close();
-  }
+  return (await workingTreeStatus(target, commit)).difference;
 }
 
 /**
@@ -1345,13 +1362,25 @@ export async function cleanEntries(target: GitRepository, commit: string) {
 }
 
 /** The submodules and then the whole checkout, both against one listing of the commit's tree. */
-export async function compareCheckout(target: GitRepository, head: string, base: string) {
+export async function compareCheckout(
+  target: GitRepository,
+  head: string,
+  base: string,
+): Promise<{
+  readonly issue: ModuleIssue | null;
+  readonly difference: TreeDifference;
+  readonly busyFile?: string;
+}> {
   const tree = await treeEntries(target, head);
   const { issue } = await compareModules(target, head, tree, base);
   if (issue) return { issue, difference: null };
   const index = commitIndex(target, head, tree);
   try {
     return { issue, difference: await cleanDifference(index) };
+  } catch (error) {
+    if (error instanceof BusyProjectFileError)
+      return { issue, difference: 'dirty_tree', busyFile: error.file };
+    throw error;
   } finally {
     await index.close();
   }
@@ -1513,7 +1542,7 @@ export interface SubmodulePin {
   readonly commit: string;
 }
 
-type ModuleIssue = { submodules: string[]; hint: string };
+type ModuleIssue = { submodules: string[]; hint: string; busyFile?: string };
 type ModuleCheck = { pins: SubmodulePin[]; issue: ModuleIssue | null };
 type ModuleCopy = { output?: string; copy?: string | undefined; readOnly?: boolean };
 type ModuleWalk = ModuleCopy & { include?: (index: LocalIndex, name: string) => void };
@@ -1610,7 +1639,8 @@ async function moduleStore(
   try {
     gitfile = await retryWindowsBusy(() => readFile(file));
   } catch (error) {
-    noteWindowsBusy(modulePath + '/.git', error, 'submodule');
+    const busy = busyProjectFile(modulePath + '/.git', error);
+    if (busy !== null) throw busy;
     throw error;
   }
   const match = /^gitdir: ([^\r\n]+)\r?\n?$/u.exec(decodeText(gitfile));
@@ -1891,7 +1921,12 @@ async function compareModules(
             if (!keep) await index.close();
           }
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof BusyProjectFileError)
+          return {
+            ...fail('Local submodule data could not be read. ' + initAction),
+            busyFile: error.file,
+          };
         return fail('Local submodule data could not be read. ' + initAction);
       }
     }

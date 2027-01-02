@@ -37,8 +37,7 @@ import {
   githubCheckout,
   gitSettings,
   isAncestor,
-  withBusyRead,
-  workingTreeDifference,
+  workingTreeStatus,
   changedPaths,
   mergeBase,
   repositoryHead,
@@ -1054,11 +1053,9 @@ async function handleBranchAdvice(host: Host, repo: GitRepository, head: string,
 
 /** Refine an existing stop only. A failed lookup must leave the original refusal intact. */
 async function blockDirtyTree(host: Host, repo: GitRepository, head: string): Promise<boolean> {
-  const { value: difference, busy } = await withBusyRead(() =>
-    workingTreeDifference(repo, head).catch(() => null),
-  );
-  if (difference === null) return false;
-  const locked = difference === 'dirty_tree' ? busy.tree : undefined;
+  const status = await workingTreeStatus(repo, head).catch(() => null);
+  if (status === null || status.difference === null) return false;
+  const { difference, busyFile: locked } = status;
   let hint: string;
   if (locked !== undefined) {
     hint = lockedProjectFileAdvice(locked, 'deliver');

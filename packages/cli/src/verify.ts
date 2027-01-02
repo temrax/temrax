@@ -57,7 +57,6 @@ import {
   readApproval,
   readGreenRecord,
   requiresAllCommands,
-  withBusyRead,
   mixedChangeGuard,
   planBinding,
   planScaffold,
@@ -1799,36 +1798,28 @@ async function operateIn(
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
-    const { value: verification, busy } = await withBusyRead(() =>
-      verifyWithSlots({
-        ...input,
-        execution: {
-          ...input.execution,
-          adapter: commands.keeping(input.execution.adapter),
-          ...(check ? { knownFailing: check } : {}),
-        },
-      }),
-    );
+    const verification = await verifyWithSlots({
+      ...input,
+      execution: {
+        ...input.execution,
+        adapter: commands.keeping(input.execution.adapter),
+        ...(check ? { knownFailing: check } : {}),
+      },
+    });
     const dirty =
       verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
     const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
     const shown = runView(verification, planned, dirty);
-    const unread =
-      verification.execution?.outcome === 'executed' ? (verification.execution.unread ?? []) : [];
     const busyPath =
       verification.result.verdict === 'passed'
         ? undefined
-        : verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
-          ? busy.tree
-          : verification.result.reason === 'no_results'
-            ? unread.length > 0
-              ? !busy.nonBusyUnread && busy.unread !== undefined && unread.includes(busy.unread)
-                ? busy.unread
-                : undefined
-              : busy.report
-            : undefined;
+        : verification.admission?.outcome === 'refused'
+          ? 'busyFile' in verification.admission
+            ? verification.admission.busyFile
+            : undefined
+          : verification.execution?.busyFile;
     const lockedHint =
       busyPath === undefined ? undefined : lockedProjectFileAdvice(busyPath, `verify ${operation}`);
     // Said here for every red or stopped run in which a command of the project was dispatched.

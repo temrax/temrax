@@ -39,7 +39,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { once } from '@temrax/core';
-import { noteNonBusyUnread, noteWindowsBusy } from './checkout.ts';
+import { BusyProjectFileError, busyProjectFile } from './checkout.ts';
 import {
   readEvidence,
   type EvidenceStore,
@@ -242,6 +242,7 @@ export type ObligationResult =
       readonly outcome: 'blocked';
       readonly reason: BlockReason;
       readonly attempts: readonly Attempt[];
+      readonly busyFile?: string;
     }
   | { readonly step: string; readonly outcome: 'not_run' }
   /** A known-failing step no criterion, risk, changed test or affected group protects: not run. */
@@ -291,6 +292,8 @@ export type ExecutionRun =
       readonly releases: readonly ReleaseFailure[];
       /** Untracked files and folders that could not be read beside a step: it cannot pass then. */
       readonly unread?: readonly string[];
+      /** Checkout-relative path when a final Windows `EBUSY` caused this blocked run. */
+      readonly busyFile?: string;
       readonly reuse: ReuseSummary;
     } & RunVerdict)
   | {
@@ -302,6 +305,8 @@ export type ExecutionRun =
         | 'profile_mismatch'
         | 'tree_changed'
         | 'journal_inside_checkout';
+      /** Checkout-relative path when a final Windows `EBUSY` caused `tree_changed`. */
+      readonly busyFile?: string;
     };
 
 const runPattern = /^[0-9a-f]{32}$/u;
@@ -531,13 +536,16 @@ function ignoringFolders(checkout: string, entry: string): string[] | null {
  * The digest of an untracked ignore file, `null` for any other entry and for one that cannot be read. Git
  * reads no rules through a link, so a link answers as one and never as the file it leads to.
  */
-function ignoreFileDigest(checkout: string, entry: string): string | null {
+function ignoreFileDigest(checkout: string, entry: string, throwOnBusy = false): string | null {
   if (entry.endsWith('/') || !isIgnoreFile(entry)) return null;
   try {
     const path = local(checkout, entry);
     return lstatSync(path).isSymbolicLink() ? 'link' : sha256(readFileSync(path));
   } catch (error) {
-    noteWindowsBusy(entry, error, 'tree');
+    if (throwOnBusy) {
+      const busy = busyProjectFile(entry, error);
+      if (busy !== null) throw busy;
+    }
     return null;
   }
 }
@@ -926,6 +934,10 @@ export interface UntrackedScanResult {
   readonly unbound: boolean;
   /** What is there and cannot be read. Such inputs are unbound as well. */
   readonly unread: readonly string[];
+  /** First unread path caused by a final Windows `EBUSY` in this scan. */
+  readonly busyUnread?: string;
+  /** Whether any unread path in this scan failed with a non-`EBUSY` error on Windows. */
+  readonly nonBusyUnread: boolean;
 }
 
 /**
@@ -968,6 +980,8 @@ export async function scanUntracked(
   const unread: string[] = [];
   const seenCachePaths = new Set<string>();
   let unbound = false;
+  let busyUnread: string | undefined;
+  let nonBusyUnread = false;
   const skipped = (path: string) =>
     own.some((mine) => path === mine || path.startsWith(mine + '/'));
   const root = realpathSync.native(checkout.repository);
@@ -978,9 +992,12 @@ export async function scanUntracked(
     // have read it before.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') unbound = true;
     else {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'EBUSY')
-        noteWindowsBusy(relPath, error, 'unread');
-      else noteNonBusyUnread();
+      const busy = busyProjectFile(relPath, error);
+      if (busy !== null) {
+        if (busyUnread === undefined) busyUnread = busy.file;
+      } else if (process.platform === 'win32') {
+        nonBusyUnread = true;
+      }
       unread.push(relPath);
       items.push([relPath, 'unread']);
     }
@@ -1421,6 +1438,8 @@ export async function scanUntracked(
     digest: sha256(canonicalJson(items)),
     unbound: unbound || unread.length > 0,
     unread,
+    ...(busyUnread === undefined ? {} : { busyUnread }),
+    nonBusyUnread,
   };
 }
 
@@ -1506,7 +1525,8 @@ function reportBytes(checkout: string, path: string): Buffer | null {
     if (!status.isFile() || status.size > maximumReportBytes) return null;
     return readFileSync(file);
   } catch (error) {
-    noteWindowsBusy(path, error, 'report');
+    const busy = busyProjectFile(path, error);
+    if (busy !== null) throw busy;
     return null;
   }
 }
@@ -1838,7 +1858,8 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
   if (start !== null)
     return {
       outcome: 'refused',
-      reason: start === 'profile_changed' ? 'profile_mismatch' : 'tree_changed',
+      reason: start.reason === 'profile_changed' ? 'profile_mismatch' : 'tree_changed',
+      ...(start.busyFile === undefined ? {} : { busyFile: start.busyFile }),
     };
 
   context.linkTexts = canonicalJson(linkTexts(checkout.repository, context.tracked));
@@ -1876,6 +1897,11 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     released = await context.runner.release();
     context.journal.close();
   }
+  const verdict = verdictOf(results, released && context.runner.releases.length === 0);
+  const blockedWithBusy =
+    verdict.verdict === 'blocked'
+      ? results.find((result) => result.outcome === 'blocked')?.busyFile
+      : undefined;
   return {
     outcome: 'executed',
     run: input.run,
@@ -1887,8 +1913,9 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     locked: context.runner.locked,
     releases: context.runner.releases,
     ...(context.unread.size === 0 ? {} : { unread: [...context.unread].sort() }),
+    ...(blockedWithBusy === undefined ? {} : { busyFile: blockedWithBusy }),
     reuse: { state: context.reuseState, fresh: context.fresh },
-    ...verdictOf(results, released && context.runner.releases.length === 0),
+    ...verdict,
   };
 }
 
@@ -1970,22 +1997,34 @@ function linkTexts(checkout: string, tracked: readonly TrackedEntry[]): readonly
  * reports of obligations already dispatched. At each of these checks, read the environment
  * and the tools again to compare them with the bound profile digest.
  */
+type BoundMismatch = {
+  readonly reason: 'tree_changed' | 'profile_changed';
+  readonly busyFile?: string;
+};
+
 async function boundState(
   context: RunContext,
   at: 'start' | Moment,
-): Promise<'tree_changed' | 'profile_changed' | null> {
+): Promise<BoundMismatch | null> {
   const { input, binding } = context;
   const checkout = input.checkout;
   try {
     if (environmentProfileDigest(input.environment, input.tools) !== binding.profile)
-      return 'profile_changed';
+      return { reason: 'profile_changed' };
   } catch {
-    return 'profile_changed';
+    return { reason: 'profile_changed' };
   }
-  if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
+  if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return { reason: 'tree_changed' };
   if (at === 'start') {
-    const clean = await cleanEntries(checkout, binding.head);
-    if (!clean) return 'tree_changed';
+    let clean: Awaited<ReturnType<typeof cleanEntries>>;
+    try {
+      clean = await cleanEntries(checkout, binding.head);
+    } catch (error) {
+      if (error instanceof BusyProjectFileError)
+        return { reason: 'tree_changed', busyFile: error.file };
+      throw error;
+    }
+    if (!clean) return { reason: 'tree_changed' };
     context.tracked = clean.tracked;
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
@@ -1994,15 +2033,21 @@ async function boundState(
     );
     return null;
   }
-  if (await at.index.difference()) return 'tree_changed';
+  try {
+    if (await at.index.difference()) return { reason: 'tree_changed' };
+  } catch (error) {
+    if (error instanceof BusyProjectFileError)
+      return { reason: 'tree_changed', busyFile: error.file };
+    throw error;
+  }
   // Both forms of a link are clean, but a later command would read something else than an earlier one.
   if (canonicalJson(linkTexts(checkout.repository, context.tracked)) !== context.linkTexts)
-    return 'tree_changed';
+    return { reason: 'tree_changed' };
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
   const files = await at.index.untrackedFiles();
-  if (files.some(outside)) return 'tree_changed';
+  if (files.some(outside)) return { reason: 'tree_changed' };
   at.nonIgnored = new Set(files);
   // An ignore file the run did not start with could hide what a step wrote: only the ignore files
   // the run started with may make a new untracked file invisible to the check above. A new ignore
@@ -2014,10 +2059,20 @@ async function boundState(
   // of its own included. An ignore file that was there and now says something else is a new one.
   const shown = new Set(await at.index.untrackedFiles(true));
   at.entries = await at.index.untrackedEntries();
-  const isForeign = (entry: string) =>
-    entry.endsWith('/')
-      ? shown.has(entry) || files.some((path) => path.startsWith(entry))
-      : context.baseline.get(entry) !== ignoreFileDigest(checkout.repository, entry);
+  const busyIgnores = new Map<string, string>();
+  const isForeign = (entry: string) => {
+    if (entry.endsWith('/'))
+      return shown.has(entry) || files.some((path) => path.startsWith(entry));
+    try {
+      return context.baseline.get(entry) !== ignoreFileDigest(checkout.repository, entry, true);
+    } catch (error) {
+      if (error instanceof BusyProjectFileError) {
+        busyIgnores.set(entry, error.file);
+        return true;
+      }
+      throw error;
+    }
+  };
   // Without an ignore file that took something back in, a new file could be hidden as well.
   const entries = new Set(at.entries);
   const gone = [...context.baseline.keys()].filter(
@@ -2026,7 +2081,13 @@ async function boundState(
   for (const entry of [...at.entries.filter(isForeign), ...gone]) {
     // One in a folder that the commit ignores as a whole hides nothing more, as in `node_modules/`.
     const folders = ignoringFolders(checkout.repository, entry);
-    if (folders === null || !(await at.index.ignoresFolders(folders))) return 'tree_changed';
+    if (folders === null || !(await at.index.ignoresFolders(folders))) {
+      const busyFile = busyIgnores.get(entry);
+      return {
+        reason: 'tree_changed',
+        ...(busyFile === undefined ? {} : { busyFile }),
+      };
+    }
   }
   return null;
 }
@@ -2102,11 +2163,12 @@ async function reuseOrDispatch(
   attempts: Attempt[],
 ): Promise<ObligationResult> {
   const { step } = obligation;
-  const blocked = (reason: BlockReason): ObligationResult => ({
+  const blocked = (reason: BlockReason, busyFile?: string): ObligationResult => ({
     step: step.id,
     outcome: 'blocked',
     reason,
     attempts,
+    ...(busyFile === undefined ? {} : { busyFile }),
   });
   if (context.reuseState === 'granted' || context.reuseState === 'journal_unreadable') {
     const reused = await reuseOriginal(context, obligation, tool);
@@ -2146,7 +2208,7 @@ async function reuseOrDispatch(
         };
       case 'blocked':
         if (done.stop) context.stop = true;
-        return blocked(done.reason);
+        return blocked(done.reason, done.busyFile);
     }
   }
   throw new Error('unreachable');
@@ -2166,6 +2228,7 @@ type Dispatched =
       readonly reason: BlockReason;
       /** Whether the run stops: anything but a missing usable result of this obligation alone. */
       readonly stop: boolean;
+      readonly busyFile?: string;
     };
 
 // An external report is never a permitted change in the checkout. Ordinary build
@@ -2228,7 +2291,14 @@ async function dispatchOnce(
   let entriesBefore: readonly string[];
   try {
     const before = await boundState(context, checkBefore);
-    if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
+    if (before !== null)
+      return {
+        kind: 'blocked',
+        attempt: null,
+        reason: before.reason,
+        stop: true,
+        ...(before.busyFile === undefined ? {} : { busyFile: before.busyFile }),
+      };
     // Every path the step may write is checked right before anything is removed, on every attempt:
     // an earlier attempt may have left a link on the way.
     if (!args || !safe())
@@ -2312,7 +2382,7 @@ async function dispatchOnce(
     // Nothing is written between the check's list of the untracked entries and the inputs below,
     // so the check's own list serves.
     entriesAfter =
-      ended && mismatch !== 'profile_changed'
+      ended && mismatch?.reason !== 'profile_changed'
         ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
         : null;
   } finally {
@@ -2320,9 +2390,9 @@ async function dispatchOnce(
   }
   // The profile check precedes the tree check. An unexamined tree cannot support reuse.
   const tree: ExecutionRecordV2['tree'] =
-    !ended || mismatch === 'profile_changed'
+    !ended || mismatch?.reason === 'profile_changed'
       ? 'unknown'
-      : mismatch === 'tree_changed'
+      : mismatch?.reason === 'tree_changed'
         ? 'changed'
         : 'intact';
   // The inputs right after the command, beside those right before it: an original whose inputs
@@ -2397,6 +2467,7 @@ async function dispatchOnce(
   // The report: the step's own file, or its captured stdout saved at the report path, written only
   // while the path is still safe.
   let reportData: Buffer | null = null;
+  let busyReport: string | undefined;
   const readable = !external || safe();
   if (report !== null && readable) {
     if (report.stdout) {
@@ -2408,11 +2479,19 @@ async function dispatchOnce(
         try {
           writeFileSync(local(root, report.path), Buffer.concat(stdout), { flag: 'wx' });
           reportData = reportBytes(root, report.path);
-        } catch {
+        } catch (error) {
+          if (error instanceof BusyProjectFileError) busyReport = error.file;
           reportData = null;
         }
       }
-    } else reportData = reportBytes(root, report.path);
+    } else {
+      try {
+        reportData = reportBytes(root, report.path);
+      } catch (error) {
+        if (error instanceof BusyProjectFileError) busyReport = error.file;
+        else throw error;
+      }
+    }
   }
   const reportDigest = reportData === null ? null : await store(context, reportData);
   let evidence: RunnerEvidence | null = null;
@@ -2481,14 +2560,36 @@ async function dispatchOnce(
   });
   const done = attemptOf(recordDigestValue);
   ran(passed && tree === 'intact');
-  if (mismatch !== null) return { kind: 'blocked', attempt: done, reason: mismatch, stop: true };
+  if (mismatch !== null)
+    return {
+      kind: 'blocked',
+      attempt: done,
+      reason: mismatch.reason,
+      stop: true,
+      ...(mismatch.busyFile === undefined ? {} : { busyFile: mismatch.busyFile }),
+    };
   if (foreign) return { kind: 'blocked', attempt: done, reason: foreign, stop: true };
   if (refusal && exit === 0) return { kind: 'blocked', attempt: done, reason: refusal, stop: true };
   if (passed) return { kind: 'passed', attempt: done, cases, evidence };
   // Red evidence: the command failed or its report names failed cases.
   if (exit !== 0 || (cases !== null && cases.failed > 0))
     return { kind: 'red', attempt: done, cases, evidence, refusal };
-  return { kind: 'blocked', attempt: done, reason: 'no_results', stop: false };
+  const busyUnread = !(inputsBefore.nonBusyUnread || (after?.nonBusyUnread ?? false))
+    ? (inputsBefore.busyUnread ?? after?.busyUnread)
+    : undefined;
+  const busyNoResults =
+    unread.length > 0
+      ? busyUnread !== undefined && unread.includes(busyUnread)
+        ? busyUnread
+        : undefined
+      : busyReport;
+  return {
+    kind: 'blocked',
+    attempt: done,
+    reason: 'no_results',
+    stop: false,
+    ...(busyNoResults === undefined ? {} : { busyFile: busyNoResults }),
+  };
 }
 
 /**
@@ -2762,7 +2863,10 @@ export async function currentReceipts(
     environmentProfileDigest(input.environment, input.tools) !== binding.profile
   )
     return false;
-  const clean = await cleanEntries(checkout, binding.head);
+  const clean = await cleanEntries(checkout, binding.head).catch((error) => {
+    if (error instanceof BusyProjectFileError) return null;
+    throw error;
+  });
   if (!clean) return false;
   const { untracked: entries, tracked } = clean;
   const environment = sha256(canonicalJson(sortedEntries(input.environment)));

@@ -41,7 +41,8 @@ import {
   macAdvice,
   partialSetupSandboxAdvice,
 } from './mac-advice.ts';
-import { CliRefusal, EXIT, heldCode, lockedProjectFileAdvice } from './outcome.ts';
+import { busyProjectFile } from '@temrax/verify';
+import { CliRefusal, EXIT, lockedProjectFileAdvice } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
 import { githubSite, initSite, publicHost, refuseTeamHost } from './github-site.ts';
@@ -427,7 +428,7 @@ export function checkDestination(
       try {
         previous = readFileSync(file, 'utf8');
       } catch (error) {
-        if (host.platform === 'win32' && heldCode(error) === 'EBUSY')
+        if (busyProjectFile(name, error, host.platform))
           throw new CliRefusal(
             name === CONFIGURATION ? 'configuration_refused' : 'file_locked',
             lockedProjectFileAdvice(name, 'init'),
@@ -584,7 +585,14 @@ function readLinkTarget(host: Host, root: string, name: string, stat: Stats): st
   const full = join(root, name);
   if (stat.isSymbolicLink()) return readlinkSync(full);
   if (host.platform === 'win32' && stat.isFile() && isTrackedSymlink(host, root, name)) {
-    const text = readFileSync(full, 'utf8');
+    let text: string;
+    try {
+      text = readFileSync(full, 'utf8');
+    } catch (error) {
+      if (busyProjectFile(name, error, host.platform))
+        throw new CliRefusal('file_locked', lockedProjectFileAdvice(name, 'init'));
+      throw error;
+    }
     if (text.length > 0 && !/[\r\n\0]/u.test(text)) return text;
   }
   return null;
@@ -676,6 +684,7 @@ function prepareSettings(
   jsonIndent = '  ',
   jsonPrintWidth: number | null = null,
   tabWidth = 2,
+  platform: NodeJS.Platform = process.platform,
 ) {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
   if (!stat)
@@ -688,7 +697,14 @@ function prepareSettings(
     );
   if (!stat.isFile() || stat.nlink !== 1) return null;
   const file = join(root, CLAUDE_SETTINGS);
-  const bytes = readFileSync(file);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(file);
+  } catch (error) {
+    if (busyProjectFile(CLAUDE_SETTINGS, error, platform))
+      throw new CliRefusal('file_locked', lockedProjectFileAdvice(CLAUDE_SETTINGS, 'init'));
+    throw error;
+  }
   const previous = bytes.toString('utf8');
   const text = Buffer.from(previous).equals(bytes) ? withDenied(previous, deny) : null;
   if (text === null) return null;
@@ -819,7 +835,10 @@ function setupCandidates(
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
     // Settings that setup cannot read stay as somebody else has them.
-    (name) => isThere(name) && (name !== CLAUDE_SETTINGS || prepareSettings(root) !== null),
+    (name) =>
+      isThere(name) &&
+      (name !== CLAUDE_SETTINGS ||
+        prepareSettings(root, '\n', '  ', null, 2, host.platform) !== null),
   );
 }
 
@@ -868,6 +887,7 @@ export async function foreignChangesIn(
           style.jsonIndent,
           style.jsonPrintWidth,
           style.yamlIndent.length,
+          host.platform,
         ),
     ],
     [GITIGNORE, () => ignoreChange(trial, toolLines, eol, false)],
@@ -1047,7 +1067,7 @@ const textIn =
     try {
       return readFileSync(file, 'utf8');
     } catch (error) {
-      if (platform === 'win32' && heldCode(error) === 'EBUSY')
+      if (busyProjectFile(path, error, platform))
         throw new CliRefusal('file_locked', lockedProjectFileAdvice(path, 'init'));
       throw error;
     }
@@ -1437,12 +1457,23 @@ function checkExistingConfiguration(root: string): void {
  * Temrax 1.0.0). Repeat `temrax init` without `--test-command` leaves that configuration alone,
  * matching `ownCommands`.
  */
-function ownBuiltIn(root: string, adapter: 'node' | 'python' | null): string | null {
+function ownBuiltIn(
+  root: string,
+  adapter: 'node' | 'python' | null,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
   if (adapter === null) return null;
   const file = join(root, 'temrax.config.json');
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.nlink !== 1) return null;
-  const text = readFileSync(file, 'utf8');
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (busyProjectFile(CONFIGURATION, error, platform))
+      throw new CliRefusal('configuration_refused', lockedProjectFileAdvice(CONFIGURATION, 'init'));
+    throw error;
+  }
   try {
     const config = resolveConfig({ project: text });
     const { stack, verify } = evidenceSettings(config);
@@ -1678,7 +1709,7 @@ async function stackSettings(
     observed = [],
     retained,
   } = recognize(root, paths, adapter, host);
-  const keptBuiltIn = isFresh ? null : ownBuiltIn(root, adapter);
+  const keptBuiltIn = isFresh ? null : ownBuiltIn(root, adapter, host.platform);
   // Schema 7 alone does not date a setup. Only renew a known earlier installation
   // whose untouched Node defaults cannot read its Jest script.
   const upgradeJest =
@@ -2016,6 +2047,7 @@ export async function init(
     style.jsonIndent,
     style.jsonPrintWidth,
     style.yamlIndent.length,
+    host.platform,
   );
   const skills = skillsIn(host, root, style.yamlIndent);
   for (const usual of [CLAUDE_SKILLS, AGENTS_SKILLS] as const)

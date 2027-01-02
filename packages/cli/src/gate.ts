@@ -58,7 +58,7 @@ import {
   pathsOutsideScope,
   recordDigest,
   repositoryHead,
-  withBusyRead,
+  workingTreeStatus,
   refTips,
   resolveCommit,
   readCommandChange,
@@ -745,17 +745,13 @@ async function withCheckout<T>(
         throw new CliRefusal('checkout_unusable', 'the checkout of the merge commit failed');
       throw error;
     }
-    const {
-      value: { issue },
-      busy,
-    } = await withBusyRead(() =>
-      checkSubmodules(delivery.repository, commit, base, { output: folder }),
-    );
+    const { issue } = await checkSubmodules(delivery.repository, commit, base, { output: folder });
     if (issue) {
-      const locked = busy.submodule ?? busy.tree;
       throw new CliRefusal(
         'unsupported_submodule',
-        locked === undefined ? issue.hint : lockedProjectFileAdvice(locked, command),
+        issue.busyFile === undefined
+          ? issue.hint
+          : lockedProjectFileAdvice(issue.busyFile, command),
       );
     }
     return await run({
@@ -1065,12 +1061,10 @@ async function decide(
     }
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-    const { value: clean, busy } = await withBusyRead(() =>
-      isWorkingTreeClean(delivery.repository, expected.head),
-    );
-    if (!clean) {
-      if (busy.tree !== undefined)
-        throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busy.tree, 'deliver'));
+    const { difference, busyFile } = await workingTreeStatus(delivery.repository, expected.head);
+    if (difference !== null) {
+      if (busyFile !== undefined)
+        throw new CliRefusal('dirty_tree', lockedProjectFileAdvice(busyFile, 'deliver'));
       const cure = await untrackedCure(delivery.repository, expected.head);
       const changed = 'The checkout changed after verification.';
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);

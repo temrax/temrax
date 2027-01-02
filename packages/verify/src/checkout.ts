@@ -1,6 +1,5 @@
 // Compare only files whose bytes differ from the blob. Git, in a private repository,
 // applies its check-in rules, including text=auto and binary detection.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -31,56 +30,8 @@ function blobHash(size: number, length: number) {
 const READ_BYTES = 64 * 1024;
 export const WINDOWS_BUSY_DELAYS_MS = [50, 100, 200, 300] as const;
 
-export type BusyReadKind = 'tree' | 'submodule' | 'unread' | 'report';
-
-export interface BusyReadReport {
-  readonly tree?: string;
-  readonly submodule?: string;
-  readonly unread?: string;
-  readonly report?: string;
-  readonly nonBusyUnread: boolean;
-}
-
-interface BusyReadScope {
-  readonly paths: Partial<Record<BusyReadKind, string>>;
-  nonBusyUnread: boolean;
-  closed: boolean;
-}
-
-const busyScopes = new AsyncLocalStorage<BusyReadScope>();
-
-/**
- * Runs one operation with its own Windows busy-read scope, isolated from concurrent calls.
- * Each failure kind is tracked independently so an ignored-input read never contaminates an
- * unrelated missing report or another operation.
- */
-export async function withBusyRead<T>(
-  work: () => Promise<T>,
-): Promise<{ readonly value: T; readonly busy: BusyReadReport }> {
-  const scope: BusyReadScope = { paths: {}, nonBusyUnread: false, closed: false };
-  try {
-    const value = await busyScopes.run(scope, work);
-    return { value, busy: { ...scope.paths, nonBusyUnread: scope.nonBusyUnread } };
-  } finally {
-    scope.closed = true;
-  }
-}
-
-/**
- * Records a checkout-relative POSIX path when our own read failed for good with `EBUSY` on Windows.
- * Keeps the first path per kind in the active scope, does nothing on macOS/Linux or outside
- * `withBusyRead`, and ignores absolute or escaping paths.
- */
-export function noteWindowsBusy(
-  relativePath: string,
-  error: unknown,
-  kind: BusyReadKind = 'tree',
-  platform: NodeJS.Platform = process.platform,
-): void {
-  if (platform !== 'win32') return;
-  const scope = busyScopes.getStore();
-  if (!scope || scope.closed || scope.paths[kind] !== undefined) return;
-  if ((error as NodeJS.ErrnoException | null)?.code !== 'EBUSY') return;
+/** Normalized checkout-relative POSIX path, or `null` when empty, absolute, or escaping. */
+function checkoutRelativePath(relativePath: string): string | null {
   const clean = relativePath.replaceAll('\\', '/').replace(/^\.\//u, '');
   if (
     !clean ||
@@ -88,16 +39,34 @@ export function noteWindowsBusy(
     /^[A-Za-z]:/u.test(clean) ||
     clean.split('/').includes('..')
   )
-    return;
-  scope.paths[kind] = clean;
+    return null;
+  return clean;
 }
 
-/** Marks that `scanUntracked` also saw a non-EBUSY unread error in the active scope. */
-export function noteNonBusyUnread(platform: NodeJS.Platform = process.platform): void {
-  if (platform !== 'win32') return;
-  const scope = busyScopes.getStore();
-  if (!scope || scope.closed) return;
-  scope.nonBusyUnread = true;
+/**
+ * Thrown on Windows when our own read of a project file fails for good with `EBUSY`.
+ * Carries the checkout-relative POSIX name known at the read site — never `error.path`,
+ * which Node omits for Win32 byte-range locks (`LockFileEx`).
+ */
+export class BusyProjectFileError extends Error {
+  readonly file: string;
+  constructor(file: string, cause?: unknown) {
+    super(`Busy project file: ${file}`, cause === undefined ? undefined : { cause });
+    this.name = 'BusyProjectFileError';
+    this.file = file;
+  }
+}
+
+/** Returns a `BusyProjectFileError` for a final Windows `EBUSY` on a valid checkout-relative path. */
+export function busyProjectFile(
+  relativePath: string,
+  error: unknown,
+  platform: NodeJS.Platform = process.platform,
+): BusyProjectFileError | null {
+  if (platform !== 'win32' || (error as NodeJS.ErrnoException | null)?.code !== 'EBUSY')
+    return null;
+  const clean = checkoutRelativePath(relativePath);
+  return clean === null ? null : new BusyProjectFileError(clean, error);
 }
 
 /**
@@ -156,7 +125,10 @@ export async function fileBlobDigest(
       return size === status.size ? hash.digest('hex') : null;
     });
   } catch (error) {
-    if (relativePath !== undefined) noteWindowsBusy(relativePath, error, 'tree');
+    if (relativePath !== undefined) {
+      const busy = busyProjectFile(relativePath, error);
+      if (busy !== null) throw busy;
+    }
     return null;
   }
 }
@@ -245,13 +217,8 @@ export async function checkoutDifference(
       try {
         bytes = await retryWindowsBusy(() => readFile(join(target.repository, file.path)));
       } catch (error) {
-        if (
-          process.platform === 'win32' &&
-          (error as NodeJS.ErrnoException | null)?.code === 'EBUSY'
-        ) {
-          noteWindowsBusy(prefix ? prefix + file.path : file.path, error, 'tree');
-          return 'dirty_tree';
-        }
+        const busy = busyProjectFile(prefix ? prefix + file.path : file.path, error);
+        if (busy !== null) throw busy;
         throw error;
       }
       if (!sameLines(blob, bytes)) return 'dirty_tree';

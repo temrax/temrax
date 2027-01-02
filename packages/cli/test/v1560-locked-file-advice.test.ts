@@ -8,8 +8,9 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { noteWindowsBusy, withBusyRead } from '@temrax/verify';
+import { BusyProjectFileError, busyProjectFile } from '@temrax/verify';
 import { checkoutDifference, gitBlobDigest, retryWindowsBusy } from '../../verify/src/checkout.ts';
+import { scanUntracked } from '../../verify/src/execution.ts';
 import { git } from './support/gate-world.ts';
 import {
   command,
@@ -427,10 +428,11 @@ test('Negative twins: EACCES, linked outside file, and non-Windows never get loc
     symlinkSync(outsideDir, junctionDir, 'junction');
     const viaJunction = join(junctionDir, 'secret.txt');
     const claudeSettings = join(repository, '.claude', 'settings.json');
+    const origLstat = fs.lstatSync;
     const junctionMock = t.mock.method(
       fs,
-      'readFileSync',
-      new Proxy(origRead, {
+      'lstatSync',
+      new Proxy(origLstat, {
         apply(fn, self, argv) {
           if (argv[0] === claudeSettings)
             throw Object.assign(new Error('busy'), { code: 'EBUSY', path: viaJunction });
@@ -453,56 +455,34 @@ test('Negative twins: EACCES, linked outside file, and non-Windows never get loc
   }
 });
 
-test('Recorder invariants: concurrent scopes stay isolated, non-Windows/non-EBUSY/escaping paths never record, and checkoutDifference rethrows non-EBUSY', async (t) => {
+test('Error-carrier invariants: non-Windows/non-EBUSY/escaping paths never wrap, scanUntracked stays local, and checkoutDifference rethrows non-EBUSY', async (t) => {
   const ebusy = Object.assign(new Error('busy'), { code: 'EBUSY' });
   const eacces = Object.assign(new Error('denied'), { code: 'EACCES' });
   const eperm = Object.assign(new Error('perm'), { code: 'EPERM' });
 
-  // Outside a scope, noteWindowsBusy is a no-op.
-  noteWindowsBusy('src/outside.ts', ebusy, 'tree', 'win32');
+  assert.equal(busyProjectFile('src/a.ts', ebusy, 'linux'), null);
+  assert.equal(busyProjectFile('src/a.ts', ebusy, 'darwin'), null);
+  assert.equal(busyProjectFile('src/a.ts', eacces, 'win32'), null);
+  assert.equal(busyProjectFile('src/a.ts', eperm, 'win32'), null);
+  assert.equal(busyProjectFile('../outside.txt', ebusy, 'win32'), null);
+  assert.equal(busyProjectFile('C:\\outside.txt', ebusy, 'win32'), null);
+  assert.equal(busyProjectFile('/etc/passwd', ebusy, 'win32'), null);
 
-  const ignored = await withBusyRead(async () => {
-    noteWindowsBusy('src/a.ts', ebusy, 'tree', 'linux');
-    noteWindowsBusy('src/a.ts', ebusy, 'tree', 'darwin');
-    noteWindowsBusy('src/a.ts', eacces, 'tree', 'win32');
-    noteWindowsBusy('src/a.ts', eperm, 'tree', 'win32');
-    noteWindowsBusy('../outside.txt', ebusy, 'tree', 'win32');
-    noteWindowsBusy('C:\\outside.txt', ebusy, 'tree', 'win32');
-    noteWindowsBusy('/etc/passwd', ebusy, 'tree', 'win32');
-    // A transient retry that succeeds leaves the scope empty.
-    let attempts = 0;
-    const recovered = await retryWindowsBusy(
-      async () => {
-        attempts += 1;
-        if (attempts < 2) throw ebusy;
-        return 'ok';
-      },
-      { platform: 'win32', delaysMs: [1], sleep: async () => {} },
-    );
-    assert.equal(recovered, 'ok');
-  });
-  assert.equal(ignored.busy.tree, undefined);
-  assert.equal(ignored.busy.unread, undefined);
-  assert.equal(ignored.busy.report, undefined);
+  const wrapped = busyProjectFile('src\\first.ts', ebusy, 'win32');
+  assert.ok(wrapped instanceof BusyProjectFileError);
+  assert.equal(wrapped.file, 'src/first.ts');
 
-  // Concurrent scopes never clear or borrow each other's recorded paths, and kinds stay separate.
-  const [one, two] = await Promise.all([
-    withBusyRead(async () => {
-      noteWindowsBusy('src\\first.ts', ebusy, 'tree', 'win32');
-      noteWindowsBusy('cache\\ignored.lock', ebusy, 'unread', 'win32');
-      await Promise.resolve();
-      noteWindowsBusy('src\\second.ts', ebusy, 'tree', 'win32');
-    }),
-    withBusyRead(async () => {
-      await Promise.resolve();
-      noteWindowsBusy('libs\\other.ts', ebusy, 'tree', 'win32');
-    }),
-  ]);
-  assert.equal(one.busy.tree, 'src/first.ts');
-  assert.equal(one.busy.unread, 'cache/ignored.lock');
-  assert.equal(one.busy.report, undefined);
-  assert.equal(two.busy.tree, 'libs/other.ts');
-  assert.equal(two.busy.unread, undefined);
+  // A transient retry that succeeds returns cleanly without raising BusyProjectFileError.
+  let attempts = 0;
+  const recovered = await retryWindowsBusy(
+    async () => {
+      attempts += 1;
+      if (attempts < 2) throw ebusy;
+      return 'ok';
+    },
+    { platform: 'win32', delaysMs: [1], sleep: async () => {} },
+  );
+  assert.equal(recovered, 'ok');
 
   // checkoutDifference restores throwing on non-EBUSY errors (e.g., ENOENT) instead of returning dirty_tree.
   const { root } = makeHost(t);
@@ -524,6 +504,60 @@ test('Recorder invariants: concurrent scopes stay isolated, non-Windows/non-EBUS
     ),
     (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
   );
+
+  // scanUntracked carries busyUnread / nonBusyUnread strictly on its own return object (no shared state).
+  writeFileSync(join(repo, 'ignored-busy.txt'), 'a\n');
+  writeFileSync(join(repo, 'ignored-denied.txt'), 'b\n');
+  const [scanA, scanB] = await Promise.all([
+    scanUntracked(
+      { repository: repo, git: gitPath() },
+      [],
+      ['ignored-busy.txt', 'ignored-denied.txt'],
+      {
+        cache: {
+          entries: new Map(),
+          resolvedDevices: new Map(),
+          platform: 'win32',
+          customFs: true,
+          clockNs: () => 0n,
+          monotonicNs: () => 0n,
+          checkClockDrift: () => false,
+          deviceSupportsStatCache: async () => false,
+          lstatFile: async (p) => fs.lstatSync(p, { bigint: true }),
+          readFileDigest: async (p) => {
+            if (p.endsWith('ignored-busy.txt')) throw ebusy;
+            if (p.endsWith('ignored-denied.txt')) throw eacces;
+            return 'ok';
+          },
+        },
+      },
+    ),
+    scanUntracked({ repository: repo, git: gitPath() }, [], ['ignored-busy.txt'], {
+      cache: {
+        entries: new Map(),
+        resolvedDevices: new Map(),
+        platform: 'win32',
+        customFs: true,
+        clockNs: () => 0n,
+        monotonicNs: () => 0n,
+        checkClockDrift: () => false,
+        deviceSupportsStatCache: async () => false,
+        lstatFile: async (p) => fs.lstatSync(p, { bigint: true }),
+        readFileDigest: async () => 'ok',
+      },
+    }),
+  ]);
+  assert.deepEqual(scanA.unread, ['ignored-busy.txt', 'ignored-denied.txt']);
+  assert.equal(scanB.unread.length, 0);
+  assert.equal(scanB.busyUnread, undefined);
+  assert.equal(scanB.nonBusyUnread, false);
+  if (process.platform === 'win32') {
+    assert.equal(scanA.busyUnread, 'ignored-busy.txt');
+    assert.equal(scanA.nonBusyUnread, true);
+  } else {
+    assert.equal(scanA.busyUnread, undefined);
+    assert.equal(scanA.nonBusyUnread, false);
+  }
 });
 
 // Range-lock (Win32 LockFile: open succeeds, read fails with EBUSY and NO error.path) across Rows 1-5.
@@ -687,6 +721,21 @@ if (!existsSync(go)) {
       }
     } finally {
       await releaseR5();
+    }
+
+    // Row 6 / settings range lock: .claude/settings.json held with LockFile (NO error.path) during init.
+    const claudeSettingsPath = join(repo5, '.claude', 'settings.json');
+    const releaseR6 = await holdByteRange(claudeSettingsPath);
+    try {
+      assert.equal(await run(['init', '--repository', repo5], host), EXIT.refused, lines.at(-1));
+      const answer = JSON.parse(lines.at(-1)!);
+      assert.equal(answer.refusal, 'file_locked');
+      assert.equal(
+        answer.message,
+        'Another program is using .claude/settings.json. Close that program or try again later with "temrax init" and the same options.',
+      );
+    } finally {
+      await releaseR6();
     }
   },
 );

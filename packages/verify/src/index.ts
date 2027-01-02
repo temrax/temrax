@@ -98,12 +98,7 @@ export {
   type RuleKind,
 } from './guard.ts';
 export { isGithubHost, parseGithubOrigin } from './github-origin.ts';
-export {
-  noteWindowsBusy,
-  withBusyRead,
-  type BusyReadKind,
-  type BusyReadReport,
-} from './checkout.ts';
+export { BusyProjectFileError, busyProjectFile } from './checkout.ts';
 export {
   blobBytes,
   blobContents,
@@ -120,6 +115,7 @@ export {
   isAncestor,
   isWorkingTreeClean,
   workingTreeDifference,
+  workingTreeStatus,
   mergeBase,
   refTips,
   commitsAt,

@@ -3,6 +3,7 @@ import { findPackageJSON } from 'node:module';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { inCommand } from '@temrax/core';
 import { checkoutOf } from '@temrax/core/project-files';
+import { BusyProjectFileError } from '@temrax/verify';
 import { HelperFailure } from '@temrax/supervisor/execution';
 import { withFolderChecks } from '@temrax/supervisor/host';
 import { folderRefusal, ownershipDenied } from './adapter-diagnostic.ts';
@@ -394,7 +395,10 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     }
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
-    const locked = lockedCheckoutPath(host, rest, error);
+    const locked =
+      host.platform === 'win32' && error instanceof BusyProjectFileError
+        ? error.file
+        : lockedCheckoutPath(host, rest, error);
     if (locked !== null) {
       const subcommands = KNOWN_SUBCOMMANDS[name as CommandName];
       const invoked = rest[0] && subcommands?.has(rest[0]) ? `${name} ${rest[0]}` : name;

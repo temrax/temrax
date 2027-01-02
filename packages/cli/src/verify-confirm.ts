@@ -15,7 +15,6 @@ import {
   gitSettings,
   pathsOutsideScope,
   predictedMerge,
-  withBusyRead,
   symlinkSetting,
   VerifyRefusal,
   type GitRepository,
@@ -103,19 +102,15 @@ export async function confirm<R extends ConfirmRequest>(
     }
     const admin = adminFolder(folder);
     try {
-      const {
-        value: { issue },
-        busy,
-      } = await withBusyRead(() =>
-        checkSubmodules(target, merge.commit, request.base, {
-          output: folder,
-        }),
-      );
+      const { issue } = await checkSubmodules(target, merge.commit, request.base, {
+        output: folder,
+      });
       if (issue) {
-        const locked = busy.submodule ?? busy.tree;
         throw new CliRefusal(
           'unsupported_submodule',
-          locked === undefined ? issue.hint : lockedProjectFileAdvice(locked, 'verify confirm'),
+          issue.busyFile === undefined
+            ? issue.hint
+            : lockedProjectFileAdvice(issue.busyFile, 'verify confirm'),
         );
       }
       return await run(

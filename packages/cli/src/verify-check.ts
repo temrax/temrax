@@ -39,7 +39,7 @@ import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
-import { CliRefusal, EXIT, heldCode, lockedProjectFileAdvice, type ExitCode } from './outcome.ts';
+import { CliRefusal, EXIT, lockedProjectFileAdvice, type ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
 import * as pyEnv from './python-env.ts';
 import { pythonFolders, pythonPath } from './python-checkout.ts';
@@ -163,7 +163,7 @@ function readWorkingConfig(repoDir: string, platform: NodeJS.Platform): vc.BaseC
       ),
     });
   } catch (e) {
-    if (platform === 'win32' && heldCode(e) === 'EBUSY')
+    if (vc.busyProjectFile('temrax.config.json', e, platform))
       refuse(
         'configuration_refused',
         lockedProjectFileAdvice('temrax.config.json', 'verify check'),

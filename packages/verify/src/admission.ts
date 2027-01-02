@@ -76,8 +76,6 @@ export type Admission =
   | Refused<
       | 'candidate_source'
       | 'unresolvable_source'
-      | 'unsupported_submodule'
-      | 'dirty_tree'
       | 'dirty_tree_line_endings'
       | 'base_not_ancestor'
       | 'untrusted_configuration'
@@ -85,6 +83,11 @@ export type Admission =
       | 'uncovered_step'
       | 'unbound_plan'
     >
+  | {
+      readonly outcome: 'refused';
+      readonly reason: 'unsupported_submodule' | 'dirty_tree';
+      readonly busyFile?: string;
+    }
   | {
       readonly outcome: 'refused';
       readonly reason: 'unsafe_git_configuration';
@@ -124,9 +127,10 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   const [checkedOut, known] = await commitsAt(candidate, ['HEAD', base]);
   if (!checkedOut || known?.commit !== base) return { outcome: 'refused', reason: 'unbound_plan' };
   const { commit: head, tree } = checkedOut;
-  const { issue, difference } = await compareCheckout(candidate, head, base);
+  const { issue, difference, busyFile } = await compareCheckout(candidate, head, base);
   if (issue) return { outcome: 'refused', reason: 'unsupported_submodule', ...issue };
-  if (difference !== null) return { outcome: 'refused', reason: difference };
+  if (difference !== null)
+    return { outcome: 'refused', reason: difference, ...(busyFile ? { busyFile } : {}) };
   if (!(await isAncestor(candidate, base, head)))
     return { outcome: 'refused', reason: 'base_not_ancestor' };
   // The plan and the approval ref must come from the base's configuration, not the candidate's.
