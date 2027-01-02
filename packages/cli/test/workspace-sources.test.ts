@@ -210,6 +210,25 @@ test('an npm root test can load an undeclared member above an uninstalled worktr
   await assert.rejects(check(), /shop\/price.*in "\.\.".*npm install/u);
 });
 
+test('Yarn 4 checks all members above the worktree until it has its own install', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
+    'package.json': JSON.stringify({ packageManager: 'yarn@4.0.0', workspaces: ['packages/*'] }),
+    '.yarnrc.yml': 'nodeLinker: node-modules\nnmSelfReferences: false\n',
+    'packages/cart/package.json': '{"name":"cart"}',
+    'packages/price/index.js': 'module.exports = 4;',
+    'price.test.cjs': 'require("node:assert/strict").equal(require("@shop/price"), 5);',
+  });
+  writeFileSync(join(other, 'index.js'), 'module.exports = 5;');
+  link(join(root, 'node_modules', pkg), other);
+  const load = createRequire(join(repository, 'price.test.cjs'));
+  assert.equal(load('./packages/price'), 4);
+  load('./price.test.cjs');
+  await assert.rejects(check(), /shop\/price.*in "\.\.".*yarn install/u);
+  mkdirSync(join(repository, 'node_modules'));
+  writeFileSync(join(repository, 'node_modules/.yarn-state.yml'), '');
+  await check();
+});
+
 test('pnpm rejects an injected copy in another worktree’s linked node_modules', async (t) => {
   const { repository, root, link, check } = shop(t, {
     'package.json': '{}',
@@ -224,13 +243,14 @@ test('pnpm rejects an injected copy in another worktree’s linked node_modules'
   await assert.rejects(check(), /shop\/price.*outside this checkout.*pnpm install/u);
 });
 
-test('pnpm ignores an unrequested member above a nested worktree', async (t) => {
-  const { root, other, link, check } = shop(t, {
+test('pnpm ignores an unrequested member above an installed nested worktree', async (t) => {
+  const { repository, root, other, link, check } = shop(t, {
     'package.json': '{}',
     'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
     'packages/cart/package.json': '{"name":"cart"}',
   });
   link(join(root, 'node_modules', pkg), other);
+  mkdirSync(join(repository, 'packages/cart/node_modules'));
   await check();
 });
 
@@ -241,6 +261,7 @@ test('pnpm checks declarations at the root and in members before using an ancest
     'packages/cart/package.json': '{"name":"cart"}',
   });
   link(join(root, 'node_modules', pkg), other);
+  mkdirSync(join(repository, 'node_modules'));
   for (const folder of ['.', 'packages/cart']) {
     const file = join(repository, folder, 'package.json');
     for (const field of [

@@ -219,10 +219,24 @@ async function checkNode(repository: string, base: string, paths: readonly strin
   // npm and Yarn Classic link every member at the root. Other managers may
   // leave unrequested members unlinked even after a complete installation.
   const manager = classifyPackageManager(paths, read, root, folders);
+  const importers = ['.', ...folders];
   const linksAll = typeof manager !== 'string' && (manager.pm === 'npm' || manager.pm === 'yarn1');
-  const missing = new Set<string>(linksAll ? names : []);
-  if (!linksAll) {
-    for (const folder of ['.', ...folders]) {
+  // Without any installation Node can inherit even undeclared members.
+  const checkAll =
+    linksAll ||
+    !importers.some((folder) => {
+      try {
+        const entry = lstatSync(join(checkout, base, folder, 'node_modules'), {
+          throwIfNoEntry: false,
+        });
+        return entry?.isDirectory() || entry?.isSymbolicLink();
+      } catch {
+        return false;
+      }
+    });
+  const missing = new Set<string>(checkAll ? names : []);
+  if (!checkAll) {
+    for (const folder of importers) {
       const manifest = manifests.get(folder);
       for (const field of dependencyFields) {
         const deps = manifest?.[field];
