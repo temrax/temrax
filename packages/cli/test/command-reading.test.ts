@@ -83,6 +83,41 @@ test('CTest uses only available output for an empty failure and preserves a real
   assert.equal(crash?.message, 'SEGFAULT');
 });
 
+function ctestReason(output: string) {
+  const report = fixture('cpp', 'red.xml')
+    .toString()
+    .replace(
+      /<system-out>[\s\S]*?<\/system-out>/u,
+      () => '<system-out>' + output + '</system-out>',
+    );
+  return ctestCases(report)[0]!.message;
+}
+
+test('CTest withholds the last line only when the reader cuts it short', () => {
+  const tail = 'Assertion failed: fee == 50\nBearer ' + 'z'.repeat(3);
+  const setup = ' '.repeat(8192 - tail.length - 1) + '\n';
+  assert.equal(
+    ctestReason(setup + tail + 'z'.repeat(24)),
+    'Assertion failed: fee == 50\n[withheld]',
+  );
+  const last = 'total differs';
+  const prefix = ' '.repeat(8192 - last.length - 1) + '\n';
+  assert.equal(ctestReason(prefix + last), last);
+  assert.equal(ctestReason(prefix + last + '\nmore'), last);
+  assert.equal(ctestReason(prefix + last + ' here'), '[withheld]');
+  assert.equal(ctestReason(prefix + last + '<![CDATA[ here]]>'), '[withheld]');
+});
+
+test('CTest strips written colour codes before checking the diagnostic and the tail', () => {
+  const esc = '[NON-XML-CHAR-0x1B]';
+  const output = esc + '[32mBearer ' + 'z'.repeat(24) + esc + '[0m';
+  assert.equal(ctestReason(output), '[withheld]');
+  assert.equal(
+    ctestReason(esc + '[31mError: fee' + esc + '[0m\n' + output),
+    'Error: fee\n[withheld]',
+  );
+});
+
 function indexOf(bytes: Uint8Array): ReportIndex {
   return {
     schemaVersion: 1,

@@ -48,8 +48,15 @@ function total(suite: XmlElement, name: string): number {
 // CTest puts the diagnostic in the test's output, often after a long setup log.
 // Clean the whole output before choosing lines, including any withheld block.
 function ctestMessage(element: XmlElement, status: string): string | null {
-  const output = element.children.find((child) => child.name === 'system-out')?.text;
-  if (!output) return status || null;
+  const log = element.children.find((child) => child.name === 'system-out');
+  if (!log?.text) return status || null;
+  let output = log.text;
+  if (log.lastLineCut) {
+    const end = Math.max(output.lastIndexOf('\n'), output.lastIndexOf('\r'));
+    output = output.slice(0, end + 1) + '[withheld]';
+  }
+  // CTest spells out ESC because XML cannot carry it. Use the shared ANSI cleaner.
+  output = output.replaceAll('[NON-XML-CHAR-0x1B]', '\x1b');
   const lines = sanitizeLines(output);
   const at = lines.findIndex((line) =>
     /(?:^|:|\[)\s*(?:failure|error|fatal|assert(?:ion)?|expected|exception)\b/iu.test(line),
