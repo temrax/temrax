@@ -797,7 +797,7 @@ test('non-GitHub init names <home>/.temrax when state/tmp is a link and the refu
     assert.equal(refused.exit, EXIT.passed, JSON.stringify(refused.result));
     assert.equal(refused.result.hostChecked, false);
     for (const text of [refused.result.note, shown.join('\n')]) {
-      assert.ok(text.includes(`could not secure ${temraxRoot};`), text);
+      assert.ok(text.includes(`could not secure a folder in ${temraxRoot};`), text);
       assert.doesNotMatch(text, /its temporary work folder/iu);
       assert.match(text, /setup finished and you can continue/iu);
       assert.match(text, /temrax doctor/u);

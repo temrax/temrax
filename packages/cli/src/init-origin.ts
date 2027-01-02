@@ -215,7 +215,7 @@ export async function otherSetup(host: Host, root: string, site: InitSite, check
       : ' The local checkout was not checked against origin.';
   const folderNote =
     remote.kind === 'folder_denied'
-      ? ` Temrax could not secure ${remote.folder ?? join(realHome(host.home), '.temrax')}; setup finished and you can continue, but run temrax doctor before verification or deliver.`
+      ? ` Temrax could not secure ${remote.folder ?? `a folder in ${join(realHome(host.home), '.temrax')}`}; setup finished and you can continue, but run temrax doctor before verification or deliver.`
       : '';
   return {
     checked: remote.kind === 'tip',
