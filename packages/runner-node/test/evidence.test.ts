@@ -3,12 +3,20 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { nodeTestCommand } from '../src/command.ts';
 import { readNodeEvidence } from '../src/evidence.ts';
+import { nodeRunner } from '../src/index.ts';
 import { removeTree } from './support/cleanup.ts';
 
 const toyTests = `import test, { describe } from 'node:test';
@@ -248,4 +256,74 @@ test('a pass in a second try is no result', () => {
       root: '/invented',
     });
   assert.deepEqual(read('<flakyFailure/>'), { outcome: 'refused', reason: 'unreadable_report' });
+});
+
+test('V1.538: a checkout below a linked parent reads its own tests and still refuses foreign files', (t) => {
+  const outer = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-runner-node-link-')));
+  t.after(() => removeTree(outer));
+  const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const realParent = join(outer, 'real-parent');
+  const realRepo = join(realParent, 'app');
+  mkdirSync(realRepo, { recursive: true });
+  writeFileSync(join(realRepo, 'a.test.mjs'), toyTests);
+  const linkParent = join(outer, 'link-parent');
+  symlinkSync(realParent, linkParent, dirLinkType);
+  const linkedRepo = join(linkParent, 'app');
+
+  const result = run(linkedRepo, ['a.test.mjs']);
+  assert.equal(result.exit, 0);
+  const expected = {
+    outcome: 'read',
+    cases: { total: 4, passed: 3, failed: 0, skipped: 1 },
+    files: [{ path: 'a.test.mjs', cases: 4, passed: 3, failed: 0, skipped: 1, fileFailed: false }],
+  };
+  assert.deepEqual(readNodeEvidence(result), expected);
+
+  const runner = nodeRunner({ root: linkedRepo });
+  const command = nodeTestCommand(['a.test.mjs'], 'reports/node.xml');
+  const runnerEvidence = runner.read({
+    report: result.report,
+    outputs: [],
+    listing: null,
+    exit: result.exit,
+    step: {
+      id: '0'.repeat(64),
+      label: 'node',
+      class: 'test',
+      testKind: 'node',
+      runner: 'node',
+      members: ['a.test.mjs'],
+      command,
+      inputs: 'repository',
+      outputs: ['reports/node.xml'],
+      resources: [],
+      needs: { window: false, capture: false },
+      fixed: false,
+      risks: [],
+      criteria: [],
+    },
+  });
+  assert.deepEqual(runnerEvidence.cases, expected.cases);
+
+  // Refused twin 1: a report from a sibling folder outside the checkout is refused.
+  const otherRepo = join(realParent, 'other');
+  mkdirSync(otherRepo, { recursive: true });
+  writeFileSync(join(otherRepo, 'a.test.mjs'), toyTests);
+  const foreign = run(otherRepo, ['a.test.mjs']);
+  assert.deepEqual(readNodeEvidence({ ...foreign, root: linkedRepo }), {
+    outcome: 'refused',
+    reason: 'foreign_file',
+  });
+
+  // Refused twin 2: a linked subfolder inside the checkout pointing outside is refused when
+  // Node resolves its test file to the external target.
+  const externalDir = join(outer, 'external-tests');
+  mkdirSync(externalDir, { recursive: true });
+  writeFileSync(join(externalDir, 'ext.test.mjs'), toyTests);
+  symlinkSync(externalDir, join(realRepo, 'ext'), dirLinkType);
+  const linkedOutside = run(linkedRepo, ['ext/ext.test.mjs']);
+  assert.deepEqual(readNodeEvidence(linkedOutside), {
+    outcome: 'refused',
+    reason: 'foreign_file',
+  });
 });

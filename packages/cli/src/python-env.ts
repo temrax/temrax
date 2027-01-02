@@ -247,8 +247,10 @@ function runGitQuery(candidate: GitRepository, args: readonly string[]): string 
 function isStrictlyInsideRoot(root: string, target: string, platform: string): boolean {
   const realRoot = realpathSync.native(root);
   const normRoot = normalizePath(realRoot, platform);
+  const normLexRoot = normalizePath(resolve(root), platform);
   const normLex = normalizePath(resolve(target), platform);
   if (normLex !== normRoot && isWithinOrEqual(normRoot, normLex)) return true;
+  if (normLex !== normLexRoot && isWithinOrEqual(normLexRoot, normLex)) return true;
   try {
     const normReal = normalizePath(realpathSync.native(target), platform);
     return normReal !== normRoot && isWithinOrEqual(normRoot, normReal);
@@ -266,6 +268,43 @@ function projectRelPath(realRoot: string, target: string, platform: string): str
   const rel = relative(cleanRoot, cleanTarget);
   if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return null;
   return rel.split(sep).join('/');
+}
+
+function projectVenvRelPath(
+  root: string,
+  realRoot: string,
+  venvPath: string,
+  platform: string,
+): string | null {
+  const resolved = resolve(venvPath);
+  const direct =
+    projectRelPath(realRoot, resolved, platform) ??
+    projectRelPath(resolve(root), resolved, platform);
+  if (direct !== null) return direct;
+  const leafStat = lstatSync(resolved, { throwIfNoEntry: false });
+  if (!leafStat || leafStat.isSymbolicLink() || !leafStat.isDirectory()) return null;
+  let realVenv: string;
+  try {
+    realVenv = realpathSync.native(resolved);
+  } catch {
+    return null;
+  }
+  const rel = projectRelPath(realRoot, realVenv, platform);
+  if (rel === null) return null;
+  let ancestor = resolved;
+  for (let i = 0; i < rel.split('/').length; i += 1) {
+    const stat = lstatSync(ancestor, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return null;
+    ancestor = dirname(ancestor);
+  }
+  try {
+    return normalizePath(realpathSync.native(ancestor), platform) ===
+      normalizePath(realRoot, platform)
+      ? rel
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function isTrackedPath(candidate: GitRepository, relPath: string, head?: string): boolean {
@@ -358,7 +397,7 @@ function validateProjectVenv(
   const root = candidate.repository;
   const realRoot = realpathSync.native(root);
   const resolved = resolve(venvPath);
-  const relFolder = projectRelPath(realRoot, resolved, platform);
+  const relFolder = projectVenvRelPath(root, realRoot, resolved, platform);
   if (relFolder === null || relFolder === '.git' || relFolder.startsWith('.git/')) {
     throw new CliRefusal(
       'python_env_invalid',
@@ -379,7 +418,19 @@ function validateProjectVenv(
       );
     }
   }
-  if (normalizePath(realpathSync.native(cursor), platform) !== normalizePath(cursor, platform)) {
+  let realResolved: string;
+  try {
+    realResolved = realpathSync.native(resolved);
+  } catch {
+    throw new CliRefusal(
+      'python_env_invalid',
+      `The Python virtual environment in "${relFolder}/" resolves outside its checkout path. Recreate it or activate an external virtual environment.`,
+    );
+  }
+  if (
+    normalizePath(realpathSync.native(cursor), platform) !== normalizePath(cursor, platform) ||
+    normalizePath(realResolved, platform) !== normalizePath(cursor, platform)
+  ) {
     throw new CliRefusal(
       'python_env_invalid',
       `The Python virtual environment in "${relFolder}/" resolves outside its checkout path. Recreate it or activate an external virtual environment.`,
@@ -707,7 +758,7 @@ export function resolveOptionalPythonEnvironment(
   if (discovered.length > 1) {
     const realRoot = realpathSync.native(root);
     const labels = discovered
-      .map((dir) => `${projectRelPath(realRoot, dir, platform) ?? dir}/`)
+      .map((dir) => `${projectVenvRelPath(root, realRoot, dir, platform) ?? dir}/`)
       .join(', ');
     throw new CliRefusal(
       'python_env_ambiguous',
