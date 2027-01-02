@@ -343,13 +343,7 @@ export function newToolLines(
   const file = join(root, GITIGNORE);
   if (!isFile(file)) return [];
   const linesOf = (text: string) => text.split(/\r?\n/u);
-  const committedName =
-    paths.find((path) => path === GITIGNORE) ??
-    (host.platform === 'win32'
-      ? paths.find((path) => path.toLowerCase() === GITIGNORE)
-      : undefined) ??
-    GITIGNORE;
-  const rules = runGit(host, root, ['show', `HEAD:./${committedName}`]) ?? '';
+  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]) ?? '';
   const committed = linesOf(rules);
   const added = linesOf(readFileSync(file, 'utf8')).filter((line) => !committed.includes(line));
   if (added.length === 0) return [];

@@ -1,11 +1,10 @@
-// V1.482: five small fixes verified on main — AGENTS.override.md warning, missing Vitest hint
-// in command-stack init, deliver --help value-only sentence, project-named .NET commands, and
-// uppercase .GITIGNORE / mvnw.CMD on Windows.
+// V1.482: small fixes verified on main — AGENTS.override.md warning, missing Vitest hint
+// in command-stack init (including workspaces), deliver --help value-only sentence,
+// project-named .NET commands, and uppercase mvnw.CMD on Windows.
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
-import { untrackedAdditions, commitIndex } from '../../verify/src/git.ts';
 import { run } from '../src/cli.ts';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
 import { cures } from '../src/cures.ts';
@@ -191,8 +190,8 @@ test('.NET preset names commands after each test project and disambiguates multi
   }
 });
 
-test('uppercase .GITIGNORE and mvnw.CMD work on Windows without falsely blocking', async (t) => {
-  // 1. Uppercase mvnw.CMD resolves on Windows when wrapper covers it, and missing twin still refuses.
+test('uppercase mvnw.CMD works on Windows without falsely blocking', async (t) => {
+  // Uppercase mvnw.CMD resolves on Windows when wrapper covers it, and missing twin still refuses.
   const { root, host } = makeHost(t);
   const repo = join(root, 'maven-cap');
   mkdirSync(repo);
@@ -249,27 +248,4 @@ test('uppercase .GITIGNORE and mvnw.CMD work on Windows without falsely blocking
       'stop' in error &&
       error.stop === 'tool_missing',
   );
-
-  // 2. Committed uppercase .GITIGNORE ignores matching files in untracked folders on Windows,
-  // while an unignored file still blocks.
-  if (process.platform === 'win32') {
-    const giRepo = join(root, 'cap-gitignore');
-    mkdirSync(giRepo);
-    git(giRepo, ['init', '--quiet', '--initial-branch', 'main']);
-    commitAll(giRepo, { '.GITIGNORE': '*.log\n', 'a.txt': 'ok\n' });
-    const head = git(giRepo, ['rev-parse', 'HEAD']);
-    mkdirSync(join(giRepo, 'out'));
-    writeFileSync(join(giRepo, 'out', 'run.log'), 'ignored\n');
-    const giTarget = { repository: giRepo, git: gitPath() };
-    assert.deepEqual(await untrackedAdditions(giTarget, head), []);
-    const idx = commitIndex(giTarget, head);
-    try {
-      assert.equal(await idx.ignoresFolders(['out/run.log']), true);
-    } finally {
-      await idx.close();
-    }
-    // Unignored file beside it still blocks.
-    writeFileSync(join(giRepo, 'out', 'keep.txt'), 'not ignored\n');
-    assert.deepEqual(await untrackedAdditions(giTarget, head), ['out/']);
-  }
 });

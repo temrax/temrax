@@ -302,12 +302,11 @@ test('a rule that no commit holds covers no parent, though it names the folder i
   assert.equal(await workingTreeDifference(back.toy, back.head), 'dirty_tree');
 });
 
-test('a tracked rule file with another spelling frees a folder only where Windows opens it as .gitignore', async (t) => {
-  // On Windows NTFS, Git opens a tracked `.GITIGNORE` as `.gitignore` (same file on disk).
-  // On case-sensitive systems, `.GITIGNORE` is not `.gitignore` and never frees the folder.
+test('a tracked rule file with another spelling frees no folder', async (t) => {
+  // Where the file system opens it as `.gitignore`, Git reads its rules. No commit holds that name.
   for (const [name, difference] of [
     ['.gitignore', null],
-    ['.GITIGNORE', process.platform === 'win32' ? null : 'dirty_tree'],
+    ['.GITIGNORE', 'dirty_tree'],
   ] as const) {
     const { toy } = await toyWorld(t);
     toy.write({ [`toy/${name}`]: '*.pyc\n' });
@@ -317,15 +316,6 @@ test('a tracked rule file with another spelling frees a folder only where Window
     assert.equal(await workingTreeDifference(toy, head), null, name);
     toy.write({ 'toy/cache/a.pyc': 'x' });
     assert.equal(await workingTreeDifference(toy, head), difference, name);
-    // On case-sensitive systems, an untracked `.gitignore` beside a tracked `.GITIGNORE` must never pass.
-    if (name === '.GITIGNORE' && process.platform !== 'win32') {
-      toy.write({ 'toy/.gitignore': '*.pyc\n' });
-      assert.equal(
-        await workingTreeDifference(toy, head),
-        'dirty_tree',
-        'untracked beside tracked',
-      );
-    }
   }
 });
 

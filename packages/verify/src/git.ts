@@ -1092,52 +1092,6 @@ export const openedName = (name: string): string =>
 
 const isIgnoreFile = (path: string) => path === '.gitignore' || path.endsWith('/.gitignore');
 
-const isCaseFoldedIgnoreFile = (path: string) =>
-  openedName(path.split('/').at(-1)!) === '.gitignore';
-
-/**
- * On Windows, Git opens a committed `.GITIGNORE` when asked for `.gitignore` and prints
- * `.gitignore` as the rule source. Accept that case-folded source only when `lstat` proves both
- * paths resolve to the exact same unlinked regular file on disk.
- */
-async function isCommittedIgnoreSource(
-  repository: string,
-  source: string,
-  committed: ReadonlySet<string>,
-  committedByLower: ReadonlyMap<string, string>,
-  verified: Map<string, boolean>,
-): Promise<boolean> {
-  if (!isIgnoreFile(source)) return false;
-  if (committed.has(source)) return true;
-  if (process.platform !== 'win32') return false;
-  const cached = verified.get(source);
-  if (cached !== undefined) return cached;
-  const tracked = committedByLower.get(source.toLowerCase());
-  if (tracked === undefined) {
-    verified.set(source, false);
-    return false;
-  }
-  let same = false;
-  try {
-    const [a, b] = await Promise.all([
-      lstat(join(repository, source), { bigint: true }),
-      lstat(join(repository, tracked), { bigint: true }),
-    ]);
-    same =
-      a.isFile() &&
-      b.isFile() &&
-      a.nlink === 1n &&
-      b.nlink === 1n &&
-      a.dev === b.dev &&
-      a.ino !== 0n &&
-      a.ino === b.ino;
-  } catch {
-    same = false;
-  }
-  verified.set(source, same);
-  return same;
-}
-
 /**
  * Those of the paths that a rule of the commit ignores: one in a `.gitignore` file of `committed`, never
  * in the repository's or the user's own exclude files, nor a negated one (`!`). None on an error of Git.
@@ -1148,7 +1102,6 @@ async function ignoredByCommit(
   target: GitRepository,
   empty: string,
   committed: ReadonlySet<string>,
-  committedByLower: ReadonlyMap<string, string>,
   paths: readonly string[],
 ): Promise<ReadonlySet<string>> {
   for (const name of ['objects', 'refs']) await mkdir(join(empty, name), { recursive: true });
@@ -1169,19 +1122,9 @@ async function ignoredByCommit(
   // be UTF-8, and only its first character counts here, so the fields are taken apart as bytes.
   const fields = Buffer.from(answer.stdout).toString('latin1').split('\0');
   const text = (field: string) => decodeText(Buffer.from(field, 'latin1'));
-  const verified = new Map<string, boolean>();
   for (let index = 0; index + 3 < fields.length; index += 4) {
     const source = text(fields[index]!);
-    if (
-      !fields[index + 2]!.startsWith('!') &&
-      (await isCommittedIgnoreSource(
-        target.repository,
-        source,
-        committed,
-        committedByLower,
-        verified,
-      ))
-    )
+    if (isIgnoreFile(source) && committed.has(source) && !fields[index + 2]!.startsWith('!'))
       ignored.add(text(fields[index + 3]!).replace(/^\.\//u, ''));
   }
   return ignored;
@@ -1449,14 +1392,7 @@ function localIndex(
     if (paths.length === 0) return new Set();
     const files = entries.filter(({ mode }) => mode !== '040000').map(({ path }) => path);
     const committed = new Set(files.filter(isIgnoreFile));
-    const committedByLower = new Map<string, string>();
-    if (process.platform === 'win32') {
-      for (const file of files) {
-        if (!isIgnoreFile(file) && isCaseFoldedIgnoreFile(file))
-          committedByLower.set(file.toLowerCase(), file);
-      }
-    }
-    return ignoredByCommit(target, join(ownFolder(), 'empty'), committed, committedByLower, paths);
+    return ignoredByCommit(target, join(ownFolder(), 'empty'), committed, paths);
   };
   let knownUnignoredFiles: readonly string[] = [];
   return {
