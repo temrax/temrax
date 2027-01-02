@@ -373,7 +373,9 @@ export async function project(host: Host, root: string, providedGh?: string, ini
   throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo, matchedOrigin));
 }
 
-type Project = Awaited<ReturnType<typeof project>>;
+type Project = Awaited<ReturnType<typeof project>> & {
+  readonly requestFile?: string | undefined;
+};
 
 const COMMIT_ID = /^[a-f0-9]{40}$/u;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
@@ -927,11 +929,13 @@ async function nonGithubOrigin(host: Host, root: string): Promise<PushOrigin | n
 }
 
 export async function deliver(argv: readonly string[], host: Host) {
-  parseOptions(argv, {});
+  const requestFile = parseOptions(argv, { '--request-file': 'value' }).value('--request-file');
   const root = process.cwd();
   const origin = await nonGithubOrigin(host, root);
-  if (origin !== null) return deliverGitHost(host, root, origin);
-  return deliverProject(host, await project(host, root));
+  if (origin === null) return deliverProject(host, { ...(await project(host, root)), requestFile });
+  if (requestFile !== undefined)
+    throw new CliRefusal('invalid_option', 'option --request-file is for a delivery on GitHub');
+  return deliverGitHost(host, root, origin);
 }
 
 function checkCommandNames(stack: BaseConfiguration['settings']['stack']): ReadonlySet<string> {
@@ -1782,6 +1786,7 @@ async function verifyAndDeliver(
         parsed['reason'].startsWith('image_');
       const extra = {
         ...found,
+        ...(reviews.length > 0 ? { reviews } : {}),
         ...(imageBlocked || !currentImageChecks ? {} : { imageChecks: currentImageChecks }),
       };
       const message =
@@ -1820,6 +1825,33 @@ async function verifyAndDeliver(
     },
   };
   await refresh?.publish();
+  // The review module loads here: it imports this one, and a load from the top closes a cycle.
+  let reviews: Record<string, unknown>[] = [];
+  if (
+    operationSettings(configuration.config).mode === 'single-user' &&
+    reviewSettings(configuration.config).required.length > 0
+  ) {
+    const { startDueReviews } = await import('./review.ts');
+    reviews = await startDueReviews(
+      host,
+      {
+        ...repo,
+        name,
+        gh,
+        number: pull.number,
+        githubHost: target.githubHost,
+        branch: target.branch,
+        base: pull.base,
+        head,
+        requestFile: target.requestFile,
+      },
+      (sentence) => {
+        const terminal = host.terminal?.();
+        if (terminal) terminal.show(sentence);
+        else host.output('stderr', Buffer.from(`${sentence}\n`));
+      },
+    );
+  }
   const expected = { ...pull, owner: ownerMerges(configuration.config), fixedBase: !!refresh };
   try {
     return await gateVerified(answering, repo, name, gh, expected, green, {

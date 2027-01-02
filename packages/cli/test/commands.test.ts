@@ -428,12 +428,13 @@ test('an unknown option is named with the options of its command', async (t) => 
     assert.equal(refusal, 'invalid_option', argv.join(' '));
     return String(message);
   };
-  for (const command of ['deliver', 'qa', 'host unmark'])
+  for (const command of ['qa', 'host unmark'])
     assert.equal(
       await refusalOf(...command.split(' '), '--client'),
       'unknown option --client. This command takes no options.',
     );
   for (const [command, accepted] of [
+    ['deliver', '--request-file'],
     ['doctor', '--probe-profiles'],
     ['init', '--test-command'],
     ['agents', '--json'],

@@ -51,8 +51,9 @@ type CommandName = keyof typeof COMMANDS;
 const HELP = {
   team: 'temrax team <checkout|check>\nFetch or verify the commit of a GitHub Actions run.',
   init: 'temrax init [--repository <dir>] [--github-host <hostname>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nConfirm the exact GitHub Enterprise host after checking the name shown by init.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
-  deliver: `temrax deliver
+  deliver: `temrax deliver [--request-file <file>]
 Verify the pushed branch of this checkout and land it: the ready pull request on GitHub, the default branch on other hosts.
+A required review on your subscription is started here. --request-file holds the words of the user for it, outside the project.
 
 Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
   Criterion <name>: <request> => <value>

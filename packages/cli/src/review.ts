@@ -2224,11 +2224,11 @@ function requireRunOptions(host: Host, options: ParsedOptions): void {
 }
 
 // `run`: the planned round of the role; a current record answers without a job.
-async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
+async function run(argv: readonly string[], host: Host, delivered?: Here): Promise<ExitCode> {
   const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
   const named = PLACE_OPTIONS.some((name) => options.value(name) !== undefined);
   if (named) requireRunOptions(host, options);
-  const place = await readPlace(host, options);
+  const place = delivered ?? (await readPlace(host, options));
   const here = isHere(place) ? place : null;
   const request = runRequest(
     host,
@@ -2632,6 +2632,113 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       message: 'The local request note could not be saved, so the next run may need a new review.',
     }),
   });
+}
+
+const VENDORS: Readonly<Record<string, string>> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  google: 'Google',
+};
+
+/** The checkout and pull request that `deliver` is about. */
+export interface DeliveredPull {
+  readonly repository: string;
+  readonly git: string;
+  readonly name: string;
+  readonly number: number;
+  readonly gh: string;
+  readonly githubHost: string;
+  readonly branch: string;
+  readonly base: string;
+  readonly head: string;
+  /** The user's words, where `deliver` was given them for its review. */
+  readonly requestFile?: string | undefined;
+}
+
+/**
+ * The role whose review `deliver` may start now, with what it says before. `null` wherever starting
+ * would spend money of its own, need the user's word or end without a review.
+ */
+async function dueReview(host: Host, here: Here, argv: readonly string[]) {
+  const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
+  const request = runRequest(host, options, here.target.repository);
+  const places = placesOf(host.home);
+  const chosen = await reviewAt(host, places, here, options, request);
+  if (chosen === null) return null;
+  const { target, planned } = chosen;
+  const { config, plan, read } = planned;
+  // A paid call is the owner's word, and so are the words of the user that a review reads.
+  const needsQa = fromVersion8(config) && !!config.qa?.required.length;
+  if (config.router.route !== 'subscription-only' || needsQa) return null;
+  if (plan?.status !== 'review' || 'cause' in read) return null;
+  if (!reviewSettings(config).familyPolicy.some((entry) => entry.role === target.role)) return null;
+  const known = await authorsHere(host, here, null, planned);
+  if (known.open) return null;
+  await checkWriters(chosen, known, null);
+  const assigned = (await assignmentFor(planned, target, known.authors, null))(read);
+  if (assigned.status !== 'assigned') return null;
+  const profile = jobProfiles(assigned.eligible, target.profile)[0];
+  if (!profile) return null;
+  const { provider, model, effort } = profile;
+  if (!releaseFor(providerDataOf(config.security), provider, 'review').released) return null;
+  if (readinessCure(host, places, config, profile, !!request.words) !== null) return null;
+  // Throws where the client of this provider is not installed.
+  withClient(host, target, config, clientSettings(host, options), [profile]);
+  // Where the change names results, a review without the user's words leaves them unverified.
+  if (planned.bound && !request.words) return { role: target.role, announcement: null };
+  return {
+    role: target.role,
+    announcement: `Starting the review of the role "${target.role}": ${model} at effort ${effort} reads the change on your ${VENDORS[provider] ?? provider} subscription, with no API charge. It can take several minutes.`,
+  };
+}
+
+/**
+ * For `deliver` (V1.502): runs the reviews that this change still needs, one after another, each as
+ * `review run` does with all its checks. It judges nothing: the gate reads what was stored.
+ */
+export async function startDueReviews(
+  host: Host,
+  pull: DeliveredPull,
+  say: (line: string) => void,
+): Promise<Record<string, unknown>[]> {
+  const { repository, git, name, number, gh, githubHost, branch, base, head, requestFile } = pull;
+  const argv = requestFile === undefined ? [] : ['--request-file', requestFile];
+  const options = parseOptions(argv, REVIEW_RUN_OPTIONS);
+  const adapter = { vcs: 'github', gh } as const;
+  const target = { ...commonTarget(host, options), repository, git, name, number, adapter };
+  const here: Here = {
+    branch,
+    gh,
+    githubHost,
+    operation: 'review',
+    target,
+    pull: { base, head },
+  };
+  const done: Record<string, unknown>[] = [];
+  const started = new Set<string>();
+  try {
+    for (;;) {
+      const due = await dueReview(host, here, argv);
+      if (due === null || started.has(due.role)) return done;
+      if (due.announcement === null) {
+        const message =
+          'temrax deliver --request-file <file> starts this review itself. Put the words of the user, word for word, into that file outside the project.';
+        return [...done, { role: due.role, status: 'not_started', message }];
+      }
+      started.add(due.role);
+      say(due.announcement);
+      let line = '{}';
+      const exit = await run(argv, { ...host, write: (answer) => (line = answer) }, here);
+      const answer = JSON.parse(line) as Record<string, unknown>;
+      const { role, status, reason, cause, message, hint, findingLines } = answer;
+      done.push({ role, status, reason, cause, message, hint, findingLines });
+      if (exit !== EXIT.passed) return done;
+    }
+  } catch (error) {
+    // Without a review the gate stops as it does, and what stood in the way is said with it.
+    if (!(error instanceof CliRefusal)) throw error;
+    return [...done, { status: 'not_started', reason: error.code, message: error.message }];
+  }
 }
 
 // A permission names this exact refused delta. This command can never dispatch a job.
