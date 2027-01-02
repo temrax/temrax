@@ -88,6 +88,7 @@ export {
   type HostedProject,
   GitReadFailure,
   gitReadForms,
+  resultNamesOnMain,
   checkKnownCommits,
   knownCommits,
   originDefault,
@@ -214,7 +215,8 @@ export {
   outcomeLevels,
   type OutcomeLevels,
 } from './report.ts';
-export { outcomeLine, undecidableLine, type OutcomeLineContext } from './outcome-line.ts';
+export { outcomeLine, undecidableLine, unrecordedSentence } from './outcome-line.ts';
+export type { OutcomeLineContext } from './outcome-line.ts';
 
 export {
   landedHeadMemory,

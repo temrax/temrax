@@ -24,6 +24,7 @@ import {
   trackProgressTimers,
   V,
   V_STILL,
+  waitForEntry,
   withoutTerminal,
 } from './support/progress.ts';
 import { typedIn } from './support/typed-in.ts';
@@ -44,6 +45,33 @@ after(() => {
   sharedVerifyRequired.dispose();
   sharedDeliver.dispose();
   sharedDeliverRed.dispose();
+});
+
+test('waitForEntry fails immediately with reason when a run exits before its slot, and passes when it enters', async (t) => {
+  const neverEntered = deferred(t);
+  await assert.rejects(
+    waitForEntry(
+      neverEntered.promise,
+      Promise.resolve(EXIT.refused),
+      'execution',
+      () => '{"refusal":"helper_missing","message":"keeper runtime not installed"}',
+    ),
+    /run exited \(3\) before reaching execution: \{"refusal":"helper_missing","message":"keeper runtime not installed"\}/u,
+  );
+
+  const rejected = Promise.reject(new Error('slot setup failed'));
+  rejected.catch(() => {});
+  await assert.rejects(
+    waitForEntry(neverEntered.promise, rejected, 'execution', () => ''),
+    /run rejected before reaching execution: Error: slot setup failed/u,
+  );
+
+  const entered = deferred(t);
+  const stillRunning = deferred<number>(t);
+  entered.resolve();
+  await waitForEntry(entered.promise, stillRunning.promise, 'execution', () => '');
+  stillRunning.resolve(EXIT.passed);
+  assert.equal(await stillRunning.promise, EXIT.passed);
 });
 
 test('P1 & P2: non-terminal verify run emits V immediately and V+ every 55 s on virtual time', async (t) => {
@@ -78,7 +106,12 @@ test('P1 & P2: non-terminal verify run emits V immediately and V+ every 55 s on 
       assert.equal(timers.active(), 1);
       assert.equal(timers.allUnref(), true);
 
-      await entered.promise;
+      await waitForEntry(
+        entered.promise,
+        pending,
+        'execution',
+        () => world.lines.at(-1) ?? world.output.stderr.trim(),
+      );
       st.mock.timers.tick(54_999);
       assert.equal(world.output.stderr, V);
       st.mock.timers.tick(1);
@@ -160,12 +193,13 @@ test('P1, P2 & P3: non-terminal deliver owns one timer across nested verificatio
       assert.equal(timers.allUnref(), true);
 
       // Hold pull lookup for 30 s, then enter real internal verifyMerge.
-      await pullEntered.promise;
+      const deliverDetail = () => world.world.lines.at(-1) ?? world.world.output.stderr.trim();
+      await waitForEntry(pullEntered.promise, pending, 'pull lookup', deliverDetail);
       st.mock.timers.tick(30_000);
       assert.equal(world.world.output.stderr, D);
       pullGate.resolve();
 
-      await execEntered.promise;
+      await waitForEntry(execEntered.promise, pending, 'execution', deliverDetail);
       // Original schedule does not reset on entry into verifyMerge: 24,999 ms later is 54,999 ms.
       st.mock.timers.tick(24_999);
       assert.equal(world.world.output.stderr, D);
@@ -180,7 +214,7 @@ test('P1, P2 & P3: non-terminal deliver owns one timer across nested verificatio
 
       verified = true;
       execGate.resolve();
-      await landingEntered.promise;
+      await waitForEntry(landingEntered.promise, pending, 'landing', deliverDetail);
       st.mock.timers.tick(55_000);
       assert.equal(world.world.output.stderr, D + D_STILL.repeat(3));
       landingGate.resolve();
@@ -224,7 +258,12 @@ test('P4: interactive terminal suppresses progress and processHost follows stdin
       };
     },
   });
-  await dEntered.promise;
+  await waitForEntry(
+    dEntered.promise,
+    dPending,
+    'deliver execution',
+    () => dWorld.world.lines.at(-1) ?? dWorld.world.output.stderr.trim(),
+  );
   t.mock.timers.tick(110_000);
   dGate.resolve();
   assert.equal(await dPending, EXIT.passed);
@@ -249,7 +288,12 @@ test('P4: interactive terminal suppresses progress and processHost follows stdin
       };
     },
   });
-  await vEntered.promise;
+  await waitForEntry(
+    vEntered.promise,
+    vPending,
+    'verify execution',
+    () => vWorld.lines.at(-1) ?? vWorld.output.stderr.trim(),
+  );
   t.mock.timers.tick(110_000);
   vGate.resolve();
   assert.equal(await vPending, EXIT.passed);
@@ -325,7 +369,12 @@ test('P5: terminal state is checked fresh per call and concurrent runs keep inde
       };
     },
   });
-  await enteredA.promise;
+  await waitForEntry(
+    enteredA.promise,
+    runA,
+    'execution A',
+    () => worldA.lines.at(-1) ?? worldA.output.stderr.trim(),
+  );
   assert.equal(worldA.output.stderr, V);
 
   t.mock.timers.tick(20_000);
@@ -340,7 +389,12 @@ test('P5: terminal state is checked fresh per call and concurrent runs keep inde
       };
     },
   });
-  await enteredB.promise;
+  await waitForEntry(
+    enteredB.promise,
+    runB,
+    'execution B',
+    () => worldB.lines.at(-1) ?? worldB.output.stderr.trim(),
+  );
   assert.equal(worldB.output.stderr, V);
   assert.equal(timers.active(), 2);
 

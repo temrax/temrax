@@ -104,7 +104,13 @@ import {
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
-import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import {
+  findProjects,
+  inFolder,
+  keepPlannedChecks,
+  notingNotRun,
+  type TestsNotRun,
+} from './presets/index.ts';
 import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { WORKSPACE_BUILD_NOTE } from './presets/javascript-build.ts';
@@ -1503,12 +1509,7 @@ function replacedSetup(
             ...(found.length > 0 ? [`Temrax also found tests of ${listed(found)}.`] : []),
             'Check that it also runs these tests.',
           ].join(' '),
-    // A reason with a command to copy would offer a second replacement.
-    notRun: left.map((item) =>
-      item.reason.includes('--test-command')
-        ? { ...item, reason: 'is not part of the automatic setup' }
-        : item,
-    ),
+    notRun: left,
   };
 }
 
@@ -1851,7 +1852,11 @@ export async function init(
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
-  const rawNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const unplanned: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const rawNotRun =
+    commands.length > 0 || stack === 'node' || stack === 'python'
+      ? unplanned.map(keepPlannedChecks)
+      : unplanned;
   const defaultSuiteSlots = Math.max(0, 20 - Math.min(selected.notCovered.length, 20));
   const nonLockCount = rawNotRun.filter((item) => !isLockNotice(item)).length;
   const allNotRun = nonLockCount > defaultSuiteSlots ? prioritizeNotRun(rawNotRun) : rawNotRun;
@@ -2148,6 +2153,11 @@ export async function init(
     style.rewrapsMarkdown && markdown.length > 0
       ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
       : null;
+  const agentsOverrideStat = lstatSync(join(root, 'AGENTS.override.md'), { throwIfNoEntry: false });
+  const agentsOverrideNote =
+    agentsOverrideStat !== undefined && !agentsOverrideStat.isDirectory()
+      ? 'AGENTS.override.md takes precedence over AGENTS.md in Codex, so Codex will not read the Temrax rules in AGENTS.md until you remove AGENTS.override.md or move the Temrax section there.'
+      : null;
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
   // A first check needs no commit. Keep advice about running the commands apart
   // from how to share setup, format files or troubleshoot a later test result.
@@ -2178,6 +2188,7 @@ export async function init(
         ({ name }) =>
           `${name} existed before and is ignored by Git. Check its contents before adding it. It may contain personal settings.`,
       ),
+    agentsOverrideNote,
     rustNote,
     upgradeSetupNote,
     unreadNote,

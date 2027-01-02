@@ -23,7 +23,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path';
 import { checkProvenance, type GitRepository } from '@temrax/verify';
-import { condaProgram, ownsCondaFolder, requireCondaPytest } from './conda.ts';
+import { condaProgram, ownsCondaFolder, requireCondaPytest, type CondaOwnership } from './conda.ts';
 import { CliRefusal } from './outcome.ts';
 
 const MAXIMUM_PYVENV_BYTES = 64 * 1024;
@@ -611,7 +611,7 @@ function resolveCondaPython(
     'Activate a trusted Conda environment with Python in a folder you own outside this checkout.',
   );
   if (!isAbsolute(prefix)) throw refusal;
-  let owner: boolean | 'timeout';
+  let owner: CondaOwnership;
   try {
     checkProvenance(root, [{ role: 'adapter', location: prefix }]);
     owner = ownsCondaFolder(prefix);
@@ -622,6 +622,12 @@ function resolveCondaPython(
     throw new CliRefusal(
       'missing_python',
       'Temrax could not determine in time who owns the Conda folder. Run the command again.',
+    );
+  }
+  if (owner === 'unavailable') {
+    throw new CliRefusal(
+      'missing_python',
+      'Temrax could not determine who owns the Conda folder because Windows did not report the folder owner.',
     );
   }
   if (!owner) throw refusal;
