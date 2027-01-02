@@ -88,7 +88,8 @@ The collector reads the marks of each session in time:
   no change either.
 - A session can name a pull request by mistake. Its number says nothing when three things hold: the first
   commit of that change was written later, the session then names another number on the same commit, and the
-  change of that number holds the commit. The time alone proves nothing, because a branch can be written anew.
+  change of that number holds the commit. A branch can be written anew. An early number on its own still
+  counts, but the cost page marks the attribution as uncertain unless the change holds the marked commit.
 
 **The role.** A command cannot know what a session is at work as, so the session says it:
 `temrax observe session --role architect`. Any role name of the project counts, whether or not the
