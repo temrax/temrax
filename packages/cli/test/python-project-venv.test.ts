@@ -486,3 +486,120 @@ test('V1.192 Step B: second worktree without an environment gets missing_python 
   assert.ok(condaTool);
   assert.equal(JSON.parse(condaTool.args[1]!).start, condaPy);
 });
+
+test('V1.538: healthy in-project venv works below a linked parent while linked venvs stay refused', (t) => {
+  const root = tempRoot(t);
+  const base = makeBasePython(root);
+  const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const realParent = join(root, 'real-parent');
+  const repo = makeRepo(realParent, 'app', {
+    '.gitignore': '.venv/\nvenv/\nsub/.venv/\nother-venv/\nfake-home/\n',
+  });
+  const linkParent = join(root, 'link-parent');
+  const otherLinkParent = join(root, 'other-link-parent');
+  symlinkSync(realParent, linkParent, dirLinkType);
+  symlinkSync(realParent, otherLinkParent, dirLinkType);
+  const linkedRepo = {
+    repository: join(linkParent, 'app'),
+    git: repo.git,
+    head: repo.head,
+  };
+
+  // Healthy auto-discovery and active VIRTUAL_ENV (same link, other linked parent, and real path).
+  const venv = makeVenv(join(repo.repository, '.venv'), base);
+  for (const env of [
+    {},
+    { VIRTUAL_ENV: join(linkedRepo.repository, '.venv') },
+    { VIRTUAL_ENV: join(otherLinkParent, 'app', '.venv') },
+    { VIRTUAL_ENV: venv.dir },
+  ]) {
+    const checked = resolvePythonEnvironment(linkedRepo, env, process.platform, {
+      head: repo.head,
+    });
+    assert.equal(checked.projectEnvironment, '.venv/');
+    assert.equal(checked.executable, venv.exe);
+  }
+
+  // Ambiguous venvs below a linked parent report relative labels without leaking host paths.
+  const secondVenv = makeVenv(join(repo.repository, 'venv'), base);
+  assert.throws(
+    () => resolvePythonEnvironment(linkedRepo, {}, process.platform, { head: repo.head }),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'python_env_ambiguous' &&
+      error.message.includes('.venv/') &&
+      error.message.includes('venv/') &&
+      !error.message.includes('link-parent') &&
+      !error.message.includes('real-parent'),
+  );
+  rmSync(secondVenv.dir, { recursive: true, force: true });
+
+  // Refused twin: external link pointing directly into the checkout's .venv stays refused.
+  const outsideLinkToVenv = join(root, 'outside-link-to-venv');
+  symlinkSync(venv.dir, outsideLinkToVenv, dirLinkType);
+  assert.throws(
+    () =>
+      resolvePythonEnvironment(linkedRepo, { VIRTUAL_ENV: outsideLinkToVenv }, process.platform, {
+        head: repo.head,
+      }),
+    { code: 'python_env_invalid' },
+  );
+
+  // Refused twin: pyvenv.cfg home inside the checkout (even spelled via linked parent) stays refused.
+  const fakeHome = join(repo.repository, 'fake-home');
+  mkdirSync(fakeHome, { recursive: true });
+  writeFileSync(
+    venv.cfg,
+    `home = ${join(linkedRepo.repository, 'fake-home')}\ninclude-system-site-packages = false\n`,
+  );
+  assert.throws(
+    () => resolvePythonEnvironment(linkedRepo, {}, process.platform, { head: repo.head }),
+    { code: 'python_env_unsafe_home' },
+  );
+
+  // Refused twin: .venv itself is a link pointing outside the checkout.
+  rmSync(venv.dir, { recursive: true, force: true });
+  const externalVenv = makeVenv(join(root, 'external-venv'), base);
+  symlinkSync(externalVenv.dir, join(repo.repository, '.venv'), dirLinkType);
+  assert.throws(
+    () =>
+      resolvePythonEnvironment(
+        linkedRepo,
+        { VIRTUAL_ENV: join(linkedRepo.repository, '.venv') },
+        process.platform,
+        { head: repo.head },
+      ),
+    { code: 'python_env_invalid' },
+  );
+
+  // Refused twin: .venv itself is a link pointing to another directory inside the checkout.
+  rmSync(join(repo.repository, '.venv'), { recursive: true, force: true });
+  const innerOther = makeVenv(join(repo.repository, 'other-venv'), base);
+  symlinkSync(innerOther.dir, join(repo.repository, '.venv'), dirLinkType);
+  assert.throws(
+    () =>
+      resolvePythonEnvironment(
+        linkedRepo,
+        { VIRTUAL_ENV: join(linkedRepo.repository, '.venv') },
+        process.platform,
+        { head: repo.head },
+      ),
+    { code: 'python_env_invalid' },
+  );
+
+  // Refused twin: intermediate folder inside the checkout is a link.
+  const externalSub = join(root, 'external-sub');
+  makeVenv(join(externalSub, '.venv'), base);
+  symlinkSync(externalSub, join(repo.repository, 'sub'), dirLinkType);
+  assert.throws(
+    () =>
+      resolvePythonEnvironment(
+        linkedRepo,
+        { VIRTUAL_ENV: join(linkedRepo.repository, 'sub', '.venv') },
+        process.platform,
+        { head: repo.head },
+      ),
+    { code: 'python_env_invalid' },
+  );
+});

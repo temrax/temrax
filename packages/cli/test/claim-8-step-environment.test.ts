@@ -50,12 +50,16 @@ test('claim 8 at the step environment (the function every command asks, every pl
   assert.deepEqual(windows({ Path: 'one' }), { PATH: 'one' });
   assert.deepEqual(windows({ PATH: 'one', Path: 'one' }), { PATH: 'one' });
   assert.deepEqual(windows({ PATH: 'one', Path: undefined }), { PATH: 'one' });
+  assert.deepEqual(windows({ appdata: 'roaming-example' }), { APPDATA: 'roaming-example' });
+  assert.deepEqual(windows({ APPDATA: 'one', appdata: 'one' }), { APPDATA: 'one' });
+  assert.equal(windows({ APPDATA: 'one', appdata: 'two' }), null);
   assert.deepEqual(windows({ PATH: 'one', EXAMPLE_NAME: 'x', example_name: 'y' }), {
     PATH: 'one',
   });
   // On another platform names compare exactly: the second spelling is a different, unlisted name.
   assert.deepEqual(stepEnvironment('linux', { PATH: 'one', Path: 'two' }), { PATH: 'one' });
   assert.deepEqual(stepEnvironment('linux', { Path: 'two' }), {});
+  assert.deepEqual(stepEnvironment('linux', { APPDATA: 'one' }), {});
 });
 
 test(
