@@ -26,6 +26,7 @@ import { nonExecutableWrapperNotes } from '../wrapper-mode-note.ts';
 import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
+import { checkPythonCheckout } from '../python-checkout.ts';
 import {
   checkedPathPython,
   isLinkedWorktree,
@@ -297,6 +298,15 @@ export function resolveConfiguredCommand(input: {
       );
     start = program?.found ?? wrapperScript(host, candidate.repository, command, own, skipped);
     file = program?.file ?? null;
+  }
+  if (pythonTool || tool === 'uv' || tool === 'poetry' || tool === 'hatch') {
+    checkPythonCheckout(
+      join(candidate.repository, cwd),
+      start,
+      pythonTool ? host.environment : environment,
+      args,
+      pythonTool ? 'python' : tool,
+    );
   }
   if (host.platform === 'win32' && isWindowsScript(start)) {
     const folder = state.replaceAll('/', sep);

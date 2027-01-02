@@ -83,6 +83,7 @@ import {
   storedConfirmations,
 } from '@temrax/verify';
 import { checkCi, ciChoice } from './ci.ts';
+import { checkWorkspaceSources } from './workspace-sources.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { verifyEnforcing } from './enforcing.ts';
 import { watchCommands, type CommandWatch } from './commands/answer.ts';
@@ -100,6 +101,7 @@ import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
+import { checkPythonCheckout } from './python-checkout.ts';
 import {
   checkedPythonEnvironment,
   resolveOptionalPythonEnvironment,
@@ -1279,6 +1281,7 @@ async function profileOf(
 }> {
   const candidate = { repository: request.repository, git: request.git };
   const configuration = await checkedBase(candidate, request.base);
+  await checkWorkspaceSources(candidate, commandsOf(configuration.settings.stack));
   if (commandsOf(configuration.settings.stack).length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
       const tools = new Map(given.profile.tools);
@@ -1299,6 +1302,8 @@ async function profileOf(
           pythonEnvironment = checked.projectEnvironment ?? null;
         }
       }
+      const python = tools.get('python');
+      if (python) checkPythonCheckout(candidate.repository, python.executable, host.environment);
       const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
       const profile = { ...given.profile, environment, tools };
       return {
