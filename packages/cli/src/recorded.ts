@@ -2,6 +2,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MarkClient } from '@temrax/telemetry';
+import { claudeConfigDir } from './claude-config.ts';
+import type { Host } from './host.ts';
 
 interface Client {
   /** Where it keeps its sessions, below the user's home folder. One of them is enough. */
@@ -23,7 +25,10 @@ const clients: Readonly<Record<MarkClient, Client>> = {
 };
 
 /** One sentence for each client. No session file is opened. */
-export function recordingOf(home: string): Record<MarkClient, string> {
+export function recordingOf(
+  home: string,
+  host?: Pick<Host, 'platform' | 'environment'>,
+): Record<MarkClient, string> {
   const sentence = ({ folders, missing }: Client) => {
     if (!folders.some((folder) => existsSync(join(home, folder))))
       return `Nothing is recorded: there is no folder ${folders.map((folder) => `~/${folder}`).join(' or ')}.`;
@@ -31,8 +36,15 @@ export function recordingOf(home: string): Record<MarkClient, string> {
       ? 'Everything the reports show is recorded.'
       : `Not recorded: ${missing}. The client does not write it down.`;
   };
+  const customClaude = host ? claudeConfigDir(host) : null;
+  const claudeSentence =
+    customClaude === null
+      ? sentence(clients['claude-code'])
+      : existsSync(join(customClaude, 'projects'))
+        ? `Not recorded: ${clients['claude-code'].missing}. The client does not write it down.`
+        : 'Nothing is recorded: there is no folder $CLAUDE_CONFIG_DIR/projects.';
   return {
-    'claude-code': sentence(clients['claude-code']),
+    'claude-code': claudeSentence,
     codex: sentence(clients.codex),
     antigravity: sentence(clients.antigravity),
   };

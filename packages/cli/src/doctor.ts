@@ -1230,7 +1230,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       supportMatrix,
       missingCommandTools,
       operatorSteps,
-      recording: recordingOf(host.home),
+      recording: recordingOf(host.home, host),
       jobRecord,
     };
     host.write(JSON.stringify(report));

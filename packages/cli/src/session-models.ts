@@ -11,6 +11,7 @@ import {
   textLines,
   type SessionMark,
 } from '@temrax/telemetry';
+import { claudeProjectsDir } from './claude-config.ts';
 import type { Host } from './host.ts';
 import {
   entriesBelow,
@@ -211,7 +212,7 @@ export function readSessionModels(host: Host, session: Session): SessionModels {
       for (const root of markedConversations(host, new Set([session.session])))
         inspect(root, join(root, '.system_generated', 'logs', 'transcript.jsonl'), true);
     } else {
-      const root = join(host.home, '.claude', 'projects');
+      const root = claudeProjectsDir(host);
       if (isFolder(root)) {
         for (const entry of readdirSync(root, { withFileTypes: true })) {
           if (!entry.isDirectory()) continue;

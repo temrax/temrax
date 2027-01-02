@@ -165,6 +165,7 @@ import {
   readSingleOriginUrl,
 } from './collection.ts';
 import { waitForNetwork } from './network-wait.ts';
+import { claudeProjectsDir } from './claude-config.ts';
 import { temraxCommand } from './cli-name.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
@@ -584,7 +585,7 @@ async function besideOwnRoot(
     options,
     '--claude-projects',
     `${prefix}CLAUDE_PROJECTS`,
-    join(host.home, '.claude', 'projects'),
+    claudeProjectsDir(host),
   );
   // Every Codex home the host or the command names, else the user's own; each with its sessions
   // and the sessions Codex archived (an archived thread leaves `sessions`).
