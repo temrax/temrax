@@ -247,7 +247,7 @@ function isUncollectedTestFile(path: string, text: string): boolean {
   return false;
 }
 
-export function classifyManager(
+function classifyManager(
   tracked: ReadonlySet<string>,
   pyproject: string | null,
 ):

@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } fro
 import { fileURLToPath } from 'node:url';
 import { checkoutOf, isInside } from '@temrax/core/project-files';
 import { gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
-import { classifyManager, pythonProjectName } from './presets/python.ts';
+import { pythonProjectName } from './presets/python.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 const inside = (root: string, folder: string) =>
@@ -18,26 +18,6 @@ function text(path: string) {
     // Missing or unreadable metadata is not an import location.
   }
   return '';
-}
-
-export function installationHint(root: string): string {
-  const project = text(join(root, 'pyproject.toml'));
-  const locks = new Set(['uv.lock', 'poetry.lock'].filter((file) => existsSync(join(root, file))));
-  if (!locks.size && !pythonProjectName(project) && !existsSync(join(root, 'setup.py'))) return '';
-  const found = classifyManager(locks, project);
-  if (found.outcome !== 'found')
-    return ' Install this checkout and its test dependencies in that environment.';
-  const command = {
-    uv: 'uv sync',
-    poetry: 'poetry install',
-    hatch: 'hatch env create',
-    pip: 'python -m pip install -e . pytest',
-  }[found.manager];
-  return (
-    ' Install this checkout and its test dependencies in its own environment with "' +
-    command +
-    '".'
-  );
 }
 
 function sitePackages(cwd: string, executable: string, env: Environment, tool: string) {

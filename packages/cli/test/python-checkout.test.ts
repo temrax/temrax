@@ -5,8 +5,6 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
-import { installationHint } from '../src/python-checkout.ts';
-import { resolvePythonEnvironment } from '../src/python-env.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles } from './support/test-command.ts';
 import { gitPath } from './support/world.ts';
@@ -55,15 +53,6 @@ function trial(t: TestContext) {
   return { root, site, planned, dir };
 }
 
-test('an empty worktree names the installation of the checkout and tests for its manager', (t) => {
-  const { root } = trial(t);
-  const missing = () =>
-    resolvePythonEnvironment({ repository: root, git: gitPath() }, {}, process.platform);
-  assert.throws(missing, { code: 'missing_python', message: /install -e \. pytest/iu });
-  writeFiles(root, { 'uv.lock': '' });
-  assert.throws(missing, { code: 'missing_python', message: /uv sync/u });
-});
-
 test('a nested worktree maps its source once, only when tracked files differ', (t) => {
   const { root, site, planned } = trial(t);
   const other = join(root, 'nested');
@@ -101,14 +90,6 @@ for (const side of ['here', 'there'])
     writeFiles(side === 'here' ? root : other, { 'src/__init__.py': '' });
     assert.equal(planned(), undefined);
   });
-
-test('a setup.cfg alone cannot justify an editable pip install', (t) => {
-  const { dir } = trial(t);
-  writeFiles(dir, { 'setup.cfg': '[flake8]\n' });
-  assert.equal(installationHint(dir), '');
-  writeFiles(dir, { 'setup.py': 'from setuptools import setup\nsetup()\n' });
-  assert.match(installationHint(dir), /pip install -e \. pytest/u);
-});
 
 for (const marker of ['setup.cfg', 'setup.py'])
   test('a nested project root with ' + marker + ' stays off the Python path', (t) => {
