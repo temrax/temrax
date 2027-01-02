@@ -21,6 +21,7 @@ import { type ClientHost, macAdvice } from './mac-advice.ts';
 import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/judge.ts';
 import { isCheckFormat } from './commands/settings.ts';
 import { missingProgram, programNotFound, type RedStep } from './red-steps.ts';
+import { unbuiltPackage, worktreeSetup } from './worktree-setup.ts';
 import { shellWord } from './shell-word.ts';
 import { CLAUDE_FILE, localLine } from './tool-folders.ts';
 
@@ -648,6 +649,20 @@ export function staleBaseHint(
  */
 export function withLeftRunning(hint: string | undefined): string {
   return hint === undefined ? LEFT_RUNNING : `${hint} ${LEFT_RUNNING}`;
+}
+
+/** Only an unbuilt package replaces the repair advice. A possible setup step adds to it. */
+export function redTestHint(
+  hint: string,
+  target: GitRepository,
+  cwd: string,
+  failure: RedStep | CommandAnswer,
+): string {
+  if (!hint.includes(AGAIN)) return hint;
+  const unbuilt = unbuiltPackage(target, failure.reasons);
+  if (unbuilt) return hint.replace(AGAIN, () => unbuilt);
+  const setup = worktreeSetup(target, cwd, failure.reasons);
+  return setup ? `${hint} ${setup}` : hint;
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
