@@ -279,6 +279,25 @@ function readRegularProjectFile(root: string, name: string): string | null | und
   }
 }
 
+function agentsOverrideNotice(root: string): string | null {
+  const name = 'AGENTS.override.md';
+  const entry = lstatSync(join(root, name), { throwIfNoEntry: false });
+  if (!entry || entry.isDirectory()) return null;
+  const text = readRegularProjectFile(root, name);
+  const priority = 'AGENTS.override.md takes precedence over AGENTS.md in Codex.';
+  if (text == null) return `${priority} Temrax could not check the instructions in this file.`;
+  switch (procedureState(text)) {
+    case 'current':
+      return null;
+    case 'earlier':
+      return `${priority} Its Temrax section is from an older version. Replace that section with a copy of the current one from AGENTS.md.`;
+    case 'changed':
+      return `${priority} Review the edited Temrax section against AGENTS.md before updating it.`;
+    case 'missing':
+      return `${priority} Copy the Temrax section from AGENTS.md into AGENTS.override.md. Keep it in AGENTS.md for other clients.`;
+  }
+}
+
 /**
  * One sentence when this project carries untouched instructions or skill files from an earlier
  * Temrax version; null when current, absent, or edited by the user (whose changes stay untouched).
@@ -2153,11 +2172,7 @@ export async function init(
     style.rewrapsMarkdown && markdown.length > 0
       ? `Prettier is set to rewrap Markdown here (proseWrap) and Temrax does not, so add these files to .prettierignore before your format check: ${markdown.join(', ')}.`
       : null;
-  const agentsOverrideStat = lstatSync(join(root, 'AGENTS.override.md'), { throwIfNoEntry: false });
-  const agentsOverrideNote =
-    agentsOverrideStat !== undefined && !agentsOverrideStat.isDirectory()
-      ? 'AGENTS.override.md takes precedence over AGENTS.md in Codex, so Codex will not read the Temrax rules in AGENTS.md until you remove AGENTS.override.md or move the Temrax section there.'
-      : null;
+  const agentsOverrideNote = agentsOverrideNotice(root);
   const ignoredNew = ignored.filter(({ name }) => toCommit.includes(name));
   // A first check needs no commit. Keep advice about running the commands apart
   // from how to share setup, format files or troubleshoot a later test result.
