@@ -80,6 +80,11 @@ export function sanitizeLines(
   return out.slice(start, end);
 }
 
+/** Node may omit the original hook error from the JUnit report. */
+export function parentCancellation(message: string): string {
+  return `A before hook or an enclosing suite may have failed. Run the test file directly to see the error.\n${message || 'cancelledByParent'}`;
+}
+
 /**
  * What a failure says by its short message and its body, both trimmed. The body stands alone when it
  * starts with the message or has it in the beginning that every shown failure keeps. pytest writes

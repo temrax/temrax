@@ -2,7 +2,7 @@ import './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
+import fs, {
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -305,6 +306,44 @@ test('enabled WSL interop refuses launch before creating a slot', { skip: !linux
     dispose(env.folder);
   }
 });
+test(
+  'cancel still stops the job when a full disk refuses the record',
+  { skip: !linux },
+  async (t) => {
+    const env = environment();
+    try {
+      const ticket = await start(env.slot, env.command('grandchild'));
+      const leaf = await leafReady(env.folder);
+      assert.ok(survives(leaf));
+      const folder = join(env.slot, 'generation-' + ticket.generation);
+      const full = Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+      const write = writeFileSync;
+      const writes = t.mock.method(
+        fs,
+        'writeFileSync',
+        (...args: Parameters<typeof writeFileSync>) => {
+          if (String(args[0]).startsWith(join(folder, 'seal-'))) throw full;
+          return write(...args);
+        },
+      );
+      syncBuiltinESMExports();
+      try {
+        assert.throws(
+          () => cancel(ticket),
+          (error) => error === full,
+        );
+      } finally {
+        writes.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.equal(readFileSync(join(folder, 'cancel'), 'utf8'), '');
+      await ended(ticket);
+      assert.equal(survives(leaf), false);
+    } finally {
+      dispose(env.folder);
+    }
+  },
+);
 test(
   'concurrent inspect during cancel never observes a half-written cancel record',
   { skip: !linux },

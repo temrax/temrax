@@ -182,6 +182,69 @@ test('verify check passes on uncommitted init setup (built-in node) and writes z
   assert.match(output.stderr, /Checking the setup\./u);
 });
 
+for (const exit of [1, 0]) {
+  test(`verify check keeps Mocha hook reports out of counts with exit ${exit}`, async (t) => {
+    const xml =
+      '<testsuite tests="0" failures="0" errors="1" skipped="-1">' +
+      '<testcase name="before all"><failure>setup broke</failure></testcase></testsuite>';
+    const { host, repository, verify, lastJson } = setupRepo(t, {
+      'hook.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync(process.argv[2], ${JSON.stringify(xml)}); process.exitCode = ${exit};`,
+      'temrax.config.json': JSON.stringify({
+        schemaVersion: 10,
+        operation: { mode: 'single-user' },
+        evidence: {
+          verify: { effectLevel: 'required' },
+          stack: {
+            adapter: 'command',
+            commands: [
+              {
+                name: 'mocha',
+                tool: 'node',
+                args: ['hook.mjs', '{reports}/hook.xml'],
+                format: 'junit-xml',
+                reports: [{ files: '{reports}/hook.xml' }],
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const shown: string[] = [];
+    const terminal = () => ({
+      show: (text: string) => shown.push(text),
+      ask: async () => '',
+      secret: async () => '',
+    });
+    const result = await run(['verify', 'check', '--repository', repository], {
+      ...host,
+      terminal,
+    });
+    const answer = lastJson();
+    assert.equal(result, EXIT.domainBlocked);
+    assert.equal(answer.outcome, 'not_run');
+    assert.deepEqual(answer.counts, {
+      commands: 1,
+      passed: 0,
+      red: 0,
+      notRun: 1,
+      cases: { passed: 0, failed: 0, skipped: 0 },
+    });
+    const [cmd] = answer.commands as Record<string, unknown>[];
+    assert.equal(cmd!.status, 'not_run');
+    assert.equal(cmd!.exit, exit);
+    assert.equal(cmd!.reason, exit ? 'command_failed' : 'no_tests');
+    assert.match(String(cmd!.problems), /unreadable: the total "skipped"/u);
+    assert.equal(cmd!.failed, undefined);
+    assert.equal(cmd!.cases, undefined);
+    assert.deepEqual(
+      cmd!.reasons,
+      exit ? [{ name: 'before all', reason: 'setup broke' }] : undefined,
+    );
+    assert.equal(shown.join('\n').includes('setup broke'), exit === 1);
+    assertNoDeliveryEvidence(repository, verify);
+  });
+}
+
 test('verify check evaluates all configured commands (passed, red, not_run) and supports --command', async (t) => {
   const { host, repository, verify, lastJson } = setupRepo(t, {
     'tests/pass.test.mjs': [

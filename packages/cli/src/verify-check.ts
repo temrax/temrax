@@ -35,7 +35,7 @@ import { resolveConfiguredCommand } from './commands/profile.ts';
 import { searchFiles, trackedAmong } from './commands/report-files.ts';
 import { cleanupPatternsOf, indexedEntries, nestedRepositoryOf } from './commands/run-command.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
-import { worktreeSetup } from './worktree-setup.ts';
+import { unbuiltPackage, worktreeSetup } from './worktree-setup.ts';
 import { cures, runCure, withLeftRunning } from './cures.ts';
 import { refusedBy } from './git-version.ts';
 import type { Host } from './host.ts';
@@ -364,16 +364,21 @@ function judgedRun(
   const res: CheckResult = { name, status: 'not_run', durationMs: ms, exit: a?.exit ?? c.exit };
   if (a?.problems.length) res.problems = a.problems;
   if (a?.output) res.output = a.output;
+  if (ended && a?.reasons) res.reasons = a.reasons;
   if (ended && ((cases?.failed ?? 0) > 0 || a?.failed.length)) {
     const w = a?.reasons?.length ? '"reasons"' : a?.reports?.length ? '"reports"' : '"output"';
     const where = a?.reasons?.length || a?.reports?.length || a?.output ? w : '"failed"';
     const gap = a?.problems?.length ? ' Incomplete reports (see "problems").' : '';
-    if (a?.reasons) res.reasons = a.reasons;
     if (a?.reports) res.reports = a.reports;
     const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
-    const setup = worktreeSetup(repo, cwd, a?.reasons);
-    res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
-    if (setup) res.hint += ` ${setup}`;
+    const unbuilt = unbuiltPackage(repo, a?.reasons);
+    if (unbuilt) {
+      res.hint = `Command "${name}" ran and reported failing tests. ${unbuilt} See ${where} in the JSON output.${gap}`;
+    } else {
+      const setup = worktreeSetup(repo, cwd, a?.reasons);
+      res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
+      if (setup) res.hint += ` ${setup}`;
+    }
     return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
   }
   const trackedProblem = (a?.problems ?? []).some((x) =>
@@ -414,8 +419,10 @@ function preflightTarget(cmd: TestCommandConfig, err: vp.PlanStopped | CliRefusa
 function formatLine(e: CheckResult): string {
   if (e.status === 'passed')
     return `PASS    ${e.name}: ${e.cases?.passed ?? 0} passed${e.cases?.skipped ? `, ${e.cases.skipped} skipped` : ''}`;
-  if (e.status !== 'red') return `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
-  const head = `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`;
+  const head =
+    e.status === 'red'
+      ? `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`
+      : `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
   const ls = (e.reasons?.[0]?.reason ?? '').split(/\r?\n/u).filter((l) => l.trim());
   const strong = /\b(?:ECONNREFUSED|ENOENT|ModuleNotFoundError|ImportError)\b/iu;
   const re =
@@ -560,6 +567,7 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
       const ok = ended && Boolean(cases?.passed && !cases.failed);
       const ans = w?.answer({
         folder: x.outputDir,
+        setupCheck: true,
         passed: ok ? new Set([command.name]) : new Set(),
       }).commands?.[0];
       return judgeResult(

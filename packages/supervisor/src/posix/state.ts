@@ -310,8 +310,19 @@ export function cancel(ticket: Ticket): State {
     state.state === 'reserved' ||
     (state.state === 'unconfirmed' && state.reason === 'starting')
   ) {
-    // Publish atomically via write+fsync+link so a concurrent inspect() never sees a 0-byte cancel file.
-    publishOnce(directory(ticket), 'cancel', ticket.token);
+    const folder = directory(ticket);
+    try {
+      publishOnce(folder, 'cancel', ticket.token);
+    } catch (error) {
+      // The keeper needs only the name. Even a full disk may allow an empty
+      // file. Never overwrite a complete record left by another caller.
+      try {
+        writeFileSync(join(folder, 'cancel'), '', { flag: 'wx', mode: 0o600 });
+      } catch {
+        // Preserve the original publication error.
+      }
+      throw error;
+    }
     return inspect(ticket);
   }
   return state;
