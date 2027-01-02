@@ -247,7 +247,7 @@ function isUncollectedTestFile(path: string, text: string): boolean {
   return false;
 }
 
-function classifyManager(
+export function classifyManager(
   tracked: ReadonlySet<string>,
   pyproject: string | null,
 ):
@@ -636,6 +636,22 @@ const pytestCandidates: readonly {
   { file: 'tox.ini', isToml: false, sections: ['pytest'] },
   { file: 'setup.cfg', isToml: false, sections: ['tool:pytest'] },
 ];
+
+/** Search path prepended by pytest, in the same configuration order used at setup. */
+export function pytestPythonPath(
+  read: (file: string) => string | undefined,
+  config?: string,
+): readonly string[] {
+  for (const { file, isToml, sections } of pytestCandidates) {
+    if (config !== undefined && config !== file) continue;
+    const text = read(file);
+    if (text === undefined) continue;
+    const map = isToml ? extractTomlSection(text, sections) : extractIniSection(text, sections);
+    if (map) return parseListOption(map.get('pythonpath'), isToml);
+    if (file.endsWith('pytest.ini') || file.endsWith('pytest.toml')) return [];
+  }
+  return [];
+}
 
 export function isPytestConfig(path: string): boolean {
   return pytestCandidates.some(({ file }) => file === path);

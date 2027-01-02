@@ -100,6 +100,7 @@ import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
+import { checkPythonCheckout } from './python-checkout.ts';
 import {
   checkedPythonEnvironment,
   resolveOptionalPythonEnvironment,
@@ -1299,6 +1300,8 @@ async function profileOf(
           pythonEnvironment = checked.projectEnvironment ?? null;
         }
       }
+      const python = tools.get('python');
+      if (python) checkPythonCheckout(candidate.repository, python.executable, host.environment);
       const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
       const profile = { ...given.profile, environment, tools };
       return {

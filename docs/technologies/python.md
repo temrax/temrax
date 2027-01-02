@@ -78,6 +78,8 @@ The uv, Poetry, Hatch and Conda presets and other command-mode Python projects r
     root of the repository. A call counts when it runs in that folder or names nothing but paths in
     it.
 
+When Python would import this project from a different editable checkout or a stale installed copy, Temrax stops before testing and tells you how to install the current checkout.
+
 ## Discovery limits
 
 - Temrax runs what `pytest` alone runs in the project; test folders outside `testpaths` and tests

@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 
 import { checkProvenance, type GitRepository } from '@temrax/verify';
 import { condaProgram, ownsCondaFolder, requireCondaPytest } from './conda.ts';
 import { CliRefusal } from './outcome.ts';
+import { installationHint } from './python-checkout.ts';
 
 const MAXIMUM_PYVENV_BYTES = 64 * 1024;
 const MAXIMUM_SYMLINK_HOPS = 40;
@@ -50,12 +51,16 @@ export interface ResolvePythonOptions {
   readonly allowWorkingTreeIgnore?: boolean;
 }
 
-function missingPython(platform: string = process.platform, allowFlagHint = true): never {
+function missingPython(
+  platform: string = process.platform,
+  allowFlagHint = true,
+  install = '',
+): never {
   const create = platform === 'win32' ? 'python -m venv .venv' : 'python3 -m venv .venv';
   const flag = allowFlagHint ? ', or pass --python' : '';
   throw new CliRefusal(
     'missing_python',
-    `Activate a trusted Python virtual environment with pytest (or create an ignored one in this checkout with "${create}"${flag}).`,
+    `Activate a trusted Python virtual environment with pytest (or create an ignored one in this checkout with "${create}"${flag}).${install}`,
   );
 }
 
@@ -758,7 +763,11 @@ export function resolvePythonEnvironment(
 ): CheckedPythonEnvironment {
   const resolved = resolveOptionalPythonEnvironment(candidate, environment, platform, options);
   if (resolved !== null) return resolved;
-  missingPython(platform, options.allowFlagHint ?? true);
+  missingPython(
+    platform,
+    options.allowFlagHint ?? true,
+    installationHint(join(candidate.repository, options.cwd ?? '.')),
+  );
 }
 
 /**
