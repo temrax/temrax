@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { criterionLine, previousProcedures, procedure } from '../src/procedure.ts';
+import { skillFiles } from '../src/skills.ts';
 import { makeHost } from './support/world.ts';
 
 function withinBudget(text: string, limit = 525) {
@@ -37,8 +38,6 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   );
   assert.match(skill, /M2-ACCEPTANCE\.md/u);
   assert.match(skill, /Criterion none: only the plan/u);
-  assert.match(skill, /Unless replaying, ship the first open package/u);
-  assert.match(skill, /Replay only failed and unplayed cases in scope/u);
   assert.match(skill, /Failures and unplayed cases block acceptance/u);
   assert.match(
     skill,
@@ -60,7 +59,7 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   assert.match(skill, /\(GitHub: `--pull-request <number>` once open\)/u);
   assert.match(
     skill,
-    /If it already has a pull request, draft or ready, continue there\. If it lacks DEFINE or QA, complete them first and continue\./u,
+    /Continue its pull request, draft or ready\. Complete missing DEFINE or QA first, then continue\./u,
   );
   const specSkill = readFileSync(join(root, '.agents/skills/temrax-spec/SKILL.md'), 'utf8').replace(
     /\s+/gu,
@@ -157,10 +156,9 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   assert.ok(skill.includes('Copy a message or number the user gave exactly as written.'));
   assert.ok(
     skill.includes(
-      'Let the test assert the result, then report the measured value under that name on its last line',
+      'Let the test assert the result, then report the measured value under that name on its last line, never the expected text.',
     ),
   );
-  assert.ok(skill.includes('Report what the test measured, never the expected text itself.'));
   assert.ok(ship.includes('Fix blockers and majors.'));
   assert.equal(ship.match(/temrax review run/gu)?.length, 1);
   assert.ok(ship.includes('Watch the merge and later checks.'));
@@ -274,4 +272,27 @@ test('a delivery gets its worktree beside the project folder, by a command that 
         `${folder} ${name}`,
       );
     }
+});
+
+// Two strangers played one milestone: the second wrote the record anew, and the failures were gone.
+test('a second acceptance looks for the record before it plays and keeps what stands there', () => {
+  const ships = skillFiles.filter(({ name }) => name.endsWith('/temrax-ship/SKILL.md'));
+  assert.equal(ships.length, 2);
+  for (const { name, text } of ships) {
+    const milestone = text.slice(text.indexOf('## M2\n'), text.indexOf('## M2.1\n'));
+    let position = 0;
+    for (const step of [
+      // The record also stands there while repairs are open, and then the repairs come first.
+      'Unless asked to replay, ship the first open package. Otherwise:',
+      'If `docs/plan/M2-ACCEPTANCE.md` exists, replay only failed and unplayed cases in scope and what repairs touched. Otherwise:',
+      'List every requirement and condition',
+      'Record commit, provider, date, count played in `docs/plan/M2-ACCEPTANCE.md`.',
+      'Append replays; never change earlier observations.',
+      'When all latest verdicts hold, mark `- [x] accepted:',
+    ]) {
+      const start = milestone.replace(/\s+/gu, ' ').indexOf(step, position);
+      assert.notEqual(start, -1, `${name}: ${step}`);
+      position = start + step.length;
+    }
+  }
 });

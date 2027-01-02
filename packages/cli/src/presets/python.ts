@@ -43,7 +43,7 @@ const nonExampleIgnoredPath =
   /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|samples?|docs|testdata)\//u;
 const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
 const exampleSubpackageManifest = /^(examples?)\/(.+)\/(?:pyproject\.toml|setup\.py)$/u;
-const pythonPackageSection =
+export const pythonPackageSection =
   /^\s*\[(?:project|build-system|tool\.(?:poetry|flit|hatch\.build|setuptools|maturin|pdm))(?:\.|\])/mu;
 
 const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
@@ -554,6 +554,20 @@ function parseListOption(raw: string | undefined, isToml: boolean): readonly str
   return (isToml ? unquoteTomlString(trimmed) : trimmed).split(/\s+/u).filter(Boolean);
 }
 
+export function hasSetupProjectName(manifest: string): boolean {
+  return Boolean(extractIniSection(manifest, ['metadata'])?.get('name')?.trim());
+}
+
+export function pythonProjectName(manifest: string) {
+  const name = extractTomlSection(manifest, ['project', 'tool.poetry'])?.get('name');
+  return (
+    name &&
+    unquoteTomlString(name)
+      .toLowerCase()
+      .replace(/[-_.]+/gu, '-')
+  );
+}
+
 function parseAddoptsOption(raw: string | undefined, isToml: boolean): readonly string[] {
   if (raw === undefined || raw.trim().length === 0) return [];
   const trimmed = raw.trim();
@@ -982,6 +996,30 @@ function compilePytestSelection(config: PytestConfig) {
     explicitlySelected: matcher.matches,
     suitePaths: matcher.suitePaths,
   };
+}
+
+/** Apply the same pytest selection to the saved arguments, independent of Makefile targets. */
+export function savedPytestSelection(
+  command: PresetCommand,
+  tracked: ReadonlySet<string>,
+  read: PresetProject['read'],
+) {
+  const words = [command.tool, ...(command.args ?? [])];
+  const start = argStart(words);
+  if (start === -1) return null;
+  const cwd = command.cwd ?? '.';
+  const config = parsePytestConfig(tracked, read, cwd);
+  const extra = inspectAddopts(words.slice(start));
+  const selection = compilePytestSelection({
+    ...config,
+    addoptsPaths: [...config.addoptsPaths, ...extra.addoptsPaths],
+    ignorePaths: [...config.ignorePaths, ...extra.ignorePaths],
+    addoptsFilters: [...config.addoptsFilters, ...extra.filters],
+  });
+  return (folder: string) =>
+    isWithinAnyPrefix(folder, [cwd]) &&
+    !selection.remainingFilters.length &&
+    selection.includesPath(posix.relative(cwd, folder) || '.');
 }
 
 function negativeMarker(config: PytestConfig): string | undefined {

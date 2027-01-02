@@ -138,7 +138,7 @@ test('a positive minimum below one cent stays positive without promising a maxim
     });
     assert.equal(
       report.slice(report.lastIndexOf('At least')),
-      `At least ${expected} USD went into 1 change that did not land verified.`,
+      `At least ${expected} USD (partial) went into 1 change that did not land verified.`,
     );
     assert.equal(
       sentence(lower, [1]),
@@ -401,6 +401,70 @@ test('an unknown lower bound stays unknown instead of counting as zero, and aver
   ]);
   assert.equal(
     outcomeLine(lostLowerUpper, new Map([['1', verified(false)]])),
-    'Cost per verified outcome: 0.50 USD over 1 change checked by tests (estimate at API list prices). At least 1.00 USD more went into 2 changes that did not land verified.',
+    'Cost per verified outcome: 0.50 USD over 1 change checked by tests (estimate at API list prices). At least 1.00 USD more (partial) went into 2 changes that did not land verified.',
+  );
+});
+
+test('a sum with a call without a price is partial, as in the report', () => {
+  const unpriced = { model_not_in_catalog: 1 };
+  const row = (delivery: string, state: string, usd: string | null, gaps = {}) => ({
+    delivery,
+    state,
+    reasons: [],
+    cost: {
+      valued: usd === null ? 0 : 1,
+      minUsd: usd,
+      maxUsd: usd,
+      method: usd === null ? null : 'exact',
+      gaps,
+    },
+    coverage: { sources: {}, gapEvents: {}, sessionGapEvents: {} },
+    costByPart: { worker: { valued: 1 }, architect: null },
+  });
+  const plan = {
+    state: 'open',
+    reason: 'no_criteria',
+    record: { none: 'only the plan', review: null },
+  } as unknown as OutcomeProof;
+  const said = (
+    rows: readonly ReturnType<typeof row>[],
+    proofs: readonly [string, OutcomeProof][],
+  ) =>
+    outcomeLine(
+      {
+        deliveries: rows,
+        figures: { unattributed: { valued: 0 } },
+      } as unknown as ObservationReport,
+      new Map(proofs),
+    ).replace(/^.*?Verified yet\. |^.*?stores that proof\. /u, '');
+  const lost = [row('1', 'not_checked', '0.50'), row('2', 'not_checked', '0.15')];
+  assert.equal(said(lost, []), '0.65 USD went into 2 changes that did not land verified.');
+  assert.equal(
+    said([lost[0]!, row('2', 'not_checked', '0.15', unpriced)], []),
+    '0.65 USD (partial) went into 2 changes that did not land verified.',
+  );
+  // A change with nothing but such a call belongs to them. One without any usage still says nothing.
+  assert.equal(
+    said([...lost, row('3', 'not_checked', null, unpriced), row('4', 'not_checked', null)], []),
+    '0.65 USD (partial) went into 3 changes that did not land verified.',
+  );
+  assert.equal(
+    said(
+      [row('a', 'checked', '0.32', unpriced), row('b', 'checked', null, unpriced)],
+      [
+        ['a', plan],
+        ['b', plan],
+      ],
+    ),
+    '0.32 USD (partial) went into 1 of 2 changes without a criterion (cost unknown for 1).',
+  );
+  assert.equal(
+    said([row('a', 'checked', '0.32')], [['a', plan]]),
+    '0.32 USD went into 1 change without a criterion.',
+  );
+  // Earlier changes, from before the first proof.
+  assert.match(
+    said([row('1', 'checked', '0.40', unpriced), row('2', 'checked', '0.20')], []),
+    /: 0\.30 USD \(partial\) over 2 changes\.$/u,
   );
 });
