@@ -1762,6 +1762,42 @@ test('spaces, file kinds, weak literals, printed wrappers, placeholders and bloc
   );
 });
 
+test('reports between comments count only the code and keep measured values', async (t) => {
+  const repo = toyRepository(t, {
+    'cart.ts': [
+      '/* amount */ print("total=5"); /* euros */',
+      '/* print("amount=5") */ print("amount=" + total); /* euros */',
+      '/* example: print("sample=5") */',
+      '/* one */ /* print("two=5") */',
+      '/* one */ assert.equal(actual, "check=5"); /* print("after=5") */',
+      'const open = "\\("; print("price=5");',
+      'const group = "\\("; print("unit=" + result);',
+    ].join('\n'),
+  });
+  writeFileSync(
+    join(repo.repository, 'legacy.ts'),
+    Buffer.from('/* print("note=5") */ print("paid=5", "réglé"); /* done */\n', 'latin1'),
+  );
+  const head = repo.commit({});
+  for (const id of ['total', 'price', 'paid'])
+    assert.equal(await verify.reportsFixedValue(repo, head, id, '5'), true, id);
+  for (const id of ['amount', 'sample', 'two', 'check', 'after', 'unit', 'note'])
+    assert.equal(await verify.reportsFixedValue(repo, head, id, '5'), false, id);
+});
+
+test('a percent format with a variable outweighs an assertion of the expected output', async (t) => {
+  const repo = toyRepository(t, {
+    'bill.py': "assert actual == 'total=5\\n'\nline = 'total=%s' % result\n",
+    'Bill.java':
+      'assertEquals("cost=5\\n", actual);\nString line = String.format("cost=%s", result);\n',
+    'literal.py': "print('amount=5')\nexample = 'amount=%s'\n",
+  });
+  const head = repo.run('rev-parse', 'HEAD');
+  for (const id of ['total', 'cost'])
+    assert.equal(await verify.reportsFixedValue(repo, head, id, '5'), false, id);
+  assert.equal(await verify.reportsFixedValue(repo, head, 'amount', '5'), true);
+});
+
 test('a Latin-1 line cannot hide a literal report in another file', async (t) => {
   const repo = toyRepository(t, { 'test.py': 'record_property("total", "107.70")\n' });
   for (const [file, text] of [

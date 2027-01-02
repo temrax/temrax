@@ -307,7 +307,7 @@ const quotes = ["'", '"', '`'] as const;
 const writing = /TEMRAX_PROOF|append|write|\bf?puts?\b|put_contents|print|\becho\b|<<|\.test\(/iu;
 const interpPrefix = /(?:^|[^\w$])(?:[rR]?[fF]|[fF][rR]|[@$]\$|\$@?|[sS])$/u;
 const quotedString =
-  /(['"`])((?:[$#]\{(?:\s*"(?:\\.|[^"\\])*"\s*|\s*'(?:\\.|[^'\\])*'\s*|[^}"'`;,\r\n]*)\}|\{\s*'(?:\\.|[^'\\])*'\s*\}|\\\([^)\r\n]*\)|\\(?:[\s\S]|$)|(?!\1)[^\\])*)(\1|$)/gu;
+  /(['"`])((?:[$#]\{(?:\s*"(?:\\.|[^"\\])*"\s*|\s*'(?:\\.|[^'\\])*'\s*|[^}"'`;,\r\n]*)\}|\{\s*'(?:\\.|[^'\\])*'\s*\}|\\\((?:\s*"(?:\\.|[^"\\])*"\s*|[^)"'\r\n]*)\)|\\(?:[\s\S]|$)|(?!\1)[^\\])*)(\1|$)/gu;
 const trimSpaces = (value: string) => value.replace(/^ +| +$/gu, '');
 const skipFile = (file: string, line: string) =>
   (/\.(?:md|mdx|rst|adoc|txt|csv|snap)$/iu.test(file) && !/(?:^|\/)CMakeLists\.txt$/u.test(file)) ||
@@ -418,7 +418,13 @@ function* literalReports(line: string, name: string, expect: string, bare: boole
             : same && endsValue(tail);
         const computed =
           !ok && (val === '' ? joinedOperand(tail) !== null : /\{[^{}]*\}|\\\(|\$\w/u.test(val));
-        yield [ok, endsLine || hasWord || computed] as const;
+        // A format alone could be an example. A variable supplies the reported value here.
+        const formatted =
+          /^%[sdf]$/u.test(val) &&
+          (/^\s*%\s*[a-z_]\w*\s*$/iu.test(tail) ||
+            (/\bString\.format\(\s*$/u.test(line.slice(0, match.index)) &&
+              /^\s*,\s*[a-z_]\w*\s*\)/iu.test(tail)));
+        yield [ok && !formatted, endsLine || hasWord || computed || formatted] as const;
       }
       start = end.index + end[0].length;
     }
@@ -433,9 +439,24 @@ function* reportLines(data: Buffer, commit: string) {
     if (sep < 0 || lf < 0) return;
     const file = data.toString('latin1', start + commit.length + 1, sep);
     for (const row of data.toString('latin1', sep + 1, lf).split('\r')) {
-      if (skipFile(file, row) || /^\s*(?:\/\/|#|\*(?:\s|\/|$)|\/\*.*\*\/\s*$)/u.test(row)) continue;
-      const bytes = Buffer.from(row, 'latin1');
-      yield isUtf8(bytes) ? bytes.toString('utf8') : row;
+      if (skipFile(file, row)) continue;
+      let code = row;
+      if (/^\s*\/\*.*\*\/\s*$/u.test(row)) {
+        // Two separate notes may bracket a report. Keep only a clear writing position
+        // between them, never a quoted example in either note or a bare assertion.
+        const start = row.indexOf('*/') + 2;
+        const end = row.indexOf('/*', start);
+        if (end < 0 || row.indexOf('*/', end) !== row.lastIndexOf('*/')) continue;
+        code = row.slice(start, end);
+        if (
+          !writing.test(code) &&
+          !/\b(?:Attr|publishEntry|record_property|annotate)\s*\(/u.test(code)
+        )
+          continue;
+      }
+      if (/^\s*(?:\/\/|#|\*(?:\s|\/|$))/u.test(code)) continue;
+      const bytes = Buffer.from(code, 'latin1');
+      yield isUtf8(bytes) ? bytes.toString('utf8') : code;
     }
     start = lf + 1;
   }
