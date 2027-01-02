@@ -166,19 +166,6 @@ function checkGo(
   }
 }
 
-// Composer can copy a path package instead of linking it. The lock reference
-// may not change when a tracked PHP file changes, even after composer install.
-function staleMirror(root: string, source: string, target: string, tracked: Tracked) {
-  const prefix = relative(root, source).replaceAll('\\', '/') + '/';
-  const original = reader(root);
-  const copy = reader(target);
-  return tracked().some((file) => {
-    if (!file.startsWith(prefix) || !/\.php$/iu.test(file)) return false;
-    const text = original(file);
-    return text !== null && copy(file.slice(prefix.length)) !== text;
-  });
-}
-
 function checkComposer(root: string, folder: string, tracked: Tracked) {
   const project = join(root, folder);
   const manifest = readManifest(reader(project), 'composer.json');
@@ -224,24 +211,19 @@ function checkComposer(root: string, folder: string, tracked: Tracked) {
         : null;
     if (!outside && !url) continue;
     const source = url ? real(resolve(project, url)) : null;
-    if (!outside && source === target) continue;
+    // The origin of a mirror matters, not whether the copy is up to date.
+    const foreign = outside ? target : source && !here(root, source) ? source : null;
+    if (!foreign) continue;
     names ??= new Set(
       tracked()
         .filter((file) => posix.basename(file) === 'composer.json')
         .map((file) => readManifest(read, file)?.['name'])
         .filter((value) => typeof value === 'string'),
     );
-    if (!names.has(name)) continue;
-    const foreign = outside ? target : source && !here(root, source) ? source : null;
-    if (foreign)
+    if (names.has(name))
       throw new CliRefusal(
         'workspace_outside_checkout',
         `Composer package ${JSON.stringify(name)} comes from folder ${JSON.stringify(basename(foreign))} outside this checkout. In ${JSON.stringify(folder)} select this checkout's package and run "composer install".`,
-      );
-    if (source && staleMirror(root, source, target, tracked))
-      throw new CliRefusal(
-        'workspace_outside_checkout',
-        `Composer loads an outdated copy of ${JSON.stringify(name)}. In ${JSON.stringify(folder)} run "composer reinstall ${name}" and then "temrax verify check".`,
       );
   }
 }

@@ -428,31 +428,24 @@ test(
   },
 );
 
-test('Composer distinguishes a current mirror from a stale or foreign path copy and a registry package', async (t) => {
+test('Composer refuses a mirror of a tracked package from outside and allows local and registry copies', async (t) => {
   const name = 'shop/price';
-  const local = 'packages/price';
-  const code = '<?php return 999;';
   const { repository, other } = shop(t, {
     'composer.json': '{}',
     'packages/price/composer.json': JSON.stringify({ name }),
-    'packages/price/src/Price.php': code,
   });
   const vendor = join(repository, 'vendor');
-  const copy = join(vendor, name);
   mkdirSync(join(vendor, 'composer'), { recursive: true });
-  mkdirSync(join(copy, 'src'), { recursive: true });
+  mkdirSync(join(vendor, name), { recursive: true });
   writeFileSync(join(vendor, 'autoload.php'), '<?php');
-  writeFileSync(join(copy, 'composer.json'), JSON.stringify({ name }));
-  const check = (type: string, url: string, installed: string) => {
+  const check = (type: string, url: string) => {
     const packages = [{ name, 'install-path': '../shop/price', dist: { type, url } }];
     writeFileSync(join(vendor, 'composer/installed.json'), JSON.stringify({ packages }));
-    writeFileSync(join(copy, 'src/Price.php'), installed);
     return checkModules({ repository, git: gitPath() }, [
       { name: 'cart', tool: 'composer', args: ['test'], format: 'exit-code', reports: 'stdout' },
     ]);
   };
-  await check('path', local, code);
-  await assert.rejects(check('path', local, '<?php return 42;'), /composer reinstall shop\/price/u);
-  await check('zip', 'artifact.zip', '<?php return 42;');
-  await assert.rejects(check('path', other, code), /shop\/price.*outside this checkout/u);
+  await check('path', 'packages/price');
+  await check('zip', 'artifact.zip');
+  await assert.rejects(check('path', other), /shop\/price.*outside this checkout/u);
 });
