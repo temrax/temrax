@@ -221,7 +221,8 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   `COVERAGE_FILE` outside the checkout.
 - **Python virtual environments inside the checkout.** Verification accepts an in-project Python
   virtual environment (such as `.venv/` or `venv/`) under six terms: (1) regular non-symlink
-  folders with nothing tracked in Git HEAD or the index (`python_env_tracked`), (2) ignored by a
+  folders inside the checkout with nothing tracked in Git HEAD or the index (`python_env_tracked`;
+  a checkout below a linked parent folder is still accepted), (2) ignored by a
   committed project `.gitignore` — not an uncommitted `.gitignore`, personal excludes, or a
   self-hiding `.venv/.gitignore` alone (`python_env_unignored`), (3) a regular `pyvenv.cfg` whose
   `home` resolves strictly outside the
