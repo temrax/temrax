@@ -77,7 +77,7 @@ Copy a message or number the user gave exactly as written. Never report the expe
     'temrax image check --image <file> [--image <file> ...] --expect <text|@file> [--before <file>] [--repository <dir>] [--base <commit>] [--route api-first|subscription-only] [--codex <file>] [--codex-home <dir>]\nCheck visual claims without a pull request.',
   keys: 'temrax keys [--json] [--repository <dir>]\nShow for each vendor whether an API key is set, where it comes from and which agents use it.\n\ntemrax keys set <anthropic|google|openai> [--no-check] [--repository <dir>]\nAsk for the key in this terminal without showing it, ask the vendor whether it works and store it\nin ~/.temrax/keys.env. --no-check stores it without asking the vendor.\n\ntemrax keys remove <anthropic|google|openai> [--repository <dir>]\nTake the key out of ~/.temrax/keys.env.',
   route:
-    'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
+    'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. The first profile of the role runs, with one fallback of its provider;\n--profile <id> runs exactly that one. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
     'temrax doctor [--git <file>] [--config-dir <dir>] [--probe-profiles] [options]\nCheck the launcher, configured clients, WSL and slot state. Supply client settings for profile probes.',
   observe:

@@ -944,7 +944,7 @@ A key alone changes no payment. Choose `--pay api` with `temrax agents apply` or
 ```text
 temrax route --repository <dir> --base <commit> --candidate <commit> --role <role>
              --prompt-file <file> --result <new file> [--answer <new file>]
-             [--probe-record <new file>] [--read-confinement strict|non-strict]
+             [--profile <id>] [--probe-record <new file>] [--read-confinement strict|non-strict]
              [--operation review|role] [--route api-first|subscription-only]
              [--config-dir <dir>] [--caller-provider <provider>] [--git <file>]
              [--claude <file>] [--codex <file>] [--agy <file>] [--codex-home <dir>] [--launcher native|wsl]
@@ -958,8 +958,11 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    base commit. Without that release, `route` sends nothing, even if the installation, candidate
    or working tree grants permission. `--route` overrides the route for this run. Invalid job
    settings cause exit 3 (`config_refused`, with the loader's code and layer).
-2. **Profiles** are the configuration's assignment for `--role`; the first is the primary, a second
-   the fallback of the same provider.
+2. **Profiles** are the configuration's assignment for `--role`. The first is the primary and the
+   next one of the same provider is its fallback. `--profile <id>` runs exactly that profile of the
+   role, without a fallback; a name the role does not list is refused (`profile_not_eligible`)
+   before any job. One call never moves to another provider. The answer names the profiles of the
+   role that this job did not take as `otherProfiles`, also when the job is blocked.
 3. **Git objects** of both commits are read through the supervisor (job directory `git`): a small
    Node program streams Git tree metadata and fetches only the selected blobs (`cat-file --batch`)
    with global and system configuration, replacement refs and lazy fetching off, avoiding

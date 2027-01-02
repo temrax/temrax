@@ -172,7 +172,7 @@ import {
   utf8File,
 } from './review-input.ts';
 import { checkOutputFiles, keeperFor, writeJobRecordOf } from './route.ts';
-import { readConfinement, requireReadRole } from './route-release.ts';
+import { defaultProfiles, readConfinement, requireReadRole } from './route-release.ts';
 import {
   CLIENT_OPTIONS,
   WSL_OPTIONS,
@@ -1931,10 +1931,7 @@ export function jobProfiles(
     if (!chosen) ineligible();
     return [chosen.profile];
   }
-  const [first, ...rest] = eligible.map((entry) => entry.profile);
-  if (first === undefined) return [];
-  const fallback = rest.find((profile) => profile.provider === first.provider);
-  return fallback === undefined ? [first] : [first, fallback];
+  return defaultProfiles(eligible.map((entry) => entry.profile));
 }
 
 // The result and the answer; it answers the result's text, which the job record's digest names.

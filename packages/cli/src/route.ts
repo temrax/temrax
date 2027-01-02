@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { verifyEnforcing } from './enforcing.ts';
-import { factsBlock, reviewFacts } from './review-input.ts';
+import { factsBlock, identifier, reviewFacts } from './review-input.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { ConfigSource, ReadConfinement } from '@temrax/core/config';
@@ -24,7 +24,12 @@ import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import { readConfinement, requireReadRole, routeJobConfig } from './route-release.ts';
+import {
+  defaultProfiles,
+  readConfinement,
+  requireReadRole,
+  routeJobConfig,
+} from './route-release.ts';
 import { clientsFor } from './clients.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import { workControl } from './work-control.ts';
@@ -47,6 +52,7 @@ export const ROUTE_OPTIONS = {
   '--candidate': 'value',
   '--operation': 'value',
   '--role': 'value',
+  '--profile': 'value',
   '--prompt-file': 'value',
   '--result': 'value',
   '--answer': 'value',
@@ -73,6 +79,7 @@ interface RouteRequest {
   readonly base: string;
   readonly candidate: string;
   readonly role: string;
+  readonly profile: string | null;
   readonly prompt: string;
   readonly resultFile: string;
   readonly answerFile: string | null;
@@ -105,6 +112,7 @@ function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
   const route = options.value('--route');
   if (route !== undefined && !(ROUTES as readonly string[]).includes(route))
     throw new CliRefusal('invalid_option', `option --route takes one of ${ROUTES.join(', ')}`);
+  const profile = options.value('--profile');
   const caller = options.value('--caller-provider');
   if (caller !== undefined && !PROVIDER.test(caller))
     throw new CliRefusal('invalid_option', 'option --caller-provider takes a provider name');
@@ -114,6 +122,7 @@ function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
     base: objectIdOption(options, '--base'),
     candidate: objectIdOption(options, '--candidate'),
     role: requiredValue(options, '--role'),
+    profile: profile === undefined ? null : identifier(profile, '--profile'),
     prompt,
     resultFile,
     answerFile,
@@ -201,11 +210,21 @@ async function routeConfig(request: RouteRequest) {
   }
 }
 
-function assignedProfiles(config: JobConfig, role: string): ModelProfile[] {
+// The profiles of this job and the others of the role. `--profile` runs exactly one of the role.
+function assignedProfiles(config: JobConfig, role: string, selected: string | null) {
   const assignment = config.router.assignments.find((entry) => entry.role === role);
   if (!assignment)
     throw new CliRefusal('role_unassigned', `the configuration assigns no profiles to ${role}`);
-  return assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
+  const listed = assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
+  const profiles =
+    selected === null ? defaultProfiles(listed) : listed.filter(({ id }) => id === selected);
+  if (selected !== null && profiles.length === 0)
+    throw new CliRefusal(
+      'profile_not_eligible',
+      `role ${role} has no profile ${selected}; it lists ${assignment.profiles.join(', ')}`,
+    );
+  const others = assignment.profiles.filter((id) => !profiles.some((profile) => profile.id === id));
+  return { profiles, others };
 }
 
 function summary(
@@ -217,6 +236,7 @@ function summary(
   probeExceptions: readonly ProbeException[],
   deny: DenyEvidence,
   message: string | null,
+  otherProfiles: readonly string[],
 ) {
   return {
     command: 'route',
@@ -226,6 +246,8 @@ function summary(
     ...(result.status === 'blocked' ? { cause: result.cause } : {}),
     // The router's message for a job it refused before any call, such as the missing key.
     ...(message === null ? {} : { message }),
+    // What the role lists besides this job's profiles, for another call with --profile.
+    ...(otherProfiles.length === 0 ? {} : { otherProfiles }),
     ...(result.status === 'finished' && result.operation === 'review'
       ? { verdictLine: result.verdictLine, findings: result.findings }
       : {}),
@@ -250,7 +272,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   const request = routeRequest(host, options);
   const settings = clientsFor(host, request.repository, clientSettings(host, options));
   const { config, project } = await routeConfig(request);
-  const profiles = assignedProfiles(config, request.role);
+  const { profiles, others } = assignedProfiles(config, request.role, request.profile);
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
   mkdirSync(places.checkouts, { recursive: true });
@@ -334,6 +356,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
         probeExceptions,
         deny,
         message,
+        others,
       ),
     }),
   );

@@ -1,5 +1,6 @@
 import { workSettings, type EffectiveConfig, type ReadConfinement } from '@temrax/core/config';
 import { providerDataOf } from '@temrax/router';
+import type { ModelProfile } from '@temrax/router';
 import { checkConfiguredSecrets, compileSecretPatterns } from '@temrax/schema/config';
 import type { JobConfig } from './job-run.ts';
 import { CliRefusal } from './outcome.ts';
@@ -8,6 +9,15 @@ import { CliRefusal } from './outcome.ts';
 export function requireReadRole(config: EffectiveConfig, role: string): void {
   if (workSettings(config).roles.includes(role))
     throw new CliRefusal('role_unassigned', 'this role is reserved for work');
+}
+
+// One call stays with one provider: the first profile runs, and the next one of its provider is
+// its fallback. A list with further providers is a choice for other calls.
+export function defaultProfiles(listed: readonly ModelProfile[]): ModelProfile[] {
+  const [first, ...rest] = listed;
+  if (first === undefined) return [];
+  const fallback = rest.find((profile) => profile.provider === first.provider);
+  return fallback === undefined ? [first] : [first, fallback];
 }
 
 // Both inputs have passed their versioned readers. Take the installation settings by name so
