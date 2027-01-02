@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitEnvironment, gitSettings, resolveCommit } from '@temrax/verify';
+import { windowsGitStartDenied } from './mac-advice.ts';
 import { shellWord } from './shell-word.ts';
 
 const COMMIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -17,52 +18,48 @@ export interface MissingOriginDiagnosis {
   readonly branch: string | null;
 }
 
-function readGit(repository: string, git: string, ...args: string[]): string {
-  const { status, stdout } = spawnSync(git, [...gitSettings, ...args], {
-    cwd: repository,
-    env: gitEnvironment(),
-    windowsHide: true,
-  });
-  return status === 0 && isUtf8(stdout) ? stdout.toString('utf8').replace(/\r?\n$/u, '') : '';
+function gitReader(repository: string, git: string, onDenied?: () => void) {
+  return (...args: string[]): string => {
+    const { status, stdout, error } = spawnSync(git, [...gitSettings, ...args], {
+      cwd: repository,
+      env: gitEnvironment(),
+      windowsHide: true,
+    });
+    if (status === null && windowsGitStartDenied(process.platform, error)) onDenied?.();
+    return status === 0 && isUtf8(stdout) ? stdout.toString('utf8').replace(/\r?\n$/u, '') : '';
+  };
 }
 
 /** Resolve the exact local target of origin/HEAD without guessing a branch or fetching. */
-export async function originDefault(repository: string, git: string) {
-  const ref = readGit(repository, git, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
+export async function originDefault(repository: string, git: string, onDenied?: () => void) {
+  const readGit = gitReader(repository, git, onDenied);
+  const ref = readGit('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
   if (!ref.startsWith('refs/remotes/origin/') || /[\0\r\n]/u.test(ref)) return null;
   // A missing remote ref must not resolve to a local branch with the same spelling.
-  const object = readGit(repository, git, 'show-ref', '--verify', '--hash', ref);
+  const object = readGit('show-ref', '--verify', '--hash', ref);
   if (!COMMIT_HASH.test(object)) return null;
   const commit = await resolveCommit({ repository, git }, object);
   return commit === null ? null : { ref, commit };
 }
 
 /** Classify why a checkout has no resolvable origin default branch, using read-only Git plumbing. */
-export function diagnoseMissingOrigin(repository: string, git: string): MissingOriginDiagnosis {
+export function diagnoseMissingOrigin(
+  repository: string,
+  git: string,
+  onDenied?: () => void,
+): MissingOriginDiagnosis {
+  const readGit = gitReader(repository, git, onDenied);
   const hasConfig =
     lstatSync(join(repository, 'temrax.config.json'), { throwIfNoEntry: false })?.isFile() ?? false;
-  if (readGit(repository, git, 'rev-parse', '--is-inside-work-tree') !== 'true')
+  if (readGit('rev-parse', '--is-inside-work-tree') !== 'true')
     return { kind: 'unknown_default_branch', hasConfig, hasOrigin: true, branch: null };
-  const rawBranch = readGit(repository, git, 'symbolic-ref', '--quiet', '--short', 'HEAD');
+  const rawBranch = readGit('symbolic-ref', '--quiet', '--short', 'HEAD');
   const branch = rawBranch && shellWord(rawBranch) !== null ? rawBranch : null;
-  const originUrl = readGit(
-    repository,
-    git,
-    'config',
-    '--no-includes',
-    '--get-all',
-    'remote.origin.url',
-  ).trim();
+  const originUrl = readGit('config', '--no-includes', '--get-all', 'remote.origin.url').trim();
   const hasOrigin = originUrl.length > 0;
-  const head = readGit(repository, git, 'rev-parse', '--verify', '--quiet', 'HEAD');
+  const head = readGit('rev-parse', '--verify', '--quiet', 'HEAD');
   if (!COMMIT_HASH.test(head)) return { kind: 'no_commits', hasConfig, hasOrigin, branch };
-  const originRefs = readGit(
-    repository,
-    git,
-    'for-each-ref',
-    '--count=1',
-    'refs/remotes/origin',
-  ).trim();
+  const originRefs = readGit('for-each-ref', '--count=1', 'refs/remotes/origin').trim();
   if (!hasOrigin && originRefs.length === 0)
     return { kind: 'no_origin', hasConfig, hasOrigin: false, branch };
   if (hasOrigin && originRefs.length === 0)

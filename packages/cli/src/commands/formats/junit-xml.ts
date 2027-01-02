@@ -3,7 +3,12 @@
 // everything else and counts the cases itself. Whatever could hide a failure makes the file
 // unreadable. The strict reader of the Node and Python runners is another one.
 import { junitOutcome } from '@temrax/schema/junit';
-import { failureMessage, parentCancellation } from '../failure-text.ts';
+import {
+  failureMessage,
+  lastLinesBounded,
+  parentCancellation,
+  sanitizeLines,
+} from '../failure-text.ts';
 import { reportFormat, UnreadableReport, type ReportCase, type ReportReader } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
@@ -45,7 +50,33 @@ function total(suite: XmlElement, name: string): number {
   return Number(text);
 }
 
+// CTest puts the diagnostic in the test's output, often after a long setup log.
+// Clean the whole output before choosing lines, including any withheld block.
+function ctestMessage(element: XmlElement, status: string): string | null {
+  const log = element.children.find((child) => child.name === 'system-out');
+  if (!log?.text) return status || null;
+  let output = log.text;
+  if (log.lastLineCut) {
+    const end = Math.max(output.lastIndexOf('\n'), output.lastIndexOf('\r'));
+    output = output.slice(0, end + 1) + '[withheld]';
+  }
+  // CTest spells out ESC because XML cannot carry it. Use the shared ANSI cleaner.
+  output = output.replaceAll('[NON-XML-CHAR-0x1B]', '\x1b');
+  const lines = sanitizeLines(output);
+  const at = lines.findIndex((line) =>
+    /(?:^|:|\[)\s*(?:failure|error|fatal|assert(?:ion)?|expected|exception)\b/iu.test(line),
+  );
+  const prefix = status && status !== 'Failed' ? status + '\n' : '';
+  // Keep the end within the 400 characters available even with twenty failed tests.
+  const excerpt =
+    at < 0
+      ? lastLinesBounded(Buffer.from(output), 15, 400 - prefix.length)
+      : lines.slice(at).join('\n');
+  return excerpt ? prefix + excerpt : status || null;
+}
+
 function failureMessageOf(element: XmlElement): string | null {
+  let ctestStatus: string | undefined;
   for (const mark of ['failure', 'error', 'rerunFailure', 'rerunError']) {
     for (const child of element.children) {
       if (child.name !== mark) continue;
@@ -55,6 +86,15 @@ function failureMessageOf(element: XmlElement): string | null {
       if (mark === 'failure' && child.attributes.get('type') === 'cancelledByParent')
         return parentCancellation(failureMessage(messageAttr, body));
       if (body) return failureMessage(messageAttr, body);
+      if (
+        mark === 'failure' &&
+        element.attributes.get('status') === 'fail' &&
+        !typeAttr &&
+        /^(?:Failed|Subprocess aborted|SEGFAULT|Timeout)?$/u.test(messageAttr)
+      ) {
+        ctestStatus ||= messageAttr;
+        continue;
+      }
       if (messageAttr) {
         return typeAttr && !messageAttr.includes(typeAttr)
           ? `${typeAttr}: ${messageAttr}`
@@ -64,7 +104,8 @@ function failureMessageOf(element: XmlElement): string | null {
     }
   }
   const attrFailure = element.attributes.get('failure')?.trim();
-  return attrFailure ? attrFailure : null;
+  if (attrFailure) return attrFailure;
+  return ctestStatus === undefined ? null : ctestMessage(element, ctestStatus);
 }
 
 function caseOf(

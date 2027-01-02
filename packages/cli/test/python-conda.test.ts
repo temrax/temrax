@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { dropLive, inCommand } from '@temrax/core';
+import { ownsCondaFolder } from '../src/conda.ts';
 import { resolveConfiguredCommand } from '../src/commands/profile.ts';
 import { toolFindings } from '../src/doctor.ts';
 import { resolvePythonEnvironment } from '../src/python-env.ts';
@@ -45,13 +46,14 @@ function fixture(t: TestContext, platform: NodeJS.Platform = process.platform) {
       child,
       'execFileSync',
       (file: string, _args: string[], options: { timeout: number }) => {
-        assert.match(file, /powershell\.exe$/iu);
+        if (/whoami\.exe$/iu.test(file)) return '"HOST\\user","S-1-5-21-1-2-3-1001"\r\n';
+        assert.match(file, /(?:cscript|powershell)\.exe$/iu);
         timeouts.push(options.timeout);
         const answer = next ?? owned;
         next = undefined;
         if (answer === 'unavailable') throw Object.assign(new Error(prefix), { code: 'ENOENT' });
         if (answer === 'timeout') throw Object.assign(new Error(prefix), { code: 'ETIMEDOUT' });
-        return answer ? 'True' : 'False';
+        return answer ? 'True\r\n' : 'False\r\n';
       },
     );
     syncBuiltinESMExports();
@@ -243,8 +245,13 @@ test(
     });
     ownership('unavailable', true);
     await inCommand(async () => {
-      assert.throws(() => select(), /folder you own/);
-      assert.equal(timeouts.length, 5);
+      assert.equal(select().executable, python);
+      assert.equal(timeouts.length, 6);
+    });
+    ownership('unavailable', 'unavailable');
+    await inCommand(async () => {
+      assert.throws(() => select(), /Windows did not report the folder owner/u);
+      assert.equal(timeouts.length, 8);
     });
   },
 );
@@ -278,3 +285,100 @@ test('Conda accepts a local version link but refuses a link into the checkout', 
   assert.throws(() => select(), { code: 'missing_python' });
   assert.throws(() => configured(), { code: 'missing_python' });
 });
+
+test(
+  'Windows cscript owner check accepts own folder and refuses Administrator, foreign and unreadable folders',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'conda-real-owner-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const own = join(root, 'own env äöü');
+    mkdirSync(own);
+    const systemRoot = process.env['SystemRoot'] ?? 'C:\\Windows';
+    assert.equal(ownsCondaFolder(own), true);
+    assert.equal(ownsCondaFolder(systemRoot), false);
+    assert.equal(ownsCondaFolder(process.env['ProgramData'] ?? 'C:\\ProgramData'), false);
+    const unreadable = join(systemRoot.slice(0, 3), 'System Volume Information');
+    let unreadableResult: ReturnType<typeof ownsCondaFolder> | 'skipped' = 'skipped';
+    try {
+      unreadableResult = ownsCondaFolder(unreadable);
+    } catch {
+      // System Volume Information may reject stat/realpath with EPERM or be absent.
+    }
+    if (unreadableResult !== 'skipped') assert.notEqual(unreadableResult, true);
+  },
+);
+
+test(
+  'Windows falls back once to PowerShell when cscript or whoami is blocked, and reports unavailable if both fail',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'conda-fallback-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const repository = join(root, 'project');
+    mkdirSync(repository);
+    const prefix = join(root, 'trial');
+    const python = executable(join(prefix, 'python.exe'));
+    installFixturePytest(prefix, 'win32');
+    const calls: string[] = [];
+    let cscriptMode: 'eacces' | 'wsh-disabled' | 'false' = 'eacces';
+    let psMode: 'true' | 'false' | 'eacces' = 'true';
+    t.mock.method(child, 'execFileSync', (file: string) => {
+      if (/whoami\.exe$/iu.test(file)) {
+        calls.push('whoami');
+        return '"HOST\\user","S-1-5-21-1-2-3-1001"\r\n';
+      }
+      if (/cscript\.exe$/iu.test(file)) {
+        calls.push('cscript');
+        if (cscriptMode === 'eacces') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        if (cscriptMode === 'wsh-disabled')
+          return 'Windows Script Host access is disabled on this machine.\r\n';
+        return 'False\r\n';
+      }
+      if (/powershell\.exe$/iu.test(file)) {
+        calls.push('powershell');
+        if (psMode === 'eacces') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return psMode === 'true' ? 'True\r\n' : 'False\r\n';
+      }
+      throw new Error('unexpected executable: ' + file);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    const select = () =>
+      resolvePythonEnvironment(
+        { repository, git: '' },
+        { CONDA_PREFIX: prefix, CONDA_DEFAULT_ENV: 'trial', PATH: '' },
+        'win32',
+      );
+
+    // 1. Blocked cscript (EACCES) falls back once to PowerShell and selects owned Conda.
+    cscriptMode = 'eacces';
+    psMode = 'true';
+    assert.equal(select().executable, python);
+    assert.deepEqual(calls, ['whoami', 'cscript', 'powershell']);
+
+    // 2. WSH disabled text on stdout falls back to PowerShell; foreign owner stays refused.
+    calls.length = 0;
+    cscriptMode = 'wsh-disabled';
+    psMode = 'false';
+    assert.throws(() => select(), /folder you own/u);
+    assert.deepEqual(calls, ['whoami', 'cscript', 'powershell']);
+
+    // 3. Definite False from cscript never calls PowerShell.
+    calls.length = 0;
+    cscriptMode = 'false';
+    psMode = 'true';
+    assert.throws(() => select(), /folder you own/u);
+    assert.deepEqual(calls, ['whoami', 'cscript']);
+
+    // 4. Both cscript and PowerShell blocked -> clear owner-unreported message, never selected.
+    calls.length = 0;
+    cscriptMode = 'eacces';
+    psMode = 'eacces';
+    assert.throws(() => select(), /Windows did not report the folder owner/u);
+    assert.deepEqual(calls, ['whoami', 'cscript', 'powershell']);
+  },
+);
