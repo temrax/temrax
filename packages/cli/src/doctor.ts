@@ -61,7 +61,7 @@ import { programOnPath } from './commands/profile.ts';
 import { createInitPythonLookup, pythonToolKind } from './python-init-note.ts';
 import { runsPytest } from './python-env.ts';
 import { commandsOf } from './commands/settings.ts';
-import { instructionFile, procedureState } from './init.ts';
+import { earlierProjectTextsNotice, instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
 import type { Host } from './host.ts';
 import { otherOrigin } from '@temrax/observer';
@@ -1194,6 +1194,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         : [
             'Cannot reach GitHub over the network because the network proxy requires authentication (HTTP 407). Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY) and try again.',
           ];
+    const procedure = readProcedure(host.platform, projectDir);
+    const earlierTexts = earlierProjectTextsNotice(projectDir, procedure);
     const operatorSteps = [
       ...steps,
       ...(issue ? [issue.message] : []),
@@ -1204,11 +1206,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         ({ command, tool }) =>
           `Test command "${command}" in temrax.config.json needs "${tool}", which was not found on PATH outside the checkout. Install "${tool}" and make sure that PATH names its folder.`,
       ),
+      ...(earlierTexts ? [earlierTexts] : []),
     ];
     const report: DoctorReport = {
       command: 'doctor',
       ...issue,
-      procedure: readProcedure(host.platform, projectDir),
+      procedure,
       exit,
       host: { platform: host.platform, arch: process.arch, node: process.version },
       places: {

@@ -171,7 +171,7 @@ export function lastLinesBounded(
   return reversed.reverse().join('\n');
 }
 
-function cleanName(name: string): string {
+export function cleanName(name: string): string {
   const stripped = stripControlSequences(name).replaceAll('\n', ' ').trim();
   const safe = hasFixedSecret([stripped]) || hasFixedSecret([name]) ? '[withheld]' : stripped;
   return safe.length > MAX_TEST_NAME_CHARS ? `${safe.slice(0, MAX_TEST_NAME_CHARS)}…` : safe;

@@ -3,7 +3,7 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
-## Known limits of 1.6.4
+## Known limits
 
 - **Git hosts.** One user can deliver directly on other supported HTTPS or SSH Git hosts.
   The GitHub integration supports `github.com` and, for one user, `*.ghe.com` and
@@ -134,7 +134,12 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   folders under `notRun`, a failing command stops later commands, and a matching local run can be
   reused. Filters in the test tool's own settings can leave tests out that `notRun` does not name.
   It names a filter only where it stands directly in a tracked project file. Profiles, inherited
-  settings and variables are not resolved.
+  settings and variables are not resolved. A runner can also skip a file by default. For example,
+  Vitest's default file patterns miss `discount_test.ts`, and Go build constraints can exclude a
+  test file on the current platform.
+- **Naming your own test commands.** A [named command](../design/test-commands.md#setup) replaces
+  automatic setup. Compare the setup notice with what your commands actually run. Temrax can
+  name suites it found, but it cannot tell whether a script you supply runs them all.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
   [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
   (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
@@ -192,14 +197,15 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   `npm-run-all`. Yarn Berry Plug'n'Play (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators
   (`nx`, `yarn workspaces`), other runners (such as AVA, Karma or Cypress) and setups exceeding the
   64-command limit can stop setup. A separate unsupported suite can instead appear under `notRun`
-  while the supported tests are configured. Check where the package
-  manager is installed (see the exceptions above). Install the tools each selected command
-  needs, including browsers for browser tests. See
+  while the supported tests are configured. A script listed without a command of its own can
+  still run through another script. Check the calls in `package.json` before adding another run.
+  Check where the package manager is installed (see the exceptions above). Install the tools
+  each selected command needs, including browsers for browser tests. See
   [JavaScript and TypeScript](../technologies/javascript.md) and
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
   covers setup via `temrax init --team` and live verification via `temrax doctor` `team.check`.
-  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.6.4;
+  With `teamCheck`, open a pull request on GitHub. `temrax deliver` does not automate this workflow.
   `temrax init --team` can emit repository ID `0` if repository metadata is unreadable and does not
   preserve custom hand-formatting of `temrax.config.json`; `temrax doctor` `team.check` reports
   `unreadable` for non-admin members who cannot view bypass actors, flags an exception on any
@@ -221,10 +227,13 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   targets resolve outside the checkout (`python_env_invalid`), (5) activated via `VIRTUAL_ENV` or
   the sole `pyvenv.cfg` folder from checkout root down to the command folder
   (`python_env_ambiguous`), and (6) reported in `pythonEnvironment` in `verify run` and `deliver`
-  JSON output (including reused runs) and bound into the environment digest. A linked worktree
-  without its own virtual environment refuses with `missing_python`. External PEP 405 virtual
-  environments (`TEMRAX_PYTHON`, `VIRTUAL_ENV`, or `CONDA_PREFIX` outside the checkout) work
-  without `--copies`.
+  JSON output (including reused runs) and bound into the environment digest.
+  [Python selection](../technologies/python.md#plain-pip--venv-and-in-project-virtual-environments)
+  starts with `--python` or `TEMRAX_PYTHON`, then `VIRTUAL_ENV`. An external PEP 405 environment
+  works without `--copies`. Next Temrax looks for a project environment. If it finds several,
+  verification stops. If it finds none, it can use an active [Conda environment](../technologies/python.md#hatch-and-conda)
+  outside the checkout. A linked worktree can use an external environment. Without a selected
+  environment it stops with `missing_python` instead of using Python on `PATH`.
 
 ## Qualification
 
@@ -377,11 +386,14 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   origin and asks again after its own writes, after every command of the project and before a
   decision, a merge or a push. It does not notice a change that somebody with your rights makes
   and takes back between two of these moments, nor one in the Windows helper files after their check.
-- **What the clean-folder check misses.** Three cases stand outside the clean-folder check. An
-  untracked `.gitignore` file can ignore itself and whatever its rules match, and a folder ignored
-  as a whole is not looked into. A file or folder named `.git` inside a tracked folder is not seen.
+- **What the clean-folder check misses.** In a folder with tracked files, an untracked
+  `.gitignore` can ignore itself and whatever its rules match. A folder ignored as a whole is
+  not looked into. A file or folder named `.git` inside a tracked folder is not seen.
   On Windows, an untracked `.gitignore` file inside a folder whose name ends in a dot is not seen
   when a run checks whether existing untracked ignore files changed.
+- **Ignored files during verification.** On supported local Linux and macOS filesystems, a second
+  scan in the same run can reuse an ignored file's digest. This relies on the filesystem reporting
+  changes through file identity, mode, size or timestamps. Windows reads the file again.
 - Use trusted executables outside the checkout. Local callers can supply a Git
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation
@@ -463,6 +475,8 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   deadline or abort, leaving the caller waiting with the slot occupied. A disappearing Linux process
   can briefly make its record unreadable. On macOS, inspecting an interrupted generation during
   recovery can retire a live service and leave its end unconfirmed.
+- A single failed status check by the helper can leave the end of a running job unconfirmed.
+  Its slot stays reserved until Temrax can confirm that the job ended.
 - On Windows, [helper loss](windows-job-containment.md) can yield crash cleanup
   without a normal end receipt. A scanner holding a lock file can make slot state temporarily
   unreadable. Temrax retries publishing the helper for up to 5 s within the job deadline.
