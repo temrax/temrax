@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { join } from 'node:path';
 import { provisionHelper } from '../artifact.ts';
 import type { HelperArtifact, HelperBuilder } from '../artifact.ts';
+import { withoutCheckoutPath } from '../checkout-path.ts';
 import { callCause, classifyHelper } from '../helper.ts';
 import { linuxKeepers } from './linux-pins.ts';
 import { keeperSource } from './keeper-source.ts';
@@ -20,7 +21,7 @@ function compilerIdentity(): string {
   const result = spawnSync('cc', ['-v'], {
     encoding: 'utf8',
     timeout: 30000,
-    env: { ...process.env, LC_ALL: 'C' },
+    env: withoutCheckoutPath({ ...process.env, LC_ALL: 'C' }),
   });
   if (result.error !== undefined || result.status !== 0)
     throw classifyHelper(callCause('compiler', 'cc', result), since);
@@ -83,6 +84,7 @@ export const posixBuilder: HelperBuilder = {
     const since = Date.now();
     const result = spawnSync('cc', [...flags, '-o', output], {
       input: keeperSource,
+      env: withoutCheckoutPath(process.env),
       encoding: 'utf8',
       timeout: 30000,
     });

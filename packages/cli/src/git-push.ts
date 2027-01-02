@@ -15,7 +15,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { whileChanging } from '@temrax/core';
-import { disposableFolder } from '@temrax/supervisor/host';
+import { disposableFolder, withoutCheckoutPath } from '@temrax/supervisor/host';
 import { isBranchName } from '@temrax/vcs-github';
 import {
   commonDirectory,
@@ -383,7 +383,7 @@ export function parsePushOrigin(
 
 /**
  * Transport environment for isolated Git remote operations.
- * Strips every inherited `GIT_*` variable while preserving the user's HOME, PATH, SSH agent,
+ * Strips every inherited `GIT_*` variable while preserving the user's HOME, host tools, SSH agent,
  * proxy, and CA settings so user-level credential helpers and `~/.ssh/config` work without
  * interactive prompts or repository config.
  */
@@ -456,6 +456,7 @@ export function readUserSshCommand(
 export function pushTransportEnvironment(
   userEnvironment: Readonly<Record<string, string | undefined>>,
   protocol: PushProtocol,
+  repository?: string,
 ): NodeJS.ProcessEnv {
   const inherited = Object.fromEntries(
     Object.entries(userEnvironment).filter(([key]) => {
@@ -464,7 +465,7 @@ export function pushTransportEnvironment(
     }),
   );
   return {
-    ...inherited,
+    ...withoutCheckoutPath(inherited, repository),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: protocol,
     GIT_NO_REPLACE_OBJECTS: '1',
@@ -870,7 +871,7 @@ export async function inspectRemoteBranches(
   objectFormat: 'sha1' | 'sha256',
 ): Promise<RemoteBranchState> {
   const runner = host.gitPush?.(repo.git) ?? gitPushCommand(repo.git);
-  const env = pushTransportEnvironment(host.environment, origin.protocol);
+  const env = pushTransportEnvironment(host.environment, origin.protocol, repo.repository);
   const result = await withBareRoom(host, repo, objectFormat, (room) => {
     const sshCommand =
       origin.protocol === 'ssh'
@@ -957,7 +958,7 @@ export async function pushConditionally(
   if (!isBranchName(update.target) || !OBJECT_ID.test(update.base) || !OBJECT_ID.test(update.head))
     throw new CliRefusal('checkout_refused', 'Invalid remote target or commit identifier.');
   const runner = host.gitPush?.(repo.git) ?? gitPushCommand(repo.git);
-  const env = pushTransportEnvironment(host.environment, origin.protocol);
+  const env = pushTransportEnvironment(host.environment, origin.protocol, repo.repository);
   const objectFormat = update.head.length === 64 ? 'sha256' : 'sha1';
 
   return withBareRoom(host, repo, objectFormat, async (room) => {
