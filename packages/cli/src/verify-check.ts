@@ -363,11 +363,11 @@ function judgedRun(
   const res: CheckResult = { name, status: 'not_run', durationMs: ms, exit: a?.exit ?? c.exit };
   if (a?.problems.length) res.problems = a.problems;
   if (a?.output) res.output = a.output;
+  if (ended && a?.reasons) res.reasons = a.reasons;
   if (ended && ((cases?.failed ?? 0) > 0 || a?.failed.length)) {
     const w = a?.reasons?.length ? '"reasons"' : a?.reports?.length ? '"reports"' : '"output"';
     const where = a?.reasons?.length || a?.reports?.length || a?.output ? w : '"failed"';
     const gap = a?.problems?.length ? ' Incomplete reports (see "problems").' : '';
-    if (a?.reasons) res.reasons = a.reasons;
     if (a?.reports) res.reports = a.reports;
     const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
     const unbuilt = unbuiltPackage(repo, a?.reasons);
@@ -418,8 +418,10 @@ function preflightTarget(cmd: TestCommandConfig, err: vp.PlanStopped | CliRefusa
 function formatLine(e: CheckResult): string {
   if (e.status === 'passed')
     return `PASS    ${e.name}: ${e.cases?.passed ?? 0} passed${e.cases?.skipped ? `, ${e.cases.skipped} skipped` : ''}`;
-  if (e.status !== 'red') return `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
-  const head = `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`;
+  const head =
+    e.status === 'red'
+      ? `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`
+      : `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
   const ls = (e.reasons?.[0]?.reason ?? '').split(/\r?\n/u).filter((l) => l.trim());
   const strong = /\b(?:ECONNREFUSED|ENOENT|ModuleNotFoundError|ImportError)\b/iu;
   const re =
@@ -563,6 +565,7 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
       const ok = ended && Boolean(cases?.passed && !cases.failed);
       const ans = w?.answer({
         folder: x.outputDir,
+        setupCheck: true,
         passed: ok ? new Set([command.name]) : new Set(),
       }).commands?.[0];
       return judgeResult(

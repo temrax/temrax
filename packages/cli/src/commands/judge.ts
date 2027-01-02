@@ -139,6 +139,7 @@ export function judgeReports(
   read: (index: number) => Uint8Array | null,
   onFailure?: JudgedFailureSink,
   onFailedReport?: (reportIndex: number, bytes: Uint8Array) => void,
+  onUnreadableReport?: (bytes: Uint8Array) => void,
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
@@ -175,6 +176,7 @@ export function judgeReports(
     }
     const reading = readReport(reader, bytes, onFailure !== undefined);
     if (reading.outcome === 'unreadable') {
+      onUnreadableReport?.(bytes);
       problems.push(`The report "${path}" is unreadable: ${reading.problem}.`);
       return 0;
     }
