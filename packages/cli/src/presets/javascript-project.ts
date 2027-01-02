@@ -292,7 +292,7 @@ export function workspaceFolders(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
-  purpose: 'setup' | 'installation' = 'setup',
+  purpose: 'setup' | 'installation' | 'external' = 'setup',
 ): string[] | string {
   const patterns: string[] = [];
   const pnpmYaml = read('pnpm-workspace.yaml');
@@ -335,7 +335,8 @@ export function workspaceFolders(
   // Setup skips example projects. A declared member in one of them still
   // participates in Node's installed workspace, including brace patterns.
   function matcher(pattern: string) {
-    if (purpose === 'installation' && pattern.includes('{')) {
+    // Unlike the setup wildcard, a globstar must not consume a leading "..".
+    if (purpose === 'external' || (purpose === 'installation' && pattern.includes('{'))) {
       const glob = pattern.replace(/^\.\/|\/+$/gu, '');
       return (dir: string) => posix.matchesGlob(dir, glob);
     }

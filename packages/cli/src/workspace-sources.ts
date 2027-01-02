@@ -1,7 +1,7 @@
 // Only the installation of a named workspace member matters. A shared cache or a link
 // to an ordinary dependency says nothing about which checkout the tests import.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { lstat, realpath, stat } from 'node:fs/promises';
+import { lstat, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
@@ -77,8 +77,10 @@ function declarations(manifest: Manifest | null, checkout: string, from: string)
         continue;
       }
       if (typeof version === 'string' && /^(?:file|link):/u.test(version)) {
-        const path = resolve(from, version.slice(5));
-        if (path !== checkout && !isInside(checkout, path)) declared.set(name, 'path');
+        const location = version.slice(5);
+        const path = resolve(from, location);
+        if (/^~(?:[\\/]|$)/u.test(location) || (path !== checkout && !isInside(checkout, path)))
+          declared.set(name, 'path');
         // A local path can name a package in a pinned submodule that Git
         // lists only as a directory, even outside the workspace patterns.
         else if (declared.get(name) !== 'path') declared.set(name, 'local');
@@ -185,10 +187,11 @@ async function isFile(path: string) {
   return (await stat(path).catch(() => null))?.isFile();
 }
 
-// Only a dangling link (null) is evidence of a deleted member. Remember a
-// manifest without an entry so we can explain why require searched further.
+// Keep the reason that require searched further so the advice can distinguish
+// a moved member, a missing build directory and a missing root entry.
 const invalidManifest = Symbol('invalid package.json');
-type PackageTarget = string | null | { missingEntry: string } | typeof invalidManifest;
+type PackageTarget =
+  string | { dangling: string | null } | { missingEntry: string } | typeof invalidManifest;
 async function packageTarget(
   path: string,
   members: ReadonlyMap<string, Manifest>,
@@ -196,7 +199,10 @@ async function packageTarget(
   const target = await realpath(path).catch(() => null);
   if (!target) {
     const entry = await lstat(path).catch(() => null);
-    if (entry?.isSymbolicLink()) return null;
+    if (entry?.isSymbolicLink()) {
+      const link = await readlink(path).catch(() => null);
+      return { dangling: link && resolve(dirname(path), link) };
+    }
     return;
   }
   const known = members.get(target);
@@ -274,8 +280,17 @@ function workspaceInstallations(
     return installation;
   }
 
+  // A link below the member's source folder can point at build output.
+  // A link to the missing source folder itself needs a different remedy.
+  function buildOutput(path: string, name: string) {
+    for (let dir = dirname(path); isInside(checkout, dir); dir = dirname(dir))
+      if (members.get(dir)?.['name'] === name) return true;
+    return false;
+  }
+
   async function firstPackage(from: string, name: string, member: boolean) {
     let missingEntry = false;
+    let missingBuild = false;
     for (let dir = from; ; dir = dirname(dir)) {
       const found = (await installedAt(dir)).get(name);
       if (found) {
@@ -283,14 +298,17 @@ function workspaceInstallations(
         // Node reports the parse error before trying an index or another installation.
         if (target === invalidManifest) return;
         if (typeof target === 'string')
-          return member ? { dir, target, local, missingEntry } : undefined;
-        // Only a broken link on this importer's path in this checkout counts.
-        if (target === null) member = true;
-        else if (here(target.missingEntry)) missingEntry = true;
+          return member ? { dir, target, local, missingEntry, missingBuild } : undefined;
+        if ('dangling' in target) {
+          member = true;
+          if (local && target.dangling && buildOutput(target.dangling, name)) missingBuild = true;
+        } else if (here(target.missingEntry)) missingEntry = true;
         // An outer package can supply a subpath without an index. Only after
         // a local manifest did we come here looking just for the root entry.
         else if (!missingEntry)
-          return member ? { dir, target: target.missingEntry, local, missingEntry } : undefined;
+          return member
+            ? { dir, target: target.missingEntry, local, missingEntry, missingBuild }
+            : undefined;
       }
       if (dir === dirname(dir) || (!member && dir === checkout)) return;
     }
@@ -307,8 +325,7 @@ function installAdvice(manager: ReturnType<typeof classifyPackageManager>) {
 
 // A plain registry package above the checkout can share a member's name.
 // A link to source or an enclosing Git installation still matters.
-function standalonePackage(dir: string, name: string, target: string) {
-  if (relative(join(dir, 'node_modules', name), target) !== '') return false;
+function outsideGit(dir: string) {
   for (let folder = dir; ; folder = dirname(folder)) {
     if (existsSync(join(folder, '.git'))) return false;
     if (folder === dirname(folder)) return true;
@@ -390,13 +407,26 @@ async function checkNode(
       if (!first) continue;
       const { target, local, dir } = first;
       if (target === checkout || here(target)) continue;
+      // Only an explicit pattern outside the checkout can select a sibling.
+      if (!isInside(checkout, target)) {
+        const path = relative(join(checkout, base), target).split(sep).join('/');
+        if (path.startsWith('../')) {
+          const selected = workspaceFolders([manifestPath(path)], read, root, 'external');
+          if (Array.isArray(selected) && selected.length) continue;
+        }
+      }
       // An unrequested app need not expose a root entry. An optional peer
       // need not be installed at all. Still inspect links installed here.
       if (first.missingEntry && !requested.has(name)) continue;
+      let namesake = false;
       if (isInside(dir, checkout)) {
         if (source === 'optional' || (optionalPeers.has(name) && !requested.has(name))) continue;
-        if ((first.missingEntry || !requested.has(name)) && standalonePackage(dir, name, target))
-          continue;
+        if ((first.missingEntry || !requested.has(name)) && outsideGit(dir)) {
+          if (relative(join(dir, 'node_modules', name), target) === '') continue;
+          namesake =
+            isInside(join(dir, 'node_modules', '.pnpm'), target) &&
+            /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(name);
+        }
       }
       // pnpm's global store can hold registry packages and injected members.
       // A different checkout's node_modules/.pnpm belongs to its installation.
@@ -410,6 +440,16 @@ async function checkNode(
       if (typeof manager === 'string' && usesPlugAndPlay(repository, base)) return;
       const found = relative(checkout, dir).split(sep).join('/') || '.';
       const problem = `Workspace package ${JSON.stringify(name)} in ${JSON.stringify(found)} resolves to folder ${JSON.stringify(basename(target))} outside this checkout.`;
+      if (first.missingBuild)
+        throw new CliRefusal(
+          'workspace_outside_checkout',
+          `${problem} The package is not built in this folder. Please run the project's build first, then run Temrax again.`,
+        );
+      if (namesake)
+        throw new CliRefusal(
+          'workspace_outside_checkout',
+          `${problem} If you no longer need the package of the same name in ${JSON.stringify(found)}, run "pnpm remove ${name}" there, then run Temrax again.`,
+        );
       if (first.missingEntry)
         throw new CliRefusal(
           'workspace_outside_checkout',
