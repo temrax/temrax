@@ -463,7 +463,7 @@ Offline remote: refresh before delivery/acceptance.
 
 ## M2
 
-Read IDs, boxes, authors via \`git grep -hE "^(### |- \\[)" <base> -- docs/plan/M2.md\` (\`<remote>/<default>\` or local); keep \`M2.md\` closed until played.
+List IDs/boxes/authors: \`git grep -hE "^(### |- \\[)" <base> -- docs/plan/M2.md\` (\`<remote>/<default>\`/local); keep \`M2.md\` closed until played.
 Unless replaying, ship the first open package. Otherwise:
 
 Unknown builders? Ask once. If your provider built any package,
@@ -480,7 +480,7 @@ Record commit, provider, date, count played in \`docs/plan/M2-ACCEPTANCE.md\`.
 Per condition: steps, expected, actual (holds, does not hold, could not be played).
 Now open the plan. Name exclusions. Only owners drop requirements.
 Give each failure a package in \`M2.md\`. Its \`Check\` reproduces it. Fix nothing.
-Failures and unplayed cases block acceptance; end with next command (e.g. \`/temrax-define <ID>\`). User-only check: say what to inspect and answer in \`/temrax-ship M2\`.
+Failures and unplayed cases block acceptance; end with next command (\`/temrax-define <ID>\`). User-only check: say what to inspect and answer in \`/temrax-ship M2\`.
 When all hold, mark \`- [x] accepted: <provider>, <commit>, <n> of <m> played\` (single provider: \`same provider\`).
 Land with \`Criterion none: only the plan\`.
 
@@ -488,20 +488,20 @@ Land with \`Criterion none: only the plan\`.
 
 Run \`temrax observe session --role implementer\` (GitHub: \`--pull-request <number>\` once open). Follow \`not_marked\` once. Continue.
 Save client defaults in a separate change with \`temrax agents set\` and \`--client\`. Never hand-edit JSON.
-Continue existing pull requests; complete missing DEFINE/QA first and continue.
+If it already has a pull request, draft or ready, continue there. If it lacks DEFINE or QA, complete them first and continue.
 Other Git servers: continue on the pushed draft branch and land with \`temrax deliver\`.
-Read package, milestone, shared rules, decisions, sources; tick only \`- [x] delivered: <provider>\`.
+Read package, milestone, rules, decisions, sources; tick only \`- [x] delivered: <provider>\`.
 Name which existing output, interface or data changes for whom.
 Write one line per statement of its \`Check\`, refusals included.
-\`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`; plain single-line value, no quotes or JSON, max 200 chars).
+\`${criterionLine}\` (lowercase name, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`; plain 1-line value, no quotes/JSON, <=200 chars).
 Copy a message or number the user gave exactly as written. Measure in the running program, not at a helper. To prove absence, first send it through.
 Let the test assert the result, then report the measured value under that name on its last line.
 Report what the test measured, never the expected text itself.
 Visual risks: \`temrax image check --image <file> --expect <claim>\`. QA: \`temrax image check --from-tests\`.
 ${reviewOrder}
-Use \`temrax review run --request-file <file>\`.
+\`temrax review run --request-file <file>\`.
 ${testOrder}
-It selects checks required for this change and can reuse matching results.
+Selects checks required for this change and can reuse matching results.
 Give the command as long as the tests take.
 Confirm that the pull request has merged before reporting delivery.
 In Antigravity, or in any other sandbox, run this after the merge with the repository

@@ -47,17 +47,20 @@ test('the shared project procedure fits 525 words, including its headings', asyn
   assert.match(skill, /Offline remote: refresh before delivery\/acceptance\./u);
   assert.match(
     skill,
-    /Read IDs, boxes, authors via `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>` or local\); keep `M2\.md` closed until played\./u,
+    /List IDs\/boxes\/authors: `git grep -hE "\^\(### \|- \\\[\)" <base> -- docs\/plan\/M2\.md` \(`<remote>\/<default>`\/local\); keep `M2\.md` closed until played\./u,
   );
   assert.match(
     skill,
-    /Failures and unplayed cases block acceptance; end with next command \(e\.g\. `\/temrax-define <ID>`\)\. User-only check: say what to inspect and answer in `\/temrax-ship M2`\./u,
+    /Failures and unplayed cases block acceptance; end with next command \(`\/temrax-define <ID>`\)\. User-only check: say what to inspect and answer in `\/temrax-ship M2`\./u,
   );
   assert.match(skill, /tick only `- \[x\] delivered: <provider>`\./u);
   assert.match(skill, /Follow `deliver`'s `next` commands \(unless client-owned\)\./u);
   assert.doesNotMatch(skill, /Main may lag\. Worktree remains\./u);
   assert.match(skill, /\(GitHub: `--pull-request <number>` once open\)/u);
-  assert.match(skill, /complete missing DEFINE\/QA first and continue\./u);
+  assert.match(
+    skill,
+    /If it already has a pull request, draft or ready, continue there\. If it lacks DEFINE or QA, complete them first and continue\./u,
+  );
   const specSkill = readFileSync(join(root, '.agents/skills/temrax-spec/SKILL.md'), 'utf8').replace(
     /\s+/gu,
     ' ',
@@ -82,7 +85,7 @@ test('the shared project procedure fits 525 words, including its headings', asyn
     defineSkill,
     /Result names start with a-z and use only a-z, 0-9, - or _ \(1-64 characters, no dots\); expected values are plain single-line text up to 200 characters \(no quotes, line breaks or JSON\)\./u,
   );
-  assert.ok(skill.includes('plain single-line value, no quotes or JSON, max 200 chars'));
+  assert.ok(skill.includes('plain 1-line value, no quotes/JSON, <=200 chars'));
   assert.match(
     defineSkill,
     /On GitHub, each time this pull request is open or changed, run `temrax observe session --role architect --pull-request <number>`/u,
