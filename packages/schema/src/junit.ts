@@ -28,7 +28,11 @@ export interface JUnitCase {
   readonly file: string | null;
   readonly outcome: JUnitOutcome;
   /** Only on request. Keep the error message separate from source lines in the traceback. */
-  readonly failure?: { readonly message: string | null; readonly text: string };
+  readonly failure?: {
+    readonly message: string | null;
+    readonly text: string;
+    readonly cancelledByParent?: true;
+  };
   /** The `type` attribute of the case's `<skipped>` element, `null` without one. */
   readonly skipType: string | null;
   /** The `name` and `value` of each `<property>` of the case, in order. */
@@ -347,6 +351,8 @@ function failureOf(testcase: Element): JUnitCase['failure'] {
   for (const mark of marks) {
     const message = attribute(mark, 'message');
     const { text } = mark;
+    if (mark.name === 'failure' && attribute(mark, 'type') === 'cancelledByParent')
+      return { message, text, cancelledByParent: true };
     if (message?.trim() || text.trim()) return { message, text };
     const type = attribute(mark, 'type')?.trim();
     if (type) return { message: type, text };

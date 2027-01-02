@@ -183,9 +183,8 @@ builders are unknown, the agent asks you once.
 The agent uses `git grep` to check the milestone headings, boxes and builders. On the first pass it
 reads the request, later changes and startup instructions, lists each requirement and plays the
 cases before opening the full milestone file or commit messages. A replay covers only failed and
-unplayed cases in scope. It records the
-commit, provider, date, number played, steps, expected and observed values and verdicts in
-`docs/plan/M1-ACCEPTANCE.md`. Each failed case becomes a new package in `docs/plan/M1.md` with that
+unplayed cases in scope and what the repairs touched. It records the commit, provider, date, number
+played, steps, expected and observed values and verdicts in `docs/plan/M1-ACCEPTANCE.md`. Each failed case becomes a new package in `docs/plan/M1.md` with that
 case as its `Check`. The agent records deliberate exclusions. Dropping a requirement needs your
 approval. An unplayed requirement stays open. When acceptance stops on a failure or a user-only
 check, it ends with the next command. Land the plan changes with `Criterion none: only the plan`.
