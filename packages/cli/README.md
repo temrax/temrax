@@ -1982,8 +1982,10 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
   count as `Verified`; deliveries recorded before the project's first `delivery-proof` record stay
   separate under the earlier rule (while the v4 JSON report's `checked` state and
   `figures.costPerCheckedDelivery` remain current for all deliveries whose required checks passed).
-  `temrax deliver` stores the gate decision and proof record on this computer. In a project with a
-  merge queue the queue's own gate record for the landed commit shows it (`--queue-runs`). A review
+  `temrax deliver` stores the gate decision and proof record on this computer. When the main line
+  names results that no local record on this computer holds (for example deliveries made on another
+  computer), `observe` states that explicitly. In a project with a merge queue the queue's own gate
+  record for the landed commit shows it (`--queue-runs`). A review
   counts only where the project requires one, and the sentence names the level where the records
   show it. After a delivery run `git fetch` first, since `observe` reads the fetched default branch
   of `origin` and uses no network.
