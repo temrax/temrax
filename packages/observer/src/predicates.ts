@@ -73,31 +73,6 @@ const lastMergeAt = (facts: DeliveryFacts) =>
   Math.max(...facts.merges.map((merge) => instant(merge.mergedAt)));
 const ofDelivery = (event: ObserverEvent, delivery: string) => event.context.delivery === delivery;
 
-type Place = 'before' | 'after' | 'unknown';
-/** The commit a run tested and its files. `null` where the record does not say it. */
-interface Tested {
-  readonly candidate: string;
-  readonly tree: string | null;
-}
-const testedBy = (event: Of<'verification_outcome'>): Tested => ({
-  candidate: event.payload.candidate,
-  tree: event.schemaVersion === 2 ? event.payload.tree : null,
-});
-
-// Git stores the time of a merge in whole seconds, a run has milliseconds. Within the second of the
-// merge the time decides nothing, so what the run tested does: the commit of the merge exists only
-// after it, and another commit with the files that landed was tested for it.
-function placeOf(at: string | null, tested: Tested | null, facts: DeliveryFacts): Place {
-  if (at === null) return 'unknown';
-  const landed = lastMergeAt(facts);
-  const time = instant(at);
-  if (time <= landed) return 'before';
-  if (landed % 1000 !== 0 || time >= landed + 1000) return 'after';
-  const last = facts.merges.filter((merge) => instant(merge.mergedAt) === landed);
-  if (last.some(({ commit }) => commit === tested?.candidate)) return 'after';
-  return last.some(({ tree }) => tree === tested?.tree) ? 'before' : 'unknown';
-}
-
 // The last items by time; `null` when an item has no time, so no order exists.
 function lastByTime<T extends { readonly occurredAt: string | null }>(
   events: readonly T[],
@@ -110,25 +85,27 @@ function lastByTime<T extends { readonly occurredAt: string | null }>(
 type Verification = Pick<
   Extract<TeamEvent, { kind: 'verification_outcome' }>,
   'occurredAt' | 'payload'
-> & { readonly place: Place };
+>;
 const green = (run: Verification) =>
   run.payload.status === 'passed' &&
   run.payload.complete === true &&
   run.payload.gateValid === true;
 
-// The last verification before the merge must be green. One without a known place cannot be put before
-// the merge, so it never makes a delivery checked; a red one without it could have been the last,
+// The last verification before the merge must be green. One without time cannot be placed before
+// the merge, so it never makes a delivery checked; a red one without time could have been the last,
 // so it leaves the order unknown.
-function verificationReasons(own: readonly Verification[]) {
-  const runs = own.filter(({ place }) => place === 'before');
+function verificationReasons(mergedAt: number, own: readonly Verification[]) {
+  const runs = own.filter(
+    (event) => event.occurredAt !== null && instant(event.occurredAt) <= mergedAt,
+  );
   if (runs.length === 0) return ['verification_missing'] as const;
   const last = lastByTime(runs)!;
   if (!last.every(green))
     return last.some(green)
       ? (['verification_order_unknown'] as const)
       : (['verification_not_green'] as const);
-  const unplacedRed = own.some((event) => event.place === 'unknown' && !green(event));
-  return unplacedRed ? (['verification_order_unknown'] as const) : [];
+  const untimedRed = own.some((event) => event.occurredAt === null && !green(event));
+  return untimedRed ? (['verification_order_unknown'] as const) : [];
 }
 
 type Review = Pick<Extract<TeamEvent, { kind: 'review_outcome' }>, 'occurredAt' | 'payload'> & {
@@ -230,7 +207,8 @@ function landedEvidence(facts: DeliveryFacts, events: readonly ObserverEvent[]) 
     const tree = event.schemaVersion === 2 ? event.payload.tree : null;
     if (tree === null ? candidate !== merge.commit : tree !== merge.tree) continue;
     runs.push(event);
-    if (placeOf(event.occurredAt, testedBy(event), facts) === 'before') heads.add(candidate);
+    if (event.occurredAt && instant(event.occurredAt) <= instant(merge.mergedAt))
+      heads.add(candidate);
   }
   // The router projection has no head. Its stored verdict binds the same result to one.
   const reviews = own.filter((event) => event.kind === 'review_outcome');
@@ -261,8 +239,7 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
     const runs: Verification[] = [];
     const routed = new Set<string>();
     for (const event of landedEvidence(facts, events)) {
-      if (event.kind === 'verification_outcome')
-        runs.push({ ...event, place: placeOf(event.occurredAt, testedBy(event), facts) });
+      if (event.kind === 'verification_outcome') runs.push(event);
       if (event.kind !== 'review_outcome') continue;
       if (event.source.adapter === 'router-result') routed.add(event.payload.result);
       if (event.payload.operation === 'review')
@@ -272,7 +249,10 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
           payload: reviewFact(event),
         });
     }
-    return judgement([...verificationReasons(runs), ...reviewReasons(reviews, routed)]);
+    return judgement([
+      ...verificationReasons(lastMergeAt(facts), runs),
+      ...reviewReasons(reviews, routed),
+    ]);
   },
 });
 
@@ -331,12 +311,12 @@ export function judgeTeamDelivery(
     return judgement(
       router.some((event) => event.payload.approved) ? [] : ['pinned_approval_missing'],
     );
-  // A shared record does not name what a run tested.
-  const runs = events
-    .filter((event) => event.kind === 'verification_outcome')
-    .map((event) => ({ ...event, place: placeOf(event.occurredAt, null, facts) }));
+  const runs = events.filter((event) => event.kind === 'verification_outcome');
   const routed = new Set(router.map((event) => event.payload.result));
-  return judgement([...verificationReasons(runs), ...reviewReasons(reviews, routed)]);
+  return judgement([
+    ...verificationReasons(lastMergeAt(facts), runs),
+    ...reviewReasons(reviews, routed),
+  ]);
 }
 
 const predicates: ReadonlyMap<string, DeliveryPredicate> = new Map(
