@@ -105,8 +105,10 @@ preset your CI runs.
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
   `commands[].reports`, when available. When a CTest failure gives only a generic status, Temrax
   can use the test's captured output to show a diagnostic or the end of the output. If a failing
-  test cannot find an ignored file that exists in the main checkout, the hint tells you to run the
-  project's own setup in this worktree rather than copying or committing that file.
+  test cannot load a workspace package whose ignored entry file is missing in this folder, the hint
+  names the package and entry file so you can run the project's build first and run Temrax again.
+  If a failing test cannot find an ignored file that exists in the main checkout, the hint tells
+  you to run the project's own setup in this worktree rather than copying or committing that file.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
