@@ -1971,8 +1971,10 @@ export async function init(
   const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
   const unplanned: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const replacedNote = 'replacedNote' in selected ? selected.replacedNote : null;
   const rawNotRun =
-    commands.length > 0 && !team
+    // A named command that replaces the setup gets no second one to copy.
+    commands.length > 0 && !team && replacedNote === null
       ? unplanned.map((item) => asAddition(item, `${temraxCommand('init')} --add`))
       : stack === 'node' || stack === 'python' || commands.length > 0
         ? unplanned.map(keepPlannedChecks)
@@ -1988,7 +1990,6 @@ export async function init(
   const notRun = allNotRun.filter((item) => isLockNotice(item) || remaining-- > 0);
   const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
-  const replacedNote = 'replacedNote' in selected ? selected.replacedNote : null;
   const style = detectProjectStyle(host, root, files);
   const clients = installedClients(host);
   let knownRepoName: string | undefined;

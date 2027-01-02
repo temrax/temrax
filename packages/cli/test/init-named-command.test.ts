@@ -31,7 +31,7 @@ const go: Files = {
   'math_test.go': 'package demo\nimport "testing"\nfunc TestAdd(t *testing.T) {}\n',
 };
 
-test('setup examples are for projects with no planned checks', async (t) => {
+test('beside planned checks an example adds its command, and alone it is the setup', async (t) => {
   const omitted: [string, Files, string, string][] = [
     ['Bazel', bazel('demo'), 'bazel-testlogs', './test.sh'],
     [
@@ -119,15 +119,15 @@ test('setup examples are for projects with no planned checks', async (t) => {
     assert.equal(left.technology, technology);
     assert.equal(left.folder, folder);
     assert.ok(left.reason.includes(step), left.reason);
-    assert.match(left.reason, /every check/u);
-    assert.doesNotMatch(JSON.stringify(answer), /--test-command "/u);
+    assert.ok(left.reason.includes('temrax init --add --test-command "' + command), left.reason);
+    assert.doesNotMatch(left.reason, /(?<!temrax init --add )--test-command "/u);
     mixed.shown();
     assert.equal((await mixed.init()).exit, 0, technology);
     const text = mixed.shown();
     assert.ok(text.includes(`${technology} tests in "${folder}" do not run`), text);
     assert.ok(text.includes(step), text);
-    assert.match(text, /every check/u);
-    assert.doesNotMatch(text, /--test-command "/u);
+    assert.ok(text.includes('temrax init --add --test-command "' + command), text);
+    assert.doesNotMatch(text, /(?<!temrax init --add )--test-command "/u);
 
     const refused = await project(t, files).init();
     assert.equal(refused.exit, 3, technology);

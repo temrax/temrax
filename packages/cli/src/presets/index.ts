@@ -171,9 +171,6 @@ export function inFolder(text: string, folder: string): string {
   return said + text.slice(from);
 }
 
-/** Setup assembled these examples from the covered commands and the missing suite. */
-export const combinedExamples = new WeakSet<TestsNotRun>();
-
 /** The examples of a text: where each begins, with the program or without it, and its options. */
 export function examplesIn(reason: string) {
   const examples = [];
@@ -203,8 +200,13 @@ function changed(item: TestsNotRun, reason: string): TestsNotRun {
  * Keep the preparation steps and option lists that explain how to combine suites. */
 export function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
   const { reason } = item;
-  if (combinedExamples.has(item)) return item;
-  if (/every suite in one setup|keep all other project commands/u.test(reason)) return item;
+  // These notices name every planned suite, or ask for it.
+  if (
+    /every suite in one setup|keep all other project commands|these tests with the configured suites/u.test(
+      reason,
+    )
+  )
+    return item;
   let from = 0;
   let kept = '';
   for (const example of examplesIn(reason)) {
@@ -222,7 +224,12 @@ export function keepPlannedChecks(item: TestsNotRun): TestsNotRun {
 
 /** Beside a list of planned commands each example adds its own with `adding` and replaces nothing. */
 export function asAddition(item: TestsNotRun, adding: string): TestsNotRun {
-  const reason = item.reason.replace(`pass ${EVERY_SUITE} An example for this folder is `, 'run ');
+  const reason = item.reason
+    .replace(`pass ${EVERY_SUITE} An example for this folder is `, 'run ')
+    .replace(
+      'delete temrax.config.json (if you have no custom settings to keep) and run: ',
+      'run: ',
+    );
   let from = 0;
   let said = '';
   for (const example of examplesIn(reason)) {

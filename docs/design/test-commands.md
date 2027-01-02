@@ -431,7 +431,8 @@ temrax init --test-command "mvn --batch-mode verify" \
 
 To keep everything that runs and only add a command, put `--add` before it. The command goes behind
 the saved ones in `temrax.config.json` or, in a project without a configuration, behind the ones of
-the automatic setup. All other settings stay, and a command that is already there is not added twice:
+the automatic setup. All other settings stay, and a command that is already there is not added twice. The same command
+with another report or format is refused, because one entry names all its reports:
 
 ```sh
 temrax init --add --test-command "mix test" \

@@ -112,6 +112,7 @@ test('the line of a notice, typed as printed, adds its suite and keeps the other
     ['app', { ...go, ...dart }],
     ['ui', { ...go, ...jest('web', 'jest'), ...jest('ui', 'jest && echo done') }],
     ['svc', { ...go, ...tagged }],
+    ['scripts', { ...go, 'scripts/test_sum.py': 'def test_sum():\n    assert 1 == 1\n' }],
   ] as [string, Files][]) {
     const one = project(t, files);
     const { answer } = await one.init();
