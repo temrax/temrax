@@ -104,9 +104,7 @@ preset your CI runs.
 - **`red_evidence` (failed test):** Check `failures` or `commands[].failed`. For messages, read
   `failures[].reasons` or `commands[].reasons`, and the whole report in `failures[].details` or
   `commands[].reports`, when available. When a CTest failure gives only a generic status, Temrax
-  can use the test's captured output to show a diagnostic or the end of the output. If the hint
-  names a missing ignored setup file in a linked worktree, restore that file in this worktree
-  first.
+  can use the test's captured output to show a diagnostic or the end of the output.
   Temrax retries once and lists passes under `retried`. Fix the failure, commit, push and rerun
   `npx temrax deliver`. If a test already fails on the default branch, split
   `evidence.stack.commands` there by area using `paths`. Changes outside all paths run every
@@ -137,24 +135,9 @@ preset your CI runs.
   `top_level.txt` names a package or module under `src` in either copy. Without a match the tests
   still run. See [Python](../technologies/python.md) for layouts and launch options that can still
   load another copy.
-- **`workspace_outside_checkout`:** Before running or reusing tests, Temrax checks where a
-  workspace package resolves in Node's `node_modules` search from the importing folder. That search
-  can reach a parent checkout from a nested worktree. Give each worktree its own installation. A
-  shared download cache is fine. Follow the suggested install command, such as
-  `yarn install --check-files` for Yarn 1. If a local workspace package has no `index.js`,
-  `index.json` or `index.node` (and no `"main"` or `"exports"` entry), Node's search can fall
-  through to a loadable copy outside the checkout; build the local package or set `"main"` in its
-  `package.json`.
-
-  For Composer projects that autoload their own classes, check whether the default `vendor` folder
-  containing `autoload.php` resolves outside the checkout. For Go, check whether a local `use` or
-  `replace` in the nearest `go.work` selects an outside copy of a module this checkout also
-  declares. Follow the printed correction and retry.
-
-- **`dirty_tree` or `tree_changed`:** When another program holds a file briefly, Temrax retries the
-  read before stopping. Commit or discard uncommitted edits, and add generated build or cache
-  folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the committed
-  `.gitignore` (personal ignores and `.git/info/exclude` do not count).
+- **`dirty_tree` or `tree_changed`:** Commit or discard uncommitted edits, and add generated build
+  or cache folders (`.venv/`, `.build/`, `target/`, `build/`, `_build/`, `.kotlin/`) to the
+  committed `.gitignore` (personal ignores and `.git/info/exclude` do not count).
 - **`tool_missing` or `tool_not_executable`:** Start Temrax with the same `PATH` as your shell,
   keeping required tools outside `node_modules` / `npx` caches. On Linux/macOS, mark tracked
   wrappers executable (`git update-index --chmod=+x gradlew`); on Windows, keep `mvnw.cmd` and
