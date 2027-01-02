@@ -425,6 +425,8 @@ function proofAnswer(record: DeliveryProof, status: ProofStatus) {
   return {
     proof: { state, criteria, none, unreadable },
     sentence: proofSentence(record, state, status),
+    /** What this computer can say of the landing. `null`: nothing is stored for it. */
+    record: stored && landed ? record : null,
   };
 }
 

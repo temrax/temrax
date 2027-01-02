@@ -15,6 +15,7 @@ import {
   observationNamespace,
   observationSettings,
   observationVariablePrefix,
+  sharesResults,
 } from '@temrax/core/observation';
 import type { ObservationSettings, OutsideReading, TelemetryFile } from '@temrax/core/observation';
 import {
@@ -218,6 +219,7 @@ import {
   type Refused,
   type TestRun,
 } from './observe-refused.ts';
+import { githubServer, gitServer, sharedAnswer, type SharedProject } from './shared-results.ts';
 
 const TARGET_OPTIONS = {
   '--vcs': 'value',
@@ -2332,6 +2334,8 @@ async function readProject(
 ) {
   const ci = ciChoice(options);
   let fetchNote: string | null = null;
+  // Only a project that shares results asks its server once more, so the line is made when needed.
+  let server: (() => SharedProject['server']) | null = null;
   if (options.flag('--fetch')) {
     const programs = {
       git: observationGit(host, options, base.repository),
@@ -2344,6 +2348,10 @@ async function readProject(
         ? await nonGithubFetchOrigin(host, base.repository, programs.git)
         : null;
     if (nonGithub !== null) {
+      server = () => ({
+        line: gitServer(host, programs.git, nonGithub),
+        host: nonGithub.host,
+      });
       const fetched = await waitForNetwork(host, nonGithub.host, FETCH_TIMEOUT_MS / 1_000, () =>
         fetchGitHostMain(host, base.repository, base.main, programs.git, nonGithub),
       );
@@ -2353,6 +2361,9 @@ async function readProject(
       }
     } else {
       const site = await githubSite(repo, explicitGithub ? 'api' : 'checkout');
+      const { name } = site;
+      if (name !== null)
+        server = () => ({ line: githubServer(programs.gh, name, site.host), host: site.host });
       const fetched =
         site.name !== null
           ? await waitForNetwork(host, site.host, FETCH_TIMEOUT_MS / 1_000, () =>
@@ -2480,6 +2491,8 @@ async function readProject(
     deliveries,
     team: operationSettings(config).mode === 'team',
     fetchNote,
+    // Without the newest main nobody can say what landed on it.
+    server: fetchNote === null ? server : null,
   };
 }
 type Project = Awaited<ReturnType<typeof readProject>>;
@@ -3732,5 +3745,24 @@ async function collectProject(
     unrecordedResults,
     proofsSince: view.proofsSince,
   });
-  return { exit, status: collection.status, line, sentence, view: finalView };
+  // The owner's switch on main decides. Without it nothing is asked, said or waited for.
+  const shared = sharesResults(project.config)
+    ? await sharedAnswer(host, {
+        repo: {
+          repository: request.repository,
+          git: observationGit(host, options, request.repository),
+        },
+        line: project.merges.line,
+        main: request.main,
+        proofs: view.landingProofs,
+        server: project.server?.() ?? null,
+      })
+    : null;
+  return {
+    exit,
+    status: collection.status,
+    line: shared === null ? line : { ...line, shared: shared.answer },
+    sentence: shared?.sentence ? `${sentence}\n${shared.sentence}` : sentence,
+    view: finalView,
+  };
 }

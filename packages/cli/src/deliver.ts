@@ -24,7 +24,7 @@ import {
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
-import { collectsAfterDelivery } from '@temrax/core/observation';
+import { collectsAfterDelivery, sharesResults } from '@temrax/core/observation';
 import { queueGateStage } from '@temrax/gate';
 import { otherOrigin } from '@temrax/observer';
 import { withFolderChecks } from '@temrax/supervisor/host';
@@ -86,6 +86,7 @@ import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
+import { notSharedYet, shareLanding } from './shared-results.ts';
 import { projectOwnerAdvice } from './project-owner.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { safeDirtyTreeStatus, treeDifferenceHint, verifyMerge } from './verify.ts';
@@ -1418,6 +1419,9 @@ async function deliverToRemote(
     landed: true,
     decisionStored: warning === '',
   });
+  // The change has landed. Sharing its result is one more push, and it can only stay undone.
+  const own = sharesResults(config) ? recorded.record : null;
+  const trouble = own && (await shareLanding(host, repo, origin, head, own));
   const message =
     (recorded.sentence ? recorded.sentence + ' ' : '') +
     deliveryGitHostMergedMessage({
@@ -1427,7 +1431,8 @@ async function deliverToRemote(
       target: remote.target,
       host: origin.displayHost,
     }) +
-    warning;
+    warning +
+    (trouble ? ' ' + notSharedYet(1, trouble) : '');
   const cleanup = postMergeNext(repo, remote.target, host.platform);
   host.write(
     JSON.stringify({
@@ -1438,6 +1443,7 @@ async function deliverToRemote(
       transport: 'git-push',
       ...cleanup,
       proof: recorded.proof,
+      ...(own ? { shared: trouble ?? 'done' } : {}),
       host: origin.displayHost,
       target: remote.target,
       base: remote.targetTip,

@@ -6,7 +6,7 @@ import { findPackageJSON } from 'node:module';
 import { whileChanging } from '@temrax/core';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import { sharesResults } from '@temrax/core/observation';
-import { sharedState, type SharedAnswer } from '@temrax/observer';
+import { sharedAnswers, sharedState, type LandingProof, type SharedAnswer } from '@temrax/observer';
 import type { DeliveryProof, SharedResult } from '@temrax/schema/governance';
 import {
   addSharedResults,
@@ -34,6 +34,7 @@ import {
   type PushOrigin,
 } from './git-push.ts';
 import type { Host } from './host.ts';
+import { waitForNetwork, type NetworkWaitHost } from './network-wait.ts';
 
 /** How Git reaches the project's server. Nobody is ever asked for a sign-in. */
 export interface ServerLine {
@@ -282,4 +283,87 @@ export function notSharedYet(count: number, trouble: SharedTrouble): string {
       ? 'The change has landed. Its result is not shared yet'
       : `${count} changes have landed. Their results are not shared yet`;
   return `${what}: ${TROUBLE[trouble]} To share ${count === 1 ? 'it' : 'them'}, run "${temraxCommand('observe')} --fetch".`;
+}
+
+const waitSeconds = (2 * CALL_TIMEOUT_MS) / 1_000;
+const formatOf = (commit: string) => (commit.length === 64 ? 'sha256' : 'sha1');
+
+/** `deliver` shares right after its own confirmed push, where no collection follows it. */
+export function shareLanding(
+  host: Pick<Host, 'home' | 'environment' | 'gitPush'> & NetworkWaitHost,
+  repo: GitRepository,
+  origin: PushOrigin,
+  landed: string,
+  proof: DeliveryProof,
+): Promise<SharedTrouble | null> {
+  const own = [sharedResultOf(landed, proof)];
+  return waitForNetwork(host, origin.host, waitSeconds, () =>
+    exchangeSharedResults(host, repo, gitServer(host, repo.git, origin), own, formatOf(landed)),
+  );
+}
+
+/** What `observe` knows about a project whose owner shares results. */
+export interface SharedProject {
+  readonly repo: GitRepository;
+  /** The main line, oldest first, and the ref it was read from. */
+  readonly line: readonly { readonly commit: string; readonly tree: string }[];
+  readonly main: string;
+  /** This computer's own proofs by landed commit. */
+  readonly proofs: ReadonlyMap<string, LandingProof<DeliveryProof>>;
+  /** `null`: this call asks no server. */
+  readonly server: { readonly line: ServerLine; readonly host: string } | null;
+}
+
+/** How many of the newest changes an answer names, and how many a computer looks at to share. */
+const NEWEST = 50;
+
+/** The landings that this computer can speak for and nobody has shared. */
+async function ownLandings({ repo, line, proofs }: SharedProject): Promise<SharedResult[]> {
+  const { results } = await readSharedResults(repo);
+  const shared = new Set(results.map(({ landed }) => landed));
+  const own: SharedResult[] = [];
+  for (const { commit } of line.slice(-NEWEST)) {
+    const record = shared.has(commit) ? null : proofs.get(commit)?.record;
+    if (record && (await sharedFrom(repo, record.subject.base)))
+      own.push(sharedResultOf(commit, record));
+  }
+  return own;
+}
+
+/** Shares this computer's landings when a server is asked, and answers what others reported. */
+export async function sharedAnswer(
+  host: Pick<Host, 'home' | 'gitPush'> & NetworkWaitHost,
+  project: SharedProject,
+) {
+  const { repo, line, main, proofs, server } = project;
+  const newest = line.at(-1)?.commit;
+  if (newest === undefined) return null;
+  let waiting = 0;
+  let trouble: SharedTrouble | null = null;
+  if (server !== null) {
+    const own = await ownLandings(project);
+    trouble = await waitForNetwork(host, server.host, waitSeconds, () =>
+      exchangeSharedResults(host, repo, server.line, own, formatOf(newest)),
+    );
+    if (trouble !== null) waiting = own.length;
+  }
+  const { results, unreadable } = await readSharedResults(repo);
+  const answers = sharedAnswers(line, results, NEWEST);
+  const known = answers.filter((answer) => answer.state !== 'none');
+  // The computer that delivered the newest change has its own proof and needs nobody's report.
+  const told = proofs.get(newest)?.record ? null : answers[0]!;
+  const branch = main.replace(/^refs\/(?:remotes\/origin|heads)\//u, '');
+  const sentences = [
+    ...(told ? [sharedSentence(told, branch, unreadable)] : []),
+    ...(waiting && trouble ? [notSharedYet(waiting, trouble)] : []),
+  ];
+  return {
+    answer: {
+      newest: answers[0]!,
+      changes: Object.fromEntries(known.map(({ commit, state }) => [commit, state])),
+      ...(unreadable ? { unreadable } : {}),
+      ...(trouble === null ? {} : { waiting, trouble }),
+    },
+    sentence: sentences.length ? sentences.join('\n') : null,
+  };
 }
