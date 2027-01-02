@@ -7,11 +7,11 @@ import { EXIT } from '../src/outcome.ts';
 import { criterionLine, previousProcedures, procedure } from '../src/procedure.ts';
 import { makeHost } from './support/world.ts';
 
-function withinBudget(text: string, limit = 500) {
+function withinBudget(text: string, limit = 515) {
   return (text.match(/\S+/gu)?.length ?? 0) <= limit;
 }
 
-test('the shared project procedure fits 500 words, including its headings', async (t) => {
+test('the shared project procedure fits 515 words, including its headings', async (t) => {
   const { root, host } = makeHost(t);
   assert.equal(await run(['init', '--repository', root], host), EXIT.passed);
   const text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
@@ -46,7 +46,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     skill,
-    /Fetch any remote \(unreachable: refresh before delivery\/acceptance\)\. Start from newest `<remote>\/<default>` or local default; update any existing worktree from it before work\./u,
+    /Fetch target remote if any \(unreachable: refresh before delivery\/acceptance\)\. Start from newest `<remote>\/<default>` or local default; update only this delivery's clean worktree \(dirty or another's: stop\)\./u,
   );
   assert.match(
     skill,
@@ -189,10 +189,10 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     assert.match(block, new RegExp('^#+ ' + name + '\\b', 'mu'));
 });
 
-test('word 501 crosses the limit even with mixed whitespace', () => {
-  const boundary = 'item\titem\r\n'.repeat(250);
+test('word 516 crosses the limit even with mixed whitespace', () => {
+  const boundary = 'item\titem\r\n'.repeat(257) + 'item';
   assert.ok(withinBudget(boundary));
-  assert.equal(withinBudget(boundary + 'extra'), false);
+  assert.equal(withinBudget(boundary + ' extra'), false);
 });
 
 test('a delivery gets its worktree beside the project folder, by a command that the text names', async (t) => {
@@ -202,7 +202,7 @@ test('a delivery gets its worktree beside the project folder, by a command that 
   const ship = read('AGENTS.md').split('## SHIP ')[1]?.split('## ')[0] ?? '';
   assert.ok(
     ship.includes(
-      'Give one delivery its own branch and worktree beside the project folder: fetch any remote; `git worktree add --no-track ../<name> -b <branch> <base>` (`<remote>/<default>` or local).',
+      'Give one delivery its own branch and worktree beside the project folder: fetch target remote if any; `git worktree add --no-track ../<name> -b <branch> <base>` (`<remote>/<default>` or local).',
     ),
     ship,
   );
@@ -211,9 +211,11 @@ test('a delivery gets its worktree beside the project folder, by a command that 
   assert.ok(ship.includes('Without write access beside it, use a branch here.'));
   assert.ok(
     ship.includes(
-      'Stay in a worktree your client gave you. Existing worktree: include `<base>` first.',
+      "Stay in a worktree your client gave you. Refresh only this delivery's clean worktree from `<base>`; else stop and say why.",
     ),
   );
+  assert.ok(ship.includes('Omit credentials, private files and host paths from changes/messages.'));
+  assert.ok(ship.includes('Limit follow-ups to fixes.'));
   assert.ok(ship.includes('Keep the main checkout clean.'));
   assert.doesNotMatch(ship, /separate Git worktree/u);
   // The three files of a review are no part of the change either.

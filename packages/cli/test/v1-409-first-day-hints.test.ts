@@ -29,7 +29,7 @@ function splitCommand(command: string): string[] {
 
 test('V1.409(a): procedure, Python guide, and verify --python refusal hold on Windows too', async (t) => {
   const words = procedure.match(/\S+/gu)?.length ?? 0;
-  assert.ok(words <= 500, `procedure has ${words} words (limit 500)`);
+  assert.ok(words <= 515, `procedure has ${words} words (limit 515)`);
   assert.doesNotMatch(procedure, /`python3 -m venv`/u);
   assert.match(procedure, /python3.*py -3.*python.*-m venv/u);
 

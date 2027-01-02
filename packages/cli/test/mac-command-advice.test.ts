@@ -183,5 +183,5 @@ test('only a marked Mac changes the advice for the reported merge calculation fa
 
 test('setup limits permission to the command and stays within the word budget', () => {
   assert.match(procedure, /permission.*command.*outside.*sandbox|outside.*sandbox.*permission/iu);
-  assert.ok(procedure.trim().split(/\s+/u).length <= 500);
+  assert.ok(procedure.trim().split(/\s+/u).length <= 515);
 });

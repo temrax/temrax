@@ -435,7 +435,7 @@ The default branch overrules the plan.`,
 const ship = `# SHIP: delivery
 
 Follow \`AGENTS.md\` SHIP. Missing? Stop: \`temrax init\`.
-Fetch any remote (unreachable: refresh before delivery/acceptance). Start from newest \`<remote>/<default>\` or local default; update any existing worktree from it before work.
+Fetch target remote if any (unreachable: refresh before delivery/acceptance). Start from newest \`<remote>/<default>\` or local default; update only this delivery's clean worktree (dirty or another's: stop).
 
 ## M2
 
